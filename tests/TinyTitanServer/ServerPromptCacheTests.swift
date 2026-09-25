@@ -61,6 +61,68 @@ struct ServerPromptCacheTests {
         #expect(effective[cached] == tokenizer.endOfTurnID)
     }
 
+    /// An agent loop: the model writes a line of prose, calls a tool, and the
+    /// client sends the turn back (prose included) with the result. The KV
+    /// holds the turn as generated -- reasoning and all -- so the request's
+    /// render is not a token prefix of it; the tool continuation resumes from
+    /// the KV and prefills only the tool response and the generation prompt.
+    @Test func toolContinuationResumesAfterAToolCallTurnWithProse() async throws {
+        let tokenizer = try await GFTokenizer.load(
+            from: TokenizerFixture.folder(), thinkingMode: .on)
+        let tools = [GFTokenizer.FunctionDefinition(
+            name: "read", description: "Read a file",
+            parameters: .object(["type": .string("object")]))]
+        let initial = request(messages: [
+            GFTokenizer.Message(role: .system, content: "Be brief."),
+            GFTokenizer.Message(role: .user, content: "Read a.txt"),
+        ], tools: tools)
+        let prompt = try tokenizer.encodeToolChat(messages: initial.messages, tools: tools)
+        // What the model generated: its reasoning, the prose, the call.
+        let generated = tokenizer.encode(
+            "long private reasoning</think>\n\nI'll read it.\n\n<tool_call>read</tool_call>",
+            addBOS: false)
+        let kvBacked = prompt + generated
+        var cache = ServerPromptCache()
+        cache.publish(
+            domain: domain, request: initial,
+            content: "I'll read it.\n\n",
+            calls: [ParsedToolCall(id: "call_1", name: "read",
+                                   arguments: .object(["path": .string("a.txt")]),
+                                   argumentsJSON: "{\"path\":\"a.txt\"}")],
+            result: rawResult(prompt: prompt, kvBacked: kvBacked,
+                              boundary: tokenizer.endOfTurnID, reason: .toolCalls))
+
+        let next = request(messages: initial.messages + [
+            GFTokenizer.Message(role: .assistant, content: "I'll read it.", toolCalls: [
+                .init(id: "call_1", name: "read", arguments: .object(["path": .string("a.txt")])),
+            ]),
+            GFTokenizer.Message(role: .tool, content: "hello", toolCallID: "call_1"),
+        ], tools: tools)
+        let rendered = try tokenizer.encodeToolChat(messages: next.messages, tools: tools)
+        let match = cache.match(domain: domain, request: next,
+                                renderedPromptIDs: rendered, tokenizer: tokenizer)
+        guard case .hit(_, let effective, let cached) = match else {
+            Issue.record("expected a tool continuation hit")
+            return
+        }
+        #expect(cached == kvBacked.count)
+        #expect(effective.prefix(kvBacked.count).elementsEqual(kvBacked))
+        #expect(effective[cached] == tokenizer.endOfTurnID)
+        #expect(tokenizer.decode(Array(effective[cached...]), skipSpecialTokens: false)
+            .contains("hello"))
+
+        // Different prose than the model wrote: the KV does not hold it, so miss.
+        let edited = request(messages: initial.messages + [
+            GFTokenizer.Message(role: .assistant, content: "Something else.", toolCalls: [
+                .init(id: "call_1", name: "read", arguments: .object(["path": .string("a.txt")])),
+            ]),
+            GFTokenizer.Message(role: .tool, content: "hello", toolCallID: "call_1"),
+        ], tools: tools)
+        let editedRender = try tokenizer.encodeToolChat(messages: edited.messages, tools: tools)
+        #expect(cache.match(domain: domain, request: edited,
+                            renderedPromptIDs: editedRender, tokenizer: tokenizer) == .miss)
+    }
+
     @Test func mismatchedLineageDomainAndUnsafeStopsMiss() async throws {
         let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
         let initial = request(messages: [

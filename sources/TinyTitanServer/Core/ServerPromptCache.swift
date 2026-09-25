@@ -88,9 +88,12 @@ struct ServerPromptCache: Sendable {
                 name: $0.name,
                 arguments: $0.arguments)
         }
+        // A tool-call turn keeps the prose the model wrote before its calls
+        // ("I'll read the file."): clients send it back with the calls, and
+        // `assistantMatches` compares it.
         let assistant = GFTokenizer.Message(
             role: .assistant,
-            content: calls.isEmpty ? content : nil,
+            content: content,
             toolCalls: historicalCalls)
         let entry = ServerPromptCacheEntry(
             id: UUID(),
@@ -206,8 +209,12 @@ struct ServerPromptCache: Sendable {
             return false
         }
         if !cached.toolCalls.isEmpty {
-            return (incoming.content ?? "").isEmpty
-                && (cached.content ?? "").isEmpty
+            // Clients trim or keep the whitespace around the prose before a
+            // call; the words are what the KV must agree with.
+            let trim = { (text: String?) in
+                (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return trim(incoming.content) == trim(cached.content)
         }
         return incoming.content == cached.content
     }

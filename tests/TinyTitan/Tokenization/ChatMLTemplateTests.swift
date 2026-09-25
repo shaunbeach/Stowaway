@@ -170,16 +170,65 @@ struct ChatMLTemplateTests {
             + "<|im_start|>assistant\n<think>\n\n</think>\n\n")
     }
 
-    @Test("Tool-result KV continuation is unsupported for chatml")
-    func toolResultContinuationUnsupported() {
+    private static let lookupTool = GFTokenizer.FunctionDefinition(
+        name: "lookup", description: "Look something up",
+        parameters: .object([
+            "type": .string("object"),
+            "properties": .object(["q": .object(["type": .string("string")])]),
+        ]))
+
+    private static func toolTurn(_ prose: String?, ids: [String]) -> Message {
+        Message(role: .assistant, content: prose, toolCalls: ids.map {
+            .init(id: $0, name: "lookup", arguments: .object(["q": .string("paris")]))
+        })
+    }
+
+    /// The bridge after a tool-call turn is the full render's tail from the
+    /// turn's closing `<|im_end|>`: exactly what a fresh prefill would put after
+    /// the generated turn, so the KV (which holds the turn as generated,
+    /// reasoning included) continues without re-reading it.
+    @Test("Tool-result continuation bridges from im_end through the tool responses")
+    func toolResultContinuation() async throws {
+        for mode in [ModelThinkingMode.off, .on] {
+            let t = try await GFTokenizer.load(from: Self.fixtureFolder(), thinkingMode: mode)
+            let cached = [Message(role: .system, content: "Be brief."),
+                          Message(role: .user, content: "Find paris.")]
+            let turn = Self.toolTurn("I'll look it up.", ids: ["call_1", "call_2"])
+            let incoming = cached + [
+                turn,
+                Message(role: .tool, content: "first result", toolCallID: "call_1"),
+                Message(role: .tool, content: "second result", toolCallID: "call_2"),
+            ]
+            let bridge = try t.encodeToolResultContinuation(
+                cachedMessages: cached, assistant: turn,
+                incomingMessages: incoming, tools: [Self.lookupTool])
+            #expect(bridge.first == t.endOfTurnID)
+            let full = try t.encodeToolChat(messages: incoming, tools: [Self.lookupTool])
+            #expect(full.suffix(bridge.count).elementsEqual(bridge))
+            let text = t.decode(bridge, skipSpecialTokens: false)
+            #expect(text.hasPrefix("<|im_end|>\n<|im_start|>user\n<tool_response>"), "\(text)")
+            #expect(text.contains("first result") && text.contains("second result"))
+            #expect(!text.contains("I'll look it up."), "the turn itself is not re-rendered")
+            #expect(text.hasSuffix(mode == .on
+                ? "<|im_start|>assistant\n<think>\n"
+                : "<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        }
+    }
+
+    @Test("Tool-result continuation refuses a tail that is not tool results after a tool turn")
+    func toolResultContinuationRefusesOtherShapes() {
+        let cached = [Message(role: .user, content: "Hi")]
+        let plain = Message(role: .assistant, content: "Hello")
         #expect(throws: GFTokenizerError.self) {
             _ = try tok.encodeToolResultContinuation(
-                cachedMessages: [Message(role: .user, content: "Hi")],
-                assistant: Message(role: .assistant, content: nil, toolCalls: [
-                    .init(id: "call_1", name: "lookup", arguments: .object([:])),
-                ]),
-                incomingMessages: [Message(role: .user, content: "Hi")],
-                tools: [])
+                cachedMessages: cached, assistant: plain,
+                incomingMessages: cached + [plain, Message(role: .user, content: "Again")],
+                tools: [Self.lookupTool])
+        }
+        #expect(throws: GFTokenizerError.self) {
+            _ = try tok.encodeToolResultContinuation(
+                cachedMessages: cached, assistant: Self.toolTurn(nil, ids: ["call_1"]),
+                incomingMessages: cached, tools: [Self.lookupTool])
         }
     }
 

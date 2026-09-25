@@ -737,12 +737,32 @@ public struct GFTokenizer: @unchecked Sendable {
         incomingMessages: [Message],
         tools: [FunctionDefinition]
     ) throws -> [Int32] {
-        // The ChatML template's `<think>` stripping depends on each assistant
-        // turn's position relative to the last user query, so a re-rendered
-        // prefix is not guaranteed to be a token prefix of the full render.
-        // Callers (ServerPromptCache) fall back to prefix matching; the
-        // tool-result KV continuation is unsupported for ChatML.
-        throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+        // The KV holds the assistant turn as it was *generated*, reasoning
+        // included; a re-render cannot reproduce that (the request carries no
+        // reasoning), so only the tail after the turn is rendered here. The
+        // template renders the tail -- the tool responses and the generation
+        // prompt -- so this derives it from two renders instead of spelling
+        // ChatML out by hand: the conversation through the assistant turn,
+        // and the whole incoming one. The first must be a token prefix of the
+        // second up to the turn's closing `<|im_end|>`; anything else (the
+        // `<think>` stripping moving because of the tail, say) is refused, and
+        // the caller re-prefills.
+        let turnCount = cachedMessages.count + 1
+        guard incomingMessages.count > turnCount,
+              incomingMessages[cachedMessages.count].role == .assistant,
+              !incomingMessages[cachedMessages.count].toolCalls.isEmpty else {
+            throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+        }
+        let throughTurn = try encodeToolChat(
+            messages: Array(incomingMessages.prefix(turnCount)), tools: tools)
+        let full = try encodeToolChat(messages: incomingMessages, tools: tools)
+        guard let close = throughTurn.lastIndex(of: endOfTurnID),
+              close < full.count,
+              full[close] == endOfTurnID,
+              full[..<close].elementsEqual(throughTurn[..<close]) else {
+            throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+        }
+        return Array(full[close...])
     }
 }
 
