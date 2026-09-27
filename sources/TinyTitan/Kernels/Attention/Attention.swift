@@ -164,6 +164,30 @@ final class Attention {
     /// keeps dense attention on the serial kernel; tests set it directly.
     var denseSimdPartial: Bool =
         ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SIMD"] != "0"
+    /// Dense full attention with several query heads per KV head: one
+    /// threadgroup per (KV head, chunk) stages each key once for all of them
+    /// (attention_decode_partial_gqa). TINYTITAN_DECODE_GQA=0 turns it off.
+    var gqaDecode: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_GQA"] != "0"
+    private(set) var gqaDispatchCount = 0
+    private var gqaPartialCache: [String: MTLComputePipelineState] = [:]
+    private func gqaPartialPipeline(headDim: UInt32, numQHeads: UInt32,
+                                    numKVHeads: UInt32) -> MTLComputePipelineState? {
+        let key = "\(headDim)/\(numQHeads)/\(numKVHeads)"
+        if let pso = gqaPartialCache[key] { return pso }
+        guard let pso = try? Self.specializedPipeline(ctx, "attention_decode_partial_gqa",
+                                                      headDim: headDim, numQHeads: numQHeads,
+                                                      numKVHeads: numKVHeads) else { return nil }
+        gqaPartialCache[key] = pso
+        return pso
+    }
+    /// Chunks for the GQA pass 1: at least 16 so there are enough threadgroups
+    /// (it runs KV heads x chunks, not query heads x chunks), more for long
+    /// contexts so a chunk stays near 512 keys.
+    static func gqaChunkCount(effectiveLength: Int) -> Int {
+        let eff = max(1, effectiveLength)
+        return max(1, min(maxChunks, min(eff, max(16, eff / 512))))
+    }
     private func simdPartialPipeline(headDim: UInt32, numQHeads: UInt32,
                                      numKVHeads: UInt32, numChunks: Int) -> MTLComputePipelineState? {
         let key = "\(headDim)/\(numQHeads)/\(numKVHeads)/\(numChunks)"
@@ -325,8 +349,21 @@ final class Attention {
                                           kvStart: kvStart,
                                           preferGQASWA: preferGQASWA)
         let useSWAGQAPartial = geometry.useSWAGroupedPartial
-        let nChunks = geometry.numChunks
-        let chunkLen = geometry.chunkLength
+        var nChunks = geometry.numChunks
+        var chunkLen = geometry.chunkLength
+        var partialGroups = geometry.partialThreadgroups
+        let qPerKV = Int(numQHeads / numKVHeads)
+        var gqaPSO: MTLComputePipelineState?
+        if gqaDecode, keepMask == nil, !useSWAGQAPartial, ringCapacity == 0,
+           headDim % 32 == 0, headDim <= 256, qPerKV >= 2, qPerKV <= 16,
+           let pso = gqaPartialPipeline(headDim: headDim, numQHeads: numQHeads,
+                                        numKVHeads: numKVHeads),
+           pso.maxTotalThreadsPerThreadgroup >= qPerKV * 32 {
+            gqaPSO = pso
+            nChunks = Self.gqaChunkCount(effectiveLength: geometry.effectiveLength)
+            chunkLen = (max(1, geometry.effectiveLength) + nChunks - 1) / nChunks
+            partialGroups = Int(numKVHeads) * nChunks
+        }
         var partialPSO = partialPipeline(headDim: headDim,
                                          numQHeads: numQHeads,
                                          numKVHeads: numKVHeads,
@@ -340,7 +377,12 @@ final class Attention {
                                           numKVHeads: numKVHeads, numChunks: nChunks) {
             partialPSO = simd
         }
-        let tgWidth = min(Self.threadsPerGroup, Int(partialPSO.maxTotalThreadsPerThreadgroup))
+        var tgWidth = min(Self.threadsPerGroup, Int(partialPSO.maxTotalThreadsPerThreadgroup))
+        if let gqaPSO {
+            partialPSO = gqaPSO
+            tgWidth = qPerKV * 32
+            gqaDispatchCount += 1
+        }
 
         guard let p1 = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
@@ -373,7 +415,6 @@ final class Attention {
         var useKeep = UInt32(keepMask == nil ? 0 : 1)
         p1.setBuffer(keepMask ?? emptyKeepMask, offset: 0, index: 18)
         p1.setBytes(&useKeep, length: MemoryLayout<UInt32>.size, index: 19)
-        let partialGroups = geometry.partialThreadgroups
         p1.dispatchThreadgroups(MTLSize(width: partialGroups, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: tgWidth, height: 1, depth: 1))
         p1.endEncoding()

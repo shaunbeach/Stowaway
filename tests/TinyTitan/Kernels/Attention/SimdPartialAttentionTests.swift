@@ -12,7 +12,8 @@ import TinyTitanValidationSupport
 
     private static func run(seqLen: Int, keepFraction: Double, seed: UInt64,
                             dense: Bool = false,
-                            config: ArchConfig = .qwen38FlashNext)
+                            config: ArchConfig = .qwen38FlashNext,
+                            gqa: Bool = false)
         throws -> (simd: [Float], serial: [Float], reference: [Float])
     {
         let headDim = config.fullHeadDim
@@ -63,6 +64,8 @@ import TinyTitanValidationSupport
             attention.simdPartialOverride = useSimd
             // Dense: no selection, so the dense switch alone picks the kernel.
             attention.denseSimdPartial = dense && useSimd
+            // The "simd" arm runs the GQA pass 1 when asked; the serial arm never.
+            attention.gqaDecode = gqa && useSimd
             // First pass is the correctness run; the timed pass repeats the
             // same encode so the kernel cost is visible in the test log.
             for pass in 0..<2 {
@@ -83,6 +86,9 @@ import TinyTitanValidationSupport
                 }
                 cb.commit(); cb.waitUntilCompleted()
                 #expect(cb.error == nil)
+                if gqa && useSimd {
+                    #expect(attention.gqaDispatchCount > 0, "GQA pass 1 did not run")
+                }
                 if pass == 1 {
                     let us = (cb.gpuEndTime - cb.gpuStartTime) * 1_000_000 / Double(reps)
                     print("simd_partial_timing seqLen=\(seqLen) simd=\(useSimd) per_call_us=\(Int(us))")
@@ -121,6 +127,19 @@ import TinyTitanValidationSupport
         let crossRel = RelError.compute(actual: r.simd, reference: r.serial)
         #expect(simdRel < 0.02, "dense simd vs reference rel=\(simdRel)")
         #expect(crossRel < 0.01, "dense simd vs serial rel=\(crossRel)")
+    }
+
+    /// The GQA pass 1 (one threadgroup per KV head and chunk) on Ornith's 16/2
+    /// and Qwen3.8's 24/2 geometry, including chunk counts above 16.
+    @Test(arguments: [(1, 37), (1, 4096), (1, 30000), (2, 700), (2, 20000)])
+    func gqaDecodeMatchesSerialAndReference(_ c: (model: Int, seqLen: Int)) throws {
+        let config: ArchConfig = c.model == 1 ? .qwen36_35B_A3B : .qwen38FlashNext
+        let r = try Self.run(seqLen: c.seqLen, keepFraction: 1.0, seed: 0x6A45 + UInt64(c.seqLen),
+                             dense: true, config: config, gqa: true)
+        let rel = RelError.compute(actual: r.simd, reference: r.reference)
+        let crossRel = RelError.compute(actual: r.simd, reference: r.serial)
+        #expect(rel < 0.02, "gqa vs reference rel=\(rel)")
+        #expect(crossRel < 0.01, "gqa vs serial rel=\(crossRel)")
     }
 
     @Test func sparseSelectionMatchesSerialAndReference() throws {

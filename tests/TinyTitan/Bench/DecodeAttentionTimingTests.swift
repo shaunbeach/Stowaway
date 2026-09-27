@@ -19,9 +19,10 @@ import Testing
             let kView = cache.keyView(layer: 3, validTokenCount: seq)
             let vView = cache.valueView(layer: 3, validTokenCount: seq)
             var line = "DECODEBENCH seq=\(seq):"
-            for dense in [false, true] {
+            for mode in ["serial", "simd", "gqa"] {
                 let attention = try Attention(context: ctx)
-                attention.denseSimdPartial = dense
+                attention.denseSimdPartial = mode != "serial"
+                attention.gqaDecode = mode == "gqa"
                 var best = Double.infinity
                 for _ in 0..<5 {
                     let cb = ctx.queue.makeCommandBuffer()!
@@ -35,7 +36,7 @@ import Testing
                     cb.commit(); cb.waitUntilCompleted()
                     best = min(best, cb.gpuEndTime - cb.gpuStartTime)
                 }
-                line += String(format: " %@ %.3f ms", dense ? "simd" : "serial", best * 1000)
+                line += String(format: " %@ %.3f ms", mode, best * 1000)
             }
             print(line)
         }
