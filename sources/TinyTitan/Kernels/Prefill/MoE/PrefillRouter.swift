@@ -29,6 +29,14 @@ public struct PrefillTokenExpertPair: Equatable, Sendable {
 
 final class PrefillRouter {
     private let pso: MTLComputePipelineState
+    /// Block scores on simdgroup matrices, then the unchanged selection.
+    /// Nil for bf16 routers. TINYTITAN_ROUTER_SGMM=0 disables; tests set it.
+    private let scoresPSO: MTLComputePipelineState?
+    var sgmmEnabled: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_ROUTER_SGMM"] != "0"
+    private var scoreScratch: MTLBuffer?
+    private let device: MTLDevice
+    private(set) var sgmmDispatchCount = 0
 
     init(context: MetalContext, weightBits: Int = 8) throws {
         // 16 means the router is unquantized bf16; the shader branches on it,
@@ -36,6 +44,11 @@ final class PrefillRouter {
         precondition([4, 8, 16].contains(weightBits))
         self.pso = try context.pipeline(
             "prefill_router_block",
+            constants: [MetalFunctionConstant(index: 79,
+                                              value: .uint32(UInt32(weightBits)))])
+        self.device = context.device
+        self.scoresPSO = weightBits == 16 ? nil : try? context.pipeline(
+            "prefill_router_scores_sgmm",
             constants: [MetalFunctionConstant(index: 79,
                                               value: .uint32(UInt32(weightBits)))])
     }
@@ -71,10 +84,48 @@ final class PrefillRouter {
         precondition(d % UInt32(Quantization.groupSize) == 0,
                      "D must be a multiple of \(Quantization.groupSize)")
         precondition(hiddenStrideElements >= d, "hidden stride is too small")
+        var useScores: UInt32 = 0
+        var scoreBuffer: MTLBuffer? = nil
+        if sgmmEnabled, let scoresPSO, queryCount >= 32, numExperts % 32 == 0 {
+            let bytes = Int(queryCount) * Int(numExperts) * MemoryLayout<Float>.stride
+            if (scoreScratch?.length ?? 0) < bytes {
+                scoreScratch = device.makeBuffer(length: bytes, options: .storageModePrivate)
+                scoreScratch?.label = "prefill.router.scores"
+            }
+            if let scratch = scoreScratch {
+                guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+                    throw MetalError.commandEncoderFailed
+                }
+                enc.setComputePipelineState(scoresPSO)
+                enc.setBuffer(weights, offset: weightsOffset, index: 0)
+                enc.setBuffer(scales, offset: scalesOffset, index: 1)
+                enc.setBuffer(biases, offset: biasesOffset, index: 2)
+                enc.setBuffer(hidden, offset: hiddenOffset, index: 3)
+                enc.setBuffer(effectiveScale, offset: effectiveScaleOffset, index: 4)
+                var t = queryCount, ne = numExperts, dd = d, stride = hiddenStrideElements
+                enc.setBytes(&t, length: 4, index: 8)
+                enc.setBytes(&ne, length: 4, index: 9)
+                enc.setBytes(&dd, length: 4, index: 10)
+                enc.setBytes(&stride, length: 4, index: 12)
+                enc.setBuffer(scratch, offset: 0, index: 13)
+                enc.dispatchThreadgroups(
+                    MTLSize(width: Int(numExperts) / 32, height: (Int(queryCount) + 31) / 32, depth: 1),
+                    threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                enc.endEncoding()
+                useScores = 1
+                scoreBuffer = scratch
+                sgmmDispatchCount += 1
+            }
+        }
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
         enc.setComputePipelineState(pso)
+        // The selection-only mode reads `precomputed`; otherwise it is never
+        // read, but Metal still wants the slot bound.
+        enc.setBuffer(scoreBuffer ?? outWeights, offset: scoreBuffer == nil ? outWeightsOffset : 0,
+                      index: 13)
+        enc.setBytes(&useScores, length: MemoryLayout<UInt32>.size, index: 14)
         enc.setBuffer(weights, offset: weightsOffset, index: 0)
         enc.setBuffer(scales, offset: scalesOffset, index: 1)
         enc.setBuffer(biases, offset: biasesOffset, index: 2)

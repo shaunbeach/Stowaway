@@ -353,6 +353,10 @@ kernel void prefill_router_block(
     constant uint&        D                [[buffer(10)]],
     constant uint&        top_k            [[buffer(11)]],
     constant uint&        hidden_stride    [[buffer(12)]],
+    // use_scores != 0: the scores were computed by prefill_router_scores_sgmm
+    // and this kernel only selects; otherwise it computes them per row.
+    device const float*   precomputed      [[buffer(13)]],
+    constant uint&        use_scores       [[buffer(14)]],
     uint                  row              [[threadgroup_position_in_grid]],
     uint                  tid              [[thread_position_in_threadgroup]],
     uint                  tg_size          [[threads_per_threadgroup]]
@@ -363,6 +367,11 @@ kernel void prefill_router_block(
     const uint KK = min(top_k, kPrefillRouterMaxTopK);
     device const half* row_hidden = hidden + row * hidden_stride;
 
+    if (use_scores != 0u) {
+        for (uint e = tid; e < NE; e += tg_size) {
+            scores[e] = precomputed[row * num_experts + e];
+        }
+    } else
     for (uint e = tid; e < NE; e += tg_size) {
         const uint n_groups = D / kPrefillGroupSize;
         const uint bits = is_function_constant_defined(FC_PREFILL_ROUTER_BITS)
@@ -589,9 +598,9 @@ static inline void prefill_routed_sgmm_load_weights(
     uint K,
     uint g,
     threadgroup half* dst,
-    uint tid
+    uint tid,
+    uint bits = prefill_affine_bits()
 ) {
-    const uint bits = prefill_affine_bits();
     const uint r = tid / 4u;
     const uint c0 = (tid % 4u) * 16u;
     const uint row = first_row + r;
@@ -785,6 +794,80 @@ kernel void prefill_routed_moe_sgmm_down(
         const uint c = idx % kRoutedSgmmCols;
         if (dst_rows[r] != 0xFFFFFFFFu) {
             route_partials[dst_rows[r] * p.D + d0 + c] = half(out_d[idx]);
+        }
+    }
+}
+
+// Router logits for a block of rows on simdgroup matrices:
+//   scores[t, e] = sum_k W[e, k] * (hidden[t, k] * effective_scale[k])
+// 32 rows x 32 experts per threadgroup; the weights are dequantized to half
+// and the scaled activations rounded to half, accumulation is float.
+// prefill_router_block (use_scores = 1) then selects top-k unchanged.
+[[max_total_threads_per_threadgroup(128)]]
+kernel void prefill_router_scores_sgmm(
+    device const uint8_t* W                [[buffer(0)]],
+    device const bfloat*  scales           [[buffer(1)]],
+    device const bfloat*  biases           [[buffer(2)]],
+    device const half*    hidden           [[buffer(3)]],
+    device const bfloat*  effective_scale  [[buffer(4)]],
+    constant uint&        T                [[buffer(8)]],
+    constant uint&        num_experts      [[buffer(9)]],
+    constant uint&        D                [[buffer(10)]],
+    constant uint&        hidden_stride    [[buffer(12)]],
+    device float*         scores_out       [[buffer(13)]],
+    uint2                 tg               [[threadgroup_position_in_grid]],
+    uint                  tid              [[thread_index_in_threadgroup]],
+    uint                  sg               [[simdgroup_index_in_threadgroup]]
+) {
+    threadgroup half xs[kRoutedSgmmRows * kRoutedSgmmK];
+    threadgroup half ws[kRoutedSgmmCols * kRoutedSgmmK];
+    threadgroup float out_s[kRoutedSgmmRows * kRoutedSgmmCols];
+    const uint e0 = tg.x * kRoutedSgmmCols;
+    const uint t0 = tg.y * kRoutedSgmmRows;
+    if (e0 >= num_experts || t0 >= T) return;
+    const uint bits = is_function_constant_defined(FC_PREFILL_ROUTER_BITS)
+        ? FC_PREFILL_ROUTER_BITS : 8u;
+
+    simdgroup_float8x8 acc[4];
+    for (uint i = 0u; i < 4u; ++i) {
+        acc[i] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+    const uint xr = tid / 4u;
+    const uint xc = (tid % 4u) * 16u;
+    const bool row_live = t0 + xr < T;
+    device const half* x_row = hidden + (t0 + xr) * hidden_stride;
+    const uint groups = D / kRoutedSgmmK;
+    for (uint g = 0u; g < groups; ++g) {
+        threadgroup half* xdst = xs + xr * kRoutedSgmmK + xc;
+        const uint k0 = g * kRoutedSgmmK + xc;
+        for (uint i = 0u; i < 16u; ++i) {
+            xdst[i] = row_live
+                ? half(float(x_row[k0 + i]) * float(effective_scale[k0 + i])) : 0.0h;
+        }
+        prefill_routed_sgmm_load_weights(W, scales, biases, e0, D, g, ws, tid, bits);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0u; kk < kRoutedSgmmK / 8u; ++kk) {
+            simdgroup_half8x8 a;
+            simdgroup_load(a, xs + (sg * 8u) * kRoutedSgmmK + kk * 8u, kRoutedSgmmK);
+            for (uint fb = 0u; fb < 4u; ++fb) {
+                simdgroup_half8x8 b;
+                simdgroup_load(b, ws + (fb * 8u) * kRoutedSgmmK + kk * 8u, kRoutedSgmmK,
+                               ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(acc[fb], a, b, acc[fb]);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint fb = 0u; fb < 4u; ++fb) {
+        simdgroup_store(acc[fb], out_s + (sg * 8u) * kRoutedSgmmCols + fb * 8u, kRoutedSgmmCols);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = 0u; i < (kRoutedSgmmRows * kRoutedSgmmCols) / kRoutedSgmmThreads; ++i) {
+        const uint idx = tid + i * kRoutedSgmmThreads;
+        const uint r = idx / kRoutedSgmmCols;
+        const uint c = idx % kRoutedSgmmCols;
+        if (t0 + r < T) {
+            scores_out[(t0 + r) * num_experts + e0 + c] = out_s[idx];
         }
     }
 }
