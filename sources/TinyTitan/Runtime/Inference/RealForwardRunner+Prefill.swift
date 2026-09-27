@@ -1219,6 +1219,16 @@ extension RealForwardRunner {
                     guard let tileCB = ctx.queue.makeCommandBuffer() else {
                         throw ModelError.residentBufferWrapFailed
                     }
+                    let sgmmEncoded = try prefillGroupedMoE.encodeStreamedSgmm(
+                        commandBuffer: tileCB,
+                        hidden: scratch.routedX,
+                        sortedPairs: metadata.sortedPairs,
+                        hostPairs: routes.sortedPairs,
+                        routePartials: scratch.routePartials,
+                        argumentBuffer: argumentBuffer,
+                        binding: fetch.binding,
+                        params: streamedParams)
+                    if !sgmmEncoded {
                     _ = try prefillGroupedMoE.encodeStreamedBatched(
                         commandBuffer: tileCB,
                         hidden: scratch.routedX,
@@ -1230,6 +1240,7 @@ extension RealForwardRunner {
                         binding: fetch.binding,
                         params: streamedParams,
                         pairMicrobatchRows: scratch.layout.routedPairMicrobatchRows)
+                    }
                     tileCB.commit()
                     pendingTiles.append(PendingPrefillTile(tileIndex: tileIndex,
                                                            commandBuffer: tileCB,

@@ -358,6 +358,128 @@ final class PrefillGroupedRoutedMoE {
         return PrefillStreamedTileArgumentBuffer(buffer: buffer)
     }
 
+    /// Simdgroup-matrix routed tiles (`prefill_routed_moe_sgmm_*`): one
+    /// dispatch pair per tile instead of per 32-pair microbatch.
+    /// TINYTITAN_ROUTED_SGMM=0 keeps the batched kernels; tests set it.
+    var sgmmEnabled: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_ROUTED_SGMM"] != "0"
+    private var sgmmPhase1PSO: MTLComputePipelineState?
+    private var sgmmDownPSO: MTLComputePipelineState?
+    private var sgmmActScratch: MTLBuffer?
+    private let sgmmDevice: MTLDevice
+    static let sgmmRows = 32
+    static let sgmmCols = 32
+
+    struct SgmmEntry {
+        var pairOffset: UInt32
+        var rows: UInt32
+        var localSlot: UInt32
+        var reserved: UInt32 = 0
+    }
+
+    /// Splits a tile's expert-sorted pairs into runs of at most `sgmmRows`
+    /// pairs of one expert. Pairs whose expert the binding does not hold are
+    /// left out, as the batched kernels skip them.
+    static func sgmmEntries(pairs: [PrefillTokenExpertPair],
+                            pairStart: Int,
+                            pairCount: Int,
+                            binding: PrefillStreamedTileBinding) -> [SgmmEntry] {
+        var entries: [SgmmEntry] = []
+        var i = 0
+        while i < pairCount {
+            let expert = pairs[pairStart + i].expert
+            var run = 1
+            while i + run < pairCount, pairs[pairStart + i + run].expert == expert { run += 1 }
+            if let slot = binding.localSlot(for: expert) {
+                var offset = 0
+                while offset < run {
+                    let rows = min(sgmmRows, run - offset)
+                    entries.append(SgmmEntry(pairOffset: UInt32(i + offset),
+                                             rows: UInt32(rows),
+                                             localSlot: UInt32(slot)))
+                    offset += rows
+                }
+            }
+            i += run
+        }
+        return entries
+    }
+
+    /// Encodes the tile on the simdgroup-matrix kernels. Returns false (and
+    /// encodes nothing) when they are off or do not cover the shape.
+    func encodeStreamedSgmm(commandBuffer: MTLCommandBuffer,
+                            hidden: MTLBuffer,
+                            hiddenOffset: Int = 0,
+                            sortedPairs: MTLBuffer,
+                            sortedPairsOffset: Int = 0,
+                            hostPairs: [PrefillTokenExpertPair],
+                            routePartials: MTLBuffer,
+                            routePartialsOffset: Int = 0,
+                            argumentBuffer: PrefillStreamedTileArgumentBuffer,
+                            binding: PrefillStreamedTileBinding,
+                            params: PrefillGroupedRoutedMoEStreamedParams) throws -> Bool {
+        guard sgmmEnabled,
+              let phase1 = sgmmPhase1PSO, let down = sgmmDownPSO,
+              params.d % 64 == 0, params.routedIntermediate % 64 == 0,
+              params.pairCount > 0,
+              params.liveExpertCount == UInt32(binding.views.count),
+              Int(params.pairStart) + Int(params.pairCount) <= hostPairs.count else {
+            return false
+        }
+        let entries = Self.sgmmEntries(pairs: hostPairs,
+                                       pairStart: Int(params.pairStart),
+                                       pairCount: Int(params.pairCount),
+                                       binding: binding)
+        guard !entries.isEmpty else { return true }
+        let actBytes = Int(params.pairCount) * Int(params.routedIntermediate)
+            * MemoryLayout<Float16>.stride
+        if (sgmmActScratch?.length ?? 0) < actBytes {
+            guard let buffer = sgmmDevice.makeBuffer(length: actBytes, options: .storageModePrivate) else {
+                throw PrefillGroupedRoutedMoEError.allocationFailed("prefill routed sgmm activations")
+            }
+            buffer.label = "prefill.groupedMoe.sgmmAct"
+            sgmmActScratch = buffer
+        }
+        let act = sgmmActScratch!
+        let entryBytes = entries.count * MemoryLayout<SgmmEntry>.stride
+        guard let entryBuffer = entries.withUnsafeBytes({
+            sgmmDevice.makeBuffer(bytes: $0.baseAddress!, length: entryBytes, options: .storageModeShared)
+        }) else {
+            throw PrefillGroupedRoutedMoEError.allocationFailed("prefill routed sgmm entries")
+        }
+        var p = params
+        for (pso, columns, isDown) in [(phase1, Int(params.routedIntermediate), false),
+                                       (down, Int(params.d), true)] {
+            guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+                throw MetalError.commandEncoderFailed
+            }
+            enc.setComputePipelineState(pso)
+            if !isDown {
+                enc.setBuffer(hidden, offset: hiddenOffset, index: PrefillGroupedRoutedMoEBufferIndex.hidden)
+            } else {
+                enc.setBuffer(routePartials, offset: routePartialsOffset,
+                              index: PrefillGroupedRoutedMoEBufferIndex.routePartials)
+            }
+            enc.setBuffer(sortedPairs, offset: sortedPairsOffset,
+                          index: PrefillGroupedRoutedMoEBufferIndex.sortedPairs)
+            enc.setBuffer(entryBuffer, offset: 0, index: 2)
+            enc.setBuffer(act, offset: 0, index: PrefillGroupedRoutedMoEBufferIndex.gateUpActScratch)
+            enc.setBuffer(argumentBuffer.buffer, offset: 0,
+                          index: PrefillGroupedRoutedMoEBufferIndex.expertArgumentState)
+            enc.setBytes(&p, length: MemoryLayout<PrefillGroupedRoutedMoEStreamedParams>.stride,
+                         index: PrefillGroupedRoutedMoEBufferIndex.params)
+            for view in binding.views {
+                enc.useResource(view.buffer, usage: .read)
+            }
+            enc.dispatchThreadgroups(
+                MTLSize(width: (columns + Self.sgmmCols - 1) / Self.sgmmCols,
+                        height: entries.count, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            enc.endEncoding()
+        }
+        return true
+    }
+
     init(context: MetalContext,
          siluActivation: Bool = false,
          weightBits: Int = 4) throws {
@@ -375,6 +497,13 @@ final class PrefillGroupedRoutedMoE {
             constants: activationConstants)
         self.batchedDownPSO = try context.pipeline(
             "prefill_grouped_routed_moe_batched_down",
+            constants: [MetalFunctionConstant(index: 78,
+                                               value: .uint32(UInt32(weightBits)))])
+        self.sgmmDevice = context.device
+        self.sgmmPhase1PSO = try? context.pipeline(
+            "prefill_routed_moe_sgmm_phase1", constants: activationConstants)
+        self.sgmmDownPSO = try? context.pipeline(
+            "prefill_routed_moe_sgmm_down",
             constants: [MetalFunctionConstant(index: 78,
                                                value: .uint32(UInt32(weightBits)))])
         guard let streamedFn = context.library.makeFunction(name: "prefill_grouped_routed_moe_batched_phase1") else {
