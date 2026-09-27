@@ -8,6 +8,12 @@
 
 # TinyTitan
 
+> **This is a private, modified copy** of
+> [Pummelchen/TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10 with a
+> faster server. **Start with [QUICKSTART.md](QUICKSTART.md)**: setup, use with
+> Arc, and what changed. The rest of this page is the original documentation.
+
+
 [![Stars](https://img.shields.io/github/stars/Pummelchen/TinyTitan?style=flat-square&logo=github&label=Stars&color=e3b341)](https://github.com/Pummelchen/TinyTitan/stargazers)
 [![Views (14d)](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/.github/traffic.json)](https://github.com/Pummelchen/TinyTitan)
 [![Last Commit](https://img.shields.io/github/last-commit/Pummelchen/TinyTitan?style=flat-square&logo=git&label=Last%20Commit&color=2ea44f)](https://github.com/Pummelchen/TinyTitan/commits/main)

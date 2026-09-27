@@ -1,0 +1,191 @@
+# TinyTitan (optimized): quickstart
+
+A private copy of [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10
+with a faster server. TinyTitan runs big mixture-of-experts models (Ornith 1.5
+35B, Qwen3.8 Flash 125B…) on a 16 GB Mac by streaming their experts from the
+SSD. This copy reads prompts several times faster, and keeps writing at full
+speed in long conversations (see [What's changed](#whats-changed)).
+
+**Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
+steps below rebuild everything from nothing, for example on a new Mac.
+
+---
+
+## 1. Install the official TinyTitan (once)
+
+This downloads the engine and a model, and creates the `tinytitan` command:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
+```
+
+- When it asks for a model, choose **Ornith 1.5 35B, 4-bit** (about 20 GB).
+- When it offers to start the server, say **no**: step 3 swaps in the fast one first.
+- Everything goes in `~/.tinytitan`. The model is in `~/.tinytitan/models`.
+
+You need Apple's developer tools for the next step. If `swift --version`
+doesn't work, run `xcode-select --install`.
+
+## 2. Get this copy
+
+```bash
+cd ~/Documents
+gh repo clone shaunbeach/Tinytitan_optimize TinyTitan
+```
+
+(`gh` is GitHub's tool: `brew install gh`, then `gh auth login`.)
+
+## 3. Install the fast server
+
+```bash
+cd ~/Documents/TinyTitan
+tools/install_optimized.sh
+```
+
+This builds the server (a few minutes the first time), backs up the original
+as `*.before-optimized`, and installs the fast one into `~/.tinytitan/bin`
+with its GPU code. It ends with `Installed the optimized server`.
+
+To undo it: `tools/install_optimized.sh --restore`.
+
+> **Don't re-run the official installer** after this. It updates TinyTitan by
+> replacing the server with the stock one. If that happens, just run
+> `tools/install_optimized.sh` again.
+
+## 4. Start the server
+
+```bash
+tinytitan --port 8081 --ram 10 --thinking on
+```
+
+| Part | Why |
+|---|---|
+| `--port 8081` | Keeps it off 8080, which Arc uses for its own llama.cpp models |
+| `--ram 10` | Memory target in GB. 10 suits a 16 GB Mac; use 8 if the Mac feels tight |
+| `--thinking on` | Or `off`. **Must match Arc's mode** (see step 6) |
+
+It asks a few questions; pressing Return accepts each answer. It's ready when
+it prints the server address. Leave that Terminal window open; Ctrl+C stops it.
+
+## 5. Add it to Arc
+
+Arc setup: <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then
+add this under `providers:` in `~/.arc/models.yml` (two spaces before
+`tinytitan:`):
+
+```yaml
+  tinytitan:
+    baseUrl: http://localhost:8081/v1
+    auth: none
+    discover: true
+    name: TinyTitan
+    contextWindow: 49152          # 48k keeps writing fast and re-reads short
+    reasoning: true
+    maxTokens: 16384
+    sampling:
+      thinking: { temperature: 0.6 }
+      instruct: { temperature: 0.6, top_p: 0.95, presence_penalty: 0 }
+```
+
+## 6. Use it
+
+```bash
+cd ~/some-project
+arc -m TinyTitan
+```
+
+**The one rule:** Arc's mode must match how the server was started.
+
+| Server started with | In Arc use |
+|---|---|
+| `--thinking on` | `/mode thinking` |
+| `--thinking off` | `/mode instruct` |
+
+If they don't match it still works, but TinyTitan re-reads the whole
+conversation on every message, which is very slow. To switch, stop the
+server (Ctrl+C) and start it again with the other setting.
+
+**One big model at a time.** Don't run TinyTitan alongside Gemma or a large
+llama.cpp model: together they don't fit in 16 GB, and everything crawls.
+
+---
+
+## Everyday use
+
+| Do this | Type |
+|---|---|
+| Start (thinking) | `tinytitan --port 8081 --ram 10 --thinking on` |
+| Start (fast answers) | `tinytitan --port 8081 --ram 10 --thinking off` |
+| Use it | `arc -m TinyTitan`, in a project folder |
+| Is it running? | `curl -s localhost:8081/v1/models` |
+| Stop | Ctrl+C in the server's window |
+| Keep the Mac awake on a long job | `caffeinate -ims tinytitan --port 8081 …` |
+
+On the maintainer's Mac, `tinytitan` (no arguments) already means `--ram 10 --port 8081`
+and stops other model servers first, and `tinytitan-t7` starts Qwen3.8 Flash
+from an external drive on port 8082. `models-help` shows the full local-models
+guide.
+
+## Speeds (16 GB MacBook Air M4, Ornith 35B 4-bit)
+
+| | Stock 5.10 | This copy |
+|---|---|---|
+| Read a fresh 20k-token prompt | ~25 min | ~2¾ min |
+| Read a fresh 10k-token prompt | | ~65 s |
+| Write, short conversation | ~12 tok/s | ~12 tok/s |
+| Write, 48k-token conversation | ~2.6 tok/s | ~11 tok/s |
+
+Later messages in a conversation are much faster: the server reuses what it
+has already read.
+
+## Updating after a change
+
+```bash
+cd ~/Documents/TinyTitan
+git pull
+tools/install_optimized.sh
+```
+
+Then restart the server.
+
+## If something looks wrong
+
+Every speed-up can be turned off on its own, without rebuilding: put
+`NAME=0` in front of the start command, for example
+`TINYTITAN_DECODE_GQA=0 tinytitan --port 8081 …`.
+
+| Switch | What it speeds up |
+|---|---|
+| `TINYTITAN_FLASH_ATTN` | Prompt reading: attention |
+| `TINYTITAN_ROUTED_SGMM` | Prompt reading: the experts |
+| `TINYTITAN_ROUTER_SGMM` | Prompt reading: choosing the experts |
+| `TINYTITAN_BATCHED_SHARED_EXPERT` | Prompt reading: the shared expert |
+| `TINYTITAN_BATCHED_SCALAR_GATE` | Prompt reading: the shared expert's gate |
+| `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
+| `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
+
+If turning one off fixes the problem, that switch has a bug. If nothing
+helps, go back to the stock server with `tools/install_optimized.sh --restore`.
+
+---
+
+## What's changed
+
+Compared with TinyTitan 5.10, this copy adds:
+
+- Prompt reading on the GPU's matrix units: a flash-attention kernel, and
+  simdgroup-matrix kernels for the routed experts, the router, and the
+  shared expert (batched, with its gate in one dispatch).
+- Long-context writing: full attention spreads each step across many GPU
+  threadgroups (one per KV head and chunk) instead of walking the keys one by
+  one, so writing speed no longer collapses as the conversation grows.
+- The prompt cache resumes after tool calls for ChatML models (fewer re-reads
+  in agent use).
+- `tools/install_optimized.sh` and this guide.
+
+Tests for the new kernels are under `tests/` (for example
+`SimdPartialAttentionTests`, `PrefillAttentionTests`). The original
+documentation is in [README.md](README.md).
+
+TinyTitan is by André Borchert, Apache License 2.0 (see [NOTICE](NOTICE) and
+[LICENSE](LICENSE)). This copy is private and not affiliated with the original project.
