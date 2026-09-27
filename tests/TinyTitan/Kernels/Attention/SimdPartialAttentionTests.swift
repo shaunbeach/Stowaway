@@ -10,10 +10,11 @@ import TinyTitanValidationSupport
 /// geometry: 24 Q heads, 2 KV heads, head_dim 256, int8 KV.
 @Suite(.serialized) struct SimdPartialAttentionTests {
 
-    private static func run(seqLen: Int, keepFraction: Double, seed: UInt64)
+    private static func run(seqLen: Int, keepFraction: Double, seed: UInt64,
+                            dense: Bool = false,
+                            config: ArchConfig = .qwen38FlashNext)
         throws -> (simd: [Float], serial: [Float], reference: [Float])
     {
-        let config = ArchConfig.qwen38FlashNext
         let headDim = config.fullHeadDim
         let numQHeads = config.numHeads
         let numKVHeads = config.numFullKVHeads
@@ -60,6 +61,8 @@ import TinyTitanValidationSupport
 
         for (useSimd, out) in [(true, outSimd), (false, outSerial)] {
             attention.simdPartialOverride = useSimd
+            // Dense: no selection, so the dense switch alone picks the kernel.
+            attention.denseSimdPartial = dense && useSimd
             // First pass is the correctness run; the timed pass repeats the
             // same encode so the kernel cost is visible in the test log.
             for pass in 0..<2 {
@@ -76,7 +79,7 @@ import TinyTitanValidationSupport
                                              numKVHeads: UInt32(numKVHeads),
                                              seqLen: UInt32(seqLen),
                                              kvFormat: keyView,
-                                             keepMask: keepBuffer)
+                                             keepMask: dense ? nil : keepBuffer)
                 }
                 cb.commit(); cb.waitUntilCompleted()
                 #expect(cb.error == nil)
@@ -104,6 +107,20 @@ import TinyTitanValidationSupport
         return (Fp16Buffer.read(outSimd, count: qCount),
                 Fp16Buffer.read(outSerial, count: qCount),
                 reference)
+    }
+
+    /// Dense full attention (no selection) on the simdgroup pass 1, the
+    /// decode default since the long-context speed-up: Ornith's 16/2 and
+    /// Qwen3.8's 24/2 geometry, short and long contexts.
+    @Test(arguments: [(1, 37), (1, 4096), (2, 700), (2, 20000)])
+    func denseSimdMatchesSerialAndReference(_ c: (model: Int, seqLen: Int)) throws {
+        let config: ArchConfig = c.model == 1 ? .qwen36_35B_A3B : .qwen38FlashNext
+        let r = try Self.run(seqLen: c.seqLen, keepFraction: 1.0, seed: 0xDE45 + UInt64(c.seqLen),
+                             dense: true, config: config)
+        let simdRel = RelError.compute(actual: r.simd, reference: r.reference)
+        let crossRel = RelError.compute(actual: r.simd, reference: r.serial)
+        #expect(simdRel < 0.02, "dense simd vs reference rel=\(simdRel)")
+        #expect(crossRel < 0.01, "dense simd vs serial rel=\(crossRel)")
     }
 
     @Test func sparseSelectionMatchesSerialAndReference() throws {

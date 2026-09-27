@@ -158,6 +158,12 @@ final class Attention {
     private static let simdPartialDefault =
         ProcessInfo.processInfo.environment["TINYTITAN_ATTN_SIMD_PARTIAL"] != "0"
     private var simdPartialEnabled: Bool { simdPartialOverride ?? Self.simdPartialDefault }
+    /// Also use the simdgroup pass 1 for dense full attention (no selection).
+    /// The serial kernel pays two threadgroup barriers per key, which is what
+    /// makes decode slow down as the context grows. TINYTITAN_DECODE_SIMD=0
+    /// keeps dense attention on the serial kernel; tests set it directly.
+    var denseSimdPartial: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SIMD"] != "0"
     private func simdPartialPipeline(headDim: UInt32, numQHeads: UInt32,
                                      numKVHeads: UInt32, numChunks: Int) -> MTLComputePipelineState? {
         let key = "\(headDim)/\(numQHeads)/\(numKVHeads)/\(numChunks)"
@@ -327,7 +333,8 @@ final class Attention {
                                          numChunks: nChunks,
                                          useGQAPartial: useSWAGQAPartial,
                                          ringCapacity: ringCapacity)
-        if keepMask != nil, !useSWAGQAPartial, ringCapacity == 0, headDim % 32 == 0, headDim <= 256,
+        if keepMask != nil || denseSimdPartial,
+           !useSWAGQAPartial, ringCapacity == 0, headDim % 32 == 0, headDim <= 256,
            simdPartialEnabled,
            let simd = simdPartialPipeline(headDim: headDim, numQHeads: numQHeads,
                                           numKVHeads: numKVHeads, numChunks: nChunks) {
