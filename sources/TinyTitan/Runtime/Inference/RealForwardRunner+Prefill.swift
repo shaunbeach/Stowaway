@@ -485,6 +485,8 @@ extension RealForwardRunner {
         // The batching lost here is cheap: every promoted family is among the
         // smallest tensors in the model, which is why they were chosen.
         if weights.dtype == 1 {
+            tracePrefillProjection("bf16-per-row", family: family, bits: weightBits, dtype: Int(weights.dtype),
+                                   rows: rows, columns: columns, tokens: tokenCount)
             for row in 0..<tokenCount {
                 try encodeRoleGEMV(
                     commandBuffer: commandBuffer,
@@ -516,6 +518,8 @@ extension RealForwardRunner {
                 n: rows,
                 k: columns)
             if path == .affineThreadgroupF16 {
+                tracePrefillProjection("mpp", family: family, bits: weightBits, dtype: Int(weights.dtype),
+                                       rows: rows, columns: columns, tokens: tokenCount)
                 return
             }
         }
@@ -554,6 +558,8 @@ extension RealForwardRunner {
            PrefillProjectionDispatchPolicy.selectedDispatch(
                 for: family,
                 chunkTokens: tokenCount) == .qmm {
+            tracePrefillProjection("naive-qmm", family: family, bits: weightBits, dtype: Int(weights.dtype),
+                                   rows: rows, columns: columns, tokens: tokenCount)
             try prefillQMM.encode(commandBuffer: commandBuffer,
                               weights: weights.buffer,
                               weightsOffset: Int(weights.offset),
@@ -568,6 +574,8 @@ extension RealForwardRunner {
                               k: columns)
             return
         }
+        tracePrefillProjection("per-row-gemv", family: family, bits: weightBits, dtype: Int(weights.dtype),
+                               rows: rows, columns: columns, tokens: tokenCount)
         for row in 0..<tokenCount {
             try encodeRoleGEMV(
                 commandBuffer: commandBuffer,
@@ -1414,5 +1422,24 @@ extension RealForwardRunner {
                                   count: t * D, position: startPosition)
             flushDeferredDumps()
         }
+    }
+}
+
+/// TINYTITAN_PROJ_TRACE=1: log, once per shape, which kernel a prefill
+/// projection took, so a per-row fallback on a hot path is visible.
+private let prefillProjectionTraceEnabled =
+    ProcessInfo.processInfo.environment["TINYTITAN_PROJ_TRACE"] == "1"
+private let prefillProjectionTraceLock = NSLock()
+nonisolated(unsafe) private var prefillProjectionTraceSeen = Set<String>()
+
+func tracePrefillProjection(_ path: String, family: PrefillProjectionFamily,
+                            bits: Int, dtype: Int, rows: Int, columns: Int, tokens: Int) {
+    guard prefillProjectionTraceEnabled, tokens > 2 else { return }
+    let key = "\(path) \(family) bits=\(bits) dtype=\(dtype) \(rows)x\(columns)"
+    prefillProjectionTraceLock.lock()
+    let isNew = prefillProjectionTraceSeen.insert(key).inserted
+    prefillProjectionTraceLock.unlock()
+    if isNew {
+        FileHandle.standardError.write(Data("TinyTitan proj-trace \(key) tokens=\(tokens)\n".utf8))
     }
 }

@@ -177,6 +177,66 @@ import TinyTitanValidationSupport
         #expect(got == ref)
     }
 
+    @Test(arguments: [(4, 37), (4, 100), (8, 64), (8, 129)])
+    func batchedBlockTracksPerRowPath(_ c: (bits: Int, rows: Int)) throws {
+        var rng = SeedTree(0xBA7C).key("prefill-shared-batched-\(c.bits)-\(c.rows)")
+        let ctx = try MetalContext()
+        let d = 256
+        let f = 128
+        let batched = try PrefillSharedExpert(context: ctx, weightBits: c.bits, siluActivation: true)
+        batched.batchedEnabled = true
+        let perRow = try PrefillSharedExpert(context: ctx, weightBits: c.bits, siluActivation: true)
+        perRow.batchedEnabled = false
+
+        func projection(rows: Int, cols: Int) -> SharedExpertInt8Proj {
+            var packed = [UInt8](), scales = [UInt16](), biases = [UInt16]()
+            for _ in 0..<rows {
+                let values = (0..<cols).map { _ in rng.uniform(-0.4, 0.4) }
+                if c.bits == 4 {
+                    let q = Quantization.quantizeInt4Affine(values)
+                    packed += q.packed; scales += q.scales; biases += q.biases
+                } else {
+                    let q = Quantization.quantizeInt8Affine(values)
+                    packed += q.packed; scales += q.scales; biases += q.biases
+                }
+            }
+            return Self.makeProjection(ctx: ctx, packed: (packed, scales, biases), rows: rows, cols: cols)
+        }
+        let gate = projection(rows: f, cols: d)
+        let up = projection(rows: f, cols: d)
+        let down = projection(rows: d, cols: f)
+        let x = (0..<(c.rows * d)).map { _ in Float16(rng.uniform(-1, 1)) }
+        let prefix = 8
+        guard let xBuf = Fp16Buffer.make(ctx.device, halves: Array(repeating: 0, count: prefix) + x),
+              let yRef = Fp16Buffer.make(ctx.device, count: prefix + c.rows * d),
+              let yGot = Fp16Buffer.make(ctx.device, count: prefix + c.rows * d),
+              let sg = Fp16Buffer.make(ctx.device, count: f),
+              let su = Fp16Buffer.make(ctx.device, count: f),
+              let sa = Fp16Buffer.make(ctx.device, count: f) else {
+            Issue.record("buffer allocation failed")
+            return
+        }
+        let cb = ctx.queue.makeCommandBuffer()!
+        let offset = prefix * MemoryLayout<Float16>.stride
+        for (runner, y) in [(perRow, yRef), (batched, yGot)] {
+            try runner.encodeBlock(commandBuffer: cb, x: xBuf, xOffset: offset,
+                                   y: y, yOffset: offset,
+                                   gate: gate, up: up, down: down,
+                                   scratchGate: sg, scratchUp: su, scratchAct: sa,
+                                   queryCount: c.rows, d: d, intermediate: f,
+                                   xStrideElements: d, yStrideElements: d)
+        }
+        cb.commit()
+        cb.waitUntilCompleted()
+        #expect(cb.error == nil)
+        #expect(batched.batchedDispatchCount == 1 && perRow.batchedDispatchCount == 0)
+        let ref = Array(Fp16Buffer.read(yRef, count: prefix + c.rows * d).dropFirst(prefix))
+        let got = Array(Fp16Buffer.read(yGot, count: prefix + c.rows * d).dropFirst(prefix))
+        let rel = RelError.compute(actual: got, reference: ref)
+        let maxAbs = RelError.maxAbsDiff(got, ref)
+        #expect(rel <= 5e-3, "bits=\(c.bits) rows=\(c.rows) rel=\(rel) maxAbs=\(maxAbs)")
+    }
+
     private static func runBlockSharedExpertMatchesRepeatedScalarRows() throws {
         var rng = SeedTree(0xC0FFEE).key("prefill-shared-expert")
         let ctx = try MetalContext()
