@@ -704,4 +704,56 @@ extension RealForwardRunner {
                                        m: 1, n: n)
         }
     }
+
+    /// `y[r] *= sigmoid(gate . x[r])` for `rows` contiguous rows of width `n`
+    /// in one dispatch; bit-identical to `encodeScalarGate` plus
+    /// `encodeSigmoidScalarMul` per row. TINYTITAN_BATCHED_SCALAR_GATE=0 keeps
+    /// the per-row form.
+    func encodeScalarGateRows(commandBuffer: MTLCommandBuffer,
+                              view: TensorView,
+                              x: MTLBuffer,
+                              y: MTLBuffer,
+                              gateScratch: MTLBuffer,
+                              rows: Int,
+                              n: Int) throws {
+        let halfBytes = MemoryLayout<Float16>.stride
+        if ProcessInfo.processInfo.environment["TINYTITAN_BATCHED_SCALAR_GATE"] == "0" {
+            for row in 0..<rows {
+                try encodeScalarGate(commandBuffer: commandBuffer, view: view,
+                                     x: x, xOffset: row * n * halfBytes,
+                                     y: gateScratch, yOffset: row * halfBytes,
+                                     n: UInt32(n))
+            }
+            for row in 0..<rows {
+                try elementwise!.encodeSigmoidScalarMul(
+                    commandBuffer: commandBuffer,
+                    y: y, yOffset: row * n * halfBytes,
+                    gate: gateScratch, gateOffset: row * halfBytes,
+                    count: n)
+            }
+            return
+        }
+        precondition(n % Quantization.groupSize == 0,
+                     "N must be a multiple of \(Quantization.groupSize)")
+        let pso = try ctx.pipeline("shared_scalar_gate_rows")
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(pso)
+        let isInt8 = view.dtype != 1
+        enc.setBuffer(view.buffer, offset: Int(view.offset), index: 0)
+        enc.setBuffer(view.buffer, offset: isInt8 ? Int(view.scaleOffset) : 0, index: 1)
+        enc.setBuffer(view.buffer, offset: isInt8 ? Int(view.biasOffset) : 0, index: 2)
+        enc.setBuffer(x, offset: 0, index: 3)
+        enc.setBuffer(y, offset: 0, index: 4)
+        var rowCount = UInt32(rows)
+        var width = UInt32(n)
+        var int8Flag: UInt32 = isInt8 ? 1 : 0
+        enc.setBytes(&rowCount, length: 4, index: 5)
+        enc.setBytes(&width, length: 4, index: 6)
+        enc.setBytes(&int8Flag, length: 4, index: 7)
+        enc.dispatchThreadgroups(MTLSize(width: (rows + 7) / 8, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
+    }
 }

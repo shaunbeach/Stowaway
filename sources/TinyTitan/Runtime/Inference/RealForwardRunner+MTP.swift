@@ -578,25 +578,13 @@ extension RealForwardRunner {
                                             yStrideElements: D)
         if cfg.sharedExpertGated {
             let gateView = sharedProj.scalarGate!
-            for row in 0..<t {
-                try encodeScalarGate(
-                    commandBuffer: sharedCB,
-                    view: gateView,
-                    x: scratch.routedX,
-                    xOffset: row * D * halfBytes,
-                    y: scratch.sharedScalarGate,
-                    yOffset: row * halfBytes,
-                    n: UInt32(D))
-            }
-            for row in 0..<t {
-                try elementwise!.encodeSigmoidScalarMul(
-                    commandBuffer: sharedCB,
-                    y: scratch.h1,
-                    yOffset: row * D * halfBytes,
-                    gate: scratch.sharedScalarGate,
-                    gateOffset: row * halfBytes,
-                    count: D)
-            }
+            try encodeScalarGateRows(commandBuffer: sharedCB,
+                                     view: gateView,
+                                     x: scratch.routedX,
+                                     y: scratch.h1,
+                                     gateScratch: scratch.sharedScalarGate,
+                                     rows: t,
+                                     n: D)
         }
         sharedCB.commit()
 

@@ -162,3 +162,60 @@ kernel void shared_int8_gate_up_act_simd(
         act[row] = half(int8_hidden_activation(gate_half) * up_half);
     }
 }
+
+// Shared-expert scalar gate for a block of rows, in one dispatch:
+//   y[r, :] *= sigmoid(dot(w, x[r, :]))
+// One simdgroup per row. The dot product repeats `dequant_int8_gemv_simd`
+// (isInt8 != 0) or `bf16_gemv_simd` (isInt8 == 0) lane for lane, and the
+// gate is rounded to half before the sigmoid as the two-kernel path stores
+// it, so the result is bit-identical to one GEMV plus one
+// `sigmoid_scalar_mul_fp16` per row -- 2 * rows dispatches it replaces.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+kernel void shared_scalar_gate_rows(
+    device const uchar*   W        [[buffer(0)]],
+    device const bfloat*  scales   [[buffer(1)]],
+    device const bfloat*  biases   [[buffer(2)]],
+    device const half*    x        [[buffer(3)]],
+    device half*          y        [[buffer(4)]],
+    constant uint&        rows     [[buffer(5)]],
+    constant uint&        N        [[buffer(6)]],
+    constant uint&        isInt8   [[buffer(7)]],
+    uint                  tg_idx   [[threadgroup_position_in_grid]],
+    uint                  sg_idx   [[simdgroup_index_in_threadgroup]],
+    uint                  lane     [[thread_index_in_simdgroup]]
+) {
+    const uint row = tg_idx * 8u + sg_idx;
+    if (row >= rows) return;
+    device const half* x_row = x + row * N;
+    float acc = 0.0f;
+    if (isInt8 != 0u) {
+        const uint n_groups = N / kInt8GroupSize;
+        for (uint g = 0; g < n_groups; ++g) {
+            float s = float(scales[g]);
+            float b = float(biases[g]);
+            uint i0 = g * kInt8GroupSize + lane * 2;
+            uint i1 = i0 + 1;
+            float q0 = float(uint(W[i0]));
+            float q1 = float(uint(W[i1]));
+            float x0 = float(x_row[i0]);
+            float x1 = float(x_row[i1]);
+            float dot_qx = q0 * x0 + q1 * x1;
+            float sum_x  = x0 + x1;
+            acc = fma(s, dot_qx, acc);
+            acc = fma(b, sum_x,  acc);
+        }
+    } else {
+        device const bfloat* w = reinterpret_cast<device const bfloat*>(W);
+        for (uint base = 0; base < N; base += 64u) {
+            const uint first = base + lane * 2u;
+            acc = fma(float(w[first]), float(x_row[first]), acc);
+            acc = fma(float(w[first + 1u]), float(x_row[first + 1u]), acc);
+        }
+    }
+    const float g = float(half(simd_sum(acc)));
+    const float denom = 1.0f + exp(-g);
+    device half* y_row = y + row * N;
+    for (uint i = lane; i < N; i += 32u) {
+        y_row[i] = half(float(y_row[i]) / denom);
+    }
+}
