@@ -78,6 +78,13 @@ final class PrefillAttention {
     /// K7: recorded once at init so an explicit TensorOps path request can
     /// throw the real reason instead of a bare `preconditionFailure`.
     private let tensorOpsUnavailableReason: String
+    /// Simdgroup-matrix flash attention for GPUs without Apple10 tensor ops.
+    /// On by default; TINYTITAN_FLASH_ATTN=0 falls back to the per-key tiled
+    /// kernel for A/B on one build. Tests set it directly.
+    var flashAttentionEnabled: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_FLASH_ATTN"] != "0"
+    /// Dispatches that took the flash kernel; tests use it to prove the path ran.
+    private(set) var flashDispatchCount = 0
 
     init(context: MetalContext) throws {
         self.context = context
@@ -165,6 +172,13 @@ final class PrefillAttention {
                 && ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0"
             if wantQSATiled, let qsa = psoCausalQSATiled, kvRingCapacity == 0 {
                 pipeline = qsa
+            } else if keepMask == nil,
+                      let flash = flashPipeline(params: params, kvRingCapacity: kvRingCapacity) {
+                try encodeFlash(commandBuffer: commandBuffer, pipeline: flash,
+                                q: q, qOffset: qOffset, k: k, kOffset: kOffset,
+                                v: v, vOffset: vOffset, out: out, outOffset: outOffset,
+                                params: params)
+                return
             } else {
                 pipeline = causalTiledPipeline(kvRingCapacity: kvRingCapacity)
             }
@@ -251,6 +265,51 @@ final class PrefillAttention {
 
     private func roundUp(_ value: Int, toMultipleOf multiple: Int) -> Int {
         ((value + multiple - 1) / multiple) * multiple
+    }
+
+    /// Nil when the flash kernel is off or does not cover this shape: it needs
+    /// headDim 128 or 256 and at most 8 query heads per KV head (one
+    /// simdgroup each).
+    private func flashPipeline(params: PrefillAttentionParams,
+                               kvRingCapacity: UInt32) -> MTLComputePipelineState? {
+        guard flashAttentionEnabled,
+              params.headDim == 256 || params.headDim == 128 else { return nil }
+        let qPerKV = params.numQHeads / params.numKVHeads
+        guard qPerKV >= 1, qPerKV <= 8 else { return nil }
+        let name = "attention_prefill_causal_flash_sgmm_\(params.headDim)"
+        let constants = kvRingCapacity > 0
+            ? [MetalFunctionConstant(index: 76, value: .uint32(kvRingCapacity))]
+            : []
+        guard let pso = try? context.pipeline(name, constants: constants),
+              pso.maxTotalThreadsPerThreadgroup >= Int(qPerKV) * 32 else { return nil }
+        return pso
+    }
+
+    private func encodeFlash(commandBuffer: MTLCommandBuffer,
+                             pipeline: MTLComputePipelineState,
+                             q: MTLBuffer, qOffset: Int,
+                             k: MTLBuffer, kOffset: Int,
+                             v: MTLBuffer, vOffset: Int,
+                             out: MTLBuffer, outOffset: Int,
+                             params: PrefillAttentionParams) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw PrefillAttentionError.commandEncoderFailed
+        }
+        flashDispatchCount += 1
+        enc.setComputePipelineState(pipeline)
+        enc.setBuffer(q, offset: qOffset, index: 0)
+        enc.setBuffer(k, offset: kOffset, index: 1)
+        enc.setBuffer(v, offset: vOffset, index: 2)
+        enc.setBuffer(out, offset: outOffset, index: 3)
+        var p = params
+        enc.setBytes(&p, length: MemoryLayout<PrefillAttentionParams>.stride, index: 4)
+        let qPerKV = Int(params.numQHeads / params.numKVHeads)
+        enc.dispatchThreadgroups(
+            MTLSize(width: (Int(params.queryCount) + 7) / 8,
+                    height: Int(params.numKVHeads),
+                    depth: 1),
+            threadsPerThreadgroup: MTLSize(width: qPerKV * 32, height: 1, depth: 1))
+        enc.endEncoding()
     }
 
     private func causalTiledPipeline(kvRingCapacity: UInt32) -> MTLComputePipelineState {

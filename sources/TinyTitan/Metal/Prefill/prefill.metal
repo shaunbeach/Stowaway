@@ -1107,6 +1107,247 @@ kernel void attention_prefill_causal_tiled(
     }
 }
 
+
+// Flash attention for prefill on simdgroup matrices (Apple7+), for GPUs
+// without the Apple10 tensor ops. `attention_prefill_causal_tiled` runs one
+// threadgroup per (query, head) and meets at a threadgroup reduction for every
+// key; this runs one threadgroup per (8-query tile, KV head), one simdgroup per
+// query head sharing that KV head, and pays two barriers per 16 keys. Q.K^T
+// and P.V are 8x8 matrix multiplies; softmax is online, per query row.
+//
+// Same inputs, masking and output as the tiled kernel without a selection
+// (useKeep == 0). Grid: (ceil(queryCount / 8), numKVHeads); threads:
+// 32 * (numQHeads / numKVHeads), at most 8 simdgroups.
+constant constexpr uint kPrefillFlashQ = 8;
+constant constexpr uint kPrefillFlashK = 16;
+constant constexpr uint kPrefillFlashMaxSimdGroups = 8;
+
+template <uint HD>
+static inline void prefill_flash_load_tile(
+    device const uchar* cache,
+    threadgroup half* tile,
+    uint block_start,
+    uint key_end,
+    uint kvh,
+    uint tid,
+    uint nthreads,
+    constant PrefillAttentionParams& p
+) {
+    constexpr uint QUADS_PER_ROW = HD / 4u;
+    const uint elements_per_row = p.numKVHeads * HD;
+    const uint groups = (elements_per_row + p.kvGroupSize - 1u) / p.kvGroupSize;
+    for (uint quad = tid; quad < kPrefillFlashK * QUADS_PER_ROW; quad += nthreads) {
+        const uint row = quad / QUADS_PER_ROW;
+        const uint d = (quad % QUADS_PER_ROW) * 4u;
+        const uint key = block_start + row;
+        half4 value = half4(0.0h);
+        // Keys past the visible range are zero, not whatever the cache holds:
+        // their P is zero, and 0 * NaN would still poison the row.
+        if (key < key_end) {
+            const uint phys = prefill_kv_slot(key);
+            const uint flat = kvh * HD + d;
+            if (p.kvBits == 16u) {
+                device const half* src = reinterpret_cast<device const half*>(cache)
+                    + phys * p.kvTokenStrideElements + flat;
+                value = half4(src[0], src[1], src[2], src[3]);
+            } else if (p.kvBits == 8u && (p.kvGroupSize & 3u) == 0u) {
+                device const uchar* row_bytes = cache + phys * p.kvTokenStrideBytes;
+                device const half* scales =
+                    reinterpret_cast<device const half*>(row_bytes + p.kvValueBytes);
+                const uint group = flat / p.kvGroupSize;
+                const float scale = float(scales[group]);
+                const float bias = float(scales[groups + group]);
+                const float4 q = float4(row_bytes[flat], row_bytes[flat + 1u],
+                                        row_bytes[flat + 2u], row_bytes[flat + 3u]);
+                value = half4(q * scale + bias);
+            } else {
+                value = half4(prefill_load_kv(cache, phys, flat, p),
+                              prefill_load_kv(cache, phys, flat + 1u, p),
+                              prefill_load_kv(cache, phys, flat + 2u, p),
+                              prefill_load_kv(cache, phys, flat + 3u, p));
+            }
+        }
+        threadgroup half* dst = tile + row * HD + d;
+        dst[0] = value.x; dst[1] = value.y; dst[2] = value.z; dst[3] = value.w;
+    }
+}
+
+template <uint HD>
+[[max_total_threads_per_threadgroup(256)]]
+kernel void attention_prefill_causal_flash_sgmm(
+    device const half* Q [[buffer(0)]],
+    device const uchar* K [[buffer(1)]],
+    device const uchar* V [[buffer(2)]],
+    device half* O [[buffer(3)]],
+    constant PrefillAttentionParams& p [[buffer(4)]],
+    uint3 tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    constexpr uint NC = HD / 8u;
+    constexpr uint BK = kPrefillFlashK;
+    threadgroup half k_tile[BK * HD];
+    threadgroup half v_tile[BK * HD];
+    // Per simdgroup: scores 8x16 (float), probabilities 8x16 (half), and an
+    // 8x8 diagonal for rescaling the output rows.
+    threadgroup float s_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
+    threadgroup half p_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
+    threadgroup float d_scratch[kPrefillFlashMaxSimdGroups][64];
+
+    const uint tile_start = tg.x * kPrefillFlashQ;
+    const uint kvh = tg.y;
+    if (tile_start >= p.queryCount || kvh >= p.numKVHeads) return;
+    const uint q_per_kv = p.numQHeads / p.numKVHeads;
+    const uint nthreads = simdgroups * 32u;
+    const uint qh = kvh * q_per_kv + sg;
+
+    threadgroup float* s_mem = s_scratch[sg];
+    threadgroup half* p_mem = p_scratch[sg];
+    threadgroup float* d_mem = d_scratch[sg];
+    d_mem[lane * 2u] = 0.0f;
+    d_mem[lane * 2u + 1u] = 0.0f;
+
+    // Each lane owns four columns of one query row of the 8x16 score block.
+    const uint r = lane / 4u;
+    const uint c0 = (lane % 4u) * 4u;
+    const uint qi = tile_start + r;
+    const bool row_valid = qi < p.queryCount;
+    const uint abs_q = p.startPosition + qi;
+    uint row_first = 0u;
+    if (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow) {
+        row_first = abs_q + 1u - p.slidingWindow;
+    }
+    const uint row_end = row_valid ? min(p.kvValidCount, abs_q + 1u) : 0u;
+
+    // Key range for the whole tile: the first row sees the earliest keys, the
+    // last valid row the latest.
+    const uint last_q = min(tile_start + kPrefillFlashQ, p.queryCount) - 1u;
+    const uint first_abs = p.startPosition + tile_start;
+    uint key_begin = 0u;
+    if (p.slidingWindow != 0u && first_abs + 1u > p.slidingWindow) {
+        key_begin = first_abs + 1u - p.slidingWindow;
+    }
+    const uint key_end = min(p.kvValidCount, p.startPosition + last_q + 1u);
+
+    // Q for this head, 8 rows x HD, staged through p_mem two chunks at a time
+    // so partial tiles and unaligned strides never reach simdgroup_load.
+    simdgroup_half8x8 qm[NC];
+    device const half* q_row = Q + qi * p.qTokenStrideElements + qh * HD;
+    for (uint c = 0u; c < NC; c += 2u) {
+        for (uint i = 0u; i < 4u; ++i) {
+            p_mem[r * BK + c0 + i] = row_valid ? q_row[c * 8u + c0 + i] : 0.0h;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_load(qm[c], p_mem, BK);
+        simdgroup_load(qm[c + 1u], p_mem + 8u, BK);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    simdgroup_float8x8 om[NC];
+    for (uint c = 0u; c < NC; ++c) {
+        om[c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+    float row_max = -INFINITY;
+    float row_sum = 0.0f;
+
+    for (uint block = key_begin; block < key_end; block += BK) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        prefill_flash_load_tile<HD>(K, k_tile, block, key_end, kvh, tid, nthreads, p);
+        prefill_flash_load_tile<HD>(V, v_tile, block, key_end, kvh, tid, nthreads, p);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_float8x8 s0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        simdgroup_float8x8 s1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        for (uint c = 0u; c < NC; ++c) {
+            simdgroup_half8x8 k0;
+            simdgroup_half8x8 k1;
+            simdgroup_load(k0, k_tile + c * 8u, HD, ulong2(0, 0), true);
+            simdgroup_load(k1, k_tile + 8u * HD + c * 8u, HD, ulong2(0, 0), true);
+            simdgroup_multiply_accumulate(s0, qm[c], k0, s0);
+            simdgroup_multiply_accumulate(s1, qm[c], k1, s1);
+        }
+        simdgroup_store(s0, s_mem, BK);
+        simdgroup_store(s1, s_mem + 8u, BK);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        float scores[4];
+        float block_max = -INFINITY;
+        for (uint i = 0u; i < 4u; ++i) {
+            const uint key = block + c0 + i;
+            const bool visible = key >= row_first && key < row_end;
+            scores[i] = visible ? s_mem[r * BK + c0 + i] * p.scale : -INFINITY;
+            block_max = max(block_max, scores[i]);
+        }
+        block_max = max(block_max, simd_shuffle_xor(block_max, 1u));
+        block_max = max(block_max, simd_shuffle_xor(block_max, 2u));
+        const float new_max = max(row_max, block_max);
+        // A row that has seen no visible key yet keeps max -inf; its alpha is
+        // irrelevant (the output is zero) but must not be NaN.
+        const float alpha = new_max == -INFINITY ? 1.0f : fast::exp(row_max - new_max);
+        float block_sum = 0.0f;
+        for (uint i = 0u; i < 4u; ++i) {
+            const float prob = scores[i] == -INFINITY ? 0.0f : fast::exp(scores[i] - new_max);
+            p_mem[r * BK + c0 + i] = half(prob);
+            block_sum += prob;
+        }
+        block_sum += simd_shuffle_xor(block_sum, 1u);
+        block_sum += simd_shuffle_xor(block_sum, 2u);
+        row_sum = row_sum * alpha + block_sum;
+        row_max = new_max;
+        const bool rescale = !simd_all(alpha == 1.0f);
+        if (rescale && (lane % 4u) == 0u) {
+            d_mem[r * 8u + r] = alpha;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_half8x8 p0;
+        simdgroup_half8x8 p1;
+        simdgroup_load(p0, p_mem, BK);
+        simdgroup_load(p1, p_mem + 8u, BK);
+        if (rescale) {
+            simdgroup_float8x8 dm;
+            simdgroup_load(dm, d_mem, 8u);
+            for (uint c = 0u; c < NC; ++c) {
+                simdgroup_float8x8 scaled;
+                simdgroup_multiply(scaled, dm, om[c]);
+                om[c] = scaled;
+            }
+        }
+        for (uint c = 0u; c < NC; ++c) {
+            simdgroup_half8x8 v0;
+            simdgroup_half8x8 v1;
+            simdgroup_load(v0, v_tile + c * 8u, HD);
+            simdgroup_load(v1, v_tile + 8u * HD + c * 8u, HD);
+            simdgroup_multiply_accumulate(om[c], p0, v0, om[c]);
+            simdgroup_multiply_accumulate(om[c], p1, v1, om[c]);
+        }
+    }
+
+    // Unstage the output two chunks at a time; each lane divides its own row.
+    const float inv_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
+    device half* o_row = O + qi * p.oTokenStrideElements + qh * HD;
+    for (uint c = 0u; c < NC; c += 2u) {
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_store(om[c], s_mem, BK);
+        simdgroup_store(om[c + 1u], s_mem + 8u, BK);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (row_valid) {
+            for (uint i = 0u; i < 4u; ++i) {
+                o_row[c * 8u + c0 + i] = half(s_mem[r * BK + c0 + i] * inv_sum);
+            }
+        }
+    }
+}
+
+typedef decltype(attention_prefill_causal_flash_sgmm<256>) prefill_flash_sgmm_t;
+template [[host_name("attention_prefill_causal_flash_sgmm_256")]]
+kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<256>;
+template [[host_name("attention_prefill_causal_flash_sgmm_128")]]
+kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<128>;
+
+
 #if defined(__HAVE_TENSOR__)
 
 constant constexpr int kPrefillTensorOpsOutputs = 8;

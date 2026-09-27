@@ -176,6 +176,192 @@ import TinyTitanValidationSupport
         }
     }
 
+    @Test func flashKernelsCompile() throws {
+        let ctx = try MetalContext()
+        _ = try ctx.pipeline("attention_prefill_causal_flash_sgmm_256")
+        _ = try ctx.pipeline("attention_prefill_causal_flash_sgmm_128")
+    }
+
+    @Test func flashPrefillAttentionMatchesCPUReference() throws {
+        let cases: [(label: String, start: Int, chunk: Int, window: Int, headDim: Int, qHeads: Int, kvHeads: Int)] = [
+            ("ornith-origin-partial", 0, 5, 0, 256, 16, 2),
+            ("ornith-origin-tiles", 0, 40, 0, 256, 16, 2),
+            ("ornith-offset", 37, 29, 0, 256, 16, 2),
+            ("ornith-single", 100, 1, 0, 256, 16, 2),
+            ("mha-like-q2", 3, 17, 0, 256, 16, 8),
+            ("swa-window", 50, 23, 19, 256, 16, 8),
+            ("swa-window-1", 1023, 9, 1, 256, 16, 8),
+            ("hd128-q4", 11, 33, 0, 128, 8, 2),
+            ("hd128-q1", 5, 12, 7, 128, 4, 4),
+        ]
+        for (index, c) in cases.enumerated() {
+            let fixture = Self.makeFixture(start: c.start, chunk: c.chunk, window: c.window,
+                                           seed: 0xF1A5 + UInt64(index),
+                                           headDim: c.headDim, qHeads: c.qHeads,
+                                           kvHeads: c.kvHeads)
+            let actual = try Self.runKernel(fixture, flash: true)
+            let reference = PrefillAttentionRef.apply(fixture)
+            let tiled = try Self.runKernel(fixture)
+            let maxAbs = RelError.maxAbsDiff(actual, reference)
+            let rel = RelError.compute(actual: actual, reference: reference)
+            let vsTiled = RelError.maxAbsDiff(actual, tiled)
+            #expect(maxAbs <= 2e-2, "flash \(c.label) maxAbs=\(maxAbs) rel=\(rel)")
+            #expect(rel <= 2e-2, "flash \(c.label) rel=\(rel) maxAbs=\(maxAbs)")
+            #expect(vsTiled <= 5e-3, "flash \(c.label) vs tiled maxAbs=\(vsTiled)")
+        }
+    }
+
+    @Test func flashPrefillAttentionRingMatchesLinearReference() throws {
+        let fixture = Self.makeFixture(start: 40, chunk: 12, window: 20, seed: 0xF1B0,
+                                       headDim: 256, qHeads: 16, kvHeads: 8)
+        let ringCapacity = 32
+        var kRing = [Float](repeating: 0, count: ringCapacity * fixture.kvStride)
+        var vRing = [Float](repeating: 0, count: ringCapacity * fixture.kvStride)
+        for p in 0..<fixture.kvValid {
+            let dst = (p % ringCapacity) * fixture.kvStride
+            let src = p * fixture.kvStride
+            kRing.replaceSubrange(dst..<(dst + fixture.kvStride),
+                                  with: fixture.k[src..<(src + fixture.kvStride)])
+            vRing.replaceSubrange(dst..<(dst + fixture.kvStride),
+                                  with: fixture.v[src..<(src + fixture.kvStride)])
+        }
+        var ringFixture = fixture
+        ringFixture.k = kRing
+        ringFixture.v = vRing
+        let actual = try Self.runKernel(ringFixture, kvRingCapacity: UInt32(ringCapacity),
+                                        flash: true)
+        let reference = PrefillAttentionRef.apply(fixture)
+        let maxAbs = RelError.maxAbsDiff(actual, reference)
+        #expect(maxAbs <= 2e-2, "flash ring maxAbs=\(maxAbs)")
+    }
+
+    @Test(arguments: [KVCachePrecision.int8, .int4])
+    func flashQuantizedPrefillMatchesTiledKernel(_ precision: KVCachePrecision) throws {
+        let config = ArchConfig.qwen36_35B_A3B
+        let headDim = config.fullHeadDim
+        let numQHeads = config.numHeads
+        let numKVHeads = config.numFullKVHeads
+        let queryCount = 21
+        let startPosition = 13
+        let sequenceLength = startPosition + queryCount
+        let qRow = numQHeads * headDim
+        let kvRow = numKVHeads * headDim
+        var rng = SeedTree(0xF1C0).key("flash-kv-\(precision.rawValue)")
+        let q = (0..<(queryCount * qRow)).map { _ in Float16(rng.uniform(-0.5, 0.5)) }
+        let k = (0..<(sequenceLength * kvRow)).map { _ in Float16(rng.uniform(-0.5, 0.5)) }
+        let v = (0..<(sequenceLength * kvRow)).map { _ in Float16(rng.uniform(-0.5, 0.5)) }
+        let context = try MetalContext()
+        let cache = try KVCacheManager(device: context.device, config: config,
+                                       maxContext: sequenceLength, precision: precision)
+        let quantizer = try KVCacheQuantizer(context: context)
+        let tiled = try PrefillAttention(context: context)
+        tiled.flashAttentionEnabled = false
+        let flash = try PrefillAttention(context: context)
+        flash.flashAttentionEnabled = true
+        guard let qBuffer = Fp16Buffer.make(context.device, halves: q),
+              let kBuffer = Fp16Buffer.make(context.device, halves: k),
+              let vBuffer = Fp16Buffer.make(context.device, halves: v),
+              let tiledOutput = Fp16Buffer.make(context.device, count: queryCount * qRow),
+              let flashOutput = Fp16Buffer.make(context.device, count: queryCount * qRow),
+              let commandBuffer = context.queue.makeCommandBuffer() else {
+            Issue.record("buffer allocation failed")
+            return
+        }
+        let keyView = cache.keyView(layer: 3, validTokenCount: sequenceLength)
+        let valueView = cache.valueView(layer: 3, validTokenCount: sequenceLength)
+        try quantizer.encode(commandBuffer: commandBuffer, source: kBuffer,
+                             sourceTokenStrideElements: kvRow,
+                             destination: keyView, tokenCount: sequenceLength,
+                             elementCount: kvRow)
+        try quantizer.encode(commandBuffer: commandBuffer, source: vBuffer,
+                             sourceTokenStrideElements: kvRow,
+                             destination: valueView, tokenCount: sequenceLength,
+                             elementCount: kvRow)
+        var params = PrefillAttentionParams(
+            startPosition: UInt32(startPosition), queryCount: UInt32(queryCount),
+            headDim: UInt32(headDim), numQHeads: UInt32(numQHeads),
+            numKVHeads: UInt32(numKVHeads), kvValidCount: UInt32(sequenceLength),
+            slidingWindow: 0, kvTokenStrideElements: UInt32(kvRow),
+            qTokenStrideElements: UInt32(qRow), oTokenStrideElements: UInt32(qRow),
+            scale: Attention.defaultScale(headDim: UInt32(headDim)))
+        params.kvBits = UInt32(precision.rawValue)
+        params.kvTokenStrideBytes = UInt32(keyView.stride)
+        params.kvValueBytes = UInt32(keyView.valueBytes)
+        params.kvGroupSize = UInt32(keyView.groupSize)
+        for (attention, output) in [(tiled, tiledOutput), (flash, flashOutput)] {
+            try attention.encodeCausal(commandBuffer: commandBuffer, q: qBuffer,
+                                       k: keyView.buffer, v: valueView.buffer,
+                                       out: output, params: params, path: .causalTiled)
+        }
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        #expect(commandBuffer.error == nil)
+        #expect(flash.flashDispatchCount == 1 && tiled.flashDispatchCount == 0)
+        let a = Fp16Buffer.read(flashOutput, count: queryCount * qRow)
+        let b = Fp16Buffer.read(tiledOutput, count: queryCount * qRow)
+        let maxAbs = RelError.maxAbsDiff(a, b)
+        #expect(maxAbs <= 5e-3, "\(precision.label) flash vs tiled maxAbs=\(maxAbs)")
+    }
+
+    /// Timing only; runs when TINYTITAN_FLASH_BENCH=1.
+    @Test func flashPrefillAttentionBenchmark() throws {
+        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        let ctx = try MetalContext()
+        let headDim = 256, qHeads = 16, kvHeads = 2
+        for (start, chunk) in [(0, 2048), (8192, 2048), (18432, 2048)] {
+            let kvValid = start + chunk
+            let qRow = qHeads * headDim, kvRow = kvHeads * headDim
+            guard let q = ctx.device.makeBuffer(length: chunk * qRow * 2, options: .storageModeShared),
+                  let k = ctx.device.makeBuffer(length: kvValid * kvRow * 2, options: .storageModeShared),
+                  let v = ctx.device.makeBuffer(length: kvValid * kvRow * 2, options: .storageModeShared),
+                  let o = ctx.device.makeBuffer(length: chunk * qRow * 2, options: .storageModeShared) else {
+                Issue.record("alloc"); return
+            }
+            for buf in [q, k, v] {
+                let p = buf.contents().bindMemory(to: Float16.self, capacity: buf.length / 2)
+                for i in 0..<(buf.length / 2) { p[i] = Float16(Float((i * 7919) % 1000) / 4000.0 - 0.125) }
+            }
+            let params = PrefillAttentionParams(
+                startPosition: UInt32(start), queryCount: UInt32(chunk), headDim: UInt32(headDim),
+                numQHeads: UInt32(qHeads), numKVHeads: UInt32(kvHeads), kvValidCount: UInt32(kvValid),
+                slidingWindow: 0, kvTokenStrideElements: UInt32(kvRow),
+                qTokenStrideElements: UInt32(qRow), oTokenStrideElements: UInt32(qRow),
+                scale: 0.0625)
+            var times: [String] = []
+            for flash in [false, true] {
+                let prefill = try PrefillAttention(context: ctx)
+                prefill.flashAttentionEnabled = flash
+                var best = Double.infinity
+                for _ in 0..<3 {
+                    let cb = ctx.queue.makeCommandBuffer()!
+                    try prefill.encodeCausal(commandBuffer: cb, q: q, k: k, v: v, out: o, params: params)
+                    cb.commit(); cb.waitUntilCompleted()
+                    best = min(best, cb.gpuEndTime - cb.gpuStartTime)
+                }
+                times.append(String(format: "%@ %.1f ms", flash ? "flash" : "tiled", best * 1000))
+            }
+            print("FLASHBENCH start=\(start) chunk=\(chunk): \(times.joined(separator: ", "))")
+        }
+    }
+
+    /// Accuracy against the float reference at long context; runs when
+    /// TINYTITAN_FLASH_BENCH=1.
+    @Test func flashPrefillAttentionLongContextAccuracy() throws {
+        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        for (start, scale) in [(4000, Float(1.0)), (4000, Float(4.0)), (9000, Float(2.0))] {
+            var fixture = Self.makeFixture(start: start, chunk: 24, window: 0, seed: 0xACC0 + UInt64(start),
+                                           headDim: 256, qHeads: 16, kvHeads: 2)
+            fixture.scale = scale
+            let reference = PrefillAttentionRef.apply(fixture)
+            let flash = try Self.runKernel(fixture, flash: true)
+            let tiled = try Self.runKernel(fixture)
+            print(String(format: "ACCURACY start=%d scale=%.1f flash maxAbs=%.2e rel=%.2e | tiled maxAbs=%.2e rel=%.2e",
+                         start, scale,
+                         RelError.maxAbsDiff(flash, reference), RelError.compute(actual: flash, reference: reference),
+                         RelError.maxAbsDiff(tiled, reference), RelError.compute(actual: tiled, reference: reference)))
+        }
+    }
+
     private static func makeFixture(start: Int,
                                     chunk: Int,
                                     window: Int,
@@ -227,10 +413,12 @@ import TinyTitanValidationSupport
     private static func runKernel(
         _ fixture: Fixture,
         kvRingCapacity: UInt32 = 0,
-        path: RuntimePrefillAttentionPath = .causalTiled
+        path: RuntimePrefillAttentionPath = .causalTiled,
+        flash: Bool = false
     ) throws -> [Float] {
         let ctx = try MetalContext()
         let prefill = try PrefillAttention(context: ctx)
+        prefill.flashAttentionEnabled = flash
         let qPrefix = 17
         let kPrefix = 19
         let vPrefix = 23
@@ -276,6 +464,9 @@ import TinyTitanValidationSupport
                              path: path)
         cb.commit()
         cb.waitUntilCompleted()
+        #expect(cb.error == nil)
+        #expect((prefill.flashDispatchCount == 1) == flash,
+                "flash=\(flash) but flash dispatches=\(prefill.flashDispatchCount)")
 
         let out = Fp16Buffer.read(outBuf, count: outCount)
         var compact = [Float](repeating: 0, count: fixture.chunk * fixture.qHeads * fixture.headDim)
