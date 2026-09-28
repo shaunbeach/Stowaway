@@ -79,8 +79,25 @@ BASE = f"https://huggingface.co/{REPO}/resolve/{COMMIT}"
 
 
 def select_model(name: str) -> None:
+    select_source(*MODELS[name])
+
+
+# A checkpoint outside MODELS -- what tools/add_model.sh converts. Same rule as
+# the table: a repo and a full commit sha, never a branch, so the receipt's
+# source cannot move under a name. The shape checks are what stop a typo from
+# becoming a URL; the model_type check in main() and TinyTitanRepack's own arch
+# reader are what stop an unsupported architecture.
+REPO_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
+REVISION_PATTERN = re.compile(r"[0-9a-f]{40}")
+
+
+def select_source(repo: str, revision: str) -> None:
     global REPO, COMMIT, BASE
-    REPO, COMMIT = MODELS[name]
+    if not REPO_PATTERN.fullmatch(repo):
+        raise SystemExit(f"--repo must be <org>/<name>, got {repo!r}")
+    if not REVISION_PATTERN.fullmatch(revision):
+        raise SystemExit(f"--revision must be a full 40-character commit sha, got {revision!r}")
+    REPO, COMMIT = repo, revision
     BASE = f"https://huggingface.co/{REPO}/resolve/{COMMIT}"
 GROUP_SIZE = 64
 BITS_4, BITS_8 = 4, 8
@@ -678,6 +695,25 @@ def fetch_tokenizer(out: Path) -> None:
             continue
         (out / name).write_bytes(result.stdout)
         print(f"  {name} ({len(result.stdout) / 1e6:.2f} MB)")
+    write_template_from_tokenizer_config(out)
+
+
+def write_template_from_tokenizer_config(out: Path) -> None:
+    """Many fine-tunes keep the chat template only inside tokenizer_config.json.
+
+    The runtime reads `chat_template.jinja` and refuses an install without it,
+    so write the file from the config's string template when the repo shipped
+    none. A list-valued template (named variants) is left alone: choosing one
+    would be a guess.
+    """
+    jinja = out / "chat_template.jinja"
+    config = out / "tokenizer_config.json"
+    if jinja.exists() or not config.exists():
+        return
+    template = json.loads(config.read_text()).get("chat_template")
+    if isinstance(template, str) and template:
+        jinja.write_text(template)
+        print(f"  chat_template.jinja (from tokenizer_config.json, {len(template) / 1e3:.1f} KB)")
 
 
 # --- conversion --------------------------------------------------------------
@@ -808,8 +844,10 @@ def plan(index: dict, width: int) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=sorted(MODELS), default="agentworld",
-                    help="which release to convert (pinned repo and commit)")
+    ap.add_argument("--model", choices=sorted(MODELS),
+                    help="which release to convert (pinned repo and commit; default agentworld)")
+    ap.add_argument("--repo", help="any Qwen3.5-MoE checkpoint, as <org>/<name>, instead of --model")
+    ap.add_argument("--revision", help="with --repo: the full commit sha to pin")
     ap.add_argument("--head-bits", type=int, choices=(4, 8), default=8,
                     help="embedding and lm_head width (default 8; the head is ~0.5 GB "
                          "at 8-bit and ~3.5 ms of every 35B token)")
@@ -822,7 +860,14 @@ def main() -> int:
                     help="snapshot directory; with two widths, a prefix that gets -4bit/-8bit")
     ap.add_argument("--work", type=Path, help="scratch for in-flight shards")
     args = ap.parse_args()
-    select_model(args.model)
+    if args.repo or args.revision:
+        if args.model:
+            ap.error("--model and --repo are alternatives; pass one")
+        if not (args.repo and args.revision):
+            ap.error("--repo and --revision go together")
+        select_source(args.repo, args.revision)
+    else:
+        select_model(args.model or "agentworld")
     global DRAFT_HEAD, HEAD_BITS
     DRAFT_HEAD = args.draft_head
     HEAD_BITS = args.head_bits

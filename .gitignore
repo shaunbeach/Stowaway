@@ -64,3 +64,6 @@ models/gguf/
 
 # Agent scratch (worktrees, caches); keep git status clean
 .claude/
+
+# tools/add_model.sh stages a conversion beside the models folder
+add-model-staging/

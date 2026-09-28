@@ -10,6 +10,40 @@ model has been run.
 fine-tune, which is the cheap case. A checkpoint whose architecture is not
 already implemented is a different project; see the tracker's "planned work".
 
+## The quick way: a local install from a URL
+
+To *use* a compatible checkpoint on your own Mac — not to ship it as a family
+member — none of the wiring below is needed:
+
+```bash
+tinytitan add-model https://huggingface.co/<org>/<name>   # or tools/add_model.sh
+```
+
+`tools/model_check.py` reads the repo's metadata (never its weights) and answers
+`ready`, `blocked` or `unsupported` with the reasons. It mirrors the repacker's
+arch reader and its 35B-A3B cross-check, so `ready` means a Qwen3.5-MoE
+checkpoint at exactly the geometry the runtime serves. The wizard then asks for
+the width and the disk, pins the commit sha, and runs this runbook's §3
+pipeline via `prepare_agentworld.py --repo <org>/<name> --revision <sha>` and
+`TinyTitanRepack --input-snapshot`, with staging on the chosen disk. It asks
+before creating the converter's virtualenv (`~/.tinytitan/converter-venv`)
+or building the repacker, and a rerun resumes the download.
+`--dry-run` stops before anything is fetched.
+
+Installs then live wherever you put them, and `tools/model_manager.sh` keeps a
+small internal drive workable: `list` shows every model on every location with
+its size, free space and whether its receipt matches its folder; `move`, `swap`
+and `delete` do the rest. A move copies, re-verifies and re-issues the receipt
+at the new place, and only then removes the original (§6 is why that step
+exists). Locations are named folders in `TINYTITAN_MODEL_LOCATIONS`
+(`internal=…;t7=…`; see `tools/lib/model_locations.sh`), and the wizard offers
+the same ones.
+
+What it does not do is what makes a model *supported*: no golden baseline, no
+profile row, no ANE sidecar and no catalog name. The install is served by its id
+(`<id>_4-Bit`) on family defaults. Promoting it to a family member is the rest of
+this document.
+
 ## 0. Research the checkpoint before touching the tree
 
 Read it from the source, not from the model card's prose:

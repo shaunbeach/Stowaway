@@ -4,6 +4,10 @@
 # pressing Enter through them launches the recommended setup.
 #
 #   tools/server_launcher.sh
+#   tools/server_launcher.sh add-model [<huggingface-url>]
+#              add a model from a Hugging Face URL (tools/add_model.sh): checks
+#              it can run, asks for the width and the disk, then converts and
+#              installs it
 #
 # Positional form (backwards compatible with the old launcher):
 #
@@ -116,6 +120,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+# `tinytitan add-model` is the model wizard, not a launch; hand it over before
+# any launcher state is read.
+if [[ "${1:-}" == add-model ]]; then
+  shift
+  exec "$SCRIPT_DIR/add_model.sh" "$@"
+fi
 # Where the built binaries are. A checkout builds into `.build/release`; an
 # install from the release tarball keeps them in `~/.tinytitan/bin` and says so
 # with TINYTITAN_BIN_DIR, because there is no `.build` in that layout — the whole
