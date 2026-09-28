@@ -61,6 +61,40 @@ M_KB=()
 M_STATE=()
 LEFTOVERS=()
 
+BUSY=()
+MOVE_MARKER=""
+# The copy in flight and what a cancel must remove. A background `cp` in a
+# script ignores Ctrl+C by POSIX rule, so without this a cancelled move leaves
+# the copy running on its own; cancel() stops it explicitly.
+COPY_PID=""
+COPY_TMP=""
+MOVE_SRC=""
+
+# Whether a marker file names a process that is still running. The markers are
+# written by tools/add_model.sh (staging) and move_one (a copy in progress).
+in_use() {
+  local pid
+  [[ -f "$1" ]] || return 1
+  # Any process named in it: the script, and for a move the `cp` it started.
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && return 0
+  done < "$1"
+  return 1
+}
+
+cancel() {
+  trap '' INT TERM HUP
+  if [[ -n "$COPY_PID" ]] && kill -0 "$COPY_PID" 2>/dev/null; then
+    kill -TERM "$COPY_PID" 2>/dev/null
+    wait "$COPY_PID" 2>/dev/null
+  fi
+  [[ -n "$COPY_TMP" ]] && rm -rf "$COPY_TMP"
+  [[ -n "$MOVE_MARKER" ]] && rm -f "$MOVE_MARKER"
+  echo
+  say "Cancelled. Nothing was moved; the model is untouched at $MOVE_SRC"
+  exit 130
+}
+
 # The folder a receipt was issued for. Swift's encoder may escape `/` as `\/`.
 receipt_path() {
   grep -o '"modelDirectoryPath"[[:space:]]*:[[:space:]]*"[^"]*"' "$1" 2>/dev/null \
@@ -68,7 +102,7 @@ receipt_path() {
 }
 
 scan() {
-  M_NAMES=(); M_DIRS=(); M_LOCS=(); M_KB=(); M_STATE=(); LEFTOVERS=()
+  M_NAMES=(); M_DIRS=(); M_LOCS=(); M_KB=(); M_STATE=(); LEFTOVERS=(); BUSY=()
   local i dir name state kb lock
   for (( i = 0; i < ${#LOC_PATHS[@]}; i++ )); do
     tinytitan_location_online "${LOC_PATHS[$i]}" || continue
@@ -93,14 +127,36 @@ scan() {
     # What interrupted runs leave behind: a move's hidden partial copy, and
     # lock files whose install is no longer beside them.
     for dir in "${LOC_PATHS[$i]}"/.*.moving; do
-      [[ -e "$dir" ]] && LEFTOVERS+=("$dir")
+      [[ -e "$dir" ]] || continue
+      if in_use "$dir.pid"; then
+        BUSY+=("$dir")
+      else
+        LEFTOVERS+=("$dir")
+      fi
+    done
+    for lock in "${LOC_PATHS[$i]}"/.*.moving.pid; do
+      [[ -e "$lock" ]] || continue
+      in_use "$lock" || LEFTOVERS+=("$lock")
     done
     for lock in "${LOC_PATHS[$i]}"/*.install.lock; do
       [[ -e "$lock" && ! -d "${lock%.install.lock}" ]] && LEFTOVERS+=("$lock")
     done
-    # tools/add_model.sh stages beside the models folder.
+    # tools/add_model.sh stages beside the models folder, one folder per
+    # model. A folder whose install is still running is not a leftover:
+    # deleting it would pull the download out from under the converter.
     dir="$(dirname "${LOC_PATHS[$i]}")/add-model-staging"
-    [[ -d "$dir" ]] && LEFTOVERS+=("$dir")
+    if [[ -d "$dir" ]]; then
+      local stage
+      for stage in "$dir"/*/; do
+        [[ -d "$stage" ]] || continue
+        stage="${stage%/}"
+        if in_use "$stage/.in-use"; then
+          BUSY+=("$stage")
+        else
+          LEFTOVERS+=("$stage")
+        fi
+      done
+    fi
   done
 }
 
@@ -123,6 +179,11 @@ list() {
     done
     (( any )) || say "      (no models)"
   done
+  if (( ${#BUSY[@]} > 0 )); then
+    echo
+    bold "In progress (left alone by clean)"
+    for shown in ${BUSY[@]+"${BUSY[@]}"}; do say "      $shown"; done
+  fi
   if (( ${#LEFTOVERS[@]} > 0 )); then
     echo
     bold "Leftovers (remove with: clean)"
@@ -222,8 +283,10 @@ copy_with_progress() {
   local src="$1" dst="$2" total="$3" pid done_kb status
   cp -RLp "$src" "$dst" &
   pid=$!
+  COPY_PID=$pid
+  [[ -n "$MOVE_MARKER" ]] && printf '%s\n' "$pid" >> "$MOVE_MARKER"
   while kill -0 "$pid" 2>/dev/null; do
-    sleep 3
+    sleep 1
     done_kb="$(du -sk "$dst" 2>/dev/null | awk '{ print $1 }')"
     if [[ -t 1 ]]; then
       printf '\r  copied %s of %s GB   ' "$(gb "${done_kb:-0}")" "$(gb "$total")"
@@ -231,6 +294,7 @@ copy_with_progress() {
   done
   wait "$pid"
   status=$?
+  COPY_PID=""
   [[ -t 1 ]] && printf '\r  copied %s GB%*s\n' "$(gb "$total")" 20 ""
   return "$status"
 }
@@ -251,9 +315,17 @@ move_one() {
   ensure_no_server
   mkdir -p "${LOC_PATHS[$d]}" || die "cannot create ${LOC_PATHS[$d]}"
   if [[ -e "$tmp" ]]; then
+    in_use "$tmp.pid" && die "another move of $name is in progress"
     say "Removing an interrupted earlier copy at $tmp"
     rm -rf "$tmp"
   fi
+  # Marks the copy as in progress for `clean` in another window.
+  MOVE_MARKER="$tmp.pid"
+  printf '%s\n' "$$" > "$MOVE_MARKER"
+  trap 'rm -f "$MOVE_MARKER"' EXIT
+  MOVE_SRC="$src"
+  COPY_TMP="$tmp"
+  trap cancel INT TERM HUP
 
   bold "Moving $name: ${LOC_LABELS[$from]} -> ${LOC_LABELS[$d]} ($(gb "${M_KB[$j]}") GB)"
   if ! copy_with_progress "$src" "$tmp" "${M_KB[$j]}"; then
@@ -261,14 +333,22 @@ move_one() {
     die "the copy failed; $name is untouched at $src"
   fi
   mv "$tmp" "$dest" || die "could not rename the copy into place; $name is untouched at $src"
+  # Until it verifies, the renamed copy is still only a copy: a cancel removes it.
+  COPY_TMP="$dest"
   say "Re-checking every file and re-issuing the receipt at the new place ..."
   if ! "$REPACK" --verify-install --input-gturbo "$dest"; then
     rm -rf "$dest"
     die "the copy did not verify and was removed; $name is untouched at $src"
   fi
+  # Verified: from here the new copy is the model, and a cancel must not
+  # remove it while the original is being deleted.
+  COPY_TMP=""
+  trap '' INT TERM HUP
+  rm -f "$tmp.pid"
   rm -rf "$src"
   lock="$(dirname "$src")/$name.install.lock"
   rm -f "$lock"
+  trap - INT TERM HUP
   say "Moved. $name is on ${LOC_LABELS[$d]}: $dest"
 }
 

@@ -330,6 +330,12 @@ confirm "Start?" y || exit 1
 # --- 6. run ------------------------------------------------------------------
 
 mkdir -p "$staging" "$models_dir" || die "cannot create $staging or $models_dir"
+# Mark the staging folder as in use for as long as this script runs, so
+# `tools/model_manager.sh clean` in another window cannot delete the download
+# out from under it. A marker left by a killed run names a dead process and
+# stops protecting anything.
+printf '%s\n' "$$" > "$staging/.in-use"
+trap 'rm -f "$staging/.in-use"' EXIT
 LOG="$staging/add-model.log"
 say "Logging to $LOG"
 # Keep the Mac awake for the length of the run; the download is the long part

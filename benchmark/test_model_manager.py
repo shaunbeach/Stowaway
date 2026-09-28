@@ -16,8 +16,10 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -28,6 +30,7 @@ FAKE_REPACK = """#!/bin/sh
 # Stand-in for `TinyTitanRepack --verify-install --input-gturbo <dir>`.
 [ "$1" = --verify-install ] && [ "$2" = --input-gturbo ] || exit 64
 [ -n "$FAKE_VERIFY_FAIL" ] && exit 1
+[ -n "$FAKE_VERIFY_SLEEP" ] && { touch "$FAKE_LOG.verifying"; sleep "$FAKE_VERIFY_SLEEP"; }
 [ -f "$3/manifest.json" ] || exit 2
 printf '{"modelDirectoryPath":"%s"}' "$(echo "$3" | sed 's#/#\\\\/#g')" > "$3/verified-install.json"
 echo "verified $3" >> "$FAKE_LOG"
@@ -139,6 +142,52 @@ class ModelManagerTests(unittest.TestCase):
         self.assertIn("no model matches", self.run_tool("move", "llama", ok=False).stderr)
         self.assertIn("no location", self.run_tool("move", "8bit", "moon", ok=False).stderr)
 
+    def ctrl_c_during(self, ready, extra: dict) -> subprocess.CompletedProcess:
+        """Start a move, wait for `ready()`, then Ctrl+C it as a terminal does:
+        SIGINT to the whole foreground process group, `cp` included."""
+        env = dict(self.env, **extra)
+        proc = subprocess.Popen([BASH, str(SCRIPT), "move", "model-a", "t7"], env=env,
+                                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.time() + 20
+        while not ready() and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(ready(), "the move never reached the point to interrupt")
+        os.killpg(proc.pid, signal.SIGINT)
+        out, _ = proc.communicate(timeout=30)
+        return subprocess.CompletedProcess(proc.args, proc.returncode, out, "")
+
+    def test_ctrl_c_during_the_copy_stops_it(self) -> None:
+        # A `cp` that takes long enough to be interrupted. It reports when
+        # started, and a TERM (which the script sends) ends it at once.
+        shim_dir = self.tmp / "shim"
+        shim_dir.mkdir()
+        started = self.tmp / "cp-started"
+        (shim_dir / "cp").write_text(
+            f"#!/bin/sh\ntouch {started}\nsleep 60 >/dev/null 2>&1 &\n"
+            "trap 'kill $! 2>/dev/null; exit 143' TERM\nwait\nexec /bin/cp \"$@\"\n")
+        (shim_dir / "cp").chmod(0o755)
+        src = self.install(self.internal, "model-a")
+        marker = self.external / ".model-a.moving.pid"
+        result = self.ctrl_c_during(
+            lambda: started.exists() and marker.exists() and len(marker.read_text().split()) == 2,
+            {"PATH": f"{shim_dir}:{os.environ['PATH']}"})
+        self.assertEqual(result.returncode, 130, result.stdout)
+        self.assertIn("Cancelled", result.stdout)
+        self.assertTrue((src / "model_weights.bin").exists())
+        self.assertEqual(list(self.external.iterdir()), [])
+        pids = subprocess.run(["pgrep", "-f", str(shim_dir)], capture_output=True, text=True).stdout
+        self.assertEqual(pids.strip(), "", "the copy kept running after Ctrl+C")
+
+    def test_ctrl_c_during_verify_removes_the_unverified_copy(self) -> None:
+        src = self.install(self.internal, "model-a")
+        verifying = pathlib.Path(str(self.log) + ".verifying")
+        result = self.ctrl_c_during(verifying.exists, {"FAKE_VERIFY_SLEEP": "30"})
+        self.assertEqual(result.returncode, 130, result.stdout)
+        self.assertTrue((src / "model_weights.bin").exists())
+        self.assertFalse((self.external / "model-a").exists())
+        self.assertEqual(self.receipt_dir(src), str(src))
+
     # --- swap ---------------------------------------------------------------
 
     def test_swap_moves_the_one_that_fits_first(self) -> None:
@@ -210,11 +259,51 @@ class ModelManagerTests(unittest.TestCase):
         orphan.touch()
         partial = self.external / ".model-b.moving"
         partial.mkdir()
-        staging = self.external.parent / "add-model-staging"
-        staging.mkdir()
+        staging = self.external.parent / "add-model-staging" / "some-model"
+        staging.mkdir(parents=True)
         self.run_tool("clean")
         self.assertFalse(orphan.exists() or partial.exists() or staging.exists())
         self.assertTrue(model.exists() and lock_in_use.exists())
+
+    def test_clean_leaves_a_running_install_and_move_alone(self) -> None:
+        # The regression: `clean` in one window deleted the staging folder a
+        # conversion in another window was downloading into. A marker naming
+        # a live process protects it; one naming a dead process does not.
+        dead_pid = subprocess.Popen(["/usr/bin/true"])
+        dead_pid.wait()
+        root = self.external.parent / "add-model-staging"
+        running = root / "running-model"
+        (running / "shards").mkdir(parents=True)
+        (running / ".in-use").write_text(f"{os.getpid()}\n")
+        stale = root / "killed-model"
+        stale.mkdir()
+        (stale / ".in-use").write_text(f"{dead_pid.pid}\n")
+        moving = self.external / ".model-a.moving"
+        moving.mkdir()
+        (self.external / ".model-a.moving.pid").write_text(f"{os.getpid()}\n")
+        stale_marker = self.external / ".gone.moving.pid"
+        stale_marker.write_text(f"{dead_pid.pid}\n")
+
+        listing = self.run_tool("list").stdout
+        self.assertIn("In progress", listing)
+        self.run_tool("clean")
+        self.assertTrue((running / "shards").is_dir())
+        self.assertTrue(moving.is_dir())
+        self.assertFalse(stale.exists())
+        self.assertFalse(stale_marker.exists())
+
+    def test_a_move_in_progress_is_not_restarted_over(self) -> None:
+        self.install(self.internal, "model-a")
+        (self.external / ".model-a.moving").mkdir()
+        (self.external / ".model-a.moving.pid").write_text(f"{os.getpid()}\n")
+        result = self.run_tool("move", "model-a", "t7", ok=False)
+        self.assertIn("in progress", result.stderr)
+        self.assertTrue((self.internal / "model-a").exists())
+
+    def test_a_finished_move_leaves_no_marker(self) -> None:
+        self.install(self.internal, "model-a")
+        self.run_tool("move", "model-a", "t7")
+        self.assertEqual(sorted(p.name for p in self.external.iterdir()), ["model-a"])
 
     def test_a_disconnected_drive_is_reported_not_scanned(self) -> None:
         self.install(self.internal, "model-a")
