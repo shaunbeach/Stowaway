@@ -181,11 +181,16 @@ Compared with TinyTitan 5.10, this copy adds:
   one, so writing speed no longer collapses as the conversation grows.
 - The prompt cache resumes after tool calls for ChatML models (fewer re-reads
   in agent use).
+- Adding any compatible model from its Hugging Face URL
+  (`tools/add_model.sh`), and listing, moving, swapping and deleting models
+  across drives (`tools/model_manager.sh`); see the [README](README.md).
 - `tools/install_optimized.sh` and this guide.
 
 Tests for the new kernels are under `tests/` (for example
 `SimdPartialAttentionTests`, `PrefillAttentionTests`). The original
-documentation is in [README.md](README.md).
+documentation is upstream's
+[README](https://github.com/Pummelchen/TinyTitan#readme) and
+[wiki](https://github.com/Pummelchen/TinyTitan/wiki).
 
 TinyTitan is by André Borchert, Apache License 2.0 (see [NOTICE](NOTICE) and
 [LICENSE](LICENSE)). This copy is private and not affiliated with the original project.

@@ -1,269 +1,193 @@
-<p align="center">
-  ✨ NVMAI is now TinyTitan ! ✨
-</p>
+# TinyTitan (optimized fork)
 
-<p align="center">
-  <img width="1254" height="1254" alt="1" src="https://github.com/user-attachments/assets/2a990de5-af24-48cd-b673-e875755741cc" />
-</p>
+A private fork of **[TinyTitan](https://github.com/Pummelchen/TinyTitan)** by
+André Borchert, taken at release 5.10. TinyTitan is a Swift and Metal inference
+engine that runs large mixture-of-experts models on Apple Silicon by streaming
+their routed experts from the SSD, so a model bigger than RAM still runs. It
+serves them through a local OpenAI- and Anthropic-compatible server.
 
-# TinyTitan
+This fork keeps that engine and changes three things: it reads long prompts
+several times faster, it keeps writing at full speed in long conversations, and
+it makes adding compatible models and moving them between drives a
+single command each. It is not affiliated with the original project; for
+TinyTitan itself, its documentation and its releases, go to
+[Pummelchen/TinyTitan](https://github.com/Pummelchen/TinyTitan).
 
-> **This is a private, modified copy** of
-> [Pummelchen/TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10 with a
-> faster server. **Start with [QUICKSTART.md](QUICKSTART.md)**: setup, use with
-> Arc, and what changed. The rest of this page is the original documentation.
+**New here? Start with [QUICKSTART.md](QUICKSTART.md).**
 
+## What this fork changes
 
-[![Stars](https://img.shields.io/github/stars/Pummelchen/TinyTitan?style=flat-square&logo=github&label=Stars&color=e3b341)](https://github.com/Pummelchen/TinyTitan/stargazers)
-[![Views (14d)](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/.github/traffic.json)](https://github.com/Pummelchen/TinyTitan)
-[![Last Commit](https://img.shields.io/github/last-commit/Pummelchen/TinyTitan?style=flat-square&logo=git&label=Last%20Commit&color=2ea44f)](https://github.com/Pummelchen/TinyTitan/commits/main)
-[![Contact](https://img.shields.io/badge/Contact-0xa0b1%40gmail.com-blue?style=flat-square&logo=gmail&logoColor=white)](mailto:0xa0b1@gmail.com)
+Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 
-TinyTitan is the fastest SSD streamer for AI models on a Mac.
+| | TinyTitan 5.10 | This fork |
+|---|---:|---:|
+| Read a fresh 20k-token prompt | ~25 min | ~2¾ min |
+| Read a fresh 10k-token prompt | ~7 min | ~65 s |
+| Write, short conversation | ~12 tok/s | ~12 tok/s |
+| Write, after a 48k-token conversation | ~2.6 tok/s | ~11 tok/s |
 
-What is new in each release lives in the
-[Changelog](https://github.com/Pummelchen/TinyTitan/wiki/Changelog).
+- **Prompt reading on the GPU's matrix units.** A simdgroup-matrix
+  flash-attention kernel for GPUs without Apple10 tensor ops (M1–M4), and
+  simdgroup-matrix kernels for the routed experts, the router and the shared
+  expert (batched, with its gate in one dispatch).
+- **Long-context writing.** Decode attention runs one threadgroup per KV head
+  and chunk instead of walking the keys one at a time, so speed no longer
+  collapses as the conversation grows.
+- **Fewer re-reads in agent use.** The prompt cache resumes after tool calls
+  for ChatML models instead of re-reading the whole conversation.
+- **Any compatible checkpoint from a URL.** `tools/add_model.sh` checks a
+  Hugging Face repo from its metadata alone, then downloads, converts,
+  installs and verifies it on the drive you choose. See [Models](#models).
+- **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
+  deletes installs between an internal drive and an external one, re-verifying
+  each move so the model still loads.
+- **An installer for the faster server.** `tools/install_optimized.sh` swaps
+  this build into an existing TinyTitan install, with `--restore` to undo it.
 
-<br>
+Every kernel change has its own off switch (`TINYTITAN_FLASH_ATTN=0`,
+`TINYTITAN_DECODE_GQA=0`, …), listed in
+[QUICKSTART.md](QUICKSTART.md#if-something-looks-wrong). The commit messages
+carry the per-kernel measurements.
 
-✨ Full DeepSeek Harness Support with Plugins: <br>
-TinyTitan now is a first class member of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) - including a Qwen 3.8 plugin with specific optimizations for TinyTitan.
-Awesome: You can also manage dsh workspaces and sessions which are distributed over many Mac's in your LAN/Tailscale network using our dsh plugin "dsh-lan-manager" and the manager cli. 
+## Getting started
 
+[QUICKSTART.md](QUICKSTART.md) is the full walkthrough. In short:
 
-<br>
+```bash
+# 1. Install the official TinyTitan once (engine, a model, the `tinytitan` command)
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
 
-✨ New Research Project: <br>
-[TinyTitan Datacenter](https://github.com/Pummelchen/TinyTitan_Datacenter) - Run large MOE LLM models on a distributed cluster of Mac Mini/Studio's
-while keeping them on SSD/NVMe for near linear scale of decode tok/s.
+# 2. Build this fork's server and install it over that
+gh repo clone shaunbeach/Tinytitan_optimize ~/Documents/TinyTitan
+cd ~/Documents/TinyTitan && tools/install_optimized.sh
 
+# 3. Start it
+tinytitan --port 8081 --ram 10 --thinking on
+```
 
+Building needs Apple's command-line tools (`xcode-select --install`). Don't
+re-run the official installer afterwards: it puts the stock server back. If
+that happens, run `tools/install_optimized.sh` again.
 
-## Benchmarks
+## Models
 
-Peak decode on a base 8-core M3 MacBook Pro with 24 GB. 
-`NA` means the CPU engine
-does not serve that model: the MoE families stream their experts on the GPU + ANE path,
-and only the dense Qwen 3.5 models run on either engine.
-
-| Model | Quantization | GPU | CPU |
-| --- | --- | ---: | ---: |
-| Qwen 3.5 2B (dense) | 4-bit | **53.73 tok/s** | **15.42 tok/s** |
-| Qwen 3.5 2B (dense) | 8-bit | **32.77 tok/s** | **15.83 tok/s** |
-| Qwen 3.5 4B (dense) | 4-bit | **26.18 tok/s** | **7.71 tok/s** |
-| Qwen-AgentWorld 35B-A3B | 4-bit | **21.74 tok/s** | NA |
-| Ornith 1.5 35B-A3B | 4-bit | **21.65 tok/s** | NA |
-| Qwen 3.6 35B-A3B | 4-bit | **21.41 tok/s** | NA |
-| KAT-Coder-V2.5-Dev 35B-A3B | 4-bit | **17.86 tok/s** | NA |
-| Qwen 3.5 4B (dense) | 8-bit | **16.14 tok/s** | **7.04 tok/s** |
-| Qwen 3.5 9B (dense) | 4-bit | **14.93 tok/s** | **4.07 tok/s** |
-| Qwen 3.6 35B-A3B | 8-bit | **12.37 tok/s** | NA |
-| Qwen-AgentWorld 35B-A3B | 8-bit | **12.28 tok/s** | NA |
-| Ornith 1.5 35B-A3B | 8-bit | **11.93 tok/s** | NA |
-| Qwen 3.5 9B (dense) | 8-bit | **8.90 tok/s** | **4.51 tok/s** |
-| KAT-Coder-V2.5-Dev 35B-A3B | 8-bit | **6.91 tok/s** | NA |
-| Qwen3.8-Flash-Next 125B-A6B | 4-bit | **5.46 tok/s** | NA |
-| Qwen3.8-Flash-Next 125B-A6B | 8-bit | **2.10 tok/s** | NA |
-
-
-
-### Supported LLMs
-
-Every model installs at **4-bit and 8-bit**:
+These install at 4-bit and 8-bit through the upstream catalogue
+(`tools/install_models.sh`):
 
 - **Qwen3.8-Flash-Next 125B-A6B**
 - **KAT-Coder-V2.5-Dev 35B-A3B**
 - **Qwen-AgentWorld 35B-A3B**
-- **Ornith 1.5 35B-A3B**
+- **Ornith 1.5 35B-A3B** (the default)
 - **Qwen 3.6 35B-A3B**
-- **Qwen 3.5 9B**
-- **Qwen 3.5 4B**
-- **Qwen 3.5 2B**
+- **Qwen 3.5 9B, 4B, 2B** (dense; these also run on the CPU engine)
 
-
-
-### Usage
-
-Already installed? These three commands cover what most people want, and the
-[wiki Cookbook](https://github.com/Pummelchen/TinyTitan/wiki/Cookbook) has a
-copy-paste recipe for each task — the API, a coding client, JSON output, memory,
-long context, the CPU engine — with the output you should expect.
+Beyond the catalogue, **any Qwen3.5-MoE checkpoint with Qwen 3.6 35B-A3B's
+exact geometry** can be added from its Hugging Face URL. That covers Qwen 3.5
+and 3.6 35B-A3B and their fine-tunes, such as
+[empero-ai/Qwen3.8-35B-A3B-Distill](https://huggingface.co/empero-ai/Qwen3.8-35B-A3B-Distill):
 
 ```bash
-tools/install_models.sh                                         # what is installed
-.build/release/TinyTitanCLI --model models/qwen3.5_2B_4Bit \
-  --prompt "The capital of France is" --max-new 32 --temperature 0
-tools/server_launcher.sh --client codex --model qwen38 --bits 4   # API + Codex
+tools/add_model.sh https://huggingface.co/<org>/<name>            # or add --dry-run
+python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check alone
 ```
 
-Generated text goes to **stdout**; the timing footer goes to **stderr**, so a
-pipeline sees only the answer. Nothing installed yet? Start with
-[Getting Started](https://github.com/Pummelchen/TinyTitan/wiki/Getting-Started).
+The check reads only the repo's config, tensor index and chat template, and
+answers `ready`, `blocked` (the architecture is served but the repo is gated or
+incomplete) or `unsupported`, with the reason. Other sizes of the same family
+(Qwen3.5-122B-A10B, for example) and other architectures (Llama, Gemma, Qwen3
+MoE) are not supported. An added model runs on the family's default tuning,
+without the golden baseline, profile row and ANE sidecar that the catalogue
+models have. [docs/adding-a-model.md](docs/adding-a-model.md) covers both
+paths.
 
-- **Easiest install:** one command checks the Mac, downloads TinyTitan's
-  prebuilt arm64 binaries, optionally downloads a model, and leaves a
-  `tinytitan` command that starts the server — then offers to start it, so you
-  finish with a base URL to point a client at. Safe to re-run; a second run
-  updates what is already installed instead of fetching it twice.
-  ```bash
-  bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
-  ```
-  **Use that form, not `curl … | bash`.** A pipe makes the script's stdin the
-  pipe, so it cannot ask anything and takes the default at every step — including
-  the model download and the browser window. `bash -c "$(curl …)"` downloads the
-  script first and runs it with your terminal still on stdin, so the questions
-  work. From a clone or an unzipped download, `bash tools/install_tinytitan.sh`
-  does the same and never needs `chmod +x`, and `--help` lists its flags.
-  **Nothing needs Homebrew, Xcode, git or Node**, and no Python is needed to
-  install or to start the server: the engine arrives built for `arm64`. Only the
-  model *converters* use Python, and for the models the repacker streams itself
-  the installer prints the command that needs none.
-- **A chat window, if you want one:** the installer can also set up TinyTitan's
-  own [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) — a
-  local page in your browser with a prompt box, already pointed at the model you
-  installed. `--web` does it in one step, or answer yes when the installer asks.
-  It opens with `~/.local/bin/tinytitan-web` (or
-  `tools/server_launcher.sh --web`). It is installed under `~/.tinytitan`, pinned
-  to a tested DeepSeek Harness version, and kept isolated from any DeepSeek
-  Harness you run yourself, so our copy and yours never share a config, a
-  session or a port; see [tools/dsh_local.sh](tools/dsh_local.sh). This is a
-  client in the browser, not a bundled app — the engine and its server remain the
-  product.
-- **OpenAI-compatible server:** A loopback Chat Completions and Responses API
-  for starting TinyTitan and connecting supported coding clients.
-- **One server, one port, one launcher:** `tools/server_launcher.sh` starts the
-  API on its own, or starts it and opens one of the supported clients — Codex,
-  Claude Code, Qwen Code, OpenCode or the Zed editor — wiring that client's
-  provider config to the model the server advertises. It asks what to launch
-  from one list of every installed model and quantization (GPU and CPU), the
-  thinking level that model supports, and an optional RAM target for the server
-  process (4/8/16/32 GB; anything over 30% of the Mac's physical memory is
-  warned about in red and used anyway, and the default is the install's own
-  measured profile, which the runtime holds to a third of physical memory).
-  It serves on `127.0.0.1:8080` by default — the launcher asks for the port,
-  and `--port` or `TINYTITAN_PORT` sets it — and every other
-  installed model stays available by name through the API; the server switches
-  on demand, keeping one model resident at a time.
+## Managing models across drives
+
+A 35B model is about 20 GB installed, and converting one needs about 50 GB
+free while it runs. On a small internal drive, keep the models you use most
+there and the rest on an external one:
 
 ```bash
-tools/server_launcher.sh                                       # interactive
-tools/server_launcher.sh --client codex --model ornith --bits 4  # server + Codex
-tools/server_launcher.sh --client zed --model qwen38 --bits 4 --ram 8
+tools/model_manager.sh                      # list every model on every drive, then a menu
+tools/model_manager.sh move katcoder        # to the other drive
+tools/model_manager.sh swap ornith qwen3.6  # exchange two; it works out which goes first
+tools/model_manager.sh delete <model>       # asks you to type the folder name
+tools/model_manager.sh verify <model>       # re-issue a receipt after a manual mv
+tools/model_manager.sh clean                # remove leftovers of interrupted runs
 ```
 
-- **Persistent agent memory (optional):** With `TINYTITAN_MEMORY=1` the model gets
-  memory that outlives a conversation, scoped per repository, with six memory
-  tools the engine answers itself. It runs inside the server process, so there
-  is no database to install and nothing to start. Off by default; see
-  [docs/agent-memory.md](docs/agent-memory.md).
-- **Three client protocols on one server:** OpenAI Chat Completions, the
-  OpenAI Responses API (stored responses, `previous_response_id`, the full
-  event grammar) and the Anthropic Messages API (`/v1/messages`,
-  `count_tokens`, streaming), so Codex, Claude Code and the OpenAI and
-  Anthropic SDKs all talk to the same model; see
-  [docs/server-api.md](docs/server-api.md).
-- **Enforced structured output:** a request may ask for JSON — `response_format`
-  on Chat Completions, `text.format` on the Responses API,
-  `output_config.format` on Messages — and the server compiles the schema into a
-  byte-level grammar that masks the sampler on both engines, so the model can
-  only emit a document the schema allows rather than being asked nicely for one.
-  The supported schema subset is small and explicit, and everything outside it
-  is refused by name; see [docs/structured-output.md](docs/structured-output.md).
-- **Tested coding CLIs:** The launch workflow supports Codex, Claude Code, Qwen
-  Code, OpenCode and the Zed editor against the local server; the coder benchmark
-  scores the four that can be prompted (Claude Code through a loopback Anthropic
-  shim) and checks every client's wiring without a model
-  (`--round clients`); DeepSeek Harness reaches the server through its own
-  `llm-pi-ai` provider route, which `tools/dsh_route.sh` generates from the
-  installed models (and `plugins/dsh-tinytitan` keeps current inside the harness,
-  adding a compaction backend that does not think) — see
-  [Connect a client](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server#connect-a-client).
-- **CLI and tools:** TinyTitan also provides direct CLI generation, streaming
-  responses, and client-authorized function-tool calls.
+An install's receipt is bound to its folder, and a model moved by hand refuses
+to load until the receipt is re-issued. A move here copies the model, re-checks
+every file at the new place, re-issues the receipt there, and only then
+deletes the original, so an interrupted move leaves the original untouched.
+The drives are named folders:
 
+```bash
+export TINYTITAN_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models;external=/Volumes/External/tinytitan/models"
+```
 
-### Core Benefits
+Unset, it uses the launcher's models folder plus any mounted volume that has a
+`TinyTitan/models` folder. The add wizard offers the same drives. The server
+reads one models folder at a time, so start a model on another drive with
+`TINYTITAN_MODELS_DIR=<folder> tinytitan`.
 
-- TinyTitan streams LLM's faster than any other similar project.
-- Run large MOE AI models on low RAM Apple Silicon Macs by keeping the AI model on SSD/NVMe. 
-- A 125B model on 8 GB of RAM. TinyTitan streams experts straight from SSD, so model size is bounded by your disk space, not your memory.
-- You set the RAM budget. TinyTitan stays inside it. Give it 4 GB or 8 GB — it holds the line, so your Mac stays responsive while the model runs.
-- Apple Neural Engine acceleration for prompt processing - 2.3× faster than the GPU cores.
-- Our own Metal kernels, our own engine. Purpose-built for Apple silicon and engineered to use your Mac at the physical limit.
-- No MLX. No GGUF. TinyTitan ships its own high-speed model format and a converter that builds it straight from the original weights.
-  
+## Using it
 
-### Special Features
+The server, its clients and its runtime controls are upstream's and unchanged
+here. It listens on `127.0.0.1` only, speaks OpenAI Chat Completions, the
+Responses API and the Anthropic Messages API, and works with Codex, Claude
+Code, Qwen Code, OpenCode, Zed and `curl`. For those details, see the upstream
+[README](https://github.com/Pummelchen/TinyTitan#readme) and
+[wiki](https://github.com/Pummelchen/TinyTitan/wiki), in particular the
+[server guide](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server)
+and [runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Controls).
+Using it from Arc is in [QUICKSTART.md](QUICKSTART.md#5-add-it-to-arc).
 
-- **Bounded expert RAM:** The resident expert cache is sized per family from
-  the model's own expert stride and clamped to a third of physical memory, so a
-  smaller Mac is not handed a budget tuned on a larger one. `--ram` names a
-  target for the whole server process, not the cache: the runtime subtracts the
-  weight file and a measured ~0.5 GB runtime reserve, then steps down the slot
-  ladder to the largest cache that fits, so an 8 GB target lands at about a 4 GB
-  cache (32 slots) on the 125B install. It is wired, so it cannot be paged out
-  and everything else the Mac is running has to fit beside it: the launcher
-  recommends **30% of physical memory** and warns in red above it — swapping, a
-  less stable system and slower tokens — but a larger target is your call and is
-  passed on. The target covers the resident weights, the runtime floor and the
-  cache for a short request; a long context's KV grows on top of it.
-- **Long context:** Native RoPE supports up to 262K tokens, while optional YaRN
-  extends the context to 512K or 1M tokens.
-- **Compressed KV cache:** Live attention state can use 16-bit, 8-bit, or 4-bit
-  storage independently of the installed model quantization.
-- **Thinking mode:** Ornith and Qwen support truthful Off/On reasoning control;
-  their chat templates do not define Low, Medium, or High effort levels.
-- **MTP off by default:** Native speculative decoding remains experimental and
-  disabled because measured Ornith runs showed no speed benefit and it
-  currently requires greedy decoding, native RoPE, and prompt-cache reuse off.
+## Development
 
-### Performance Improvements
+```bash
+swift build -c release
+swift test --no-parallel                  # never loads a model
+tools/lint.sh                             # the gates CI enforces beyond the compiler
+cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e \
+    test_model_check test_model_manager   # converter and tooling suites
+```
 
-- **Tiled Top-K sampling:** Production sampling (Top-K 1–64) runs a
-  three-stage tiled GPU reduction, cutting per-token sampling cost from
-  15.5 ms to 1.4 ms with a token-for-token identical stream — the main
-  source of the v4.6 decode gain.
-- **ANE prefill:** `TINYTITAN_PREFILL_ANE=on` runs
-  full-attention prefill blocks on the Neural Engine from a one-time
-  exported Core ML sidecar, roughly halving long-prompt time to first
-  token; short prompts and decode are untouched.
-- **Follow-up cache:** Exact live and multi-prefix prompt-state reuse avoids
-  repeating compatible prefill work across conversation turns.
-- **Concise mode:** An optional terse system prompt reduces generated text for
-  workloads that benefit from it; standard responses are the default because
-  they generalized more reliably in the coding/tooling qualification.
-- **Fast alias:** The chat-only `-fast` model alias strips coding-agent
-  boilerplate before prefill for quicker direct answers, while the base alias
-  preserves tools and agent loops.
+[AGENTS.md](AGENTS.md) holds the working rules, including the model-run
+preconditions and the golden-baseline check
+(`tools/golden-baseline.sh --check <target>`) that any runtime change must
+pass. [docs/repository-layout.md](docs/repository-layout.md) maps the tree.
 
+### Following upstream
 
-## Core Links
+This repository's remotes are `mine` (this fork) and `upstream`
+(Pummelchen/TinyTitan). The upstream push URL is disabled on purpose, so
+nothing from here can reach the original project:
 
-- [Getting started](https://github.com/Pummelchen/TinyTitan/wiki/Getting-Started)
-- [Features](https://github.com/Pummelchen/TinyTitan/wiki/Features)
-- [Local server and launchers](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server)
-- [Runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Controls)
-- [Benchmarks](https://github.com/Pummelchen/TinyTitan/wiki/Benchmarks)
-- [Changelog](https://github.com/Pummelchen/TinyTitan/wiki/Changelog)
-- [Repository layout](docs/repository-layout.md) — where everything lives, and
-  the naming and file-size conventions
+```bash
+git fetch upstream
+git log --oneline HEAD..upstream/main   # what upstream has that this fork doesn't
+```
 
 ## Credits
 
-TinyTitan is a focused fork of
-[drumih/turbo-fieldfare](https://github.com/drumih/turbo-fieldfare), whose
-bounded-memory runtime, installer, CLI and local server this project builds on.
-The Qwen 3.6 integration was created by
-[NeelM0906](https://github.com/NeelM0906) in
-[upstream PR #29](https://github.com/drumih/turbo-fieldfare/pull/29). Concise
-mode is derived from the
-[Nail-Qwen3.6-35B-A3B](https://huggingface.co/peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-MLX)
-chat template by [peculiar-ragdoll](https://huggingface.co/peculiar-ragdoll).
+- **[TinyTitan](https://github.com/Pummelchen/TinyTitan)** by André Borchert
+  is the engine, format, converter, server and tooling this fork is built on.
+  Everything not listed under [What this fork changes](#what-this-fork-changes)
+  is his work.
+- TinyTitan is itself a fork of
+  [drumih/turbo-fieldfare](https://github.com/drumih/turbo-fieldfare). Its Qwen
+  3.6 integration was created by [NeelM0906](https://github.com/NeelM0906) in
+  [upstream PR #29](https://github.com/drumih/turbo-fieldfare/pull/29), and its
+  concise mode derives from the
+  [Nail-Qwen3.6-35B-A3B](https://huggingface.co/peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-MLX)
+  chat template by [peculiar-ragdoll](https://huggingface.co/peculiar-ragdoll).
+
+Please don't send upstream issues or email about this fork; its changes are
+not theirs to support.
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE). Copyright (c) 2026 André Borchert.
-
-## Contact
-
-Questions, bug reports and suggestions are always welcome. You can contact André Borchert by email at [0xa0b1@gmail.com](mailto:0xa0b1@gmail.com).
+Apache License 2.0, as upstream: see [LICENSE](LICENSE) and [NOTICE](NOTICE)
+(TinyTitan, Copyright (c) 2026 André Borchert). This fork's modifications are
+described above and in its commit history, and are released under the same
+license.
