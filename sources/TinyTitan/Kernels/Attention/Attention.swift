@@ -308,6 +308,10 @@ final class Attention {
     /// `[kvStart, seqLen)` range across `chunkCount` threadgroups per head;
     /// pass 2 merges the partials. Both encoders go on the same command buffer
     /// so pass 2 hazard-tracks the partial scratch written by pass 1.
+    /// lint:allow-long one two-pass dispatch: choosing pass 1's kernel (serial,
+    /// simdgroup or GQA) sets the chunking, threadgroup width and grid that
+    /// both encoders then use, and splitting the choice from the encoding would
+    /// pass five coupled values across a function boundary.
     private func encodeSplit(commandBuffer: MTLCommandBuffer,
                              q: MTLBuffer, qOffset: Int,
                              k: MTLBuffer, kOffset: Int,

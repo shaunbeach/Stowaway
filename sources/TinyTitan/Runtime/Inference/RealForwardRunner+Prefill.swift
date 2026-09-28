@@ -465,6 +465,10 @@ extension RealForwardRunner {
     /// `weightBits` is the *role's* width, not the attention slot's: the dense
     /// Qwen 3.5 installs keep k/v at 8 bits with q/o at 4, and the int4-only
     /// batched paths below would read an 8-bit tensor as packed nibbles.
+    /// lint:allow-long a dispatch table: one branch per projection kernel
+    /// (MPP matmul, batched int4/int8, per-row fallback), each guarded by its
+    /// own shape and width conditions and followed by its trace line; a helper
+    /// per branch would scatter the conditions that decide which one runs.
     func encodeAffineProjection(commandBuffer: MTLCommandBuffer,
                               family: PrefillProjectionFamily,
                               weightBits: Int,

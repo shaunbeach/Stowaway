@@ -152,6 +152,17 @@ cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e \
     test_model_check test_model_manager   # converter and tooling suites
 ```
 
+With only the Command Line Tools installed (no Xcode), `swift test` fails with
+`no such module 'Testing'`: the framework is there but not on the search path.
+Add it:
+
+```bash
+F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
+swift test --no-parallel -Xswiftc -F -Xswiftc $F -Xlinker -F -Xlinker $F \
+  -Xlinker -rpath -Xlinker $F \
+  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+```
+
 [AGENTS.md](AGENTS.md) holds the working rules, including the model-run
 preconditions and the golden-baseline check
 (`tools/golden-baseline.sh --check <target>`) that any runtime change must
