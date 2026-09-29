@@ -9,6 +9,11 @@ public struct ServerArguments: Equatable, Sendable {
     /// Explicit --model-id value; nil derives the API ID from the installed
     /// manifest (for example qwen3.6-35b-a3b or ornith-1.5-35b-a3b).
     public let modelIDOverride: String?
+    /// --chat-template: a Jinja chat template rendered instead of the install's
+    /// own `chat_template.jinja`. The install is not modified, so its manifest
+    /// and receipt stay valid. Tiel is Ornith's weights with the Sharp template:
+    /// the Ornith install plus the template file is Tiel.
+    public let chatTemplatePath: String?
     public let maxContext: Int
     public let queueLimit: Int
     /// Generations that may run at once through the batched engine. One is the
@@ -129,6 +134,11 @@ public struct ServerArguments: Equatable, Sendable {
       --port <1...65535>     Loopback port (default 8080).
       --model-id <id>        API model identifier (default derived from the
                              installed model manifest).
+      --chat-template <file> Jinja chat template to render prompts with,
+                             instead of the install's own. The install is not
+                             changed. Pair it with --model-id, since the same
+                             weights under another template are another model.
+                             Not with --models-dir or --cpu.
       --max-context <tokens> Native: 4096...262144 (default 262144).
                              With YaRN: 524288 or 1048576 (default 1048576).
       --rope-scaling <mode>  Context scaling: none or yarn (default none).
@@ -221,6 +231,7 @@ public struct ServerArguments: Equatable, Sendable {
         var mtpMemoryMiB = StreamingMTPMemoryPlan.defaultBudgetMiB
         var port = 8080
         var modelIDOverride: String?
+        var chatTemplatePath: String?
         var maxContext = 262_144
         var maxContextWasSet = false
         var queueLimit = 4
@@ -309,6 +320,11 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid("--model-id must not be empty")
                 }
                 modelIDOverride = value
+            case "--chat-template":
+                guard !value.isEmpty else {
+                    throw ServerArgumentError.invalid("--chat-template must name a file")
+                }
+                chatTemplatePath = value
             case "--max-context":
                 guard let parsed = Int(value),
                       (1...RuntimeConfiguration.maximumContextTokens).contains(parsed) else {
@@ -459,6 +475,8 @@ public struct ServerArguments: Equatable, Sendable {
             // single model for it to mean.
             let conflicts: [(present: Bool, why: String)] = [
                 (modelIDOverride != nil, "--model-id: every catalog model keeps its own id"),
+                (chatTemplatePath != nil,
+                 "--chat-template: every catalog model renders with its own template"),
                 (mtpModel != nil, "--mtp-model: a draft head belongs to one model"),
                 (cpu, "--cpu: the catalog knows which engine each model uses"),
                 (idleUnloadSeconds > 0,
@@ -468,6 +486,10 @@ public struct ServerArguments: Equatable, Sendable {
                 throw ServerArgumentError.invalid(
                     "--models-dir cannot be combined with \(conflict.why)")
             }
+        }
+        if cpu, chatTemplatePath != nil {
+            throw ServerArgumentError.invalid(
+                "--chat-template applies to GPU installs; the CPU engine renders its snapshot's template")
         }
         if ropeScalingMode == .yarn {
             if !maxContextWasSet {
@@ -496,6 +518,7 @@ public struct ServerArguments: Equatable, Sendable {
                                mtpMemoryMiB: mtpMemoryMiB,
                                port: port,
                                modelIDOverride: modelIDOverride,
+                               chatTemplatePath: chatTemplatePath,
                                maxContext: maxContext,
                                queueLimit: queueLimit,
                                maxConcurrentSequences: maxConcurrentSequences,

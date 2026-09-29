@@ -142,14 +142,23 @@ public struct GFTokenizer: @unchecked Sendable {
     @usableFromInline
     let tokenizer: any Tokenizer
     let byteLevelDecoderConfiguration: GFByteLevelDecoderConfiguration
+    /// A chat template rendered instead of the tokenizer folder's own; see
+    /// `load(from:thinkingMode:reasoningEffort:chatTemplate:)`.
+    public let chatTemplateOverride: String?
 
+    /// `chatTemplate`, when given, is rendered in place of the folder's
+    /// `chat_template.jinja`: the same weights and vocabulary under another
+    /// model's prompt format (Tiel is Ornith's weights with the Sharp
+    /// template). The folder's own template is never modified, so an install's
+    /// manifest and receipt stay valid.
     public static func load(
         from folder: URL,
         thinkingMode: ModelThinkingMode = .off,
-        reasoningEffort: ModelReasoningEffort? = nil
+        reasoningEffort: ModelReasoningEffort? = nil,
+        chatTemplate: String? = nil
     ) async throws -> GFTokenizer {
         try await GFTokenizerLoadCoordinator.shared.load(
-            .local(folder.standardizedFileURL.path, thinkingMode, reasoningEffort))
+            .local(folder.standardizedFileURL.path, thinkingMode, reasoningEffort, chatTemplate))
     }
 
     public static func load(forModelDirectory modelDirectory: URL,
@@ -208,7 +217,8 @@ public struct GFTokenizer: @unchecked Sendable {
     static func loadUncached(
         from folder: URL,
         thinkingMode: ModelThinkingMode,
-        reasoningEffort: ModelReasoningEffort? = nil
+        reasoningEffort: ModelReasoningEffort? = nil,
+        chatTemplate: String? = nil
     ) async throws -> GFTokenizer {
         let underlying = try await AutoTokenizer.from(modelFolder: folder)
         let decoder = try GFByteLevelDecoderConfiguration.load(
@@ -217,7 +227,8 @@ public struct GFTokenizer: @unchecked Sendable {
         return try GFTokenizer(tokenizer: underlying,
                                byteLevelDecoderConfiguration: decoder,
                                thinkingMode: thinkingMode,
-                               reasoningEffort: reasoningEffort)
+                               reasoningEffort: reasoningEffort,
+                               chatTemplate: chatTemplate)
     }
 
     private static func hasTokenizerJSON(in folder: URL, fileManager: FileManager) -> Bool {
@@ -227,21 +238,25 @@ public struct GFTokenizer: @unchecked Sendable {
     public init(
         tokenizer: any Tokenizer,
         thinkingMode: ModelThinkingMode = .off,
-        reasoningEffort: ModelReasoningEffort? = nil
+        reasoningEffort: ModelReasoningEffort? = nil,
+        chatTemplate: String? = nil
     ) throws {
         try self.init(
             tokenizer: tokenizer,
             byteLevelDecoderConfiguration: .knownChatMLTokens(tokenizer: tokenizer),
             thinkingMode: thinkingMode,
-            reasoningEffort: reasoningEffort)
+            reasoningEffort: reasoningEffort,
+            chatTemplate: chatTemplate)
     }
 
     init(tokenizer: any Tokenizer,
          byteLevelDecoderConfiguration: GFByteLevelDecoderConfiguration,
          thinkingMode: ModelThinkingMode = .off,
-         reasoningEffort: ModelReasoningEffort? = nil) throws {
+         reasoningEffort: ModelReasoningEffort? = nil,
+         chatTemplate: String? = nil) throws {
         self.tokenizer = tokenizer
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
+        self.chatTemplateOverride = chatTemplate
 
         let resolved = try Self.resolveChatMLTokens(tokenizer)
         try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
@@ -268,11 +283,19 @@ public struct GFTokenizer: @unchecked Sendable {
         self.reasoningEffort = activeEffort
         let context = Self.templateContext(thinkingEnabled: thinkingMode.isEnabled,
                                            reasoningEffort: activeEffort)
+        let template = chatTemplate.map(ChatTemplateArgument.literal)
         self.generationSuffix = Self.deriveGenerationSuffix(
-            tokenizer, thinkingEnabled: thinkingMode.isEnabled, context: context)
+            tokenizer, thinkingEnabled: thinkingMode.isEnabled, context: context,
+            template: template)
         self.effortSystemInstruction = thinkingMode.isEnabled
-            ? Self.deriveEffortSystemInstruction(tokenizer, context: context)
+            ? Self.deriveEffortSystemInstruction(tokenizer, context: context, template: template)
             : nil
+    }
+
+    /// The template every render uses: the override when one was given,
+    /// otherwise nil, which selects the tokenizer folder's own.
+    private var chatTemplateArgument: ChatTemplateArgument? {
+        chatTemplateOverride.map(ChatTemplateArgument.literal)
     }
 
     /// The Jinja context shared by every bundled-template render: the binary
@@ -519,18 +542,19 @@ public struct GFTokenizer: @unchecked Sendable {
     /// token-level difference between the two renders.
     private static func deriveGenerationSuffix(_ tokenizer: any Tokenizer,
                                                thinkingEnabled: Bool,
-                                               context: [String: any Sendable]) -> String {
+                                               context: [String: any Sendable],
+                                               template: ChatTemplateArgument?) -> String {
         let fallback = thinkingEnabled
             ? Self.fallbackChatMLGenerationSuffixThinking
             : Self.fallbackChatMLGenerationSuffix
-        guard tokenizer.hasChatTemplate else {
+        guard tokenizer.hasChatTemplate || template != nil else {
             return fallback
         }
         let probe: [Tokenizers.Message] = [["role": "user", "content": ""]]
         do {
             let withPrompt = try tokenizer.applyChatTemplate(
                 messages: probe,
-                chatTemplate: nil,
+                chatTemplate: template,
                 addGenerationPrompt: true,
                 truncation: false,
                 maxLength: nil,
@@ -538,7 +562,7 @@ public struct GFTokenizer: @unchecked Sendable {
                 additionalContext: context)
             let withoutPrompt = try tokenizer.applyChatTemplate(
                 messages: probe,
-                chatTemplate: nil,
+                chatTemplate: template,
                 addGenerationPrompt: false,
                 truncation: false,
                 maxLength: nil,
@@ -563,13 +587,14 @@ public struct GFTokenizer: @unchecked Sendable {
     /// templates render no leading system block at all (nil).
     private static func deriveEffortSystemInstruction(
         _ tokenizer: any Tokenizer,
-        context: [String: any Sendable]
+        context: [String: any Sendable],
+        template: ChatTemplateArgument?
     ) -> String? {
-        guard tokenizer.hasChatTemplate else { return nil }
+        guard tokenizer.hasChatTemplate || template != nil else { return nil }
         let probe: [Tokenizers.Message] = [["role": "user", "content": "x"]]
         guard let ids = try? tokenizer.applyChatTemplate(
             messages: probe,
-            chatTemplate: nil,
+            chatTemplate: template,
             addGenerationPrompt: false,
             truncation: false,
             maxLength: nil,
@@ -676,7 +701,7 @@ public struct GFTokenizer: @unchecked Sendable {
 
     public func encodeToolChat(messages: [Message],
                                tools: [FunctionDefinition]) throws -> [Int32] {
-        guard tokenizer.hasChatTemplate else {
+        guard tokenizer.hasChatTemplate || chatTemplateOverride != nil else {
             throw GFTokenizerError.missingToolTemplate
         }
         let upstreamMessages: [Tokenizers.Message] = try messages.map { message in
@@ -712,7 +737,7 @@ public struct GFTokenizer: @unchecked Sendable {
         }
         return try tokenizer.applyChatTemplate(
             messages: upstreamMessages,
-            chatTemplate: nil,
+            chatTemplate: chatTemplateArgument,
             addGenerationPrompt: true,
             truncation: false,
             maxLength: nil,
@@ -747,11 +772,30 @@ public struct GFTokenizer: @unchecked Sendable {
         // second up to the turn's closing `<|im_end|>`; anything else (the
         // `<think>` stripping moving because of the tail, say) is refused, and
         // the caller re-prefills.
-        let turnCount = cachedMessages.count + 1
-        guard incomingMessages.count > turnCount,
-              incomingMessages[cachedMessages.count].role == .assistant,
+        guard cachedMessages.count < incomingMessages.count,
               !incomingMessages[cachedMessages.count].toolCalls.isEmpty else {
             throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+        }
+        return try encodeTemplateContinuation(cachedMessages: cachedMessages,
+                                              incomingMessages: incomingMessages,
+                                              tools: tools)
+    }
+
+    /// The tail after a cached assistant turn, rendered by the chat template
+    /// itself and verified: the conversation through the turn must be a token
+    /// prefix of the whole incoming one up to the turn's closing `<|im_end|>`,
+    /// or this throws and the caller re-prefills. Used for tool results, and
+    /// for every continuation under a chat-template override, where the manual
+    /// ChatML renderer is not the template the prompt was rendered with.
+    public func encodeTemplateContinuation(
+        cachedMessages: [Message],
+        incomingMessages: [Message],
+        tools: [FunctionDefinition]
+    ) throws -> [Int32] {
+        let turnCount = cachedMessages.count + 1
+        guard incomingMessages.count > turnCount,
+              incomingMessages[cachedMessages.count].role == .assistant else {
+            throw GFTokenizerError.unsupportedForDialect("template KV continuation")
         }
         let throughTurn = try encodeToolChat(
             messages: Array(incomingMessages.prefix(turnCount)), tools: tools)
@@ -760,14 +804,16 @@ public struct GFTokenizer: @unchecked Sendable {
               close < full.count,
               full[close] == endOfTurnID,
               full[..<close].elementsEqual(throughTurn[..<close]) else {
-            throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+            throw GFTokenizerError.unsupportedForDialect("template KV continuation")
         }
         return Array(full[close...])
     }
 }
 
 private enum GFTokenizerLoadSource: Hashable {
-    case local(String, ModelThinkingMode, ModelReasoningEffort?)
+    /// The chat-template override is part of the key: the same folder under
+    /// another template is a different tokenizer.
+    case local(String, ModelThinkingMode, ModelReasoningEffort?, String?)
 }
 
 private actor GFTokenizerLoadCoordinator {
@@ -784,11 +830,12 @@ private actor GFTokenizerLoadCoordinator {
         // share the task result instead of owning its cancellation.
         let task = Task.detached(priority: .userInitiated) { () throws -> GFTokenizer in
             switch source {
-            case .local(let path, let thinkingMode, let reasoningEffort):
+            case .local(let path, let thinkingMode, let reasoningEffort, let chatTemplate):
                 return try await GFTokenizer.loadUncached(
                     from: URL(fileURLWithPath: path),
                     thinkingMode: thinkingMode,
-                    reasoningEffort: reasoningEffort)
+                    reasoningEffort: reasoningEffort,
+                    chatTemplate: chatTemplate)
             }
         }
         tasks[source] = task

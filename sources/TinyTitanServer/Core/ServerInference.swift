@@ -471,6 +471,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             expertCacheBudgetBytes: Int? = nil,
                             mtpModelDirectory: URL? = nil,
                             mtpMemoryMiB: Int = StreamingMTPMemoryPlan.defaultBudgetMiB,
+                            chatTemplate: String? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
         guard let tokenizerFolder else {
@@ -491,7 +492,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let tokenizer = try await GFTokenizer.load(
             from: tokenizerFolder,
             thinkingMode: thinkingMode,
-            reasoningEffort: reasoningEffort)
+            reasoningEffort: reasoningEffort,
+            chatTemplate: chatTemplate)
         // A caller managing model residency supplies its own context so one
         // MTLCommandQueue and one compiled shader library survive across
         // unload/reload cycles (MetalContext.deinit documents that queue
@@ -686,7 +688,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             try RawCompletionScratch(context: context, vocab: model.config.vocabSize,
                                      logitSoftcap: Float(model.config.finalLogitSoftcap))
         }
-        let templateDigest = SHA256.hash(data: try Data(contentsOf: templateURL))
+        // The template the prompts are actually rendered with: an override's
+        // text, so a cached prefix is never offered across templates.
+        let templateBytes = try chatTemplate.map { Data($0.utf8) } ?? Data(contentsOf: templateURL)
+        let templateDigest = SHA256.hash(data: templateBytes)
             .map { String(format: "%02x", $0) }
             .joined()
         let runtimeIdentity = [
@@ -1536,10 +1541,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         guard let reasoning, !reasoning.matches(loadedReasoning) else {
             return tokenizer
         }
+        // The session's own template: a request at another reasoning level is
+        // rendered with the same override as the loaded one.
         return try await GFTokenizer.load(
             from: tokenizerFolder,
             thinkingMode: reasoning.thinkingMode,
-            reasoningEffort: reasoning.effort)
+            reasoningEffort: reasoning.effort,
+            chatTemplate: tokenizer.chatTemplateOverride)
     }
 
     private func encodePrompt(
@@ -1558,7 +1566,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         tools: [GFTokenizer.FunctionDefinition],
         usesToolTemplate: Bool
     ) throws -> [Int32] {
-        if usesToolTemplate {
+        // Under a chat-template override every prompt goes through that
+        // template: the manual ChatML renderer mirrors the install's own
+        // template, not the override (the Sharp template adds its own system
+        // instruction, for one).
+        if usesToolTemplate || tokenizer.chatTemplateOverride != nil {
             return try tokenizer.encodeToolChat(messages: messages, tools: tools)
         }
         let rendered = try tokenizer.applyChatTemplate(messages)

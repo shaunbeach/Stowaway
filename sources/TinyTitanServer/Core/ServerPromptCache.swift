@@ -185,6 +185,13 @@ struct ServerPromptCache: Sendable {
         let continuation = Array(request.messages.dropFirst(inputCount + 1))
 
         if entry.assistantTurn.message.toolCalls.isEmpty {
+            if tokenizer.chatTemplateOverride != nil {
+                return matchTemplateTextContinuation(
+                    entry: entry,
+                    request: request,
+                    continuation: continuation,
+                    tokenizer: tokenizer)
+            }
             return matchTextContinuation(
                 entry: entry,
                 continuation: continuation,
@@ -256,6 +263,31 @@ struct ServerPromptCache: Sendable {
                 bridge = entry.uncommittedBoundaryTokenIDs + bridge
             }
         } else if bridge.first != entry.uncommittedBoundaryTokenIDs.first {
+            return nil
+        }
+        return (entry.kvBackedTokenIDs + bridge, entry.kvPosition)
+    }
+
+    /// A text continuation under a chat-template override. The manual ChatML
+    /// bridge `matchTextContinuation` builds mirrors the install's own
+    /// template; under an override the tail is rendered by that template and
+    /// verified against the full render instead (`encodeTemplateContinuation`),
+    /// so a template that renders a user turn differently re-prefills rather
+    /// than resuming on a prompt the model was never meant to see.
+    private func matchTemplateTextContinuation(
+        entry: ServerPromptCacheEntry,
+        request: ValidatedChatRequest,
+        continuation: [GFTokenizer.Message],
+        tokenizer: GFTokenizer
+    ) -> (effective: [Int32], cached: Int)? {
+        guard let last = continuation.last,
+              last.role == .user,
+              entry.assistantTurn.rawStopReason == .endOfTurn,
+              let bridge = try? tokenizer.encodeTemplateContinuation(
+                cachedMessages: entry.inputMessages,
+                incomingMessages: request.messages,
+                tools: request.tools),
+              bridge.first == entry.uncommittedBoundaryTokenIDs.first else {
             return nil
         }
         return (entry.kvBackedTokenIDs + bridge, entry.kvPosition)

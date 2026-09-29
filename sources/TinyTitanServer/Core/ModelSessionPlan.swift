@@ -93,6 +93,9 @@ public struct ModelSessionPlan: Sendable {
     public let expertCacheBudgetBytes: Int?
     public let mtpModelDirectory: URL?
     public let mtpMemoryMiB: Int
+    /// A chat template rendered instead of the install's own (`--chat-template`),
+    /// as its text; nil renders the install's.
+    public let chatTemplate: String?
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -110,7 +113,8 @@ public struct ModelSessionPlan: Sendable {
                 expertCacheSlots: Int?,
                 expertCacheBudgetBytes: Int? = nil,
                 mtpModelDirectory: URL?,
-                mtpMemoryMiB: Int) {
+                mtpMemoryMiB: Int,
+                chatTemplate: String? = nil) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -128,6 +132,7 @@ public struct ModelSessionPlan: Sendable {
         self.expertCacheBudgetBytes = expertCacheBudgetBytes
         self.mtpModelDirectory = mtpModelDirectory
         self.mtpMemoryMiB = mtpMemoryMiB
+        self.chatTemplate = chatTemplate
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -141,7 +146,8 @@ public struct ModelSessionPlan: Sendable {
                             modelDirectory: URL,
                             thinking: ModelThinkingMode,
                             reasoningEffort: ModelReasoningEffort?,
-                            mtpModelDirectory: URL?) -> ModelSessionPlan {
+                            mtpModelDirectory: URL?,
+                            chatTemplate: String? = nil) -> ModelSessionPlan {
         ModelSessionPlan(
             modelDirectory: modelDirectory,
             maxContext: arguments.maxContext,
@@ -162,7 +168,8 @@ public struct ModelSessionPlan: Sendable {
             expertCacheSlots: arguments.expertCacheSlots,
             expertCacheBudgetBytes: arguments.expertCacheBudgetBytes,
             mtpModelDirectory: mtpModelDirectory,
-            mtpMemoryMiB: arguments.mtpMemoryMiB)
+            mtpMemoryMiB: arguments.mtpMemoryMiB,
+            chatTemplate: chatTemplate)
     }
 
     public func makeSession(
@@ -186,6 +193,7 @@ public struct ModelSessionPlan: Sendable {
             expertCacheBudgetBytes: expertCacheBudgetBytes,
             mtpModelDirectory: mtpModelDirectory,
             mtpMemoryMiB: mtpMemoryMiB,
+            chatTemplate: chatTemplate,
             reusingContext: reusingContext)
     }
 

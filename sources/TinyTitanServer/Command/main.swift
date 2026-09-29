@@ -49,6 +49,22 @@ do {
     // to one under MTP, and both the plan and the coordinator read it so they
     // cannot disagree.
     let concurrency = arguments.sessionSlots
+    // Read once at launch, so a missing or unreadable --chat-template fails
+    // here rather than on the first request.
+    let chatTemplate: String? = try arguments.chatTemplatePath.map { path in
+        do {
+            return try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw ServerArgumentError.invalid("--chat-template: cannot read \(path): \(error.localizedDescription)")
+        }
+    }
+    if let path = arguments.chatTemplatePath {
+        // stderr, which is unbuffered: stdout reaches a log file only when its
+        // buffer fills or the process exits cleanly, so a stopped server's log
+        // would otherwise not say which template it rendered with.
+        FileHandle.standardError.write(Data(
+            "chat template: \(path) (rendered instead of the install's own)\n".utf8))
+    }
     let makePlan = { ModelSessionPlan.from(
         arguments: arguments,
         modelDirectory: modelURL,
@@ -56,7 +72,8 @@ do {
         reasoningEffort: reasoning.effort,
         mtpModelDirectory: arguments.mtpModel.map {
             URL(fileURLWithPath: $0).standardizedFileURL
-        }) }
+        },
+        chatTemplate: chatTemplate) }
 
     let backend: any ServerInferenceBackend
     let facts: ModelSessionFacts
@@ -206,7 +223,7 @@ do {
         let engine = initialEngine.map { " engine=\($0)" } ?? ""
         print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) models=\(router.servedModels.count) initial=\(facts.modelID)\(engine) context=\(arguments.maxContext) concurrency=\(concurrency) prompt_cache=\(facts.promptCacheMode.rawValue) reasoning=\(arguments.requestedReasoningLevel.rawValue) dynamic=on")
     } else {
-        print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)")
+        print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")")
     }
     WatchdogConfiguration.shared.announce()
     if arguments.unloadDiscardsWarmCache {

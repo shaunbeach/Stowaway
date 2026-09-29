@@ -41,6 +41,14 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
   deletes installs between an internal drive and an external one, re-verifying
   each move so the model still loads.
+- **Another model's chat template on an existing install.**
+  `TinyTitanServer --chat-template <file>` renders prompts with a different
+  Jinja template without touching the install or its receipt; every prompt,
+  with or without tools, goes through it, and prompt-cache continuations are
+  verified against it. Tiel-Coder is Ornith 1.5's weights with the Sharp
+  template (checked tensor by tensor against Ornith's checkpoint), so the
+  Ornith install plus Tiel's template, `--model-id tiel-coder-35b-a3b`, is
+  Tiel, and unlike Tiel on llama.cpp it reasons before tool calls.
 - **An installer for the faster server.** `tools/install_optimized.sh` swaps
   this build into an existing TinyTitan install, with `--restore` to undo it.
 
