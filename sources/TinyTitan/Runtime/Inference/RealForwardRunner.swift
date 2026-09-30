@@ -1114,10 +1114,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             throw InferenceStateSnapshotError.invalidPosition(kv?.position ?? 0)
         }
         // KV written under image positions restores only with its rotary
-        // offset, which a snapshot does not carry; refuse rather than restore
-        // a state that would decode at the wrong positions.
-        guard !hasVisionState() else {
-            throw VisionError.unsupportedPrefill("a vision sequence cannot be snapshotted")
+        // offset, so the snapshot carries it. An image still waiting to be
+        // prefilled is not state yet.
+        guard pendingVision == nil else {
+            throw VisionError.unsupportedPrefill("an attached image has not been prefilled")
         }
         let kvLengths = try kv.snapshotSegmentLengths(at: kv.position)
         let gdnLengths = gdnState?.snapshotSegmentLengths() ?? []
@@ -1146,7 +1146,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 position: kv.position,
                 kvSegmentLengths: kvLengths,
                 gdnSegmentLengths: gdnLengths,
-                payloadBytes: payloadBytes),
+                payloadBytes: payloadBytes,
+                ropePositionOffset: ropePositionOffset(slot: 0),
+                holdsImages: visionKVSlots.contains(0)),
             payload: payload)
     }
 
@@ -1159,8 +1161,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
 
     public func restoreInferenceState(_ snapshot: InferenceStateSnapshot) throws {
-        // A snapshot is always a text sequence (a vision one refuses to be
-        // captured), so whatever image offset the live KV had goes with it.
+        // Whatever image state the live KV had goes; the snapshot's own is
+        // put back once its KV is in place.
         clearVisionState()
         do {
             let descriptor = snapshot.descriptor
@@ -1220,6 +1222,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 }
             }
             resetTransientState()
+            setRopePositionOffset(descriptor.ropePositionOffset ?? 0, slot: 0)
+            if descriptor.holdsImages == true { visionKVSlots.insert(0) }
         } catch {
             reset()
             throw error

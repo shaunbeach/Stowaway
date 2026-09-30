@@ -302,9 +302,10 @@ final class ServerVision: @unchecked Sendable {
                              sections: SIMD2(UInt32(section[1]), UInt32(section[2])))
     }
 
-    /// How many prompt tokens `image`'s placeholder token becomes, from its
-    /// dimensions alone.
-    func tokenCount(for image: RequestImage) -> Int? {
+    /// The language-model grid `image` will take -- rows by columns of
+    /// image tokens -- from its dimensions alone, exactly as encoding it will
+    /// size it. Nil when the header cannot be read.
+    func plannedGrid(for image: RequestImage) -> (height: Int, width: Int)? {
         guard let source = CGImageSourceCreateWithData(image.data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               var width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -315,93 +316,124 @@ final class ServerVision: @unchecked Sendable {
         }
         switch tower {
         case .qwen(let encoder, let limits, _):
-            let config = encoder.config
+            let factor = encoder.config.sideFactor
             guard let size = try? VisionImagePreprocessor.smartResize(
-                height: height, width: width, factor: config.sideFactor, limits: limits) else { return nil }
-            return (size.height / config.sideFactor) * (size.width / config.sideFactor)
+                height: height, width: width, factor: factor, limits: limits) else { return nil }
+            return (size.height / factor, size.width / factor)
         case .gemma(let encoder, let softTokens, _, _):
             let config = encoder.config
             guard let size = try? GemmaImagePreprocessor.targetSize(
                 height: height, width: width, config: config, softTokens: softTokens) else { return nil }
-            // The one placeholder token becomes the markers and the rows.
-            return (size.height / config.sideFactor) * (size.width / config.sideFactor) + 2
+            return (size.height / config.sideFactor, size.width / config.sideFactor)
         }
     }
 
-    struct Prepared {
-        let promptIDs: [Int32]
-        let input: VisionPrefillInput
-        let imageTokens: Int
-        let encodeSeconds: Double
+    /// How many prompt tokens `image`'s placeholder token becomes, from its
+    /// dimensions alone.
+    func tokenCount(for image: RequestImage) -> Int? {
+        guard let grid = plannedGrid(for: image) else { return nil }
+        // Gemma's one placeholder token becomes the markers and the rows.
+        if case .gemma = tower { return grid.height * grid.width + 2 }
+        return grid.height * grid.width
     }
 
-    /// Encode `images` and expand each placeholder in `promptIDs` into the
-    /// image's run of tokens. The placeholders are matched to the images in
-    /// order; a prompt whose placeholder count differs from its image count
-    /// (the user typed the marker as text) is refused rather than guessed at.
-    func prepare(promptIDs: [Int32], images: [RequestImage]) throws -> Prepared {
-        let slots = promptIDs.indices.filter { promptIDs[$0] == imageTokenID }
+    /// Hex SHA-256 of each image's bytes: what tells two images apart in the
+    /// prompt cache, whose tokens cannot (every image's placeholders are the
+    /// same token).
+    static func digests(_ images: [RequestImage]) -> [String] {
+        images.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() }
+    }
+
+    /// Expand each image placeholder at or after `start` into the image's run
+    /// of tokens -- Qwen's run (its markers are already in the prompt), or
+    /// Gemma's begin marker, run and end marker -- sized from the images'
+    /// dimensions, without encoding them. The placeholders are matched to
+    /// `images` in order; a count that differs (the user typed the marker as
+    /// text) is refused rather than guessed at. Returns the spans in the
+    /// expanded tokens' positions.
+    func expand(_ ids: [Int32], from start: Int = 0,
+                images: ArraySlice<RequestImage>) throws -> (ids: [Int32], spans: [VisionImageSpan]) {
+        let slots = ids.indices.filter { $0 >= start && ids[$0] == imageTokenID }
         guard slots.count == images.count else {
             throw ServerRequestError.invalid(
                 message: "the prompt holds \(slots.count) image placeholder(s) for \(images.count) image(s); "
                     + "remove any literal image-token text such as <|image_pad|> or <|image|>",
                 param: "messages", code: "invalid_value")
         }
-        let start = Date()
         var expanded: [Int32] = []
-        var spans: [VisionPrefillInput.Image] = []
+        var spans: [VisionImageSpan] = []
         var cursor = 0
-        var imageTokens = 0
         for (index, (slot, image)) in zip(slots, images).enumerated() {
-            expanded += promptIDs[cursor..<slot]
-            let row: VisionPrefillInput.Image
-            do {
-                row = try encode(image, tokenStart: &expanded)
-            } catch let error as VisionImagePreprocessor.PreprocessError {
-                throw ServerRequestError.invalid(message: "image \(index + 1): \(error)",
-                                                 param: "messages", code: "invalid_image")
+            guard let grid = plannedGrid(for: image) else {
+                throw ServerRequestError.invalid(
+                    message: "image \(images.startIndex + index + 1): "
+                        + "\(VisionImagePreprocessor.PreprocessError.undecodable)",
+                    param: "messages", code: "invalid_image")
             }
-            spans.append(row)
-            imageTokens += row.span.tokenCount
+            expanded += ids[cursor..<slot]
+            if case .gemma(_, _, let begin, _) = tower { expanded.append(begin) }
+            let span = VisionImageSpan(tokenStart: expanded.count,
+                                       gridHeight: grid.height, gridWidth: grid.width)
+            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
+            if case .gemma(_, _, _, let end) = tower { expanded.append(end) }
+            spans.append(span)
             cursor = slot + 1
         }
-        expanded += promptIDs[cursor...]
-        let sections: SIMD2<UInt32>
-        if case .qwen(_, _, let qwenSections) = tower { sections = qwenSections } else { sections = .zero }
-        return Prepared(promptIDs: expanded,
-                        input: VisionPrefillInput(images: spans, sections: sections),
-                        imageTokens: imageTokens,
-                        encodeSeconds: Date().timeIntervalSince(start))
+        expanded += ids[cursor...]
+        return (expanded, spans)
     }
 
-    /// Encode one image and append its tokens to `expanded`: Qwen's run of
-    /// image tokens (its markers are already in the prompt), or Gemma's
-    /// begin marker, run and end marker.
-    private func encode(_ image: RequestImage,
-                        tokenStart expanded: inout [Int32]) throws -> VisionPrefillInput.Image {
-        switch tower {
-        case .qwen(let encoder, let limits, _):
-            let config = encoder.config
-            let pre = try VisionImagePreprocessor.preprocess(data: image.data, config: config, limits: limits)
-            let embeddings = try encoder.encode(pre)
-            let span = VisionImageSpan(tokenStart: expanded.count,
-                                       gridHeight: pre.gridHeight / config.spatialMergeSize,
-                                       gridWidth: pre.gridWidth / config.spatialMergeSize)
-            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
-            return VisionPrefillInput.Image(span: span, embeddings: embeddings)
-        case .gemma(let encoder, let softTokens, let begin, let end):
-            let config = encoder.config
-            let pre = try GemmaImagePreprocessor.preprocess(data: image.data, config: config,
-                                                            softTokens: softTokens)
-            let embeddings = try encoder.encode(pre)
-            expanded.append(begin)
-            let span = VisionImageSpan(tokenStart: expanded.count,
-                                       gridHeight: pre.gridHeight / config.poolingKernel,
-                                       gridWidth: pre.gridWidth / config.poolingKernel)
-            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
-            expanded.append(end)
-            return VisionPrefillInput.Image(span: span, embeddings: embeddings)
+    /// Encode `images` into the rows for `spans` (from `expand`, in order).
+    func encode(_ images: ArraySlice<RequestImage>, spans: [VisionImageSpan]) throws -> VisionPrefillInput {
+        precondition(images.count == spans.count, "one span per image")
+        var rows: [VisionPrefillInput.Image] = []
+        for (index, (image, span)) in zip(images, spans).enumerated() {
+            let embeddings: MTLBuffer
+            let grid: (height: Int, width: Int)
+            do {
+                switch tower {
+                case .qwen(let encoder, let limits, _):
+                    let config = encoder.config
+                    let pre = try VisionImagePreprocessor.preprocess(data: image.data, config: config,
+                                                                     limits: limits)
+                    embeddings = try encoder.encode(pre)
+                    grid = (pre.gridHeight / config.spatialMergeSize, pre.gridWidth / config.spatialMergeSize)
+                case .gemma(let encoder, let softTokens, _, _):
+                    let config = encoder.config
+                    let pre = try GemmaImagePreprocessor.preprocess(data: image.data, config: config,
+                                                                    softTokens: softTokens)
+                    embeddings = try encoder.encode(pre)
+                    grid = (pre.gridHeight / config.poolingKernel, pre.gridWidth / config.poolingKernel)
+                }
+            } catch let error as VisionImagePreprocessor.PreprocessError {
+                throw ServerRequestError.invalid(message: "image \(images.startIndex + index + 1): \(error)",
+                                                 param: "messages", code: "invalid_image")
+            }
+            // The plan sized the prompt from the header; the decoded image
+            // must agree, or the rows would not fill their placeholders.
+            guard grid.height == span.gridHeight, grid.width == span.gridWidth else {
+                throw ServerRequestError.invalid(
+                    message: "image \(images.startIndex + index + 1) decoded to a \(grid.height)x\(grid.width) "
+                        + "grid; its header promised \(span.gridHeight)x\(span.gridWidth)",
+                    param: "messages", code: "invalid_image")
+            }
+            rows.append(VisionPrefillInput.Image(span: span, embeddings: embeddings))
         }
+        let sections: SIMD2<UInt32>
+        if case .qwen(_, _, let qwenSections) = tower { sections = qwenSections } else { sections = .zero }
+        return VisionPrefillInput(images: rows, sections: sections)
+    }
+
+    /// Number of images whose tokens lie in `ids`: runs of the image token,
+    /// which the markers between two images always separate.
+    func imageRuns(in ids: ArraySlice<Int32>) -> Int {
+        var runs = 0
+        var previous: Int32?
+        for id in ids {
+            if id == imageTokenID && previous != imageTokenID { runs += 1 }
+            previous = id
+        }
+        return runs
     }
 }
 

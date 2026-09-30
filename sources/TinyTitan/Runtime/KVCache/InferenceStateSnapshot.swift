@@ -10,17 +10,28 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
     public let kvSegmentLengths: [Int]
     public let gdnSegmentLengths: [Int]
     public let payloadBytes: Int
+    /// Distance between a token's rotary position and its KV index that a
+    /// Qwen image prompt leaves behind (see `RealForwardRunner+Vision`); nil
+    /// for zero, which is every text sequence and every snapshot written
+    /// before images could be snapshotted.
+    public let ropePositionOffset: Int?
+    /// True when the KV holds image rows. Nil for false.
+    public let holdsImages: Bool?
 
     public init(version: Int = currentVersion,
                 position: Int,
                 kvSegmentLengths: [Int],
                 gdnSegmentLengths: [Int],
-                payloadBytes: Int) {
+                payloadBytes: Int,
+                ropePositionOffset: Int? = nil,
+                holdsImages: Bool? = nil) {
         self.version = version
         self.position = position
         self.kvSegmentLengths = kvSegmentLengths
         self.gdnSegmentLengths = gdnSegmentLengths
         self.payloadBytes = payloadBytes
+        self.ropePositionOffset = ropePositionOffset == 0 ? nil : ropePositionOffset
+        self.holdsImages = holdsImages == true ? true : nil
     }
 }
 

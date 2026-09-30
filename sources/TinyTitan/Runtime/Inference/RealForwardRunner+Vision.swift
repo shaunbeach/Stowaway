@@ -6,13 +6,15 @@ import Metal
 /// (Qwen) or keep ordinary positions while each image's tokens see the whole
 /// image on the sliding layers (Gemma 4).
 ///
-/// A vision prompt is prefilled whole, from position 0, on slot 0 -- the
-/// server never resumes one from the prompt cache -- so the positions are
-/// planned once for the prompt and sliced per chunk. What outlives the prefill
-/// is one number per slot, `ropePositionOffsets`: after an image a token's
-/// rotary position trails its KV index, and decode adds the difference back.
-/// A text-only sequence leaves it at zero, and every rotary call then gets the
-/// same position it always did.
+/// Images are prefilled on slot 0. A Qwen image prompt is prefilled from
+/// position 0, so its mRoPE positions are planned once for the prompt and
+/// sliced per chunk; a Gemma one may also continue a cached sequence. What
+/// outlives the prefill is one number per slot, `ropePositionOffsets`: after
+/// a Qwen image a token's rotary position trails its KV index, and decode and
+/// any later text prefill add the difference back. It travels with an
+/// inference-state snapshot, so a cached image conversation resumes at the
+/// right positions. A text-only sequence leaves it at zero, and every rotary
+/// call then gets the same position it always did.
 extension RealForwardRunner {
     public enum VisionError: Error, Equatable, CustomStringConvertible {
         case unsupportedModel(String)
@@ -100,9 +102,9 @@ extension RealForwardRunner {
         position + ropePositionOffset(slot: slot)
     }
 
-    /// True while a slot's KV holds an image. Such a state must not be
-    /// snapshotted into the prompt cache: the offset is not part of the
-    /// snapshot, and the image is not part of its token key.
+    /// True while a slot's KV holds an image. A snapshot carries this (and
+    /// the offset); the prompt cache keys such an entry on its images too,
+    /// since every image's placeholders are the same tokens.
     public func hasVisionState(slot: Int = 0) -> Bool {
         ropePositionOffset(slot: slot) != 0 || visionKVSlots.contains(slot)
             || (slot == 0 && pendingVision != nil)
@@ -115,9 +117,15 @@ extension RealForwardRunner {
         guard slot == 0 else {
             throw VisionError.unsupportedPrefill("only slot 0 prefills images")
         }
-        guard startPosition == 0 else {
+        // mRoPE positions are planned for a whole prompt; Gemma's are ordinary
+        // positions, so its images can arrive in a continuation too.
+        guard startPosition == 0 || visionUsesBidirectionalBlocks else {
             throw VisionError.unsupportedPrefill(
                 "an image prompt must be prefilled from position 0, not \(startPosition)")
+        }
+        guard input.images.allSatisfy({ $0.span.tokenStart >= startPosition
+                                        && $0.span.tokenEnd <= startPosition + tokenCount }) else {
+            throw VisionError.unsupportedPrefill("an image lies outside the tokens being prefilled")
         }
         if !visionUsesBidirectionalBlocks {
             activeVisionPositions = try MRoPEPositions.plan(
@@ -143,9 +151,12 @@ extension RealForwardRunner {
             throw VisionError.unsupportedPrefill(
                 "an image of \(image.span.tokenCount) tokens does not fit the \(chunk)-token prefill chunk")
         }
+        // The planner works in offsets into the tokens being prefilled.
         return PrefillChunkPlanner.spans(tokenCount: tokenCount, startPosition: startPosition,
                                          chunkTokens: config.chunkTokens,
-                                         keepingWhole: input.images.map { $0.span.tokenStart..<$0.span.tokenEnd })
+                                         keepingWhole: input.images.map {
+                                             ($0.span.tokenStart - startPosition)..<($0.span.tokenEnd - startPosition)
+                                         })
     }
 
     /// Leave the slot's rotary offset behind for decode and forget the input.

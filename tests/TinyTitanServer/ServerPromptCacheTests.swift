@@ -61,6 +61,99 @@ struct ServerPromptCacheTests {
         #expect(effective[cached] == tokenizer.endOfTurnID)
     }
 
+    /// Every image's placeholders are the same tokens, so an entry holding
+    /// images matches only a request that starts with the same images, in the
+    /// same order: a follow-up about the same picture resumes, a different
+    /// picture with an identical prompt does not, and text alone never lands
+    /// on an image entry.
+    @Test func anEntryWithImagesMatchesOnlyTheSameImages() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let initial = request(messages: [
+            GFTokenizer.Message(role: .user, content: "look"),
+        ])
+        let prompt = tokenizer.encode(try tokenizer.applyChatTemplate(initial.messages), addBOS: false)
+        let kvBacked = prompt + tokenizer.encode("a cat", addBOS: false)
+        var cache = ServerPromptCache()
+        cache.publish(
+            domain: domain, request: initial, content: "a cat", calls: [],
+            result: rawResult(prompt: prompt, kvBacked: kvBacked,
+                              boundary: tokenizer.endOfTurnID, reason: .endOfTurn),
+            imageDigests: ["cat"])
+        #expect(cache.entries.first?.imageDigests == ["cat"])
+
+        let followUp = request(messages: initial.messages + [
+            GFTokenizer.Message(role: .assistant, content: "a cat"),
+            GFTokenizer.Message(role: .user, content: "what colour?"),
+        ])
+        let rendered = tokenizer.encode(try tokenizer.applyChatTemplate(followUp.messages), addBOS: false)
+        func match(_ digests: [String]) -> ServerPromptCacheMatch {
+            cache.match(domain: domain, request: followUp, renderedPromptIDs: rendered,
+                        tokenizer: tokenizer, imageDigests: digests)
+        }
+        guard case .hit(_, _, let cached) = match(["cat"]) else {
+            Issue.record("the same image should resume")
+            return
+        }
+        #expect(cached == kvBacked.count)
+        #expect(match(["cat", "dog"]) != .miss)   // a new image later in the tail
+        #expect(match(["dog"]) == .miss)          // another picture, same words
+        #expect(match([]) == .miss)               // no image at all
+    }
+
+    /// A text entry has no images to disagree with; a request with images
+    /// may resume on it (the images then come after the cached prefix).
+    @Test func aTextEntryStillMatchesARequestWithLaterImages() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let initial = request(messages: [GFTokenizer.Message(role: .user, content: "hi")])
+        let prompt = tokenizer.encode(try tokenizer.applyChatTemplate(initial.messages), addBOS: false)
+        let kvBacked = prompt + tokenizer.encode("hello", addBOS: false)
+        var cache = ServerPromptCache()
+        cache.publish(
+            domain: domain, request: initial, content: "hello", calls: [],
+            result: rawResult(prompt: prompt, kvBacked: kvBacked,
+                              boundary: tokenizer.endOfTurnID, reason: .endOfTurn))
+        #expect(cache.entries.first?.imageDigests == nil)
+        let next = request(messages: initial.messages + [
+            GFTokenizer.Message(role: .assistant, content: "hello"),
+            GFTokenizer.Message(role: .user, content: "see this"),
+        ])
+        let rendered = tokenizer.encode(try tokenizer.applyChatTemplate(next.messages), addBOS: false)
+        #expect(cache.match(domain: domain, request: next, renderedPromptIDs: rendered,
+                            tokenizer: tokenizer, imageDigests: ["cat"]) != .miss)
+    }
+
+    /// Entries written before images were cached decode as text entries.
+    @Test func anEntryWithoutDigestsDecodesAsText() throws {
+        let entry = ServerPromptCacheEntry(
+            id: UUID(), domain: domain, inputMessages: [], tools: [],
+            assistantTurn: CachedAssistantTurn(
+                message: GFTokenizer.Message(role: .assistant, content: "x"), rawStopReason: .endOfTurn),
+            kvBackedTokenIDs: [1, 2], uncommittedBoundaryTokenIDs: [3], kvPosition: 2)
+        let data = try JSONEncoder().encode(entry)
+        #expect(!String(decoding: data, as: UTF8.self).contains("imageDigests"))
+        let decoded = try JSONDecoder().decode(ServerPromptCacheEntry.self, from: data)
+        #expect(decoded.imageDigests == nil)
+        #expect(decoded == entry)
+    }
+
+    /// A snapshot carries a Qwen image prompt's rotary offset and whether its
+    /// KV holds images; one written before that decodes as a text sequence.
+    @Test func snapshotDescriptorCarriesImageStateAndReadsOldOnes() throws {
+        let image = InferenceStateSnapshotDescriptor(
+            position: 10, kvSegmentLengths: [4], gdnSegmentLengths: [], payloadBytes: 4,
+            ropePositionOffset: -37, holdsImages: true)
+        let roundTrip = try JSONDecoder().decode(
+            InferenceStateSnapshotDescriptor.self, from: JSONEncoder().encode(image))
+        #expect(roundTrip.ropePositionOffset == -37 && roundTrip.holdsImages == true)
+        let text = InferenceStateSnapshotDescriptor(
+            position: 10, kvSegmentLengths: [4], gdnSegmentLengths: [], payloadBytes: 4,
+            ropePositionOffset: 0, holdsImages: false)
+        #expect(text.ropePositionOffset == nil && text.holdsImages == nil)
+        let old = #"{"version":1,"position":10,"kvSegmentLengths":[4],"gdnSegmentLengths":[],"payloadBytes":4}"#
+        let decoded = try JSONDecoder().decode(InferenceStateSnapshotDescriptor.self, from: Data(old.utf8))
+        #expect(decoded == text)
+    }
+
     /// An agent loop: the model writes a line of prose, calls a tool, and the
     /// client sends the turn back (prose included) with the result. The KV
     /// holds the turn as generated -- reasoning and all -- so the request's

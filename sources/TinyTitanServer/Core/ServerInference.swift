@@ -912,15 +912,20 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             filteredMessages = request.messages
             filteredTools = request.tools
         }
+        // A Gemma template marks an image with its own token; swap it in
+        // before the cache request is taken, so the cache's re-rendered
+        // continuations carry the same marker the prompt does.
+        let placeholderMessages = Self.gemmaImagePlaceholders(filteredMessages,
+                                                              dialect: renderTokenizer.dialect)
         let cacheRequest = request.replacingMessages(
-            filteredMessages,
+            placeholderMessages,
             tools: filteredTools)
         let needsToolTemplate = usesToolTemplate(
             messages: filteredMessages,
             tools: filteredTools)
         let effectiveMessages = concisePrompt.map {
-            ConcisePrompt.appendingSystemPrompt($0, to: filteredMessages)
-        } ?? filteredMessages
+            ConcisePrompt.appendingSystemPrompt($0, to: placeholderMessages)
+        } ?? placeholderMessages
         let promptIDs = try encodePrompt(
             with: renderTokenizer,
             messages: effectiveMessages,
@@ -939,11 +944,26 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         return (promptIDs, cacheRequest, needsToolTemplate)
     }
 
-    /// Encode a request's images and expand their placeholders, or nil for a
-    /// text-only request.
-    private func prepareVision(_ request: ValidatedChatRequest,
-                               promptIDs: [Int32],
-                               slot: Int) throws -> ServerVision.Prepared? {
+    /// The request validator writes Qwen's image placeholder; a Gemma 4
+    /// template marks an image with its own token.
+    static func gemmaImagePlaceholders(_ messages: [GFTokenizer.Message],
+                                       dialect: GFTokenizer.ChatDialect) -> [GFTokenizer.Message] {
+        guard dialect == .gemma else { return messages }
+        return messages.map { message in
+            GFTokenizer.Message(
+                role: message.role,
+                content: message.content?.replacingOccurrences(
+                    of: RequestImage.placeholder, with: ServerVision.gemmaPlaceholder),
+                toolCalls: message.toolCalls, toolCallID: message.toolCallID, name: message.name)
+        }
+    }
+
+    /// Expand a request's image placeholders from the images' sizes alone,
+    /// or nil for a text-only request. Nothing is encoded yet: the prompt
+    /// cache decides first which images a cached prefix already holds.
+    private func planVision(_ request: ValidatedChatRequest,
+                            promptIDs: [Int32],
+                            slot: Int) throws -> (ids: [Int32], spans: [VisionImageSpan])? {
         guard !request.images.isEmpty else { return nil }
         guard let vision else {
             throw ServerRequestError.invalid(
@@ -955,18 +975,62 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 message: "images are served one request at a time; start the server with --max-concurrent-sequences 1",
                 param: "messages", code: "unsupported_content")
         }
-        let prepared = try vision.prepare(promptIDs: promptIDs, images: request.images)
-        FileHandle.standardError.write(Data(String(
-            format: "TinyTitan vision images=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
-            request.images.count, prepared.imageTokens, prepared.encodeSeconds,
-            prepared.promptIDs.count).utf8))
-        guard prepared.promptIDs.count < maxContext else {
+        let prepared = try vision.expand(promptIDs, images: request.images[...])
+        guard prepared.ids.count < maxContext else {
             throw ServerRequestError.invalid(
                 message: "prompt exceeds the configured context",
                 param: "messages",
                 code: "context_length_exceeded")
         }
         return prepared
+    }
+
+    /// Settle what an image request prefills once the cache has answered:
+    /// the images a cached prefix already holds are skipped, the rest are
+    /// encoded. Qwen's mRoPE positions are planned for a whole prompt, so a
+    /// Qwen image after a cached prefix prefills the whole prompt instead.
+    private func settleVision(
+        _ request: ValidatedChatRequest,
+        plan: (ids: [Int32], spans: [VisionImageSpan]),
+        resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart)
+    ) throws -> (resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart),
+                 input: VisionPrefillInput?) {
+        guard let vision else { return (resolved, nil) }
+        let started = Date()
+        var resolved = resolved
+        var first = 0
+        var spans = plan.spans
+        if case .resume(let cached) = resolved.start {
+            let covered = vision.imageRuns(in: resolved.effectivePromptIDs.prefix(cached))
+            // A direct prefix hit resumes on the expanded render itself; a
+            // continuation's re-rendered tail still holds bare placeholders.
+            let tail: (ids: [Int32], spans: [VisionImageSpan])? =
+                resolved.effectivePromptIDs == plan.ids
+                    ? (plan.ids, plan.spans.filter { $0.tokenStart >= cached })
+                    : covered <= request.images.count
+                        ? try? vision.expand(resolved.effectivePromptIDs, from: cached,
+                                             images: request.images[covered...])
+                        : nil
+            if let tail,
+               covered + tail.spans.count == request.images.count,
+               tail.spans.isEmpty || runner.visionUsesBidirectionalBlocks,
+               tail.ids.count < maxContext {
+                resolved.effectivePromptIDs = tail.ids
+                first = covered
+                spans = tail.spans
+            } else {
+                // The live KV is about to be overwritten.
+                if promptCacheMode != .multiPrefix { promptCache.invalidate() }
+                activePromptCacheEntryID = nil
+                resolved = (plan.ids, .reset)
+            }
+        }
+        let input = spans.isEmpty ? nil : try vision.encode(request.images[first...], spans: spans)
+        FileHandle.standardError.write(Data(String(
+            format: "TinyTitan vision images=%d cached=%d encoded=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
+            request.images.count, first, spans.count, spans.reduce(0) { $0 + $1.tokenCount },
+            Date().timeIntervalSince(started), resolved.effectivePromptIDs.count).utf8))
+        return (resolved, input)
     }
 
     /// Decide where this request's prefill starts: from scratch, or resumed on
@@ -1000,7 +1064,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func resolveCacheStart(
         cacheRequest: ValidatedChatRequest,
         promptIDs: [Int32],
-        requestedReasoning: RequestReasoning?
+        requestedReasoning: RequestReasoning?,
+        imageDigests: [String] = []
     ) async throws -> (effectivePromptIDs: [Int32], start: RawCompletionStart) {
         if reasoningForbidsCacheReuse(requestedReasoning) {
             promptCache.invalidate()
@@ -1014,7 +1079,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 domain: promptCacheDomain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
-                tokenizer: tokenizer) {
+                tokenizer: tokenizer,
+                imageDigests: imageDigests) {
             case .miss:
                 promptCache.invalidate()
                 effectivePromptIDs = promptIDs
@@ -1037,7 +1103,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 domain: promptCacheDomain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
-                tokenizer: tokenizer) {
+                tokenizer: tokenizer,
+                imageDigests: imageDigests) {
             case .miss:
                 activePromptCacheEntryID = nil
                 effectivePromptIDs = promptIDs
@@ -1203,24 +1270,21 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let prepared = try preparePrompt(request, renderTokenizer: renderTokenizer)
         let cacheRequest = prepared.cacheRequest
         let needsToolTemplate = prepared.needsToolTemplate
-        let visionPrepared = try prepareVision(request, promptIDs: prepared.promptIDs, slot: slot)
-        let promptIDs = visionPrepared?.promptIDs ?? prepared.promptIDs
+        // Images are sized into the prompt from their headers; the cache,
+        // keyed on their digests as well as the tokens, then says which of
+        // them a cached prefix already holds, and only the rest are encoded.
+        let imagePlan = try planVision(request, promptIDs: prepared.promptIDs, slot: slot)
+        let imageDigests = imagePlan == nil ? [] : ServerVision.digests(request.images)
+        let promptIDs = imagePlan?.ids ?? prepared.promptIDs
 
-        let resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart)
-        if visionPrepared != nil {
-            // An image prompt is prefilled whole and never cached: its
-            // placeholders are the same token for every image, so a cached
-            // prefix could not tell two images apart. The live KV is about to
-            // be overwritten, so a single-prefix entry for it is dropped; a
-            // multi-prefix store's snapshots stay valid.
-            if promptCacheMode != .multiPrefix { promptCache.invalidate() }
-            activePromptCacheEntryID = nil
-            resolved = (promptIDs, .reset)
-        } else {
-            resolved = try await resolveCacheStart(
-                cacheRequest: cacheRequest,
-                promptIDs: promptIDs,
-                requestedReasoning: request.reasoning)
+        var resolved = try await resolveCacheStart(
+            cacheRequest: cacheRequest,
+            promptIDs: promptIDs,
+            requestedReasoning: request.reasoning,
+            imageDigests: imageDigests)
+        var visionInput: VisionPrefillInput?
+        if let imagePlan {
+            (resolved, visionInput) = try settleVision(request, plan: imagePlan, resolved: resolved)
         }
         let effectivePromptIDs = resolved.effectivePromptIDs
         let completionStart = resolved.start
@@ -1264,7 +1328,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // prefills its own way and never sees them.
         let activeProducer: any LogitProducer = if config.isPureGreedy,
                                                    config.constraint == nil,
-                                                   visionPrepared == nil,
+                                                   request.images.isEmpty,
                                                    let mtpDecoder,
                                                    promptIDs.count + config.maxNewTokens
                                                     <= mtpDecoder.draftMaxContext {
@@ -1291,8 +1355,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // stop ids and special tokens coincide across a loaded folder today,
         // which is why this looked harmless; it is not guaranteed, and the
         // generation loop is the wrong place to rely on it.
-        if let visionPrepared {
-            try runner.attachVision(visionPrepared.input)
+        if let visionInput {
+            try runner.attachVision(visionInput)
         }
         let result = try await runRawCompletion(
             producer: activeProducer,
@@ -1392,14 +1456,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             reason = outcome.finishReason
             onEvent(.content(note))
         }
-        if visionPrepared == nil {
-            publishCacheEntry(
-                cacheRequest: cacheRequest,
-                content: generated,
-                calls: calls,
-                result: result,
-                stopStringFiltered: state.output.isStopped)
-        }
+        publishCacheEntry(
+            cacheRequest: cacheRequest,
+            content: generated,
+            calls: calls,
+            result: result,
+            stopStringFiltered: state.output.isStopped,
+            imageDigests: imageDigests)
         completed = true
         return ServerCompletion(
             content: content,
@@ -1436,7 +1499,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         content: String,
         calls: [ParsedToolCall],
         result: RawDecodeResult,
-        stopStringFiltered: Bool
+        stopStringFiltered: Bool,
+        imageDigests: [String] = []
     ) {
         if mtpDecoder != nil {
             // Native MTP keeps a second KV stream. Until both states are
@@ -1450,7 +1514,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 content: content,
                 calls: calls,
                 result: result,
-                stopStringFiltered: stopStringFiltered)
+                stopStringFiltered: stopStringFiltered,
+                imageDigests: imageDigests)
             if publication == nil { promptCache.invalidate() }
         } else if promptCacheMode == .multiPrefix {
             let previousActive = activePromptCacheEntryID
@@ -1460,7 +1525,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 content: content,
                 calls: calls,
                 result: result,
-                stopStringFiltered: stopStringFiltered) {
+                stopStringFiltered: stopStringFiltered,
+                imageDigests: imageDigests) {
                 promptStateStore?.remove(entryIDs: publication.evictedEntryIDs)
                 do {
                     guard let promptStateStore else {
@@ -1647,17 +1713,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // template: the manual ChatML renderer mirrors the install's own
         // template, not the override (the Sharp template adds its own system
         // instruction, for one).
-        // The request validator writes Qwen's image placeholder; a Gemma 4
-        // template marks an image with its own token.
-        let messages = tokenizer.dialect == .gemma
-            ? messages.map { message in
-                GFTokenizer.Message(
-                    role: message.role,
-                    content: message.content?.replacingOccurrences(
-                        of: RequestImage.placeholder, with: ServerVision.gemmaPlaceholder),
-                    toolCalls: message.toolCalls, toolCallID: message.toolCallID, name: message.name)
-            }
-            : messages
+        let messages = gemmaImagePlaceholders(messages, dialect: tokenizer.dialect)
         if usesToolTemplate || tokenizer.chatTemplateOverride != nil {
             return try tokenizer.encodeToolChat(messages: messages, tools: tools)
         }

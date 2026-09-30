@@ -31,6 +31,11 @@ struct ServerPromptCacheEntry: Codable, Sendable, Equatable {
     let kvBackedTokenIDs: [Int32]
     let uncommittedBoundaryTokenIDs: [Int32]
     let kvPosition: Int
+    /// SHA-256 of each image in the KV range, in order. The tokens cannot
+    /// tell two images apart -- every image's placeholders are the same
+    /// token -- so an entry matches only a request that starts with the same
+    /// images. Nil for a text-only entry.
+    var imageDigests: [String]? = nil
 }
 
 enum ServerPromptCacheMatch: Sendable, Equatable {
@@ -71,7 +76,8 @@ struct ServerPromptCache: Sendable {
         content: String,
         calls: [ParsedToolCall],
         result: RawDecodeResult,
-        stopStringFiltered: Bool = false
+        stopStringFiltered: Bool = false,
+        imageDigests: [String] = []
     ) -> ServerPromptCachePublication? {
         guard result.kvPosition == result.kvBackedTokenIDs.count,
               !result.kvBackedTokenIDs.isEmpty,
@@ -105,7 +111,8 @@ struct ServerPromptCache: Sendable {
                 rawStopReason: result.reason),
             kvBackedTokenIDs: result.kvBackedTokenIDs,
             uncommittedBoundaryTokenIDs: result.uncommittedBoundaryTokenIDs,
-            kvPosition: result.kvPosition)
+            kvPosition: result.kvPosition,
+            imageDigests: imageDigests.isEmpty ? nil : imageDigests)
         var evicted = entries.filter {
             $0.domain == entry.domain
                 && $0.kvBackedTokenIDs == entry.kvBackedTokenIDs
@@ -125,12 +132,15 @@ struct ServerPromptCache: Sendable {
         domain: ServerPromptCacheDomain,
         request: ValidatedChatRequest,
         renderedPromptIDs: [Int32],
-        tokenizer: GFTokenizer
+        tokenizer: GFTokenizer,
+        imageDigests: [String] = []
     ) -> ServerPromptCacheMatch {
         var best: (index: Int, effective: [Int32], cached: Int)?
         for (index, entry) in entries.enumerated() {
+            let entryImages = entry.imageDigests ?? []
             guard entry.domain == domain,
                   entry.tools == request.tools,
+                  imageDigests.starts(with: entryImages),
                   entry.kvPosition == entry.kvBackedTokenIDs.count,
                   entry.kvPosition > 0,
                   entry.uncommittedBoundaryTokenIDs.count == 1,
