@@ -48,10 +48,7 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   `TinyTitanServer --chat-template <file>` renders prompts with a different
   Jinja template without touching the install or its receipt; every prompt,
   with or without tools, goes through it, and prompt-cache continuations are
-  verified against it. Tiel-Coder is Ornith 1.5's weights with the Sharp
-  template (checked tensor by tensor against Ornith's checkpoint), so the
-  Ornith install plus Tiel's template, `--model-id tiel-coder-35b-a3b`, is
-  Tiel, and unlike Tiel on llama.cpp it reasons before tool calls.
+  verified against it.
 - **Gemma 4 26B-A4B.** Text, thinking, tool calls and images, verified
   against turbo-fieldfare, which it outruns on the M4 Air: 22 against 10 tok/s
   writing a short answer, 10.6 against 5.4 at 27k tokens of context, and a
