@@ -14,8 +14,14 @@ func visionPossible(_ arguments: ServerArguments) -> Bool {
     switch arguments.visionSource {
     case .file: return true
     case .discover(let directory):
+        // An mmproj or a Gemma vision pack in the folder, or a pack beside
+        // the install.
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.contains { $0.hasSuffix(".gguf") }
+        let install = URL(fileURLWithPath: arguments.model).standardizedFileURL
+        let sibling = install.deletingLastPathComponent()
+            .appendingPathComponent("\(install.deletingPathExtension().lastPathComponent).vision.gturbo")
+        return names.contains { $0.hasSuffix(".gguf") || $0.hasSuffix(".vision.gturbo") }
+            || FileManager.default.fileExists(atPath: sibling.path)
     case nil: return false
     }
 }
@@ -227,7 +233,10 @@ do {
         coordinator: coordinator,
         maximumBodyBytes: visionPossible(arguments)
             ? TinyTitanHTTPServer.visionMaximumBodyBytes
-            : TinyTitanHTTPServer.maximumBodyBytes)
+            : TinyTitanHTTPServer.maximumBodyBytes,
+        // A loaded session knows; a lazily loaded one is judged by whether a
+        // vision tower could be found for it.
+        imageInput: (backend as? ServerModelSession)?.acceptsImages ?? visionPossible(arguments))
     _ = try await server.start(port: arguments.port)
     let diskCache = facts.promptCacheMode == .off
         ? "off" : arguments.promptCacheDiskDirectory ?? "off"

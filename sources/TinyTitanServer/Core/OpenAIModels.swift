@@ -449,17 +449,23 @@ public struct OpenAIModelList: Codable, Equatable, Sendable {
         /// fabricated epoch (S30).
         public let created: Int?
         public let ownedBy: String
+        /// What the model takes as input (`["text", "image"]`), for clients
+        /// such as Arc that decide from the listing whether to send images.
+        /// Omitted when unknown -- a catalog model that has not loaded yet.
+        public let capabilities: [String]?
 
         enum CodingKeys: String, CodingKey {
-            case id, object, created
+            case id, object, created, capabilities
             case ownedBy = "owned_by"
         }
 
-        public init(id: String, object: String, created: Int?, ownedBy: String) {
+        public init(id: String, object: String, created: Int?, ownedBy: String,
+                    capabilities: [String]? = nil) {
             self.id = id
             self.object = object
             self.created = created
             self.ownedBy = ownedBy
+            self.capabilities = capabilities
         }
     }
 

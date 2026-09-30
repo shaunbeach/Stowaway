@@ -46,6 +46,8 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     let childChannels: ChildChannelRegistry
     let responseStore: ResponseStore
     let maximumBodyBytes: Int
+    /// Whether the served model takes images; reported in `/v1/models`.
+    let imageInput: Bool
     var head: HTTPRequestHead?
 
     /// The model the current request was validated for, echoed in every
@@ -90,8 +92,10 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
          router: (any ModelRouting)?,
          childChannels: ChildChannelRegistry,
          responseStore: ResponseStore,
-         maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes) {
+         maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
+         imageInput: Bool = false) {
         self.maximumBodyBytes = maximumBodyBytes
+        self.imageInput = imageInput
         self.modelID = modelID
         self._responseModelID = modelID
         self.router = router

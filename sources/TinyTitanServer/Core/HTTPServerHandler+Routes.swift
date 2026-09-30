@@ -56,11 +56,13 @@ extension ServerHTTPHandler {
                     .init(id: modelID,
                           object: "model",
                           created: nil,
-                          ownedBy: "tinytitan"),
+                          ownedBy: "tinytitan",
+                          capabilities: inputCapabilities),
                     .init(id: modelID + "-fast",
                           object: "model",
                           created: nil,
-                          ownedBy: "tinytitan"),
+                          ownedBy: "tinytitan",
+                          capabilities: inputCapabilities),
                 ])
             writeCodable(context, status: .ok, response)
         case (.HEAD, "/health"), (.HEAD, "/v1/models"):
@@ -252,9 +254,13 @@ extension ServerHTTPHandler {
                       surface: .anthropic)
         } else {
             writeCodable(context, status: .ok,
-                         OpenAIModelList.Model(id: id, object: "model", created: nil, ownedBy: "tinytitan"))
+                         OpenAIModelList.Model(id: id, object: "model", created: nil, ownedBy: "tinytitan",
+                                               capabilities: router == nil ? inputCapabilities : nil))
         }
     }
+
+    /// The single served model's inputs, as turbo-fieldfare lists them.
+    var inputCapabilities: [String] { imageInput ? ["text", "image"] : ["text"] }
 
     /// `GET|DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`,
     /// `GET /v1/responses/{id}/input_items`: the stored side of the

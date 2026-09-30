@@ -194,6 +194,25 @@ private final class LoadCounter: @unchecked Sendable {
 
 @Suite("OpenAI HTTP server", .serialized)
 struct HTTPServerTests {
+    /// Arc and other clients read a model's inputs from the listing: a
+    /// session with a vision tower says "image", one without says only "text".
+    @Test(arguments: [true, false])
+    func modelListReportsImageInput(_ images: Bool) async throws {
+        let server = TinyTitanHTTPServer(
+            modelID: "test-model",
+            queueLimit: 1,
+            backend: ScriptedServerBackend(),
+            imageInput: images)
+        let channel = try await server.start(port: 0)
+        defer { try? channel.close().wait() }
+        let port = try #require(channel.localAddress?.port)
+        let data = try await URLSession.shared.data(
+            from: URL(string: "http://127.0.0.1:\(port)/v1/models")!).0
+        let list = try JSONDecoder().decode(OpenAIModelList.self, from: data)
+        let expected = images ? ["text", "image"] : ["text"]
+        #expect(list.data.map(\.capabilities) == [expected, expected])
+    }
+
     @Test func healthModelsAndNonStreamingCompletion() async throws {
         let server = TinyTitanHTTPServer(
             modelID: "test-model",

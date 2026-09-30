@@ -65,6 +65,8 @@ public actor TinyTitanHTTPServer {
     private let responseStore = ResponseStore()
     /// Largest request body accepted; see `visionMaximumBodyBytes`.
     private let maximumBodyBytes: Int
+    /// Whether the served model takes images; reported in `/v1/models`.
+    private let imageInput: Bool
     private var channel: Channel?
     private var shutdownTask: Task<Void, any Error>?
 
@@ -77,9 +79,11 @@ public actor TinyTitanHTTPServer {
                 group: MultiThreadedEventLoopGroup = .init(numberOfThreads: 1),
                 router: (any ModelRouting)? = nil,
                 coordinator: ServerCoordinator? = nil,
-                maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes) {
+                maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
+                imageInput: Bool = false) {
         self.group = group
         self.maximumBodyBytes = maximumBodyBytes
+        self.imageInput = imageInput
         self.modelID = modelID
         self.backend = backend
         // Injectable so a resident side-engine can read the same
@@ -102,6 +106,7 @@ public actor TinyTitanHTTPServer {
         let childChannels = self.childChannels
         let responseStore = self.responseStore
         let maximumBodyBytes = self.maximumBodyBytes
+        let imageInput = self.imageInput
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 16)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -120,7 +125,8 @@ public actor TinyTitanHTTPServer {
                         router: router,
                         childChannels: childChannels,
                         responseStore: responseStore,
-                        maximumBodyBytes: maximumBodyBytes))
+                        maximumBodyBytes: maximumBodyBytes,
+                        imageInput: imageInput))
                 }
             }
             // S29: so_reuseaddr belongs on the listening socket only, not on
