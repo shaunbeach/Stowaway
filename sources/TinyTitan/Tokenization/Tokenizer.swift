@@ -82,6 +82,17 @@ public enum ModelReasoningEffort: String, Codable, CaseIterable, Sendable {
 /// underlying swift-transformers tokenizer are never mutated afterwards, so
 /// concurrent encode/decode calls only read.
 public struct GFTokenizer: @unchecked Sendable {
+    /// The prompt format a tokenizer speaks. ChatML is Qwen's (`<|im_start|>`,
+    /// `<think>`, `<tool_call>`); Gemma 4's uses `<|turn>`/`<turn|>` turns, a
+    /// `<|channel>thought\n…<channel|>` reasoning channel and
+    /// `<|tool_call>call:NAME{…}<tool_call|>` calls, with a SentencePiece-style
+    /// vocabulary. Chosen from the tokenizer's own decoder and markers.
+    public enum ChatDialect: Sendable, Equatable {
+        case chatml
+        case gemma
+    }
+
+    public let dialect: ChatDialect
     /// Nominal BOS. This is `<|endoftext|>` (the config's unused
     /// `bos_token_id`); it is never prepended — see `encode(_:addBOS:)`.
     public let bosID: Int32
@@ -258,10 +269,18 @@ public struct GFTokenizer: @unchecked Sendable {
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
         self.chatTemplateOverride = chatTemplate
 
-        let resolved = try Self.resolveChatMLTokens(tokenizer)
-        try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
-                                          tokenizer: tokenizer,
-                                          resolved: resolved)
+        let resolved: ResolvedSpecialTokens
+        if byteLevelDecoderConfiguration.kind == .metaspaceByteFallback,
+           Self.specialTokenID(tokenizer, Self.gemmaTurnOpen) != nil {
+            self.dialect = .gemma
+            resolved = try Self.resolveGemmaTokens(tokenizer)
+        } else {
+            self.dialect = .chatml
+            resolved = try Self.resolveChatMLTokens(tokenizer)
+            try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
+                                              tokenizer: tokenizer,
+                                              resolved: resolved)
+        }
         self.bosID = resolved.bosID
         self.eosID = resolved.eosID
         self.padID = resolved.padID
@@ -392,6 +411,45 @@ public struct GFTokenizer: @unchecked Sendable {
         return nil
     }
 
+    private static let gemmaTurnOpen = "<|turn>"
+    private static let gemmaTurnClose = "<turn|>"
+
+    /// Gemma 4's control tokens. The thought channel is `<|channel>` …
+    /// `<channel|>`, so those double as the think markers. A tool call ends
+    /// the turn with `<|tool_response>` (the model hands over for the result),
+    /// which is why that is a stop token here.
+    private static func resolveGemmaTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw GFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        let bos = try id("<bos>")
+        let eos = try id("<eos>")
+        let turnClose = try id(gemmaTurnClose)
+        let toolResponse = try id("<|tool_response>")
+        let channelStart = try id("<|channel>")
+        let channelEnd = try id("<channel|>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            eosID: eos,
+            padID: try id("<pad>"),
+            endOfTurnID: turnClose,
+            toolCallStartID: try id("<|tool_call>"),
+            toolCallEndID: try id("<tool_call|>"),
+            toolResponseID: toolResponse,
+            toolResponseEndID: try id("<tool_response|>"),
+            channelStartID: channelStart,
+            channelEndID: channelEnd,
+            thinkStartID: channelStart,
+            thinkEndID: channelEnd,
+            stopTokenIDs: [eos, turnClose, toolResponse],
+            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 262_144))
+    }
+
     private static func resolveChatMLTokens(
         _ tokenizer: any Tokenizer
     ) throws -> ResolvedSpecialTokens {
@@ -435,14 +493,42 @@ public struct GFTokenizer: @unchecked Sendable {
 
     /// Encode UTF-8 text to token IDs.
     ///
-    /// ChatML has no BOS, so `addBOS` is a no-op; BOS is never prepended.
+    /// ChatML has no BOS, so `addBOS` is a no-op there. Gemma expects `<bos>`
+    /// at the start of a sequence (its chat template writes it), so a raw
+    /// prompt gets one when asked.
     public func encode(_ text: String, addBOS: Bool = true) -> [Int32] {
-        tokenizer.encode(text: text, addSpecialTokens: false).map(Int32.init)
+        let ids = tokenizer.encode(text: text, addSpecialTokens: false).map(Int32.init)
+        return dialect == .gemma && addBOS ? [bosID] + ids : ids
     }
 
     /// Decode token IDs to text. `skipSpecialTokens` strips BOS/EOS/turn markers from the output.
+    ///
+    /// Gemma decodes through the streaming metaspace decoder rather than the
+    /// library, whose cleanup pass rewrites model output; batch and streaming
+    /// then agree by construction.
     public func decode(_ ids: [Int32], skipSpecialTokens: Bool = true) -> String {
-        tokenizer.decode(tokens: ids.map(Int.init), skipSpecialTokens: skipSpecialTokens)
+        guard dialect == .gemma else {
+            return tokenizer.decode(tokens: ids.map(Int.init), skipSpecialTokens: skipSpecialTokens)
+        }
+        var detok = GFDetokenizer(tokenizer: self)
+        var text = ""
+        for id in ids {
+            guard let token = tokenizer.convertIdToToken(Int(id)) else { continue }
+            text += detok.pushMetaspace(id, token: token, skipSpecial: skipSpecialTokens)
+        }
+        return text + detok.flush()
+    }
+
+    /// A conversation as prompt tokens, in this tokenizer's own format: the
+    /// manual ChatML renderer for ChatML, the bundled Jinja template for
+    /// Gemma (which has no manual renderer).
+    public func encodeChat(_ messages: [Message]) throws -> [Int32] {
+        switch dialect {
+        case .chatml:
+            return encode(try applyChatTemplate(messages), addBOS: false)
+        case .gemma:
+            return try encodeToolChat(messages: messages, tools: [])
+        }
     }
 
     // MARK: - Chat template
@@ -626,8 +712,12 @@ public struct GFTokenizer: @unchecked Sendable {
 
     public func applyChatTemplate(_ messages: [Message]) throws -> String {
         // Every message is rendered through the ChatML template before
-        // encoding; there is no other prompt path.
-        try chatMLChatTemplate(messages)
+        // encoding; there is no other prompt path. Gemma has no manual
+        // renderer: `encodeChat` sends it through its template.
+        guard dialect == .chatml else {
+            throw GFTokenizerError.unsupportedForDialect("manual chat rendering (use encodeChat)")
+        }
+        return try chatMLChatTemplate(messages)
     }
 
     private func chatMLChatTemplate(_ messages: [Message]) throws -> String {
@@ -750,6 +840,12 @@ public struct GFTokenizer: @unchecked Sendable {
         // The template trims user content (`render_content(...)|trim`), so the
         // continuation bridge mirrors it; see `chatMLChatTemplate`.
         let content = userContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        if dialect == .gemma {
+            return [endOfTurnID] + encode(
+                "\n\(Self.gemmaTurnOpen)user\n\(content)\(Self.gemmaTurnClose)\n"
+                    + generationSuffix,
+                addBOS: false)
+        }
         return [endOfTurnID] + encode(
             "\n\(Self.imStartMark)user\n\(content)\(Self.imEndMark)\n"
                 + generationSuffix,
@@ -776,9 +872,38 @@ public struct GFTokenizer: @unchecked Sendable {
               !incomingMessages[cachedMessages.count].toolCalls.isEmpty else {
             throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
         }
+        if dialect == .gemma {
+            return try encodeGemmaToolResultContinuation(cachedMessages: cachedMessages,
+                                                         incomingMessages: incomingMessages,
+                                                         tools: tools)
+        }
         return try encodeTemplateContinuation(cachedMessages: cachedMessages,
                                               incomingMessages: incomingMessages,
                                               tools: tools)
+    }
+
+    /// Gemma keeps the tool responses inside the model's turn: the KV holds the
+    /// turn through its last `<tool_call|>`, and the generation stopped on
+    /// `<|tool_response>`. The tail is everything the template renders from
+    /// that token on -- the responses and the next model prompt -- verified by
+    /// requiring the render through the call block to be a prefix of the
+    /// whole one. Ported from TurboFieldfare.
+    private func encodeGemmaToolResultContinuation(
+        cachedMessages: [Message],
+        incomingMessages: [Message],
+        tools: [FunctionDefinition]
+    ) throws -> [Int32] {
+        let turnCount = cachedMessages.count + 1
+        let throughTurn = try encodeToolChat(
+            messages: Array(incomingMessages.prefix(turnCount)), tools: tools)
+        let full = try encodeToolChat(messages: incomingMessages, tools: tools)
+        guard let callEnd = throughTurn.lastIndex(of: toolCallEndID),
+              full.count > callEnd + 1,
+              full[...callEnd].elementsEqual(throughTurn[...callEnd]),
+              full[callEnd + 1] == toolResponseID else {
+            throw GFTokenizerError.unsupportedForDialect("template KV continuation")
+        }
+        return Array(full[(callEnd + 1)...])
     }
 
     /// The tail after a cached assistant turn, rendered by the chat template

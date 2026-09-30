@@ -180,6 +180,7 @@ import TinyTitanValidationSupport
         let ctx = try MetalContext()
         _ = try ctx.pipeline("attention_prefill_causal_flash_sgmm_256")
         _ = try ctx.pipeline("attention_prefill_causal_flash_sgmm_128")
+        _ = try ctx.pipeline("attention_prefill_causal_flash_sgmm_512")
     }
 
     @Test func flashPrefillAttentionMatchesCPUReference() throws {
@@ -193,6 +194,13 @@ import TinyTitanValidationSupport
             ("swa-window-1", 1023, 9, 1, 256, 16, 8),
             ("hd128-q4", 11, 33, 0, 128, 8, 2),
             ("hd128-q1", 5, 12, 7, 128, 4, 4),
+            // Gemma 4 full attention: head dim 512, 16 query heads on 2 KV
+            // heads, 8-key tiles.
+            ("gemma-full-origin", 0, 21, 0, 512, 16, 2),
+            ("gemma-full-offset", 45, 13, 0, 512, 16, 2),
+            ("gemma-full-single", 70, 1, 0, 512, 16, 2),
+            // And its sliding layers: head dim 256, 16 on 8, a window.
+            ("gemma-swa", 60, 17, 24, 256, 16, 8),
         ]
         for (index, c) in cases.enumerated() {
             let fixture = Self.makeFixture(start: c.start, chunk: c.chunk, window: c.window,
@@ -208,6 +216,34 @@ import TinyTitanValidationSupport
             #expect(maxAbs <= 2e-2, "flash \(c.label) maxAbs=\(maxAbs) rel=\(rel)")
             #expect(rel <= 2e-2, "flash \(c.label) rel=\(rel) maxAbs=\(maxAbs)")
             #expect(vsTiled <= 5e-3, "flash \(c.label) vs tiled maxAbs=\(vsTiled)")
+        }
+    }
+
+    /// Gemma 4's sliding layers let an image's tokens see the whole image,
+    /// later tokens included, while text around it stays causal. The block
+    /// sits inside the chunk, at its start, and past the window.
+    @Test func bidirectionalImageBlockMatchesReference() throws {
+        let cases: [(label: String, start: Int, chunk: Int, window: Int, block: Range<Int>)] = [
+            ("inside", 30, 40, 0, 41..<59),
+            ("chunk-start", 30, 25, 24, 30..<47),
+            ("whole-chunk", 12, 33, 20, 12..<45),
+            ("window-narrower", 5, 50, 9, 10..<40),
+        ]
+        for (index, c) in cases.enumerated() {
+            var fixture = Self.makeFixture(start: c.start, chunk: c.chunk, window: c.window,
+                                           seed: 0xB1D1 + UInt64(index),
+                                           headDim: 256, qHeads: 16, kvHeads: 8)
+            fixture.bidirectionalBlock = c.block
+            let reference = PrefillAttentionRef.apply(fixture)
+            var causal = fixture
+            causal.bidirectionalBlock = nil
+            #expect(RelError.maxAbsDiff(reference, PrefillAttentionRef.apply(causal)) > 1e-3,
+                    "\(c.label): the block must change the reference")
+            for flash in [false, true] {
+                let actual = try Self.runKernel(fixture, flash: flash)
+                let maxAbs = RelError.maxAbsDiff(actual, reference)
+                #expect(maxAbs <= 2e-2, "\(c.label) flash=\(flash) maxAbs=\(maxAbs)")
+            }
         }
     }
 
@@ -447,7 +483,10 @@ import TinyTitanValidationSupport
             kvTokenStrideElements: UInt32(fixture.kvStride),
             qTokenStrideElements: UInt32(fixture.qStride),
             oTokenStrideElements: UInt32(fixture.oStride),
-            scale: fixture.scale)
+            scale: fixture.scale,
+            bidirectionalBlock: fixture.bidirectionalBlock.map {
+                UInt32($0.lowerBound)..<UInt32($0.upperBound)
+            })
 
         let cb = ctx.queue.makeCommandBuffer()!
         try prefill.encodeCausal(commandBuffer: cb,

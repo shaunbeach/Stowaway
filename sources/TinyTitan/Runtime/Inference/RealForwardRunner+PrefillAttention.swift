@@ -310,7 +310,10 @@ extension RealForwardRunner {
                 kvTokenStrideBytes: UInt32(kvView?.stride ?? (kvDim * 2)),
                 kvValueBytes: UInt32(kvView?.valueBytes ?? (kvDim * 2)),
                 kvGroupSize: UInt32(kvView?.groupSize
-                    ?? KVCacheManager.quantizationGroupSize))
+                    ?? KVCacheManager.quantizationGroupSize),
+                bidirectionalBlock: isFull ? nil : prefillBidirectionalBlock.map {
+                    UInt32($0.lowerBound)..<UInt32($0.upperBound)
+                })
         if let kv {
                 let keyView = kv.keyView(layer: L, slot: slot,
                                          validTokenCount: startPosition + t)

@@ -42,6 +42,24 @@ public struct TensorSchema: Sendable {
     public let gdnALog: @Sendable (Int) -> String
     public let gdnDtBias: @Sendable (Int) -> String
     public let gdnNorm: @Sendable (Int) -> String
+    /// Gemma's dual-branch FFN roles; nil for every family without one.
+    public let sandwich: SandwichRoles?
+
+    /// The tensors of a sandwich-norm layer (`ArchConfig.ffnSandwichNorms`):
+    /// a norm on the attention output before the residual add, separate
+    /// pre-norms for the dense and routed branches, a post-norm on each branch
+    /// and one on their sum, the router's input scale and per-expert scale,
+    /// and the scalar the whole layer output is multiplied by.
+    public struct SandwichRoles: Sendable {
+        public let preFFN: @Sendable (Int) -> String
+        public let preFFN2: @Sendable (Int) -> String
+        public let postFFN1: @Sendable (Int) -> String
+        public let postFFN2: @Sendable (Int) -> String
+        public let postFFN: @Sendable (Int) -> String
+        public let routerScale: @Sendable (Int) -> String
+        public let routerPerExpertScale: @Sendable (Int) -> String
+        public let layerScalar: @Sendable (Int) -> String
+    }
 
     public init(embedding: String,
                 lmHead: String,
@@ -67,7 +85,9 @@ public struct TensorSchema: Sendable {
                 gdnConv: @escaping @Sendable (Int) -> String,
                 gdnALog: @escaping @Sendable (Int) -> String,
                 gdnDtBias: @escaping @Sendable (Int) -> String,
-                gdnNorm: @escaping @Sendable (Int) -> String) {
+                gdnNorm: @escaping @Sendable (Int) -> String,
+                sandwich: SandwichRoles? = nil) {
+        self.sandwich = sandwich
         self.embedding = embedding
         self.lmHead = lmHead
         self.finalNorm = finalNorm
@@ -102,6 +122,7 @@ public struct TensorSchema: Sendable {
         case .qwen38flash: return .qwen38flash
         case .qwen38flashMTP: return .qwen38flashMTP
         case .qwen35Dense: return .qwen35Dense
+        case .gemma4: return .gemma4
         }
     }
 }

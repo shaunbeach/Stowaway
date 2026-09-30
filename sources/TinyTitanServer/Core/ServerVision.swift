@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import Metal
@@ -26,6 +27,10 @@ public struct ServerVisionOptions: Sendable, Equatable {
     /// warns about the same threshold.
     public let minImageTokens: Int
 
+    /// Whether `maxImageTokens` was the operator's choice rather than the
+    /// default; a Gemma 4 tower keeps its own default otherwise.
+    public let maxImageTokensWasSet: Bool
+
     public static let defaultMaxImageTokens = 1024
     public static let defaultMinImageTokens = 1024
 
@@ -40,10 +45,12 @@ public struct ServerVisionOptions: Sendable, Equatable {
 
     public init(source: Source,
                 maxImageTokens: Int = ServerVisionOptions.defaultMaxImageTokens,
-                minImageTokens: Int = ServerVisionOptions.defaultMinImageTokens) {
+                minImageTokens: Int = ServerVisionOptions.defaultMinImageTokens,
+                maxImageTokensWasSet: Bool = true) {
         self.source = source
         self.maxImageTokens = maxImageTokens
         self.minImageTokens = min(minImageTokens, maxImageTokens)
+        self.maxImageTokensWasSet = maxImageTokensWasSet
     }
 }
 
@@ -58,36 +65,67 @@ public enum ServerVisionError: Error, Equatable, CustomStringConvertible {
 }
 
 /// A session's vision tower and what it needs to put images into prompts: the
-/// install's image token ids and mRoPE sections, and the pixel limits.
+/// install's image token ids, the mRoPE sections (Qwen) or the image markers
+/// (Gemma 4), and the image size limits.
 ///
 /// unchecked-invariant: every field is set in `load` and never mutated; the
-/// encoder is itself safe to call from any task.
+/// encoders are themselves safe to call from any task.
 final class ServerVision: @unchecked Sendable {
-    let encoder: VisionEncoder
-    let limits: VisionImagePreprocessor.Limits
+    enum Tower {
+        /// A Qwen3-VL merger mmproj: rows per 2x2 patch block, mRoPE positions.
+        case qwen(VisionEncoder, VisionImagePreprocessor.Limits, sections: SIMD2<UInt32>)
+        /// A Gemma 4 vision pack: rows per 3x3 patch block, each image wrapped
+        /// in begin/end markers, ordinary positions.
+        case gemma(GemmaVisionEncoder, softTokens: Int, begin: Int32, end: Int32)
+    }
+
+    let tower: Tower
     let imageTokenID: Int32
-    let sections: SIMD2<UInt32>
     let hiddenSize: Int
 
-    private init(encoder: VisionEncoder, limits: VisionImagePreprocessor.Limits,
-                 imageTokenID: Int32, sections: SIMD2<UInt32>, hiddenSize: Int) {
-        self.encoder = encoder
-        self.limits = limits
+    private init(tower: Tower, imageTokenID: Int32, hiddenSize: Int) {
+        self.tower = tower
         self.imageTokenID = imageTokenID
-        self.sections = sections
         self.hiddenSize = hiddenSize
     }
 
-    /// File names discovery tries for an install, most specific first: the
+    /// A Gemma 4 template marks an image with this one token, where the
+    /// request validator writes Qwen's `RequestImage.placeholder`.
+    static let gemmaPlaceholder = "<|image|>"
+
+    /// Files discovery tries for an install, most specific first: the
     /// manifest's model ID (`ornith-1.5-35b-a3b-4bit.gguf`), then the same
     /// without its width (`ornith-1.5-35b-a3b.gguf`), which serves every
-    /// width of the model -- the tower is the same for all of them.
-    static func discoveryCandidates(modelID: String, in directory: URL) -> [URL] {
-        var names = [modelID]
-        for suffix in ["-4bit", "-6bit", "-8bit"] where modelID.hasSuffix(suffix) {
-            names.append(String(modelID.dropLast(suffix.count)))
+    /// width of the model -- the tower is the same for all of them. A Gemma 4
+    /// vision pack is a directory, `<name>.vision.gturbo`: first beside the
+    /// install, then under the same names in `directory`.
+    static func discoveryCandidates(modelID: String, in directory: URL,
+                                    install: URL? = nil) -> [URL] {
+        // A hub ID names its organization (`mlx-community/...`); the file
+        // takes only the model's own name.
+        let name = modelID.split(separator: "/").last.map(String.init) ?? modelID
+        var names = [name]
+        for suffix in ["-4bit", "-6bit", "-8bit"] where name.hasSuffix(suffix) {
+            names.append(String(name.dropLast(suffix.count)))
         }
-        return names.map { directory.appendingPathComponent("\($0).gguf") }
+        var urls: [URL] = []
+        if let install {
+            let stem = install.deletingPathExtension().lastPathComponent
+            urls.append(install.deletingLastPathComponent()
+                .appendingPathComponent("\(stem).vision.gturbo", isDirectory: true))
+        }
+        urls += names.map { directory.appendingPathComponent("\($0).gguf") }
+        urls += names.map { directory.appendingPathComponent("\($0).vision.gturbo", isDirectory: true) }
+        return urls
+    }
+
+    /// A Gemma 4 vision pack is a directory holding a `GTURBO-VISION`
+    /// manifest; anything else is taken for an mmproj file.
+    static func isGemmaPack(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
+            && FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path)
     }
 
     /// Resolve `options` for one session: load a named file (errors
@@ -107,8 +145,9 @@ final class ServerVision: @unchecked Sendable {
                             context: context)
         case .discover(let directory):
             // A model that cannot take images is not an error to discover for.
+            let install = tokenizerFolder.deletingLastPathComponent()
             guard runner.visionUnsupportedReason == nil,
-                  let url = discoveryCandidates(modelID: modelID, in: directory)
+                  let url = discoveryCandidates(modelID: modelID, in: directory, install: install)
                     .first(where: { FileManager.default.isReadableFile(atPath: $0.path) }) else {
                 return nil
             }
@@ -117,7 +156,7 @@ final class ServerVision: @unchecked Sendable {
                                       tokenizer: tokenizer, runner: runner, hiddenSize: hiddenSize,
                                       context: context)
                 FileHandle.standardError.write(Data(
-                    "vision: \(url.path) (found for \(modelID); images \(options.minImageTokens)...\(options.maxImageTokens) tokens)\n".utf8))
+                    "vision: \(url.path) (found for \(modelID); \(vision.limitsDescription(options)))\n".utf8))
                 return vision
             } catch {
                 FileHandle.standardError.write(Data(
@@ -139,6 +178,11 @@ final class ServerVision: @unchecked Sendable {
         if let reason = runner.visionUnsupportedReason {
             throw ServerVisionError.incompatible("this model cannot take images: \(reason)")
         }
+        if runner.visionUsesBidirectionalBlocks || isGemmaPack(url) {
+            return try loadGemma(url: url, options: options, tokenizerFolder: tokenizerFolder,
+                                 tokenizer: tokenizer, runner: runner, hiddenSize: hiddenSize,
+                                 context: context)
+        }
         let config = try readInstallConfig(tokenizerFolder.appendingPathComponent("config.json"))
         let projector = try VisionProjector(url: url, device: context.device)
         guard projector.config.projectionDim == hiddenSize else {
@@ -155,14 +199,73 @@ final class ServerVision: @unchecked Sendable {
                     + "\([config.visionStart, config.image, config.visionEnd])")
         }
         let encoder = try VisionEncoder(projector: projector, context: context)
-        return ServerVision(
-            encoder: encoder,
-            limits: VisionImagePreprocessor.Limits(config: projector.config,
-                                                   minTokens: options.minImageTokens,
-                                                   maxTokens: options.maxImageTokens),
-            imageTokenID: config.image,
-            sections: config.sections,
-            hiddenSize: hiddenSize)
+        let limits = VisionImagePreprocessor.Limits(config: projector.config,
+                                                    minTokens: options.minImageTokens,
+                                                    maxTokens: options.maxImageTokens)
+        return ServerVision(tower: .qwen(encoder, limits, sections: config.sections),
+                            imageTokenID: config.image, hiddenSize: hiddenSize)
+    }
+
+    /// Load a Gemma 4 vision pack and check it against the install: built for
+    /// this install's manifest, projecting to its hidden size, and with the
+    /// install's image tokens.
+    static func loadGemma(url: URL,
+                          options: ServerVisionOptions,
+                          tokenizerFolder: URL,
+                          tokenizer: GFTokenizer,
+                          runner: RealForwardRunner,
+                          hiddenSize: Int,
+                          context: MetalContext) throws -> ServerVision {
+        guard runner.visionUsesBidirectionalBlocks, tokenizer.dialect == .gemma else {
+            throw ServerVisionError.incompatible(
+                "\(url.lastPathComponent) is a Gemma 4 vision pack and this model is not Gemma 4")
+        }
+        guard isGemmaPack(url) else {
+            throw ServerVisionError.incompatible(
+                "Gemma 4 takes a vision pack directory (<model>.vision.gturbo), not \(url.lastPathComponent)")
+        }
+        let pack = try GemmaVisionPack(url: url, device: context.device)
+        guard pack.config.textHiddenSize == hiddenSize else {
+            throw ServerVisionError.incompatible(
+                "the pack projects to \(pack.config.textHiddenSize)-wide rows and this model's "
+                    + "hidden size is \(hiddenSize); it belongs to another model")
+        }
+        if let expected = pack.compatibleTextManifestSha256 {
+            let manifest = tokenizerFolder.deletingLastPathComponent().appendingPathComponent("manifest.json")
+            if let data = try? Data(contentsOf: manifest), SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() != expected {
+                throw ServerVisionError.incompatible(
+                    "\(url.lastPathComponent) was built for another install (manifest SHA-256 \(expected.prefix(12))...)")
+            }
+        }
+        let root = (try? Data(contentsOf: tokenizerFolder.appendingPathComponent("config.json")))
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+        func id(_ key: String, _ fallback: Int) -> Int32 {
+            Int32(exactly: root[key] as? Int ?? fallback) ?? Int32(fallback)
+        }
+        let image = id("image_token_id", 258_880)
+        let begin = id("boi_token_id", 255_999)
+        let end = id("eoi_token_id", 258_882)
+        let ids = tokenizer.encode(gemmaPlaceholder, addBOS: false)
+        guard ids == [image] else {
+            throw ServerVisionError.incompatible(
+                "the tokenizer encodes \(gemmaPlaceholder) as \(ids), expected [\(image)]")
+        }
+        let softTokens = options.maxImageTokensWasSet
+            ? min(max(options.maxImageTokens, GemmaVisionLimits.minimum), GemmaVisionLimits.maximum)
+            : GemmaVisionLimits.defaultTokens
+        let encoder = try GemmaVisionEncoder(pack: pack, context: context)
+        return ServerVision(tower: .gemma(encoder, softTokens: softTokens, begin: begin, end: end),
+                            imageTokenID: image, hiddenSize: hiddenSize)
+    }
+
+    /// What discovery reports about the image budget.
+    func limitsDescription(_ options: ServerVisionOptions) -> String {
+        switch tower {
+        case .qwen:
+            return "images \(options.minImageTokens)...\(options.maxImageTokens) tokens"
+        case .gemma(_, let softTokens, _, _):
+            return "images \(softTokens) tokens"
+        }
     }
 
     struct InstallConfig {
@@ -199,7 +302,8 @@ final class ServerVision: @unchecked Sendable {
                              sections: SIMD2(UInt32(section[1]), UInt32(section[2])))
     }
 
-    /// How many prompt tokens `image` will take, from its dimensions alone.
+    /// How many prompt tokens `image`'s placeholder token becomes, from its
+    /// dimensions alone.
     func tokenCount(for image: RequestImage) -> Int? {
         guard let source = CGImageSourceCreateWithData(image.data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -209,10 +313,19 @@ final class ServerVision: @unchecked Sendable {
         if let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation >= 5 {
             swap(&width, &height)
         }
-        let config = encoder.config
-        guard let size = try? VisionImagePreprocessor.smartResize(
-            height: height, width: width, factor: config.sideFactor, limits: limits) else { return nil }
-        return (size.height / config.sideFactor) * (size.width / config.sideFactor)
+        switch tower {
+        case .qwen(let encoder, let limits, _):
+            let config = encoder.config
+            guard let size = try? VisionImagePreprocessor.smartResize(
+                height: height, width: width, factor: config.sideFactor, limits: limits) else { return nil }
+            return (size.height / config.sideFactor) * (size.width / config.sideFactor)
+        case .gemma(let encoder, let softTokens, _, _):
+            let config = encoder.config
+            guard let size = try? GemmaImagePreprocessor.targetSize(
+                height: height, width: width, config: config, softTokens: softTokens) else { return nil }
+            // The one placeholder token becomes the markers and the rows.
+            return (size.height / config.sideFactor) * (size.width / config.sideFactor) + 2
+        }
     }
 
     struct Prepared {
@@ -231,7 +344,7 @@ final class ServerVision: @unchecked Sendable {
         guard slots.count == images.count else {
             throw ServerRequestError.invalid(
                 message: "the prompt holds \(slots.count) image placeholder(s) for \(images.count) image(s); "
-                    + "remove the literal <|image_pad|> text",
+                    + "remove any literal image-token text such as <|image_pad|> or <|image|>",
                 param: "messages", code: "invalid_value")
         }
         let start = Date()
@@ -239,30 +352,64 @@ final class ServerVision: @unchecked Sendable {
         var spans: [VisionPrefillInput.Image] = []
         var cursor = 0
         var imageTokens = 0
-        let config = encoder.config
         for (index, (slot, image)) in zip(slots, images).enumerated() {
-            let pre: PreprocessedImage
+            expanded += promptIDs[cursor..<slot]
+            let row: VisionPrefillInput.Image
             do {
-                pre = try VisionImagePreprocessor.preprocess(data: image.data, config: config, limits: limits)
-            } catch {
+                row = try encode(image, tokenStart: &expanded)
+            } catch let error as VisionImagePreprocessor.PreprocessError {
                 throw ServerRequestError.invalid(message: "image \(index + 1): \(error)",
                                                  param: "messages", code: "invalid_image")
             }
-            let embeddings = try encoder.encode(pre)
-            let gridHeight = pre.gridHeight / config.spatialMergeSize
-            let gridWidth = pre.gridWidth / config.spatialMergeSize
-            expanded += promptIDs[cursor..<slot]
-            let span = VisionImageSpan(tokenStart: expanded.count,
-                                       gridHeight: gridHeight, gridWidth: gridWidth)
-            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
-            spans.append(VisionPrefillInput.Image(span: span, embeddings: embeddings))
-            imageTokens += span.tokenCount
+            spans.append(row)
+            imageTokens += row.span.tokenCount
             cursor = slot + 1
         }
         expanded += promptIDs[cursor...]
+        let sections: SIMD2<UInt32>
+        if case .qwen(_, _, let qwenSections) = tower { sections = qwenSections } else { sections = .zero }
         return Prepared(promptIDs: expanded,
                         input: VisionPrefillInput(images: spans, sections: sections),
                         imageTokens: imageTokens,
                         encodeSeconds: Date().timeIntervalSince(start))
     }
+
+    /// Encode one image and append its tokens to `expanded`: Qwen's run of
+    /// image tokens (its markers are already in the prompt), or Gemma's
+    /// begin marker, run and end marker.
+    private func encode(_ image: RequestImage,
+                        tokenStart expanded: inout [Int32]) throws -> VisionPrefillInput.Image {
+        switch tower {
+        case .qwen(let encoder, let limits, _):
+            let config = encoder.config
+            let pre = try VisionImagePreprocessor.preprocess(data: image.data, config: config, limits: limits)
+            let embeddings = try encoder.encode(pre)
+            let span = VisionImageSpan(tokenStart: expanded.count,
+                                       gridHeight: pre.gridHeight / config.spatialMergeSize,
+                                       gridWidth: pre.gridWidth / config.spatialMergeSize)
+            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
+            return VisionPrefillInput.Image(span: span, embeddings: embeddings)
+        case .gemma(let encoder, let softTokens, let begin, let end):
+            let config = encoder.config
+            let pre = try GemmaImagePreprocessor.preprocess(data: image.data, config: config,
+                                                            softTokens: softTokens)
+            let embeddings = try encoder.encode(pre)
+            expanded.append(begin)
+            let span = VisionImageSpan(tokenStart: expanded.count,
+                                       gridHeight: pre.gridHeight / config.poolingKernel,
+                                       gridWidth: pre.gridWidth / config.poolingKernel)
+            expanded += Array(repeating: imageTokenID, count: span.tokenCount)
+            expanded.append(end)
+            return VisionPrefillInput.Image(span: span, embeddings: embeddings)
+        }
+    }
+}
+
+/// Gemma 4's image budgets: 70, 140, 280, 560 or 1120 soft tokens per image
+/// in Google's documentation, 280 by default. The server takes any count in
+/// that range from `--image-max-tokens`.
+enum GemmaVisionLimits {
+    static let minimum = 70
+    static let maximum = 1120
+    static let defaultTokens = 280
 }

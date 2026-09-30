@@ -130,8 +130,22 @@ struct VisionRequestTests {
     @Test func discoveryTriesTheModelIDThenTheWidthlessName() {
         let dir = URL(fileURLWithPath: "/v", isDirectory: true)
         #expect(ServerVision.discoveryCandidates(modelID: "ornith-1.5-35b-a3b-4bit", in: dir).map(\.path)
-                == ["/v/ornith-1.5-35b-a3b-4bit.gguf", "/v/ornith-1.5-35b-a3b.gguf"])
-        #expect(ServerVision.discoveryCandidates(modelID: "custom", in: dir).map(\.path) == ["/v/custom.gguf"])
+                == ["/v/ornith-1.5-35b-a3b-4bit.gguf", "/v/ornith-1.5-35b-a3b.gguf",
+                    "/v/ornith-1.5-35b-a3b-4bit.vision.gturbo", "/v/ornith-1.5-35b-a3b.vision.gturbo"])
+        #expect(ServerVision.discoveryCandidates(modelID: "custom", in: dir).map(\.path)
+                == ["/v/custom.gguf", "/v/custom.vision.gturbo"])
+    }
+
+    /// A Gemma 4 vision pack sits beside its install first; a hub ID's
+    /// organization is not part of the file name.
+    @Test func discoveryLooksBesideTheInstallFirst() {
+        let dir = URL(fileURLWithPath: "/v", isDirectory: true)
+        let install = URL(fileURLWithPath: "/m/gemma4.gturbo", isDirectory: true)
+        let paths = ServerVision.discoveryCandidates(modelID: "mlx-community/gemma-4-26b-a4b-it-4bit",
+                                                     in: dir, install: install).map(\.path)
+        #expect(paths.first == "/m/gemma4.vision.gturbo")
+        #expect(paths.contains("/v/gemma-4-26b-a4b-it.vision.gturbo"))
+        #expect(!paths.contains { $0.contains("mlx-community") })
     }
 
     @Test func visionFlagsAreRefusedWhereTheyCannotApply() {

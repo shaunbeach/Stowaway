@@ -2,7 +2,9 @@ import Foundation
 import Metal
 
 /// Images in a prompt: the encoder's rows replace the placeholder tokens'
-/// embeddings, and the full-attention layers rotate by multimodal positions.
+/// embeddings, and the full-attention layers rotate by multimodal positions
+/// (Qwen) or keep ordinary positions while each image's tokens see the whole
+/// image on the sliding layers (Gemma 4).
 ///
 /// A vision prompt is prefilled whole, from position 0, on slot 0 -- the
 /// server never resumes one from the prompt cache -- so the positions are
@@ -26,16 +28,23 @@ extension RealForwardRunner {
         }
     }
 
-    /// Whether this model's attention can take image positions: Qwen's gated
-    /// full attention with sub-dim rotary, no hyper-connections, no sparse
-    /// indexer. That is the Qwen 3.5/3.6 family the mmproj towers belong to.
+    /// Whether this model's attention can take images: Qwen's gated full
+    /// attention with sub-dim rotary (the Qwen 3.5/3.6 family the mmproj
+    /// towers belong to), or Gemma 4; neither with hyper-connections or a
+    /// sparse indexer.
     public var visionUnsupportedReason: String? {
-        if !cfg.ropeNeoxSubdim { return "its rotary embedding is not the Qwen sub-dim form" }
-        if !cfg.attnOutputGate { return "its full attention is not the gated Qwen form" }
         if cfg.hyperConnections.enabled { return "it uses hyper-connections" }
         if qsaIndexer != nil { return "it uses sparse attention" }
+        if visionUsesBidirectionalBlocks { return nil }
+        if !cfg.ropeNeoxSubdim { return "its rotary embedding is not the Qwen sub-dim form" }
+        if !cfg.attnOutputGate { return "its full attention is not the gated Qwen form" }
         return nil
     }
+
+    /// Gemma 4: images keep 1-D positions, and on the sliding layers an
+    /// image's tokens attend to the whole image (`use_bidirectional_attention
+    /// = "vision"`); the full-attention layers stay causal.
+    public var visionUsesBidirectionalBlocks: Bool { cfg.family == .gemma4 }
 
     /// Attach images to the next prefill. Consumed by that prefill; any
     /// reset drops it.
@@ -58,16 +67,20 @@ extension RealForwardRunner {
         pendingVision = nil
         activeVisionPositions = nil
         prefillMRoPEChunk = nil
+        visionPrefillActive = false
+        prefillBidirectionalBlock = nil
     }
 
     func clearVisionState() {
         detachVision()
         ropePositionOffsets = []
+        visionKVSlots = []
     }
 
     func clearVisionState(slot: Int) {
         if slot == 0 { detachVision() }
         setRopePositionOffset(0, slot: slot)
+        visionKVSlots.remove(slot)
     }
 
     func ropePositionOffset(slot: Int) -> Int {
@@ -87,11 +100,12 @@ extension RealForwardRunner {
         position + ropePositionOffset(slot: slot)
     }
 
-    /// True while a slot's KV was written under image positions. Such a state
-    /// must not be snapshotted into the prompt cache: the offset is not part
-    /// of the snapshot.
+    /// True while a slot's KV holds an image. Such a state must not be
+    /// snapshotted into the prompt cache: the offset is not part of the
+    /// snapshot, and the image is not part of its token key.
     public func hasVisionState(slot: Int = 0) -> Bool {
-        ropePositionOffset(slot: slot) != 0 || (slot == 0 && pendingVision != nil)
+        ropePositionOffset(slot: slot) != 0 || visionKVSlots.contains(slot)
+            || (slot == 0 && pendingVision != nil)
     }
 
     /// Plan the positions for a prefill that carries images. Returns false for
@@ -105,9 +119,33 @@ extension RealForwardRunner {
             throw VisionError.unsupportedPrefill(
                 "an image prompt must be prefilled from position 0, not \(startPosition)")
         }
-        activeVisionPositions = try MRoPEPositions.plan(
-            tokenCount: tokenCount, images: input.images.map(\.span))
+        if !visionUsesBidirectionalBlocks {
+            activeVisionPositions = try MRoPEPositions.plan(
+                tokenCount: tokenCount, images: input.images.map(\.span))
+        }
+        visionPrefillActive = true
+        visionKVSlots.insert(slot)
         return true
+    }
+
+    /// The prefill's chunks. A model with bidirectional image blocks keeps
+    /// each image inside one chunk, one image per chunk, so the attention
+    /// kernels see the whole block at once; text shares those chunks, because
+    /// every chunk pays a pass over the routed experts.
+    func visionPrefillSpans(tokenCount: Int, startPosition: Int,
+                            config: PrefillRuntimeConfig) throws -> [PrefillChunkSpan] {
+        guard visionPrefillActive, visionUsesBidirectionalBlocks, let input = pendingVision else {
+            return PrefillChunkPlanner.spans(tokenCount: tokenCount, startPosition: startPosition,
+                                             config: config)
+        }
+        let chunk = min(config.chunkTokens, PrefillRuntimeConfig.maxChunkTokens)
+        if let image = input.images.first(where: { $0.span.tokenCount > chunk }) {
+            throw VisionError.unsupportedPrefill(
+                "an image of \(image.span.tokenCount) tokens does not fit the \(chunk)-token prefill chunk")
+        }
+        return PrefillChunkPlanner.spans(tokenCount: tokenCount, startPosition: startPosition,
+                                         chunkTokens: config.chunkTokens,
+                                         keepingWhole: input.images.map { $0.span.tokenStart..<$0.span.tokenEnd })
     }
 
     /// Leave the slot's rotary offset behind for decode and forget the input.
@@ -121,6 +159,13 @@ extension RealForwardRunner {
     /// Stage this chunk's slice of the planned positions for the attention
     /// layers. Clears the chunk when no vision prefill is running.
     func prepareVisionChunk(startPosition: Int, tokenCount: Int) throws {
+        prefillBidirectionalBlock = nil
+        if visionPrefillActive, visionUsesBidirectionalBlocks, let input = pendingVision {
+            let chunk = startPosition..<(startPosition + tokenCount)
+            prefillBidirectionalBlock = input.images
+                .map { $0.span.tokenStart..<$0.span.tokenEnd }
+                .first { chunk.contains($0.lowerBound) }
+        }
         guard let plan = activeVisionPositions, let input = pendingVision else {
             prefillMRoPEChunk = nil
             return
@@ -151,7 +196,7 @@ extension RealForwardRunner {
                                 target: MTLBuffer,
                                 startPosition: Int,
                                 tokenCount: Int) throws {
-        guard activeVisionPositions != nil, let input = pendingVision else { return }
+        guard visionPrefillActive, let input = pendingVision else { return }
         let rowBytes = cfg.hiddenSize * MemoryLayout<Float16>.stride
         let chunkEnd = startPosition + tokenCount
         var blit: MTLBlitCommandEncoder?

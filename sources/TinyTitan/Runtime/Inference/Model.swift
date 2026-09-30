@@ -384,6 +384,31 @@ public struct Model {
         try resident(name: schema.finalNorm)
     }
 
+    /// Sandwich-norm (Gemma 4) tensors; see `TensorSchema.SandwichRoles`.
+    private func sandwichTensor(_ role: KeyPath<TensorSchema.SandwichRoles, @Sendable (Int) -> String>,
+                                layer L: Int) throws -> TensorView {
+        guard let sandwich = schema.sandwich else {
+            throw ModelError.unsupportedArchitecture(
+                detail: "\(config.family.rawValue) has no sandwich-norm tensors")
+        }
+        return try resident(name: sandwich[keyPath: role](L))
+    }
+    public func preFFN(layer L: Int) throws -> TensorView { try sandwichTensor(\.preFFN, layer: L) }
+    public func preFFN2(layer L: Int) throws -> TensorView { try sandwichTensor(\.preFFN2, layer: L) }
+    public func postFFN1(layer L: Int) throws -> TensorView { try sandwichTensor(\.postFFN1, layer: L) }
+    public func postFFN2(layer L: Int) throws -> TensorView { try sandwichTensor(\.postFFN2, layer: L) }
+    public func postFFN(layer L: Int) throws -> TensorView { try sandwichTensor(\.postFFN, layer: L) }
+    public func routerScale(layer L: Int) throws -> TensorView {
+        try sandwichTensor(\.routerScale, layer: L)
+    }
+    public func routerPerExpertScale(layer L: Int) throws -> TensorView {
+        try sandwichTensor(\.routerPerExpertScale, layer: L)
+    }
+    /// The bf16 scalar a Gemma layer's output is multiplied by.
+    public func layerScalar(layer L: Int) throws -> TensorView {
+        try sandwichTensor(\.layerScalar, layer: L)
+    }
+
     /// MTP projection over the normalized next-token embedding followed by the
     /// normalized target hidden state: `[embedding, hidden]`, `[2D] -> [D]`.
     public func mtpProjection() throws -> TensorView {

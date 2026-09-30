@@ -301,6 +301,10 @@ public func runRawCompletion(producer: any LogitProducer,
                 // the reason the callers branch on, so it has to come from the
                 // turn's own tokens.
                 reason = toolCallMarkers.isCompleteToolTurn ? .toolCalls : .endOfTurn
+            } else if tokenizer.dialect == .gemma, tokenID == tokenizer.toolResponseID {
+                // Gemma hands the turn over for tool results with
+                // `<|tool_response>` rather than closing it.
+                reason = .toolCalls
             } else {
                 reason = .eos
             }

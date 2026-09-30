@@ -239,8 +239,18 @@ extension RealForwardRunner {
                 ? try model.router(layer: L + 2) : nil
             let residencyResources = (!denseFFN && decodeExpertExecution == .gpuResidency)
                 ? try model.routedExpertResidency(layer: L) : nil
-            let perExpertScale: (buffer: any MTLBuffer, offset: Int) =
-                (onesPerExpertScale!, 0)
+            // Gemma scales each expert's routing weight; Qwen routes with ones.
+            let sandwich = cfg.ffnSandwichNorms
+            let perExpertScale: (buffer: any MTLBuffer, offset: Int)
+            if sandwich, !denseFFN {
+                let view = try model.routerPerExpertScale(layer: L)
+                perExpertScale = (view.buffer, Int(view.offset))
+            } else {
+                perExpertScale = (onesPerExpertScale!, 0)
+            }
+            // The router's input: its own unweighted norm of the residual
+            // under sandwich norms, the MLP input otherwise.
+            let routerHidden = sandwich ? routerInput : routedX
 
             let tCb1Start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             // Attention+router split into measured sub-command-buffers
@@ -296,6 +306,21 @@ extension RealForwardRunner {
                                       slot: slot,
                                       isLinear: isLinear, rmsEps: eps,
                                       keepMask: keepMask)
+            if sandwich, let fusedPostAttentionSetup {
+                // Gemma: hidden += norm(attention), then the dense-branch,
+                // routed-branch and router inputs in one kernel.
+                let preFFN = try model.preFFN(layer: L)
+                let preFFN2 = try model.preFFN2(layer: L)
+                try fusedPostAttentionSetup.encode(
+                    commandBuffer: tailCB, hidden: hidden, attn: oOut,
+                    denseX: denseX, routedX: routedX, routerX: routerInput,
+                    postAttentionWeight: postAttn.buffer,
+                    postAttentionWeightOffset: Int(postAttn.offset),
+                    preFFNWeight: preFFN.buffer, preFFNWeightOffset: Int(preFFN.offset),
+                    preFFN2Weight: preFFN2.buffer, preFFN2WeightOffset: Int(preFFN2.offset),
+                    d: D, eps: eps)
+                try rotate(&tailCB, role: "glue.post_attn_setup")
+            } else {
             try encodeResidualExitDecode(commandBuffer: tailCB,
                                          hidden: hidden, delta: oOut,
                                          sublayer: .attention, layer: L)
@@ -305,6 +330,7 @@ extension RealForwardRunner {
                                           out: routedX, sublayer: .mlp,
                                           layer: L, eps: eps)
             try rotate(&tailCB, role: "glue.entry_mlp")
+            }
 
             if !denseFFN {
             let routerW = try model.router(layer: L)
@@ -312,7 +338,7 @@ extension RealForwardRunner {
                 weights: routerW.buffer, weightsOffset: Int(routerW.offset),
                 scales:  routerW.buffer, scalesOffset:  Int(routerW.scaleOffset),
                 biases:  routerW.buffer, biasesOffset:  Int(routerW.biasOffset),
-                hidden: routedX,
+                hidden: routerHidden,
                 effectiveScale: effectiveScaleBuffers[L],
                 perExpertScale: perExpertScale.buffer,
                 perExpertScaleOffset: perExpertScale.offset,
@@ -329,7 +355,7 @@ extension RealForwardRunner {
                     weights: nextRouterW.buffer, weightsOffset: Int(nextRouterW.offset),
                     scales: nextRouterW.buffer, scalesOffset: Int(nextRouterW.scaleOffset),
                     biases: nextRouterW.buffer, biasesOffset: Int(nextRouterW.biasOffset),
-                    hidden: routedX,
+                    hidden: routerHidden,
                     effectiveScale: effectiveScaleBuffers[L + 1],
                     perExpertScale: perExpertScale.buffer,
                     perExpertScaleOffset: perExpertScale.offset,
@@ -344,7 +370,7 @@ extension RealForwardRunner {
                     weights: next2RouterW.buffer, weightsOffset: Int(next2RouterW.offset),
                     scales: next2RouterW.buffer, scalesOffset: Int(next2RouterW.scaleOffset),
                     biases: next2RouterW.buffer, biasesOffset: Int(next2RouterW.biasOffset),
-                    hidden: routedX,
+                    hidden: routerHidden,
                     effectiveScale: effectiveScaleBuffers[L + 2],
                     perExpertScale: perExpertScale.buffer,
                     perExpertScaleOffset: perExpertScale.offset,
@@ -1021,8 +1047,10 @@ extension RealForwardRunner {
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
+        // Gemma's dense MLP reads its own pre-norm and ends in its own
+        // post-norm; Qwen's shared expert reads the MLP input.
         try shared.encode(commandBuffer: sharedCB,
-                          x: routedX,
+                          x: cfg.ffnSandwichNorms ? denseX : routedX,
                           gate: sharedProj.gate,
                           up: sharedProj.up,
                           down: sharedProj.down,
@@ -1030,6 +1058,12 @@ extension RealForwardRunner {
                           scratchGate: denseScratchGate,
                           scratchUp: denseScratchUp,
                           scratchAct: denseScratchAct)
+        if cfg.ffnSandwichNorms {
+            let postFFN1 = try model.postFFN1(layer: L)
+            try rms.encodeBF16W(commandBuffer: sharedCB, x: h1Buf,
+                                weight: postFFN1.buffer, weightOffset: Int(postFFN1.offset),
+                                out: h1Buf, d: D, eps: 1e-6)
+        }
         if cfg.sharedExpertGated {
             // out = sigmoid(shared_expert_gate(moeX)) * shared_mlp(moeX)
             let gateView = sharedProj.scalarGate!
@@ -1405,8 +1439,21 @@ extension RealForwardRunner {
         let routedBufs = decodeRoutedBufsScratch
         let tCb2Start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         // The phase-2 reduce already folded the shared branch (h1Buf
-        // as its residual); the tail is a plain residual add.
+        // as its residual); the tail is a plain residual add. Under sandwich
+        // norms the branches are normed apart, so the reduce starts from zero
+        // and the fused tail combines them.
+        let sandwich = cfg.ffnSandwichNorms
         let gTail: (MTLCommandBuffer) throws -> Void = { [self] cb in
+            if sandwich, let fusedLayerTail {
+                let postFFN2 = try model.postFFN2(layer: L)
+                let postFFN = try model.postFFN(layer: L)
+                try fusedLayerTail.encode(
+                    commandBuffer: cb, h2: h2Buf, h1: h1Buf, hidden: hidden,
+                    postFFN2Weight: postFFN2.buffer, postFFN2WeightOffset: Int(postFFN2.offset),
+                    postFFNWeight: postFFN.buffer, postFFNWeightOffset: Int(postFFN.offset),
+                    d: D, eps: 1e-6, layerScalar: sandwichLayerScalars[L])
+                return
+            }
             try encodeResidualExitDecode(commandBuffer: cb,
                                          hidden: hidden, delta: h2Buf,
                                          sublayer: .mlp, layer: L)
@@ -1457,7 +1504,7 @@ extension RealForwardRunner {
                                                routedOffsets: routedOffsets,
                                                acts: moeActs,
                                                routingWeights: outWeights,
-                                               residual: h1Buf,
+                                               residual: sandwich ? zeroResidual : h1Buf,
                                                y: h2Buf,
                                                d: D,
                                                f: FmoE,

@@ -1080,7 +1080,19 @@ struct PrefillAttentionParams {
     uint kvTokenStrideBytes;
     uint kvValueBytes;
     uint kvGroupSize;
+    // Absolute positions [start, end) of an image whose tokens see each other
+    // in both directions (Gemma 4's sliding layers). Empty when equal.
+    uint bidirectionalBlockStart;
+    uint bidirectionalBlockEnd;
 };
+
+// One past the last key query `abs_q` may see: itself, or the end of the
+// bidirectional block it sits in. Non-decreasing in `abs_q`, so a tile's
+// last row bounds the whole tile's key range.
+static inline uint prefill_causal_end(constant PrefillAttentionParams& p, uint abs_q) {
+    const bool in_block = abs_q >= p.bidirectionalBlockStart && abs_q < p.bidirectionalBlockEnd;
+    return in_block ? p.bidirectionalBlockEnd : abs_q + 1u;
+}
 
 static inline float prefill_load_kv(
     device const uchar* cache,
@@ -1260,7 +1272,7 @@ kernel void attention_prefill_causal_qsa_tiled(
     if (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow) {
         first = abs_q + 1u - p.slidingWindow;
     }
-    const uint last_exclusive = min(p.kvValidCount, abs_q + 1u);
+    const uint last_exclusive = min(p.kvValidCount, prefill_causal_end(p, abs_q));
 
     device const half* q_row = Q + t * p.qTokenStrideElements + qh * HD;
     for (uint i = d; i < HD; i += threads) { q_smem[i] = q_row[i]; }
@@ -1399,7 +1411,7 @@ kernel void attention_prefill_causal_tiled(
     if (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow) {
         first = abs_q + 1u - p.slidingWindow;
     }
-    const uint last_exclusive = min(p.kvValidCount, abs_q + 1u);
+    const uint last_exclusive = min(p.kvValidCount, prefill_causal_end(p, abs_q));
 
     device const half* q_row = Q + t * p.qTokenStrideElements + qh * p.headDim;
     float row_max = -INFINITY;
@@ -1467,10 +1479,9 @@ kernel void attention_prefill_causal_tiled(
 // (useKeep == 0). Grid: (ceil(queryCount / 8), numKVHeads); threads:
 // 32 * (numQHeads / numKVHeads), at most 8 simdgroups.
 constant constexpr uint kPrefillFlashQ = 8;
-constant constexpr uint kPrefillFlashK = 16;
 constant constexpr uint kPrefillFlashMaxSimdGroups = 8;
 
-template <uint HD>
+template <uint HD, uint BK>
 static inline void prefill_flash_load_tile(
     device const uchar* cache,
     threadgroup half* tile,
@@ -1484,7 +1495,7 @@ static inline void prefill_flash_load_tile(
     constexpr uint QUADS_PER_ROW = HD / 4u;
     const uint elements_per_row = p.numKVHeads * HD;
     const uint groups = (elements_per_row + p.kvGroupSize - 1u) / p.kvGroupSize;
-    for (uint quad = tid; quad < kPrefillFlashK * QUADS_PER_ROW; quad += nthreads) {
+    for (uint quad = tid; quad < BK * QUADS_PER_ROW; quad += nthreads) {
         const uint row = quad / QUADS_PER_ROW;
         const uint d = (quad % QUADS_PER_ROW) * 4u;
         const uint key = block_start + row;
@@ -1520,7 +1531,11 @@ static inline void prefill_flash_load_tile(
     }
 }
 
-template <uint HD>
+// BK keys per K/V tile: 16 for head dims up to 256; 8 for 512 (Gemma 4's
+// full-attention layers), where two 16-key half tiles alone would fill the
+// 32 KB of threadgroup memory. Each lane owns BK/4 columns of one query row of
+// the 8 x BK score block, which is BK/8 8x8 matrices.
+template <uint HD, uint BK>
 [[max_total_threads_per_threadgroup(256)]]
 kernel void attention_prefill_causal_flash_sgmm(
     device const half* Q [[buffer(0)]],
@@ -1535,10 +1550,11 @@ kernel void attention_prefill_causal_flash_sgmm(
     uint simdgroups [[simdgroups_per_threadgroup]]
 ) {
     constexpr uint NC = HD / 8u;
-    constexpr uint BK = kPrefillFlashK;
+    constexpr uint SB = BK / 8u;     // 8x8 score blocks per key tile
+    constexpr uint EPL = BK / 4u;    // score columns per lane
     threadgroup half k_tile[BK * HD];
     threadgroup half v_tile[BK * HD];
-    // Per simdgroup: scores 8x16 (float), probabilities 8x16 (half), and an
+    // Per simdgroup: scores 8xBK (float), probabilities 8xBK (half), and an
     // 8x8 diagonal for rescaling the output rows.
     threadgroup float s_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
     threadgroup half p_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
@@ -1557,9 +1573,8 @@ kernel void attention_prefill_causal_flash_sgmm(
     d_mem[lane * 2u] = 0.0f;
     d_mem[lane * 2u + 1u] = 0.0f;
 
-    // Each lane owns four columns of one query row of the 8x16 score block.
     const uint r = lane / 4u;
-    const uint c0 = (lane % 4u) * 4u;
+    const uint c0 = (lane % 4u) * EPL;
     const uint qi = tile_start + r;
     const bool row_valid = qi < p.queryCount;
     const uint abs_q = p.startPosition + qi;
@@ -1567,7 +1582,7 @@ kernel void attention_prefill_causal_flash_sgmm(
     if (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow) {
         row_first = abs_q + 1u - p.slidingWindow;
     }
-    const uint row_end = row_valid ? min(p.kvValidCount, abs_q + 1u) : 0u;
+    const uint row_end = row_valid ? min(p.kvValidCount, prefill_causal_end(p, abs_q)) : 0u;
 
     // Key range for the whole tile: the first row sees the earliest keys, the
     // last valid row the latest.
@@ -1577,19 +1592,20 @@ kernel void attention_prefill_causal_flash_sgmm(
     if (p.slidingWindow != 0u && first_abs + 1u > p.slidingWindow) {
         key_begin = first_abs + 1u - p.slidingWindow;
     }
-    const uint key_end = min(p.kvValidCount, p.startPosition + last_q + 1u);
+    const uint key_end = min(p.kvValidCount, prefill_causal_end(p, p.startPosition + last_q));
 
-    // Q for this head, 8 rows x HD, staged through p_mem two chunks at a time
+    // Q for this head, 8 rows x HD, staged through p_mem SB chunks at a time
     // so partial tiles and unaligned strides never reach simdgroup_load.
     simdgroup_half8x8 qm[NC];
     device const half* q_row = Q + qi * p.qTokenStrideElements + qh * HD;
-    for (uint c = 0u; c < NC; c += 2u) {
-        for (uint i = 0u; i < 4u; ++i) {
+    for (uint c = 0u; c < NC; c += SB) {
+        for (uint i = 0u; i < EPL; ++i) {
             p_mem[r * BK + c0 + i] = row_valid ? q_row[c * 8u + c0 + i] : 0.0h;
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        simdgroup_load(qm[c], p_mem, BK);
-        simdgroup_load(qm[c + 1u], p_mem + 8u, BK);
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_load(qm[c + b], p_mem + 8u * b, BK);
+        }
         simdgroup_barrier(mem_flags::mem_threadgroup);
     }
 
@@ -1602,27 +1618,29 @@ kernel void attention_prefill_causal_flash_sgmm(
 
     for (uint block = key_begin; block < key_end; block += BK) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        prefill_flash_load_tile<HD>(K, k_tile, block, key_end, kvh, tid, nthreads, p);
-        prefill_flash_load_tile<HD>(V, v_tile, block, key_end, kvh, tid, nthreads, p);
+        prefill_flash_load_tile<HD, BK>(K, k_tile, block, key_end, kvh, tid, nthreads, p);
+        prefill_flash_load_tile<HD, BK>(V, v_tile, block, key_end, kvh, tid, nthreads, p);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        simdgroup_float8x8 s0 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        simdgroup_float8x8 s1 = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
-        for (uint c = 0u; c < NC; ++c) {
-            simdgroup_half8x8 k0;
-            simdgroup_half8x8 k1;
-            simdgroup_load(k0, k_tile + c * 8u, HD, ulong2(0, 0), true);
-            simdgroup_load(k1, k_tile + 8u * HD + c * 8u, HD, ulong2(0, 0), true);
-            simdgroup_multiply_accumulate(s0, qm[c], k0, s0);
-            simdgroup_multiply_accumulate(s1, qm[c], k1, s1);
+        simdgroup_float8x8 sm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            sm[b] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
         }
-        simdgroup_store(s0, s_mem, BK);
-        simdgroup_store(s1, s_mem + 8u, BK);
+        for (uint c = 0u; c < NC; ++c) {
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 kb;
+                simdgroup_load(kb, k_tile + 8u * b * HD + c * 8u, HD, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(sm[b], qm[c], kb, sm[b]);
+            }
+        }
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_store(sm[b], s_mem + 8u * b, BK);
+        }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
-        float scores[4];
+        float scores[EPL];
         float block_max = -INFINITY;
-        for (uint i = 0u; i < 4u; ++i) {
+        for (uint i = 0u; i < EPL; ++i) {
             const uint key = block + c0 + i;
             const bool visible = key >= row_first && key < row_end;
             scores[i] = visible ? s_mem[r * BK + c0 + i] * p.scale : -INFINITY;
@@ -1635,7 +1653,7 @@ kernel void attention_prefill_causal_flash_sgmm(
         // irrelevant (the output is zero) but must not be NaN.
         const float alpha = new_max == -INFINITY ? 1.0f : fast::exp(row_max - new_max);
         float block_sum = 0.0f;
-        for (uint i = 0u; i < 4u; ++i) {
+        for (uint i = 0u; i < EPL; ++i) {
             const float prob = scores[i] == -INFINITY ? 0.0f : fast::exp(scores[i] - new_max);
             p_mem[r * BK + c0 + i] = half(prob);
             block_sum += prob;
@@ -1650,10 +1668,10 @@ kernel void attention_prefill_causal_flash_sgmm(
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
 
-        simdgroup_half8x8 p0;
-        simdgroup_half8x8 p1;
-        simdgroup_load(p0, p_mem, BK);
-        simdgroup_load(p1, p_mem + 8u, BK);
+        simdgroup_half8x8 pm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_load(pm[b], p_mem + 8u * b, BK);
+        }
         if (rescale) {
             simdgroup_float8x8 dm;
             simdgroup_load(dm, d_mem, 8u);
@@ -1664,36 +1682,235 @@ kernel void attention_prefill_causal_flash_sgmm(
             }
         }
         for (uint c = 0u; c < NC; ++c) {
-            simdgroup_half8x8 v0;
-            simdgroup_half8x8 v1;
-            simdgroup_load(v0, v_tile + c * 8u, HD);
-            simdgroup_load(v1, v_tile + 8u * HD + c * 8u, HD);
-            simdgroup_multiply_accumulate(om[c], p0, v0, om[c]);
-            simdgroup_multiply_accumulate(om[c], p1, v1, om[c]);
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 vb;
+                simdgroup_load(vb, v_tile + 8u * b * HD + c * 8u, HD);
+                simdgroup_multiply_accumulate(om[c], pm[b], vb, om[c]);
+            }
         }
     }
 
-    // Unstage the output two chunks at a time; each lane divides its own row.
+    // Unstage the output SB chunks at a time; each lane divides its own row.
     const float inv_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
     device half* o_row = O + qi * p.oTokenStrideElements + qh * HD;
-    for (uint c = 0u; c < NC; c += 2u) {
+    for (uint c = 0u; c < NC; c += SB) {
         simdgroup_barrier(mem_flags::mem_threadgroup);
-        simdgroup_store(om[c], s_mem, BK);
-        simdgroup_store(om[c + 1u], s_mem + 8u, BK);
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_store(om[c + b], s_mem + 8u * b, BK);
+        }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         if (row_valid) {
-            for (uint i = 0u; i < 4u; ++i) {
+            for (uint i = 0u; i < EPL; ++i) {
                 o_row[c * 8u + c0 + i] = half(s_mem[r * BK + c0 + i] * inv_sum);
             }
         }
     }
 }
 
-typedef decltype(attention_prefill_causal_flash_sgmm<256>) prefill_flash_sgmm_t;
+// Wide-head variant (head dim 512, Gemma 4's full attention; DS = 4): each
+// query head is split across DS simdgroups, each owning HD/DS dims of Q and of the
+// output, so neither the query fragments nor the output accumulators spill.
+// The partial Q.K^T blocks are summed through threadgroup memory; every
+// simdgroup of a head then runs the same online softmax over the same sums,
+// so they agree on P, the running max and the running sum without talking.
+// Grid as the plain kernel; threads: 32 * DS * (numQHeads / numKVHeads).
+constant constexpr uint kPrefillFlashSplitMaxHeads = 8;
+
+template <uint HD, uint BK, uint DS>
+[[max_total_threads_per_threadgroup(1024)]]
+kernel void attention_prefill_causal_flash_sgmm_split(
+    device const half* Q [[buffer(0)]],
+    device const uchar* K [[buffer(1)]],
+    device const uchar* V [[buffer(2)]],
+    device half* O [[buffer(3)]],
+    constant PrefillAttentionParams& p [[buffer(4)]],
+    uint3 tg [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    constexpr uint PD = HD / DS;        // dims per simdgroup
+    constexpr uint NC = PD / 8u;
+    constexpr uint SB = BK / 8u;
+    constexpr uint EPL = BK / 4u;
+    threadgroup half k_tile[BK * HD];
+    threadgroup half v_tile[BK * HD];
+    threadgroup float s_part[kPrefillFlashSplitMaxHeads * DS][kPrefillFlashQ * BK];
+    threadgroup half p_head[kPrefillFlashSplitMaxHeads][kPrefillFlashQ * BK];
+    threadgroup float d_head[kPrefillFlashSplitMaxHeads][64];
+    threadgroup half q_stage[kPrefillFlashSplitMaxHeads * DS][kPrefillFlashQ * 8];
+
+    const uint tile_start = tg.x * kPrefillFlashQ;
+    const uint kvh = tg.y;
+    if (tile_start >= p.queryCount || kvh >= p.numKVHeads) return;
+    const uint q_per_kv = p.numQHeads / p.numKVHeads;
+    const uint nthreads = simdgroups * 32u;
+    const uint head_local = sg / DS;
+    const uint part = sg % DS;
+    const uint qh = kvh * q_per_kv + head_local;
+    const uint dim0 = part * PD;
+
+    threadgroup half* p_mem = p_head[head_local];
+    threadgroup float* d_mem = d_head[head_local];
+    if (part == 0u) {
+        d_mem[lane * 2u] = 0.0f;
+        d_mem[lane * 2u + 1u] = 0.0f;
+    }
+
+    const uint r = lane / 4u;
+    const uint c0 = (lane % 4u) * EPL;
+    const uint qi = tile_start + r;
+    const bool row_valid = qi < p.queryCount;
+    const uint abs_q = p.startPosition + qi;
+    uint row_first = 0u;
+    if (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow) {
+        row_first = abs_q + 1u - p.slidingWindow;
+    }
+    const uint row_end = row_valid ? min(p.kvValidCount, prefill_causal_end(p, abs_q)) : 0u;
+    const uint last_q = min(tile_start + kPrefillFlashQ, p.queryCount) - 1u;
+    const uint first_abs = p.startPosition + tile_start;
+    uint key_begin = 0u;
+    if (p.slidingWindow != 0u && first_abs + 1u > p.slidingWindow) {
+        key_begin = first_abs + 1u - p.slidingWindow;
+    }
+    const uint key_end = min(p.kvValidCount, prefill_causal_end(p, p.startPosition + last_q));
+
+    // This simdgroup's slice of Q, staged 8 columns at a time.
+    simdgroup_half8x8 qm[NC];
+    threadgroup half* qs = q_stage[sg];
+    for (uint c = 0u; c < NC; ++c) {
+        for (uint i = lane; i < kPrefillFlashQ * 8u; i += 32u) {
+            const uint rr = i / 8u, cc = i % 8u;
+            const uint qq = tile_start + rr;
+            qs[i] = qq < p.queryCount
+                ? Q[qq * p.qTokenStrideElements + qh * HD + dim0 + c * 8u + cc] : 0.0h;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_load(qm[c], qs, 8u);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    simdgroup_float8x8 om[NC];
+    for (uint c = 0u; c < NC; ++c) {
+        om[c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+    float row_max = -INFINITY;
+    float row_sum = 0.0f;
+
+    for (uint block = key_begin; block < key_end; block += BK) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        prefill_flash_load_tile<HD, BK>(K, k_tile, block, key_end, kvh, tid, nthreads, p);
+        prefill_flash_load_tile<HD, BK>(V, v_tile, block, key_end, kvh, tid, nthreads, p);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Partial scores over this simdgroup's dims.
+        simdgroup_float8x8 sm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            sm[b] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        }
+        for (uint c = 0u; c < NC; ++c) {
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 kb;
+                simdgroup_load(kb, k_tile + 8u * b * HD + dim0 + c * 8u, HD, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(sm[b], qm[c], kb, sm[b]);
+            }
+        }
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_store(sm[b], s_part[sg] + 8u * b, BK);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float scores[EPL];
+        float block_max = -INFINITY;
+        for (uint i = 0u; i < EPL; ++i) {
+            const uint key = block + c0 + i;
+            const bool visible = key >= row_first && key < row_end;
+            float sum = 0.0f;
+            for (uint d = 0u; d < DS; ++d) {
+                sum += s_part[head_local * DS + d][r * BK + c0 + i];
+            }
+            scores[i] = visible ? sum * p.scale : -INFINITY;
+            block_max = max(block_max, scores[i]);
+        }
+        block_max = max(block_max, simd_shuffle_xor(block_max, 1u));
+        block_max = max(block_max, simd_shuffle_xor(block_max, 2u));
+        const float new_max = max(row_max, block_max);
+        const float alpha = new_max == -INFINITY ? 1.0f : fast::exp(row_max - new_max);
+        float block_sum = 0.0f;
+        float probs[EPL];
+        for (uint i = 0u; i < EPL; ++i) {
+            probs[i] = scores[i] == -INFINITY ? 0.0f : fast::exp(scores[i] - new_max);
+            block_sum += probs[i];
+        }
+        block_sum += simd_shuffle_xor(block_sum, 1u);
+        block_sum += simd_shuffle_xor(block_sum, 2u);
+        row_sum = row_sum * alpha + block_sum;
+        row_max = new_max;
+        const bool rescale = !simd_all(alpha == 1.0f);
+        // One simdgroup per head writes the shared P and diagonal; the
+        // others computed the same values and only read them.
+        if (part == 0u) {
+            for (uint i = 0u; i < EPL; ++i) {
+                p_mem[r * BK + c0 + i] = half(probs[i]);
+            }
+            if (rescale && (lane % 4u) == 0u) {
+                d_mem[r * 8u + r] = alpha;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_half8x8 pm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_load(pm[b], p_mem + 8u * b, BK);
+        }
+        if (rescale) {
+            simdgroup_float8x8 dm;
+            simdgroup_load(dm, d_mem, 8u);
+            for (uint c = 0u; c < NC; ++c) {
+                simdgroup_float8x8 scaled;
+                simdgroup_multiply(scaled, dm, om[c]);
+                om[c] = scaled;
+            }
+        }
+        for (uint c = 0u; c < NC; ++c) {
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 vb;
+                simdgroup_load(vb, v_tile + 8u * b * HD + dim0 + c * 8u, HD);
+                simdgroup_multiply_accumulate(om[c], pm[b], vb, om[c]);
+            }
+        }
+        // P and the diagonal are rewritten only after the next block's two
+        // barriers, by which point every simdgroup has loaded them.
+    }
+
+    // Unstage this simdgroup's dims one 8-column chunk at a time.
+    const float inv_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
+    device half* o_row = O + qi * p.oTokenStrideElements + qh * HD + dim0;
+    threadgroup float* stage = s_part[sg];
+    const uint oc = (lane % 4u) * 2u;
+    for (uint c = 0u; c < NC; ++c) {
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        simdgroup_store(om[c], stage, 8u);
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (row_valid) {
+            o_row[c * 8u + oc] = half(stage[r * 8u + oc] * inv_sum);
+            o_row[c * 8u + oc + 1u] = half(stage[r * 8u + oc + 1u] * inv_sum);
+        }
+    }
+}
+
+typedef decltype(attention_prefill_causal_flash_sgmm_split<512, 8, 4>) prefill_flash_split4_t;
+template [[host_name("attention_prefill_causal_flash_sgmm_512_split4")]]
+kernel prefill_flash_split4_t attention_prefill_causal_flash_sgmm_split<512, 8, 4>;
+
+typedef decltype(attention_prefill_causal_flash_sgmm<256, 16>) prefill_flash_sgmm_t;
 template [[host_name("attention_prefill_causal_flash_sgmm_256")]]
-kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<256>;
+kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<256, 16>;
 template [[host_name("attention_prefill_causal_flash_sgmm_128")]]
-kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<128>;
+kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<128, 16>;
+template [[host_name("attention_prefill_causal_flash_sgmm_512")]]
+kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<512, 8>;
 
 
 #if defined(__HAVE_TENSOR__)
@@ -1964,3 +2181,167 @@ kernel void attention_prefill_full_tensorops_2d_validity_v2(
 }
 
 #endif
+
+
+// Gemma 4 sandwich-norm prefill epilogues (ArchConfig.ffnSandwichNorms),
+// ported from TurboFieldfare: the per-row forms of fused_post_attn_setup and
+// fused_layer_tail. One threadgroup per chunk row.
+constant constexpr uint kPrefillPostMaxD = 4096;
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void prefill_post_attn_setup_block(
+    device       half*   hidden                [[buffer(0)]],
+    device const half*   attn                  [[buffer(1)]],
+    device       half*   dense_x               [[buffer(2)]],
+    device       half*   routed_x              [[buffer(3)]],
+    device       half*   router_x              [[buffer(4)]],
+    device const bfloat* w_post_attn           [[buffer(5)]],
+    device const bfloat* w_pre_ffn             [[buffer(6)]],
+    device const bfloat* w_pre_ffn2            [[buffer(7)]],
+    constant uint&       T                     [[buffer(8)]],
+    constant uint&       D                     [[buffer(9)]],
+    constant uint&       hidden_stride_elems   [[buffer(10)]],
+    constant uint&       attn_stride_elems     [[buffer(11)]],
+    constant uint&       dense_stride_elems    [[buffer(12)]],
+    constant uint&       routed_stride_elems   [[buffer(13)]],
+    constant uint&       router_stride_elems   [[buffer(14)]],
+    constant float&      rms_eps               [[buffer(15)]],
+    uint                 row                   [[threadgroup_position_in_grid]],
+    uint                 lid                   [[thread_position_in_threadgroup]],
+    uint                 lsize                 [[threads_per_threadgroup]],
+    uint                 lane                  [[thread_index_in_simdgroup]],
+    uint                 sg                    [[simdgroup_index_in_threadgroup]],
+    uint                 sgs                   [[simdgroups_per_threadgroup]]
+) {
+    if (row >= T || D > kPrefillPostMaxD) return;
+
+    threadgroup half attn_norm_tg[kPrefillPostMaxD];
+    threadgroup half hidden_tg[kPrefillPostMaxD];
+    threadgroup float partial[kPrefillRmsMaxSimdGroups];
+
+    device half* hidden_row = hidden + row * hidden_stride_elems;
+    device const half* attn_row = attn + row * attn_stride_elems;
+    device half* dense_row = dense_x + row * dense_stride_elems;
+    device half* routed_row = routed_x + row * routed_stride_elems;
+    device half* router_row = router_x + row * router_stride_elems;
+
+    const float attn_inv = prefill_rms_block_inv(attn_row, D, rms_eps,
+                                                 lid, lsize, lane, sg, sgs,
+                                                 partial);
+    for (uint i = lid; i < D; i += lsize) {
+        attn_norm_tg[i] = half(float(attn_row[i]) * attn_inv * float(w_post_attn[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float acc = 0.0f;
+    for (uint i = lid; i < D; i += lsize) {
+        half h = half(float(hidden_row[i]) + float(attn_norm_tg[i]));
+        hidden_tg[i] = h;
+        hidden_row[i] = h;
+        float hf = float(h);
+        acc = fma(hf, hf, acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0) {
+        partial[sg] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0) {
+        float sum = (lane < sgs) ? partial[lane] : 0.0f;
+        sum = simd_sum(sum);
+        if (lane == 0) {
+            partial[0] = rsqrt(sum / float(D) + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float hidden_inv = partial[0];
+    for (uint i = lid; i < D; i += lsize) {
+        const float h = float(hidden_tg[i]) * hidden_inv;
+        dense_row[i] = half(h * float(w_pre_ffn[i]));
+        routed_row[i] = half(h * float(w_pre_ffn2[i]));
+        router_row[i] = half(h);
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void prefill_layer_tail_block(
+    device const half*   h2                    [[buffer(0)]],
+    device const half*   h1                    [[buffer(1)]],
+    device       half*   hidden                [[buffer(2)]],
+    device const bfloat* w_postffn2            [[buffer(3)]],
+    device const bfloat* w_postffn             [[buffer(4)]],
+    constant uint&       T                     [[buffer(5)]],
+    constant uint&       D                     [[buffer(6)]],
+    constant uint&       h2_stride_elems       [[buffer(7)]],
+    constant uint&       h1_stride_elems       [[buffer(8)]],
+    constant uint&       hidden_stride_elems   [[buffer(9)]],
+    constant float&      rms_eps               [[buffer(10)]],
+    constant float&      layer_scalar          [[buffer(11)]],
+    uint                 row                   [[threadgroup_position_in_grid]],
+    uint                 lid                   [[thread_position_in_threadgroup]],
+    uint                 lsize                 [[threads_per_threadgroup]],
+    uint                 lane                  [[thread_index_in_simdgroup]],
+    uint                 sg                    [[simdgroup_index_in_threadgroup]],
+    uint                 sgs                   [[simdgroups_per_threadgroup]]
+) {
+    if (row >= T || D > kPrefillPostMaxD) return;
+
+    threadgroup half tmp_tg[kPrefillPostMaxD];
+    threadgroup half h12_tg[kPrefillPostMaxD];
+    threadgroup float partial[kPrefillRmsMaxSimdGroups];
+
+    device const half* h2_row = h2 + row * h2_stride_elems;
+    device const half* h1_row = h1 + row * h1_stride_elems;
+    device half* hidden_row = hidden + row * hidden_stride_elems;
+
+    const float inv_h2 = prefill_rms_block_inv(h2_row, D, rms_eps,
+                                               lid, lsize, lane, sg, sgs,
+                                               partial);
+    for (uint i = lid; i < D; i += lsize) {
+        tmp_tg[i] = half(float(h2_row[i]) * inv_h2 * float(w_postffn2[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint i = lid; i < D; i += lsize) {
+        h12_tg[i] = h1_row[i] + tmp_tg[i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float acc = 0.0f;
+    for (uint i = lid; i < D; i += lsize) {
+        float v = float(h12_tg[i]);
+        acc = fma(v, v, acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0) {
+        partial[sg] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sg == 0) {
+        float sum = (lane < sgs) ? partial[lane] : 0.0f;
+        sum = simd_sum(sum);
+        if (lane == 0) {
+            partial[0] = rsqrt(sum / float(D) + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float inv_h12 = partial[0];
+    for (uint i = lid; i < D; i += lsize) {
+        tmp_tg[i] = half(float(h12_tg[i]) * inv_h12 * float(w_postffn[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    for (uint i = lid; i < D; i += lsize) {
+        hidden_row[i] = hidden_row[i] + tmp_tg[i];
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    const half h_scale = half(layer_scalar);
+    for (uint i = lid; i < D; i += lsize) {
+        hidden_row[i] = hidden_row[i] * h_scale;
+    }
+}

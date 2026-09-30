@@ -27,6 +27,13 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// affine MoE-shaped tensors -- before the CPU engine saw it. The raw value
     /// matches the `model_type` the converter writes.
     case qwen35Dense = "qwen3_5_dense"
+    /// Gemma 4 26B-A4B: 30 layers, five of them full attention (every 6th)
+    /// and the rest sliding-window, 128 experts top-8 beside an always-on dense
+    /// MLP, GELU-tanh, a scaled router and sandwich norms. The architecture
+    /// this engine began with (TurboFieldfare); installs written by
+    /// TurboFieldfare's repacker carry no `arch.family` and are recognised by
+    /// shape.
+    case gemma4 = "gemma4"
 }
 
 /// Hyper-connection residual configuration (Qwen3.8-Flash-Next). The residual
@@ -378,6 +385,49 @@ public struct ArchConfig: Sendable, Equatable {
         sharedExpertGated: true,
         ropeNeoxSubdim: true)
 
+    /// Gemma 4 26B-A4B (`google/gemma-4-26b-a4b-it`): every sixth layer is
+    /// full attention (head dim 512, two KV heads, K = V, proportional partial
+    /// rotary at theta 1e6); the others slide over 1024 keys (head dim 256,
+    /// eight KV heads, full rotary at theta 1e4). The attention softmax scale
+    /// is 1 (the q/k norms carry it), embeddings are scaled by sqrt(hidden),
+    /// the head is tied and soft-capped at 30.
+    public static let gemma4_26B_A4B = ArchConfig(
+        hiddenSize: 2816,
+        intermediateSize: 2112,
+        moeIntermediateSize: 704,
+        numHeads: 16,
+        numKVHeads: 8,
+        numFullKVHeads: 2,
+        headDim: 256,
+        fullHeadDim: 512,
+        vocabSize: 262_144,
+        slidingWindow: 1024,
+        finalLogitSoftcap: 30.0,
+        ropeTheta: 10_000.0,
+        fullRopeTheta: 1_000_000.0,
+        partialRotaryFactor: 0.25,
+        numLayers: 30,
+        numExperts: 128,
+        topKExperts: 8,
+        tieWordEmbeddings: true,
+        attentionKEqV: true,
+        fullAttentionLayerMask: Self.gemma4LayerMask(),
+        hiddenActivation: "gelu_pytorch_tanh",
+        family: .gemma4,
+        attnOutputGate: false,
+        attentionScale: 1.0,
+        embeddingScaledBySqrtHidden: true,
+        routerScaled: true,
+        ffnSandwichNorms: true,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: false)
+
+    private static func gemma4LayerMask() -> [UInt8] {
+        var mask = [UInt8](repeating: 0, count: 30)
+        for i in stride(from: 5, to: 30, by: 6) { mask[i] = 1 }
+        return mask
+    }
+
     private static func qwen36LayerMask() -> [UInt8] {
         // Layer kinds: 2 = gated-DeltaNet linear, 1 = full attention on every
         // 4th layer ((i + 1) % 4 == 0).
@@ -501,6 +551,7 @@ public struct ArchConfig: Sendable, Equatable {
         .qwen36MTP: .qwen36MTP,
         .qwen38flash: .qwen38FlashNext,
         .qwen38flashMTP: .qwen38FlashNextMTP,
+        .gemma4: .gemma4_26B_A4B,
     ]
 
     /// Resident INT4 GEMV shapes this architecture issues during decode, for

@@ -297,6 +297,22 @@ public enum ManifestReader {
         switch wire.arch.hiddenActivation {
         case "silu":
             break
+        case "gelu_pytorch_tanh":
+            // Gemma 4 is the one GELU family. TurboFieldfare's repacker writes
+            // no `arch.family`, so an undeclared GELU install is matched to the
+            // Gemma preset by its shape rather than falling through to qwen36.
+            let gemma = ArchConfig.gemma4_26B_A4B
+            let declared = wire.arch.family.flatMap(ModelFamily.init(rawValue:))
+            guard declared == nil || declared == .gemma4,
+                  wire.arch.numLayers == gemma.numLayers,
+                  wire.arch.hiddenSize == gemma.hiddenSize,
+                  wire.arch.attentionKEqV == gemma.attentionKEqV,
+                  wire.arch.slidingWindow == gemma.slidingWindow else {
+                throw ModelError.unsupportedArchitecture(
+                    detail: "a gelu_pytorch_tanh model that is not Gemma 4 26B-A4B "
+                        + "(layers \(wire.arch.numLayers), hidden \(wire.arch.hiddenSize))")
+            }
+            return ManifestIdentity(modelID: wire.modelID, family: .gemma4, weightBits: bits)
         default:
             throw ModelError.unsupportedArchitecture(
                 detail: "hiddenActivation=\(wire.arch.hiddenActivation)")
@@ -364,7 +380,7 @@ public enum ManifestReader {
         switch family {
         case .qwen36MTP:
             allowedRouterBits = [4, 8]
-        case .qwen36:
+        case .qwen36, .gemma4:
             allowedRouterBits = [8]
         case .qwen38flash, .qwen38flashMTP:
             // The community MLX checkpoints quantize the router at the model's

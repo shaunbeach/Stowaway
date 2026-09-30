@@ -24,6 +24,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     private enum Channel {
         case thought
         case visible
+        /// Gemma: just after `<|channel>`, reading the channel's name up to
+        /// its newline (`thought`, or `final`/`answer` for visible text).
+        case label
     }
 
     private let tokenizer: GFTokenizer
@@ -37,6 +40,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     /// so the answer reported here starts where the template's would.
     private var trimsLeadingNewlines = false
     private var toolTokens: [Int32]?
+    private var label = ""
     private var emittedCalls = 0
     private var failed = false
 
@@ -126,7 +130,86 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
 
     public func consume(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
         guard !failed else { throw ToolCallParserError.malformed }
+        if tokenizer.dialect == .gemma {
+            return try consumeGemma(tokenID: tokenID, delta: delta)
+        }
         return try consumeChatML(tokenID: tokenID, delta: delta)
+    }
+
+    /// Gemma transitions. Its control tokens are specials: the detokenizer
+    /// returns only the text it held back from *before* the token, which is
+    /// routed under the channel in effect before the token changes it. Ported
+    /// from TurboFieldfare, with the thought channel reported as reasoning.
+    private func consumeGemma(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        let isControl = tokenID == tokenizer.channelStartID
+            || tokenID == tokenizer.channelEndID
+            || tokenID == tokenizer.toolCallStartID
+            || tokenID == tokenizer.toolCallEndID
+            || tokenID == tokenizer.toolResponseID
+            || tokenID == tokenizer.toolResponseEndID
+        var events: [StructuredAssistantEvent] = []
+        if isControl, !delta.isEmpty, toolTokens == nil {
+            events = gemmaRoute(delta)
+        }
+        if tokenID == tokenizer.channelStartID {
+            label = ""
+            channel = .label
+            return events
+        }
+        if tokenID == tokenizer.channelEndID {
+            trimsLeadingNewlines = channel == .thought
+            channel = .visible
+            return events
+        }
+        if parsesToolCalls, tokenID == tokenizer.toolCallStartID {
+            guard toolTokens == nil else {
+                failed = true
+                throw ToolCallParserError.malformed
+            }
+            toolTokens = []
+            return events
+        }
+        if parsesToolCalls, tokenID == tokenizer.toolCallEndID {
+            guard let tokens = toolTokens else {
+                failed = true
+                throw ToolCallParserError.malformed
+            }
+            toolTokens = nil
+            let text = tokenizer.decode(tokens, skipSpecialTokens: false)
+            do {
+                let call = try GemmaToolCallParser().parse(
+                    text, allowedTools: allowedTools, id: idGenerator())
+                emittedCalls += 1
+                return events + [.toolCall(call)]
+            } catch {
+                failed = true
+                throw error
+            }
+        }
+        if tokenID == tokenizer.toolResponseID || tokenID == tokenizer.toolResponseEndID {
+            return events
+        }
+        if var tokens = toolTokens {
+            tokens.append(tokenID)
+            guard tokens.count * MemoryLayout<Int32>.size <= GemmaToolCallParser.maximumBytes else {
+                failed = true
+                throw ToolCallParserError.oversized
+            }
+            toolTokens = tokens
+            return []
+        }
+        return gemmaRoute(delta)
+    }
+
+    private func gemmaRoute(_ delta: String) -> [StructuredAssistantEvent] {
+        guard channel == .label else { return channelEvents(delta) }
+        label += delta
+        guard let newline = label.firstIndex(of: "\n") else { return [] }
+        let name = label[..<newline].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rest = String(label[label.index(after: newline)...])
+        label = ""
+        channel = name == "final" || name == "answer" ? .visible : .thought
+        return channelEvents(rest)
     }
 
     /// ChatML transitions: `<think>`…`</think>` carry reasoning, and
@@ -200,6 +283,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     public func consumeTail(_ text: String) throws -> [StructuredAssistantEvent] {
         guard !failed else { throw ToolCallParserError.malformed }
         guard toolTokens == nil else { return [] }
+        if tokenizer.dialect == .gemma { return gemmaRoute(text) }
         return channelEvents(text)
     }
 
@@ -213,7 +297,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
 
     private func channelEvents(_ text: String) -> [StructuredAssistantEvent] {
         switch channel {
-        case .thought:
+        case .thought, .label:
+            // `.label` never reaches here with text: `gemmaRoute` buffers it
+            // until the channel name is known.
             return text.isEmpty ? [] : [.reasoning(text)]
         case .visible:
             var visible = Substring(text)

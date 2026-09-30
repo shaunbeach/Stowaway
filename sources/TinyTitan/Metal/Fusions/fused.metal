@@ -451,3 +451,223 @@ void hc_inject_int4(
     const half g = half(2.0f / (1.0f + exp(-float(inj[s]) * inScale)));
     streams[e] = half(float(streams[e]) + float(blockOut[d]) * float(g));
 }
+
+
+// ============================================================================
+// Gemma 4 sandwich-norm decode fusions (ArchConfig.ffnSandwichNorms), ported
+// from TurboFieldfare, where this engine's Gemma path began:
+//   fused_post_attn_setup:  hidden += rms(attn) * w_post_attn, then the
+//                           dense-branch, routed-branch and router inputs.
+//   fused_layer_tail:       hidden = (hidden + rms(h1 + rms(h2) * w_postffn2)
+//                           * w_postffn) * layer_scalar.
+// ============================================================================
+
+// Threadgroup-memory cap for the hidden-vector staging slots. Sized for
+// D = 2816 (Gemma 4 26B-A4B) with headroom; 8 KB per slot.
+constant constexpr uint kFusedMaxD = 4096;
+
+static inline uint fused_fc_d(constant uint& D) {
+    return (fused_use_fc() && is_function_constant_defined(FC_FUSED_D)) ? FC_FUSED_D : D;
+}
+
+// ============================================================================
+// fused_layer_tail — real Gemma 4 decoder-layer tail.
+//
+// Replaces the cb2 chain:
+//     rmsnorm_bf16w(h2, post_ffn_2) -> residual_add(h1, ...)
+//     -> rmsnorm_bf16w(..., post_ffn) -> residual_add(hidden, ...)
+//     -> layer-scalar multiply
+//
+// The two RMSNorm reductions copy rmsnorm.metal's two-stage reduction order.
+// Elementwise adds and scalar multiply preserve the same FP16 stage boundaries
+// as the standalone kernels: h1+h2_norm is rounded to half before the second
+// reduction, and hidden+post_norm is rounded to half before multiplying by the
+// half-cast layer scalar.
+// ============================================================================
+
+[[kernel, max_total_threads_per_threadgroup(kFusedThreads)]]
+void fused_post_attn_setup(
+    device       half*   hidden         [[buffer(0)]],  // [D] FP16 in-place
+    device const half*   attn           [[buffer(1)]],  // [D] FP16
+    device       half*   dense_x        [[buffer(2)]],  // [D] FP16
+    device       half*   routed_x       [[buffer(3)]],  // [D] FP16
+    device       half*   router_x       [[buffer(4)]],  // [D] FP16
+    device const bfloat* w_post_attn    [[buffer(5)]],  // [D] BF16
+    device const bfloat* w_pre_ffn      [[buffer(6)]],  // [D] BF16
+    device const bfloat* w_pre_ffn2     [[buffer(7)]],  // [D] BF16
+    constant     uint&   D              [[buffer(8)]],
+    constant     float&  rms_eps        [[buffer(9)]],
+    uint  lid              [[thread_position_in_threadgroup]],
+    uint  lsize            [[threads_per_threadgroup]],
+    uint  simd_lane_id     [[thread_index_in_simdgroup]],
+    uint  simd_group_id    [[simdgroup_index_in_threadgroup]],
+    uint  simdgroups       [[simdgroups_per_threadgroup]]
+) {
+    threadgroup half  attn_norm_tg[kFusedMaxD];
+    threadgroup half  hidden_tg[kFusedMaxD];
+    threadgroup float partial[kFusedMaxSimdGroups];
+    const uint DD = fused_fc_d(D);
+
+    float acc = 0.0f;
+    for (uint i = lid; i < DD; i += lsize) {
+        float v = float(attn[i]);
+        acc = fma(v, v, acc);
+    }
+    acc = simd_sum(acc);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (simd_group_id == 0) {
+        float sum = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        sum = simd_sum(sum);
+        if (simd_lane_id == 0) {
+            partial[0] = rsqrt(sum / float(DD) + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float attn_inv = partial[0];
+    for (uint i = lid; i < DD; i += lsize) {
+        attn_norm_tg[i] = half(float(attn[i]) * attn_inv * float(w_post_attn[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    acc = 0.0f;
+    for (uint i = lid; i < DD; i += lsize) {
+        half h = half(float(hidden[i]) + float(attn_norm_tg[i]));
+        hidden_tg[i] = h;
+        hidden[i] = h;
+        float hf = float(h);
+        acc = fma(hf, hf, acc);
+    }
+    acc = simd_sum(acc);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (simd_group_id == 0) {
+        float sum = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        sum = simd_sum(sum);
+        if (simd_lane_id == 0) {
+            partial[0] = rsqrt(sum / float(DD) + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float hidden_inv = partial[0];
+    for (uint i = lid; i < DD; i += lsize) {
+        const float h = float(hidden_tg[i]) * hidden_inv;
+        dense_x[i] = half(h * float(w_pre_ffn[i]));
+        routed_x[i] = half(h * float(w_pre_ffn2[i]));
+        router_x[i] = half(h);
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(kFusedThreads)]]
+void fused_layer_tail(
+    device const half*   h2             [[buffer(0)]],  // [D] FP16
+    device const half*   h1             [[buffer(1)]],  // [D] FP16
+    device       half*   hidden         [[buffer(2)]],  // [D] FP16 in-place
+    device const bfloat* w_postffn2     [[buffer(3)]],  // [D] BF16
+    device const bfloat* w_postffn      [[buffer(4)]],  // [D] BF16
+    constant     uint&   D              [[buffer(5)]],
+    constant     float&  rms_eps        [[buffer(6)]],
+    constant     float&  layer_scalar   [[buffer(7)]],
+    uint  lid              [[thread_position_in_threadgroup]],
+    uint  lsize            [[threads_per_threadgroup]],
+    uint  simd_lane_id     [[thread_index_in_simdgroup]],
+    uint  simd_group_id    [[simdgroup_index_in_threadgroup]],
+    uint  simdgroups       [[simdgroups_per_threadgroup]]
+) {
+    threadgroup half  tmp_tg[kFusedMaxD];
+    threadgroup half  h12_tg[kFusedMaxD];
+    threadgroup float partial[kFusedMaxSimdGroups];
+    const uint DD = fused_fc_d(D);
+
+    float acc = 0.0f;
+    for (uint i = lid; i < DD; i += lsize) {
+        float v = float(h2[i]);
+        acc = fma(v, v, acc);
+    }
+    acc = simd_sum(acc);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (simd_group_id == 0) {
+        float v = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        v = simd_sum(v);
+        if (simd_lane_id == 0) {
+            float mean_sq = v / float(DD);
+            partial[0] = rsqrt(mean_sq + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float inv_h2 = partial[0];
+    for (uint i = lid; i < DD; i += lsize) {
+        tmp_tg[i] = half(float(h2[i]) * inv_h2 * float(w_postffn2[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint D4 = DD / 4u;
+    threadgroup half4* h12_4 = reinterpret_cast<threadgroup half4*>(h12_tg);
+    threadgroup half4* tmp_4 = reinterpret_cast<threadgroup half4*>(tmp_tg);
+    device const half4* h1_4 = reinterpret_cast<device const half4*>(h1);
+    for (uint i = lid; i < D4; i += lsize) {
+        h12_4[i] = h1_4[i] + tmp_4[i];
+    }
+    const uint tailStart = D4 * 4u;
+    for (uint i = tailStart + lid; i < DD; i += lsize) {
+        h12_tg[i] = h1[i] + tmp_tg[i];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    acc = 0.0f;
+    for (uint i = lid; i < DD; i += lsize) {
+        float v = float(h12_tg[i]);
+        acc = fma(v, v, acc);
+    }
+    acc = simd_sum(acc);
+    if (simd_lane_id == 0) {
+        partial[simd_group_id] = acc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (simd_group_id == 0) {
+        float v = (simd_lane_id < simdgroups) ? partial[simd_lane_id] : 0.0f;
+        v = simd_sum(v);
+        if (simd_lane_id == 0) {
+            float mean_sq = v / float(DD);
+            partial[0] = rsqrt(mean_sq + rms_eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const float inv_h12 = partial[0];
+    for (uint i = lid; i < DD; i += lsize) {
+        tmp_tg[i] = half(float(h12_tg[i]) * inv_h12 * float(w_postffn[i]));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    device half4* hidden4 = reinterpret_cast<device half4*>(hidden);
+    for (uint i = lid; i < D4; i += lsize) {
+        hidden4[i] = hidden4[i] + tmp_4[i];
+    }
+    for (uint i = tailStart + lid; i < DD; i += lsize) {
+        hidden[i] = hidden[i] + tmp_tg[i];
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+
+    const half hScale = half(layer_scalar);
+    for (uint i = lid; i < D4; i += lsize) {
+        hidden4[i] = hidden4[i] * hScale;
+    }
+    for (uint i = tailStart + lid; i < DD; i += lsize) {
+        hidden[i] = hidden[i] * hScale;
+    }
+}

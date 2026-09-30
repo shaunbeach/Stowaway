@@ -288,7 +288,11 @@ extension Model {
         // shipped preset declares one (they use 1 and 2), so this refuses rather
         // than guessing — implementing windowed handling in that branch is the
         // alternative, and this guard is what says which one is missing.
-        guard !config.fullAttentionLayerMask.contains(0) else {
+        //
+        // The ungated branch (Gemma 4) does window: decode runs `encodeSWA` and
+        // prefill passes `cfg.slidingWindow` for mask-0 layers, with the
+        // sliding geometry (`headDim`, `numKVHeads`, `ropeTheta`).
+        guard !config.attnOutputGate || !config.fullAttentionLayerMask.contains(0) else {
             throw ModelError.unsupportedArchitecture(
                 detail: "a sliding-window layer (fullAttentionLayerMask == 0) is not "
                     + "implemented on the GPU path: the gated attention branch runs "
@@ -350,6 +354,12 @@ extension Model {
         let checks = RuntimeSchemaChecks(residentIndex: residentIndex, quant: quant)
 
         switch config.family {
+        case .gemma4:
+            // Tied head: the embedding is the only vocabulary matrix.
+            try checks.requireAffine("language_model.model.embed_tokens.weight",
+                                     rows: config.vocabSize,
+                                     columns: config.hiddenSize,
+                                     slot: quant.embedding)
         case .qwen35Dense:
             try Self.validateDenseSchema(checks: checks, config: config,
                                          quant: quant, overrides: manifest.quantOverrides)
@@ -559,8 +569,12 @@ extension Model {
                                        overrides: overrides)
         try validateRoleUniformity(overrides: overrides, family: config.family,
                                    attentionBits: quant.attention.weightBits)
-        try validateLayerTensors(checks: checks, config: config, quant: quant,
-                                 overrides: overrides)
+        if config.ffnSandwichNorms {
+            try validateSandwichLayerTensors(checks: checks, config: config, quant: quant)
+        } else {
+            try validateLayerTensors(checks: checks, config: config, quant: quant,
+                                     overrides: overrides)
+        }
         // A dense install packs no experts at all (`expertsPerLayer: 0` and an
         // empty layout), so the routed cross-check has nothing to cross-check
         // and would divide by zero experts.
@@ -717,6 +731,58 @@ extension Model {
             }
         }
 
+    }
+
+    /// A sandwich-norm (Gemma 4) layer: attention on every layer -- sliding
+    /// or full, never gated, K = V on full layers -- then the dense MLP and the
+    /// routed experts side by side, each with its own pre- and post-norm.
+    private static func validateSandwichLayerTensors(
+        checks: RuntimeSchemaChecks,
+        config: ArchConfig,
+        quant: ManifestQuant
+    ) throws {
+        let schema = TensorSchema.schema(for: config.family)
+        guard let sandwich = schema.sandwich else {
+            throw ModelError.unsupportedArchitecture(
+                detail: "\(config.family.rawValue) declares sandwich norms but its schema has none")
+        }
+        for layer in 0..<config.numLayers {
+            let isFull = config.layerIsFull(layer)
+            let headDimension = isFull ? config.fullHeadDim : config.headDim
+            let kvHeads = isFull ? config.numFullKVHeads : config.numKVHeads
+            let queryDimension = try checks.checkedIntMultiply(
+                config.numHeads, headDimension, field: "layer \(layer) query")
+            let kvDimension = try checks.checkedIntMultiply(
+                kvHeads, headDimension, field: "layer \(layer) key/value")
+            for name in [schema.inputNorm(layer), schema.postAttnNorm(layer),
+                         sandwich.preFFN(layer), sandwich.preFFN2(layer),
+                         sandwich.postFFN1(layer), sandwich.postFFN2(layer),
+                         sandwich.postFFN(layer), sandwich.routerScale(layer)] {
+                try checks.requireBF16(name, count: config.hiddenSize)
+            }
+            try checks.requireBF16(schema.qNorm(layer), count: headDimension)
+            try checks.requireBF16(schema.kNorm(layer), count: headDimension)
+            try checks.requireBF16(sandwich.routerPerExpertScale(layer), count: config.numExperts)
+            try checks.requireBF16(sandwich.layerScalar(layer), count: 1)
+            try checks.requireAffine(schema.qProj(layer), rows: queryDimension,
+                                     columns: config.hiddenSize, slot: quant.attention)
+            try checks.requireAffine(schema.kProj(layer), rows: kvDimension,
+                                     columns: config.hiddenSize, slot: quant.attention)
+            if !(isFull && config.attentionKEqV) {
+                try checks.requireAffine(schema.vProj(layer), rows: kvDimension,
+                                         columns: config.hiddenSize, slot: quant.attention)
+            }
+            try checks.requireAffine(schema.oProj(layer), rows: config.hiddenSize,
+                                     columns: queryDimension, slot: quant.attention)
+            try checks.requireAffine(schema.sharedExpertGate(layer), rows: config.intermediateSize,
+                                     columns: config.hiddenSize, slot: quant.sharedExpert)
+            try checks.requireAffine(schema.sharedExpertUp(layer), rows: config.intermediateSize,
+                                     columns: config.hiddenSize, slot: quant.sharedExpert)
+            try checks.requireAffine(schema.sharedExpertDown(layer), rows: config.hiddenSize,
+                                     columns: config.intermediateSize, slot: quant.sharedExpert)
+            try checks.requireAffine(schema.router(layer), rows: config.numExperts,
+                                     columns: config.hiddenSize, slot: quant.router)
+        }
     }
 
     /// Routed-expert tensor shapes cross-checked against the packed layout.

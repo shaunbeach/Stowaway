@@ -35,6 +35,10 @@ func defaultPrefillChunkTokens(family: ModelFamily, fallback: Int) -> Int {
     // of prefill on a 10k prompt against ~2 s of a 512-token generation.
     // A short-prompt, long-generation workload would want 2,048 back.
     case .qwen38flash: return RuntimeConfiguration.qwenLongPrefillChunkTokens
+    // Gemma 4 on the 128 fallback read a 7k prompt at 29 tok/s: 18 chunks per
+    // 2k tokens, each re-streaming a layer's experts (5,647 routed-tile
+    // dispatches for one 2,224-token prompt). TurboFieldfare runs it at 4,096.
+    case .gemma4: return RuntimeConfiguration.qwenLongPrefillChunkTokens
     default: return fallback
     }
 }
@@ -1643,11 +1647,23 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // template: the manual ChatML renderer mirrors the install's own
         // template, not the override (the Sharp template adds its own system
         // instruction, for one).
+        // The request validator writes Qwen's image placeholder; a Gemma 4
+        // template marks an image with its own token.
+        let messages = tokenizer.dialect == .gemma
+            ? messages.map { message in
+                GFTokenizer.Message(
+                    role: message.role,
+                    content: message.content?.replacingOccurrences(
+                        of: RequestImage.placeholder, with: ServerVision.gemmaPlaceholder),
+                    toolCalls: message.toolCalls, toolCallID: message.toolCallID, name: message.name)
+            }
+            : messages
         if usesToolTemplate || tokenizer.chatTemplateOverride != nil {
             return try tokenizer.encodeToolChat(messages: messages, tools: tools)
         }
-        let rendered = try tokenizer.applyChatTemplate(messages)
-        return tokenizer.encode(rendered, addBOS: false)
+        // `encodeChat` is the manual ChatML renderer for ChatML and the
+        // bundled template for Gemma, which has no manual renderer.
+        return try tokenizer.encodeChat(messages)
     }
 
     /// Optional per-request diagnostics: MTP acceptance, the TINYTITAN_RUNNER_STATS

@@ -626,34 +626,34 @@ void attention_decode_partial_simd(
 // ============================================================================
 constant constexpr uint kAttnGQAKeys = 16u;
 
-[[kernel, max_total_threads_per_threadgroup(512)]]
-void attention_decode_partial_gqa(
-    device const half*  Q             [[buffer(0)]],
-    device const uchar* K             [[buffer(1)]],
-    device const uchar* V             [[buffer(2)]],
-    device       float* m_out         [[buffer(3)]],
-    device       float* d_out         [[buffer(4)]],
-    device       float* o_out         [[buffer(5)]],
-    constant     uint&  head_dim      [[buffer(6)]],
-    constant     uint&  num_q_heads   [[buffer(7)]],
-    constant     uint&  num_kv_heads  [[buffer(8)]],
-    constant     uint&  seq_len       [[buffer(9)]],
-    constant     uint&  kv_start      [[buffer(10)]],
-    constant     uint&  chunk_len     [[buffer(11)]],
-    constant     uint&  num_chunks    [[buffer(12)]],
-    constant     float& scale         [[buffer(13)]],
-    constant     uint&  kv_bits       [[buffer(14)]],
-    constant     uint&  kv_stride     [[buffer(15)]],
-    constant     uint&  kv_value_bytes [[buffer(16)]],
-    constant     uint&  kv_group_size [[buffer(17)]],
-    uint tg_id           [[threadgroup_position_in_grid]],
-    uint lid             [[thread_position_in_threadgroup]],
-    uint lsize           [[threads_per_threadgroup]],
-    uint lane            [[thread_index_in_simdgroup]],
-    uint sg              [[simdgroup_index_in_threadgroup]]
+// MAXDPL: the most head dims one lane holds (head_dim / 32). 8 covers head
+// dims up to 256 (Qwen); 16 covers Gemma 4's 512, in its own variant so the
+// narrower kernel keeps its register budget. The K/V tiles hold the same
+// 16 x 256 halves either way, so a 512-dim tile is 8 keys.
+template <uint MAXDPL>
+static inline void attention_decode_partial_gqa_impl(
+    device const half*  Q,
+    device const uchar* K,
+    device const uchar* V,
+    device       float* m_out,
+    device       float* d_out,
+    device       float* o_out,
+    constant     uint&  head_dim,
+    constant     uint&  num_q_heads,
+    constant     uint&  num_kv_heads,
+    constant     uint&  seq_len,
+    constant     uint&  kv_start,
+    constant     uint&  chunk_len,
+    constant     uint&  num_chunks,
+    constant     float& scale,
+    constant     uint&  kv_bits,
+    constant     uint&  kv_stride,
+    constant     uint&  kv_value_bytes,
+    constant     uint&  kv_group_size,
+    uint tg_id, uint lid, uint lsize, uint lane, uint sg,
+    threadgroup half* k_tile,
+    threadgroup half* v_tile
 ) {
-    threadgroup half k_tile[kAttnGQAKeys * kAttnSimdMaxHeadDim];
-    threadgroup half v_tile[kAttnGQAKeys * kAttnSimdMaxHeadDim];
     const uint HD = attn_fc_head_dim(head_dim);
     const uint NQ = attn_fc_num_q_heads(num_q_heads);
     const uint NKV = attn_fc_num_kv_heads(num_kv_heads);
@@ -669,10 +669,10 @@ void attention_decode_partial_gqa(
 
     const uint dpl = HD / 32u;
     const uint d0 = lane * dpl;
-    float q_reg[kAttnSimdMaxDimsPerLane];
-    float o_reg[kAttnSimdMaxDimsPerLane];
+    float q_reg[MAXDPL];
+    float o_reg[MAXDPL];
     device const half* Q_row = Q + (active ? q_head : 0u) * HD;
-    for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
+    for (uint j = 0; j < MAXDPL; ++j) {
         q_reg[j] = (active && j < dpl) ? float(Q_row[d0 + j]) : 0.0f;
         o_reg[j] = 0.0f;
     }
@@ -683,10 +683,14 @@ void attention_decode_partial_gqa(
     const uint row_elems = NKV * HD;
     const uint groups = (row_elems + kv_group_size - 1u) / kv_group_size;
     const bool fast8 = kv_bits == 8u && (kv_group_size % 4u) == 0u;
-    const uint quads = kAttnGQAKeys * HD / 4u;
+    // 16 keys up to 256 dims, exactly as before; fewer for wider heads so the
+    // tile stays 16 x 256 halves.
+    const uint tile_keys = HD > kAttnSimdMaxHeadDim
+        ? kAttnGQAKeys * kAttnSimdMaxHeadDim / HD : kAttnGQAKeys;
+    const uint quads = tile_keys * HD / 4u;
 
-    for (uint block = p_start; block < p_end; block += kAttnGQAKeys) {
-        const uint keys = min(kAttnGQAKeys, p_end - block);
+    for (uint block = p_start; block < p_end; block += tile_keys) {
+        const uint keys = min(tile_keys, p_end - block);
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint quad = lid; quad < quads; quad += lsize) {
             const uint r = quad / (HD / 4u);
@@ -726,7 +730,7 @@ void attention_decode_partial_gqa(
         for (uint r = 0; r < keys; ++r) {
             threadgroup const half* kr = k_tile + r * HD + d0;
             float partial = 0.0f;
-            for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
+            for (uint j = 0; j < MAXDPL; ++j) {
                 if (j < dpl) { partial = fma(q_reg[j], float(kr[j]), partial); }
             }
             const float s = simd_sum(partial) * sc;
@@ -735,7 +739,7 @@ void attention_decode_partial_gqa(
             const float p_exp = attn_softmax_exp(s - m_new);
             d_run = d_run * alpha + p_exp;
             threadgroup const half* vr = v_tile + r * HD + d0;
-            for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
+            for (uint j = 0; j < MAXDPL; ++j) {
                 if (j < dpl) { o_reg[j] = o_reg[j] * alpha + p_exp * float(vr[j]); }
             }
             m_run = m_new;
@@ -745,7 +749,46 @@ void attention_decode_partial_gqa(
     const uint base = q_head * NC + chunk;
     if (lane == 0u) { m_out[base] = m_run; d_out[base] = d_run; }
     device float* o_row = o_out + base * HD;
-    for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
+    for (uint j = 0; j < MAXDPL; ++j) {
         if (j < dpl) { o_row[d0 + j] = o_reg[j]; }
     }
 }
+
+#define ATTN_GQA_KERNEL_ARGS \
+    device const half*  Q             [[buffer(0)]], \
+    device const uchar* K             [[buffer(1)]], \
+    device const uchar* V             [[buffer(2)]], \
+    device       float* m_out         [[buffer(3)]], \
+    device       float* d_out         [[buffer(4)]], \
+    device       float* o_out         [[buffer(5)]], \
+    constant     uint&  head_dim      [[buffer(6)]], \
+    constant     uint&  num_q_heads   [[buffer(7)]], \
+    constant     uint&  num_kv_heads  [[buffer(8)]], \
+    constant     uint&  seq_len       [[buffer(9)]], \
+    constant     uint&  kv_start      [[buffer(10)]], \
+    constant     uint&  chunk_len     [[buffer(11)]], \
+    constant     uint&  num_chunks    [[buffer(12)]], \
+    constant     float& scale         [[buffer(13)]], \
+    constant     uint&  kv_bits       [[buffer(14)]], \
+    constant     uint&  kv_stride     [[buffer(15)]], \
+    constant     uint&  kv_value_bytes [[buffer(16)]], \
+    constant     uint&  kv_group_size [[buffer(17)]], \
+    uint tg_id           [[threadgroup_position_in_grid]], \
+    uint lid             [[thread_position_in_threadgroup]], \
+    uint lsize           [[threads_per_threadgroup]], \
+    uint lane            [[thread_index_in_simdgroup]], \
+    uint sg              [[simdgroup_index_in_threadgroup]]
+
+#define ATTN_GQA_CALL(MAXDPL) \
+    threadgroup half k_tile[kAttnGQAKeys * kAttnSimdMaxHeadDim]; \
+    threadgroup half v_tile[kAttnGQAKeys * kAttnSimdMaxHeadDim]; \
+    attention_decode_partial_gqa_impl<MAXDPL>(Q, K, V, m_out, d_out, o_out, \
+        head_dim, num_q_heads, num_kv_heads, seq_len, kv_start, chunk_len, \
+        num_chunks, scale, kv_bits, kv_stride, kv_value_bytes, kv_group_size, \
+        tg_id, lid, lsize, lane, sg, k_tile, v_tile)
+
+[[kernel, max_total_threads_per_threadgroup(512)]]
+void attention_decode_partial_gqa(ATTN_GQA_KERNEL_ARGS) { ATTN_GQA_CALL(8u); }
+
+[[kernel, max_total_threads_per_threadgroup(512)]]
+void attention_decode_partial_gqa_hd512(ATTN_GQA_KERNEL_ARGS) { ATTN_GQA_CALL(16u); }

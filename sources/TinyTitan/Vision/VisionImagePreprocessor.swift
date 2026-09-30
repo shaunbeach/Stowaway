@@ -88,6 +88,11 @@ public enum VisionImagePreprocessor {
 
     public static func preprocess(data: Data, config: VisionTowerConfig,
                                   limits: Limits) throws -> PreprocessedImage {
+        try preprocess(image: decode(data), config: config, limits: limits)
+    }
+
+    /// Decode an image file, applying its EXIF orientation.
+    public static func decode(_ data: Data) throws -> CGImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetCount(source) > 0 else {
             throw PreprocessError.undecodable
@@ -106,15 +111,19 @@ public enum VisionImagePreprocessor {
                 ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw PreprocessError.undecodable
         }
-        return try preprocess(image: image, config: config, limits: limits)
+        return image
     }
 
     public static func preprocess(image: CGImage, config: VisionTowerConfig,
                                   limits: Limits) throws -> PreprocessedImage {
         let size = try smartResize(height: image.height, width: image.width,
                                    factor: config.sideFactor, limits: limits)
-        let width = size.width
-        let height = size.height
+        let rgba = try draw(image, width: size.width, height: size.height)
+        return patchify(rgba: rgba, width: size.width, height: size.height, config: config)
+    }
+
+    /// Resample `image` to `width` x `height` RGBA8 in sRGB.
+    public static func draw(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
         var rgba = [UInt8](repeating: 0, count: width * height * 4)
         let drawn: Bool = rgba.withUnsafeMutableBytes { raw in
             guard let context = CGContext(
@@ -130,7 +139,7 @@ public enum VisionImagePreprocessor {
             return true
         }
         guard drawn else { throw PreprocessError.context }
-        return patchify(rgba: rgba, width: width, height: height, config: config)
+        return rgba
     }
 
     /// Cut an RGBA8 image whose sides are multiples of patch x merge into

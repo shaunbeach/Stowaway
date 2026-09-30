@@ -175,7 +175,11 @@ final class Attention {
                                     numKVHeads: UInt32) -> MTLComputePipelineState? {
         let key = "\(headDim)/\(numQHeads)/\(numKVHeads)"
         if let pso = gqaPartialCache[key] { return pso }
-        guard let pso = try? Self.specializedPipeline(ctx, "attention_decode_partial_gqa",
+        // Head dim 512 (Gemma 4's full attention) holds 16 dims per lane, in
+        // a variant of its own so the narrower kernel keeps its registers.
+        let name = headDim > 256 ? "attention_decode_partial_gqa_hd512"
+                                 : "attention_decode_partial_gqa"
+        guard let pso = try? Self.specializedPipeline(ctx, name,
                                                       headDim: headDim, numQHeads: numQHeads,
                                                       numKVHeads: numKVHeads) else { return nil }
         gqaPartialCache[key] = pso
@@ -359,7 +363,7 @@ final class Attention {
         let qPerKV = Int(numQHeads / numKVHeads)
         var gqaPSO: MTLComputePipelineState?
         if gqaDecode, keepMask == nil, !useSWAGQAPartial, ringCapacity == 0,
-           headDim % 32 == 0, headDim <= 256, qPerKV >= 2, qPerKV <= 16,
+           headDim % 32 == 0, headDim <= 256 || headDim == 512, qPerKV >= 2, qPerKV <= 16,
            let pso = gqaPartialPipeline(headDim: headDim, numQHeads: numQHeads,
                                         numKVHeads: numKVHeads),
            pso.maxTotalThreadsPerThreadgroup >= qPerKV * 32 {

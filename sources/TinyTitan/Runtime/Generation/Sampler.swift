@@ -60,6 +60,10 @@ public enum GenerationDefaults {
         case .qwen35Dense:
             // Qwen 3.5 is a Qwen 3.6-lineage card: 0.6 / top-p 0.95.
             return Sampling(temperature: 0.6, topK: topK, topP: 0.95)
+        case .gemma4:
+            // Google's model card for Gemma 4: temperature 1.0, top-k 64,
+            // top-p 0.95.
+            return Sampling(temperature: 1.0, topK: 64, topP: 0.95)
         default:
             return house
         }

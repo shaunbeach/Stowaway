@@ -26,6 +26,9 @@ public struct ServerArguments: Equatable, Sendable {
     public let imageMaxTokens: Int
     /// --image-min-tokens: fewest prompt tokens one image is given.
     public let imageMinTokens: Int
+    /// Whether --image-max-tokens was given. A Gemma 4 tower keeps its own
+    /// default budget (280 tokens) unless the operator names one.
+    public let imageMaxTokensWasSet: Bool
     public let maxContext: Int
     public let queueLimit: Int
     /// Generations that may run at once through the batched engine. One is the
@@ -163,7 +166,8 @@ public struct ServerArguments: Equatable, Sendable {
       --no-mmproj            Text only: skip that lookup.
       --image-max-tokens <n> Most prompt tokens one image may take, 64...16384
                              (default 1024, about one megapixel); larger
-                             images are scaled down.
+                             images are scaled down. Gemma 4 takes 70...1120
+                             (default 280) and scales every image to it.
       --image-min-tokens <n> Fewest prompt tokens one image is given, 64...16384
                              (default 1024); smaller images are scaled up,
                              because the vision tower misreads fine detail
@@ -265,6 +269,7 @@ public struct ServerArguments: Equatable, Sendable {
         var mmprojPath: String?
         var noMmproj = false
         var imageMaxTokens = ServerVisionOptions.defaultMaxImageTokens
+        var imageMaxTokensWasSet = false
         var imageMinTokens = ServerVisionOptions.defaultMinImageTokens
         var maxContext = 262_144
         var maxContextWasSet = false
@@ -374,6 +379,7 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid("--image-max-tokens must be 64...16384")
                 }
                 imageMaxTokens = parsed
+                imageMaxTokensWasSet = true
             case "--image-min-tokens":
                 guard let parsed = Int(value), (64...16_384).contains(parsed) else {
                     throw ServerArgumentError.invalid("--image-min-tokens must be 64...16384")
@@ -588,6 +594,7 @@ public struct ServerArguments: Equatable, Sendable {
                                        environment: environment)),
                                imageMaxTokens: imageMaxTokens,
                                imageMinTokens: min(imageMinTokens, imageMaxTokens),
+                               imageMaxTokensWasSet: imageMaxTokensWasSet,
                                maxContext: maxContext,
                                queueLimit: queueLimit,
                                maxConcurrentSequences: maxConcurrentSequences,

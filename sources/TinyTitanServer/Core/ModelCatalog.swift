@@ -228,7 +228,7 @@ public struct ModelCatalog: Sendable {
             // listing it would offer a model that fails on first use.
             return .failure(ProbeFailure(
                 reason: "an MTP draft head (\(identity.family.rawValue)), served only beside its target"))
-        case .qwen36, .qwen38flash, .qwen35Dense:
+        case .qwen36, .qwen38flash, .qwen35Dense, .gemma4:
             break
         }
         guard GFTokenizer.tokenizerFolder(forModelDirectory: directory) != nil else {

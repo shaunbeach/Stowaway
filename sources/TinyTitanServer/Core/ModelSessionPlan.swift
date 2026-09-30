@@ -45,12 +45,18 @@ enum ServerModelIdentity {
     /// the suffix is added exactly once. The catalog names installs by it.
     static func base(manifestModelID: String,
                              family: ModelFamily) -> String {
+        // A Hugging Face repo id (`mlx-community/gemma-4-26b-a4b-it-4bit`)
+        // names the model by its last component; the organisation is where it
+        // was downloaded from, not part of the API name.
+        let name = manifestModelID == "unknown/snapshot"
+            ? manifestModelID
+            : String(manifestModelID.split(separator: "/").last ?? Substring(manifestModelID))
         for suffix in ["-4bit", "-8bit", "-6bit"]
-        where manifestModelID.hasSuffix(suffix) {
-            return String(manifestModelID.dropLast(suffix.count))
+        where name.hasSuffix(suffix) {
+            return String(name.dropLast(suffix.count))
         }
-        if manifestModelID != "unknown/snapshot" {
-            return manifestModelID
+        if name != "unknown/snapshot" {
+            return name
         }
         switch family {
         case .qwen36: return "qwen3.6-35b-a3b"
@@ -60,6 +66,7 @@ enum ServerModelIdentity {
         // Reached only for an install whose manifest carries no model id; the
         // dense converter always writes one.
         case .qwen35Dense: return "qwen3.5-dense"
+        case .gemma4: return "gemma-4-26b-a4b-it"
         }
     }
 }
@@ -177,7 +184,8 @@ public struct ModelSessionPlan: Sendable {
             vision: arguments.visionSource.map {
                 ServerVisionOptions(source: $0,
                                     maxImageTokens: arguments.imageMaxTokens,
-                                    minImageTokens: arguments.imageMinTokens)
+                                    minImageTokens: arguments.imageMinTokens,
+                                    maxImageTokensWasSet: arguments.imageMaxTokensWasSet)
             })
     }
 

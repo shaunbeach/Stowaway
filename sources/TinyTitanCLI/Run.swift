@@ -75,8 +75,7 @@ public func run(args: Args,
                 let messages = ConcisePrompt.appendingSystemPrompt(
                     concisePrompt,
                     to: [GFTokenizer.Message(role: .user, content: rawPrompt)])
-                let rendered = try tokenizer.applyChatTemplate(messages)
-                promptIds = tokenizer.encode(rendered, addBOS: false)
+                promptIds = try tokenizer.encodeChat(messages)
             } else {
                 promptIds = tokenizer.encode(rawPrompt, addBOS: true)
             }
@@ -93,8 +92,7 @@ public func run(args: Args,
             if let concisePrompt {
                 messages = ConcisePrompt.appendingSystemPrompt(concisePrompt, to: messages)
             }
-            let rendered = try tokenizer.applyChatTemplate(messages)
-            promptIds = tokenizer.encode(rendered, addBOS: false)
+            promptIds = try tokenizer.encodeChat(messages)
         } else {
             return errored(stderr, "one of --prompt or --messages-file is required", 2)
         }
@@ -233,6 +231,10 @@ public func run(args: Args,
                 // considered: an 8k prompt is 5 chunks at 2,048 and 3 at 4,096,
                 // measured at 167.5 -> 111.0 GiB of expert reads and
                 // 506.4 -> 450.5 s of prefill (-11%), identical output.
+                prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
+            case .gemma4:
+                // Same reason as the server's default: at the 128 fallback a
+                // Gemma prompt re-streams every layer's experts per chunk.
                 prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
             default:
                 prefillChunkTokens = loadRuntime.prefillChunkTokens

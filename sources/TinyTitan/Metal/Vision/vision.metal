@@ -443,3 +443,157 @@ typedef decltype(vision_attention<72>) vision_attention_t;
 template [[host_name("vision_attention_72")]] kernel vision_attention_t vision_attention<72>;
 template [[host_name("vision_attention_64")]] kernel vision_attention_t vision_attention<64>;
 template [[host_name("vision_attention_80")]] kernel vision_attention_t vision_attention<80>;
+
+// MARK: - Gemma 4 vision tower
+//
+// Gemma 4's tower (Gemma4VisionModel in transformers) keeps the residual in
+// float like the Qwen one, but normalises with RMSNorm (weight used as is,
+// no bias), wraps attention and the MLP in pre- and post-norms, normalises
+// each head's q/k (weighted) and v (unweighted), and rotates q/k with an axial
+// 2-D rotary: the first half of each head turns with the patch column, the
+// second with the row.
+
+// One threadgroup per row: float [rows, C] -> half, times `weight` when
+// `has_weight` is set.
+kernel void vision_rmsnorm(
+    device const float* x [[buffer(0)]],
+    device const float* weight [[buffer(1)]],
+    device half* out [[buffer(2)]],
+    constant uint& columns [[buffer(3)]],
+    constant float& eps [[buffer(4)]],
+    constant uint& has_weight [[buffer(5)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint nthreads [[threads_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    threadgroup float partial[32];
+    device const float* xr = x + ulong(row) * columns;
+    float sq = 0.0f;
+    for (uint i = tid; i < columns; i += nthreads) sq += xr[i] * xr[i];
+    sq = simd_sum(sq);
+    if (lane == 0u) partial[sg] = sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0u) {
+        float v = lane < simdgroups ? partial[lane] : 0.0f;
+        v = simd_sum(v);
+        if (lane == 0u) partial[0] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float inv = rsqrt(partial[0] / float(columns) + eps);
+    device half* orow = out + ulong(row) * columns;
+    for (uint i = tid; i < columns; i += nthreads) {
+        const float w = has_weight != 0u ? weight[i] : 1.0f;
+        orow[i] = half(xr[i] * inv * w);
+    }
+}
+
+// residual += rms_norm(delta) * weight, per row: a Gemma sub-block's output
+// post-norm and its residual add in one pass.
+kernel void vision_rms_residual_add(
+    device const float* delta [[buffer(0)]],
+    device const float* weight [[buffer(1)]],
+    device float* residual [[buffer(2)]],
+    constant uint& columns [[buffer(3)]],
+    constant float& eps [[buffer(4)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]],
+    uint nthreads [[threads_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    threadgroup float partial[32];
+    device const float* dr = delta + ulong(row) * columns;
+    float sq = 0.0f;
+    for (uint i = tid; i < columns; i += nthreads) sq += dr[i] * dr[i];
+    sq = simd_sum(sq);
+    if (lane == 0u) partial[sg] = sq;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0u) {
+        float v = lane < simdgroups ? partial[lane] : 0.0f;
+        v = simd_sum(v);
+        if (lane == 0u) partial[0] = v;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float inv = rsqrt(partial[0] / float(columns) + eps);
+    device float* rr = residual + ulong(row) * columns;
+    for (uint i = tid; i < columns; i += nthreads) rr[i] += dr[i] * inv * weight[i];
+}
+
+// qkv: float [N, 3 * H * D], laid out q | k | v per row. One thread per
+// (token, head): RMS-norm the head's q and k (weighted) and v (unweighted),
+// rotate q and k -- dims [0, D/2) by the patch column, [D/2, D) by the row,
+// each half pairing i with i + D/4 -- and write half [H, N, D].
+kernel void vision_gemma_qkv(
+    device const float* qkv [[buffer(0)]],
+    device const float* q_norm [[buffer(1)]],
+    device const float* k_norm [[buffer(2)]],
+    device const int2* positions [[buffer(3)]],
+    device half* q [[buffer(4)]],
+    device half* k [[buffer(5)]],
+    device half* v [[buffer(6)]],
+    constant uint& tokens [[buffer(7)]],
+    constant uint& heads [[buffer(8)]],
+    constant uint& head_dim [[buffer(9)]],
+    constant float& theta [[buffer(10)]],
+    constant float& eps [[buffer(11)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    const uint t = gid / heads;
+    const uint h = gid % heads;
+    if (t >= tokens) return;
+    const uint D = head_dim;          // 72
+    const uint half_d = D / 2u;       // 36: one axis each
+    const uint quarter = D / 4u;      // 18 frequencies per axis
+    const uint width = heads * D;
+    device const float* row = qkv + ulong(t) * 3u * width + h * D;
+    const ulong dst = (ulong(h) * tokens + t) * D;
+    const int2 pos = positions[t];
+    float buf[80];
+    for (uint part = 0u; part < 3u; ++part) {
+        device const float* src = row + part * width;
+        float sq = 0.0f;
+        for (uint i = 0u; i < D; ++i) { buf[i] = src[i]; sq += buf[i] * buf[i]; }
+        const float inv = rsqrt(sq / float(D) + eps);
+        device const float* w = part == 0u ? q_norm : k_norm;
+        for (uint i = 0u; i < D; ++i) {
+            buf[i] *= inv * (part == 2u ? 1.0f : w[i]);
+        }
+        if (part < 2u) {
+            for (uint axis = 0u; axis < 2u; ++axis) {
+                const uint base = axis * half_d;
+                const float coord = float(axis == 0u ? pos.x : pos.y);
+                for (uint i = 0u; i < quarter; ++i) {
+                    const float angle = coord / pow(theta, float(2u * i) / float(half_d));
+                    const float cs = precise::cos(angle);
+                    const float sn = precise::sin(angle);
+                    const float a = buf[base + i];
+                    const float b = buf[base + quarter + i];
+                    buf[base + i] = a * cs - b * sn;
+                    buf[base + quarter + i] = b * cs + a * sn;
+                }
+            }
+        }
+        device half* out = part == 0u ? q : (part == 1u ? k : v);
+        for (uint i = 0u; i < D; ++i) out[dst + i] = half(buf[i]);
+    }
+}
+
+// gate_up: float [rows, 2 * I], each row gate | up. out: half [rows, I] =
+// gelu_tanh(gate) * up.
+kernel void vision_gelu_gate_mul(
+    device const float* gate_up [[buffer(0)]],
+    device half* out [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    constant uint& width [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= rows * width) return;
+    const uint r = gid / width;
+    const uint c = gid % width;
+    device const float* row = gate_up + ulong(r) * 2u * width;
+    out[gid] = half(vision_activation(row[c], 1u) * row[width + c]);
+}

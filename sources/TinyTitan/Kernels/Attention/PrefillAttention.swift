@@ -17,6 +17,10 @@ struct PrefillAttentionParams: Sendable, Equatable {
     var kvTokenStrideBytes: UInt32
     var kvValueBytes: UInt32
     var kvGroupSize: UInt32
+    /// Absolute positions `[start, end)` of an image block whose queries see
+    /// every key of the block (Gemma 4's sliding layers). Empty when equal.
+    var bidirectionalBlockStart: UInt32
+    var bidirectionalBlockEnd: UInt32
 
     init(startPosition: UInt32,
                 queryCount: UInt32,
@@ -32,7 +36,8 @@ struct PrefillAttentionParams: Sendable, Equatable {
                 kvBits: UInt32 = 16,
                 kvTokenStrideBytes: UInt32 = 0,
                 kvValueBytes: UInt32 = 0,
-                kvGroupSize: UInt32 = UInt32(KVCacheManager.quantizationGroupSize)) {
+                kvGroupSize: UInt32 = UInt32(KVCacheManager.quantizationGroupSize),
+                bidirectionalBlock: Range<UInt32>? = nil) {
         self.startPosition = startPosition
         self.queryCount = queryCount
         self.headDim = headDim
@@ -48,6 +53,8 @@ struct PrefillAttentionParams: Sendable, Equatable {
         self.kvTokenStrideBytes = kvTokenStrideBytes
         self.kvValueBytes = kvValueBytes
         self.kvGroupSize = kvGroupSize
+        self.bidirectionalBlockStart = bidirectionalBlock?.lowerBound ?? 0
+        self.bidirectionalBlockEnd = bidirectionalBlock?.upperBound ?? 0
     }
 }
 
@@ -149,6 +156,7 @@ final class PrefillAttention {
             && params.numQHeads == 16
             && params.numKVHeads == 2
             && params.scale == 1.0
+            && params.bidirectionalBlockStart == params.bidirectionalBlockEnd
         let tensorOpsPipeline = tensorOpsShape ? psoFullTensorOps2DValidityV2 : nil
         let useTensorOps = tensorOpsPipeline != nil
         let pipeline: MTLComputePipelineState
@@ -260,6 +268,9 @@ final class PrefillAttention {
         }
         precondition(params.startPosition + params.queryCount <= params.kvValidCount,
                      "kvValidCount must include all in-flight query rows")
+        precondition(params.bidirectionalBlockStart <= params.bidirectionalBlockEnd
+                        && params.bidirectionalBlockEnd <= params.kvValidCount,
+                     "the bidirectional block must lie inside the valid keys")
     }
 
 
@@ -270,18 +281,30 @@ final class PrefillAttention {
     /// Nil when the flash kernel is off or does not cover this shape: it needs
     /// headDim 128 or 256 and at most 8 query heads per KV head (one
     /// simdgroup each).
+    /// Simdgroups per query head in the flash kernel: four for head dim 512.
+    /// One simdgroup holding a whole 512-wide head spilled its registers:
+    /// a 4,096-query chunk over 12,288 keys (Gemma 4 full attention) took
+    /// 8,120 ms; split two ways 3,141 ms, four ways 1,044 ms (tiled: 43,528).
+    static func flashSplit(_ params: PrefillAttentionParams) -> Int {
+        params.headDim == 512 ? 4 : 1
+    }
+
     private func flashPipeline(params: PrefillAttentionParams,
                                kvRingCapacity: UInt32) -> MTLComputePipelineState? {
         guard flashAttentionEnabled,
-              params.headDim == 256 || params.headDim == 128 else { return nil }
+              [128, 256, 512].contains(params.headDim) else { return nil }
         let qPerKV = params.numQHeads / params.numKVHeads
         guard qPerKV >= 1, qPerKV <= 8 else { return nil }
-        let name = "attention_prefill_causal_flash_sgmm_\(params.headDim)"
+        // Head dim 512 splits each query head over two simdgroups.
+        let name = params.headDim == 512
+            ? "attention_prefill_causal_flash_sgmm_512_split\(Self.flashSplit(params))"
+            : "attention_prefill_causal_flash_sgmm_\(params.headDim)"
         let constants = kvRingCapacity > 0
             ? [MetalFunctionConstant(index: 76, value: .uint32(kvRingCapacity))]
             : []
         guard let pso = try? context.pipeline(name, constants: constants),
-              pso.maxTotalThreadsPerThreadgroup >= Int(qPerKV) * 32 else { return nil }
+              pso.maxTotalThreadsPerThreadgroup >= Int(qPerKV) * 32 * Self.flashSplit(params)
+        else { return nil }
         return pso
     }
 
@@ -308,7 +331,8 @@ final class PrefillAttention {
             MTLSize(width: (Int(params.queryCount) + 7) / 8,
                     height: Int(params.numKVHeads),
                     depth: 1),
-            threadsPerThreadgroup: MTLSize(width: qPerKV * 32, height: 1, depth: 1))
+            threadsPerThreadgroup: MTLSize(width: qPerKV * 32 * Self.flashSplit(params),
+                                           height: 1, depth: 1))
         enc.endEncoding()
     }
 

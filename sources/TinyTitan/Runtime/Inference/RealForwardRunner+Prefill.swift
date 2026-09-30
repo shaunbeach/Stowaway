@@ -175,10 +175,10 @@ extension RealForwardRunner {
                                                    slot: slot)
 
         let scratch = try ensurePrefillScratch(config: config)
-        let spans = PrefillChunkPlanner.spans(tokenCount: tokens.count,
-                                              startPosition: startPosition,
-                                              config: config)
         do {
+            let spans = try visionPrefillSpans(tokenCount: tokens.count,
+                                               startPosition: startPosition,
+                                               config: config)
             for (spanIndex, span) in spans.enumerated() {
                 try Task.checkCancellation()
                 let lower = tokens.index(tokens.startIndex, offsetBy: span.tokenOffset)
@@ -325,7 +325,7 @@ extension RealForwardRunner {
         try gatherPLERowsPrefill(tokens: tokens)
         // A vision prefill's positions for this chunk; nil otherwise.
         try prepareVisionChunk(startPosition: startPosition, tokenCount: t)
-        defer { prefillMRoPEChunk = nil }
+        defer { prefillMRoPEChunk = nil; prefillBidirectionalBlock = nil }
 
         guard var cb = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
@@ -401,6 +401,7 @@ extension RealForwardRunner {
                   // The sidecar rotates by KV index; image positions and the
                   // offset they leave are the GPU path's.
                   prefillMRoPEChunk == nil,
+                  prefillBidirectionalBlock == nil,
                   ropePositionOffset(slot: slot) == 0,
                   ane.eligibleChunk(startPosition: startPosition,
                                     tokenCount: tokens.count,
@@ -981,8 +982,14 @@ extension RealForwardRunner {
         }
         var prefillRouteEnd = prefillLayerStart
         var prefillTileEnd = prefillLayerStart
-        let perExpertScale: (buffer: any MTLBuffer, offset: Int) =
-            (onesPerExpertScale!, 0)
+        let sandwich = cfg.ffnSandwichNorms
+        let perExpertScale: (buffer: any MTLBuffer, offset: Int)
+        if sandwich {
+            let view = try model.routerPerExpertScale(layer: L)
+            perExpertScale = (view.buffer, Int(view.offset))
+        } else {
+            perExpertScale = (onesPerExpertScale!, 0)
+        }
         try prefillRouter.encodeBlock(
                     commandBuffer: cb,
                     weights: routerView.buffer,
@@ -991,7 +998,7 @@ extension RealForwardRunner {
                     scalesOffset: Int(routerView.scaleOffset),
                     biases: routerView.buffer,
                     biasesOffset: Int(routerView.biasOffset),
-                    hidden: scratch.routedX,
+                    hidden: sandwich ? scratch.routerX : scratch.routedX,
                     effectiveScale: effectiveScaleBuffers[L],
                     perExpertScale: perExpertScale.buffer,
                     perExpertScaleOffset: perExpertScale.offset,
@@ -1080,7 +1087,7 @@ extension RealForwardRunner {
                 }
                 let sharedProj = sharedExpertProjections[L]
                 try prefillSharedExpert.encodeBlock(commandBuffer: sharedCB,
-                                                    x: scratch.routedX,
+                                                    x: sandwich ? scratch.denseX : scratch.routedX,
                                                     y: scratch.h1,
                                                     gate: sharedProj.gate,
                                                     up: sharedProj.up,
@@ -1093,6 +1100,14 @@ extension RealForwardRunner {
                                                     intermediate: cfg.intermediateSize,
                                                     xStrideElements: D,
                                                     yStrideElements: D)
+                if sandwich {
+                    let postFFN1 = try model.postFFN1(layer: L)
+                    try prefillRMS.encodeBF16W(commandBuffer: sharedCB, x: scratch.h1,
+                                               weight: postFFN1.buffer,
+                                               weightOffset: Int(postFFN1.offset),
+                                               out: scratch.h1, t: UInt32(t),
+                                               d: UInt32(D), eps: 1e-6)
+                }
                 if cfg.sharedExpertGated {
                     // out = sigmoid(shared_expert_gate(moeX)) * shared_mlp(moeX),
                     // per chunk row.
@@ -1286,7 +1301,22 @@ extension RealForwardRunner {
                                                   queryCount: UInt32(t),
                                                   topK: UInt32(cfg.topKExperts),
                                                   d: UInt32(D))
-                if hyperConnection != nil {
+                if sandwich, let prefillLayerTail {
+                    let postFFN2 = try model.postFFN2(layer: L)
+                    let postFFN = try model.postFFN(layer: L)
+                    let d32 = UInt32(D)
+                    try prefillLayerTail.encode(
+                        commandBuffer: tailCB, h2: scratch.h2, h1: scratch.h1,
+                        hidden: scratch.hidden,
+                        postFFN2Weight: postFFN2.buffer,
+                        postFFN2WeightOffset: Int(postFFN2.offset),
+                        postFFNWeight: postFFN.buffer,
+                        postFFNWeightOffset: Int(postFFN.offset),
+                        queryCount: UInt32(t), d: d32,
+                        h2StrideElements: d32, h1StrideElements: d32,
+                        hiddenStrideElements: d32, eps: 1e-6,
+                        layerScalar: sandwichLayerScalars[L])
+                } else if hyperConnection != nil {
                     // The gated write injects one block output per stream, so
                     // the two MLP branches are summed first and written once.
                     // Adding them separately would apply the inject gate
@@ -1418,20 +1448,9 @@ extension RealForwardRunner {
                 keepMask: qsaSelection,
                 slot: slot)
         }
-        // Plain pre-norm residual block: hidden += attention branch,
-        // then one post-attention norm feeds router, shared expert,
-        // and routed phase 1 (routedX doubles as moeX).
-        try encodeResidualExitPrefill(commandBuffer: cb,
-                                      hidden: scratch.hidden,
-                                      delta: scratch.h1,
-                                      sublayer: .attention, layer: L,
-                                      tokens: t)
-        try encodeResidualEntryPrefill(commandBuffer: cb,
-                                       hidden: scratch.hidden,
-                                       norm: views.postAttention,
-                                       out: scratch.routedX,
-                                       sublayer: .mlp, layer: L,
-                                       tokens: t, eps: eps)
+        try encodePostAttentionPrefill(cb: cb, layer: L, views: views,
+                                       scratch: scratch, tokens: t,
+                                       hiddenSize: D, eps: eps)
         if pairRoutedMoE, t == 2 {
             try await encodeRoutedMoEVerifyPair(
                 cb: &cb, layer: L, views: views, scratch: scratch,
@@ -1453,6 +1472,54 @@ extension RealForwardRunner {
             dumpActivationPrivate("L\(L)_after", scratch.hidden,
                                   count: t * D, position: startPosition)
             flushDeferredDumps()
+        }
+    }
+}
+
+extension RealForwardRunner {
+    /// The step between attention and the MLP for one prefill chunk: Gemma's
+    /// sandwich-norm setup (hidden += norm(attention), then the dense,
+    /// routed and router inputs), or the plain residual exit and MLP entry.
+    /// The attention output sits in `scratch.h1`.
+    func encodePostAttentionPrefill(cb: MTLCommandBuffer,
+                                    layer L: Int,
+                                    views: LayerPrefillQKVViews,
+                                    scratch: PrefillChunkScratchBuffers,
+                                    tokens t: Int,
+                                    hiddenSize D: Int,
+                                    eps: Float) throws {
+        if cfg.ffnSandwichNorms, let prefillPostAttentionSetup {
+            // Gemma: hidden += norm(attention) per row, then the dense,
+            // routed and router inputs. The attention output sits in h1.
+            let preFFN = try model.preFFN(layer: L)
+            let preFFN2 = try model.preFFN2(layer: L)
+            let d32 = UInt32(D)
+            try prefillPostAttentionSetup.encode(
+                commandBuffer: cb, hidden: scratch.hidden, attn: scratch.h1,
+                denseX: scratch.denseX, routedX: scratch.routedX, routerX: scratch.routerX,
+                postAttentionWeight: views.postAttention.buffer,
+                postAttentionWeightOffset: Int(views.postAttention.offset),
+                preFFNWeight: preFFN.buffer, preFFNWeightOffset: Int(preFFN.offset),
+                preFFN2Weight: preFFN2.buffer, preFFN2WeightOffset: Int(preFFN2.offset),
+                queryCount: UInt32(t), d: d32,
+                hiddenStrideElements: d32, attnStrideElements: d32,
+                denseStrideElements: d32, routedStrideElements: d32,
+                routerStrideElements: d32, eps: eps)
+        } else {
+        // Plain pre-norm residual block: hidden += attention branch,
+        // then one post-attention norm feeds router, shared expert,
+        // and routed phase 1 (routedX doubles as moeX).
+        try encodeResidualExitPrefill(commandBuffer: cb,
+                                      hidden: scratch.hidden,
+                                      delta: scratch.h1,
+                                      sublayer: .attention, layer: L,
+                                      tokens: t)
+        try encodeResidualEntryPrefill(commandBuffer: cb,
+                                       hidden: scratch.hidden,
+                                       norm: views.postAttention,
+                                       out: scratch.routedX,
+                                       sublayer: .mlp, layer: L,
+                                       tokens: t, eps: eps)
         }
     }
 }

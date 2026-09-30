@@ -174,6 +174,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let fusionHead: LMHeadChainInt4
     let fusedQKVGEMV: FusedQKVGEMV
     let fusedQKVEpilogue: FusedQKVEpilogue
+    /// Gemma 4 sandwich-norm fusions; nil for every other family.
+    let fusedPostAttentionSetup: FusedPostAttentionSetup?
+    let fusedLayerTail: FusedLayerTail?
+    let prefillPostAttentionSetup: PrefillPostAttentionSetup?
+    let prefillLayerTail: PrefillLayerTail?
+    /// Each Gemma layer's output multiplier (`layer_scalar`), read once.
+    let sandwichLayerScalars: [Float]
 
     // Qwen 3.6 kernels. Nil on architectures that never dispatch them.
     let elementwise: Elementwise?
@@ -325,6 +332,16 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// left by a vision prefill (an image's grid advances the position by
     /// max(h, w), not h * w). Zero for any text-only sequence.
     var ropePositionOffsets: [Int] = []
+    /// True while a vision prefill runs, whether or not it plans mRoPE
+    /// positions (Gemma 4's images keep ordinary ones).
+    var visionPrefillActive = false
+    /// The image this prefill chunk consists of, in absolute positions, when
+    /// the model's sliding layers attend over an image in both directions.
+    var prefillBidirectionalBlock: Range<Int>?
+    /// Slots whose KV holds image rows. Their state cannot be snapshotted:
+    /// the prompt cache keys on tokens, and every image's placeholders are
+    /// the same tokens.
+    var visionKVSlots: Set<Int> = []
 
     /// Host scratch reused across prefill chunks (R38) and decode layers (R16).
     /// The runner is single-flight per generation (guarded by
@@ -589,6 +606,24 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                               maxVocab: cfg.vocabSize)
         self.fusedQKVGEMV = try FusedQKVGEMV(context: context)
         self.fusedQKVEpilogue = try FusedQKVEpilogue(context: context)
+        if cfg.ffnSandwichNorms {
+            self.fusedPostAttentionSetup = try FusedPostAttentionSetup(context: context)
+            self.fusedLayerTail = try FusedLayerTail(context: context)
+            self.prefillPostAttentionSetup = try PrefillPostAttentionSetup(context: context)
+            self.prefillLayerTail = try PrefillLayerTail(context: context)
+            self.sandwichLayerScalars = try (0..<cfg.numLayers).map { L in
+                let view = try model.layerScalar(layer: L)
+                let bits = view.buffer.contents().advanced(by: Int(view.offset))
+                    .assumingMemoryBound(to: UInt16.self)[0]
+                return Quantization.bf16ToFloat(bits)
+            }
+        } else {
+            self.fusedPostAttentionSetup = nil
+            self.fusedLayerTail = nil
+            self.prefillPostAttentionSetup = nil
+            self.prefillLayerTail = nil
+            self.sandwichLayerScalars = []
+        }
         self.prefillEmbed = try PrefillEmbedLookupInt4(
             context: context,
             weightBits: model.embeddingWeightBits)
@@ -894,9 +929,35 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // per_expert_scale keeps the top-k weights untouched. (Softmax
         // over top-k then renormalize equals Qwen's softmax over all
         // experts then renormalize the selected top-k.)
-        let ones = try bf16OnesBuffer(count: D, label: "effective_scale.ones")
-        self.effectiveScaleBuffers = [MTLBuffer](repeating: ones,
-                                                 count: cfg.numLayers)
+        if cfg.routerScaled {
+            // Gemma 4: the router reads rms_norm(h) * router.scale * D^-0.5.
+            // The per-layer product is folded once into a bf16 vector the
+            // router kernel multiplies its input by.
+            let scale = 1.0 / Float(D).squareRoot()
+            var perLayer: [MTLBuffer] = []
+            perLayer.reserveCapacity(cfg.numLayers)
+            for L in 0..<cfg.numLayers {
+                let routerScale = try model.routerScale(layer: L)
+                let src = routerScale.buffer.contents()
+                    .advanced(by: Int(routerScale.offset))
+                    .assumingMemoryBound(to: UInt16.self)
+                guard let buf = device.makeBuffer(length: Int(D) * MemoryLayout<UInt16>.size,
+                                                  options: .storageModeShared) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                let dst = buf.contents().assumingMemoryBound(to: UInt16.self)
+                for i in 0..<Int(D) {
+                    dst[i] = Quantization.bf16Bits(Quantization.bf16ToFloat(src[i]) * scale)
+                }
+                buf.label = "effective_scale.L\(L)"
+                perLayer.append(buf)
+            }
+            self.effectiveScaleBuffers = perLayer
+        } else {
+            let ones = try bf16OnesBuffer(count: D, label: "effective_scale.ones")
+            self.effectiveScaleBuffers = [MTLBuffer](repeating: ones,
+                                                     count: cfg.numLayers)
+        }
         self.onesPerExpertScale = try bf16OnesBuffer(count: cfg.numExperts,
                                                      label: "per_expert_scale.ones")
         if profile.keepExpertCacheWired {

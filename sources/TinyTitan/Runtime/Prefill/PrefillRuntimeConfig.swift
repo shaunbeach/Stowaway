@@ -114,6 +114,36 @@ enum PrefillChunkPlanner {
         }
         return spans
     }
+
+    /// As `spans`, except that no chunk cuts through one of `blocks` (token
+    /// offsets, sorted, disjoint) and no chunk holds more than one: a chunk
+    /// that would end inside a block ends where the block starts, and one that
+    /// would take in a second block ends before it. Each block must be no
+    /// longer than a chunk.
+    static func spans(tokenCount: Int,
+                      startPosition: Int,
+                      chunkTokens: Int,
+                      keepingWhole blocks: [Range<Int>]) -> [PrefillChunkSpan] {
+        let chunk = max(1, min(chunkTokens, PrefillRuntimeConfig.maxChunkTokens))
+        var spans: [PrefillChunkSpan] = []
+        var offset = 0
+        while offset < tokenCount {
+            var end = min(offset + chunk, tokenCount)
+            let inside = blocks.filter { $0.upperBound > offset && $0.lowerBound < end }
+            if let first = inside.first {
+                if first.lowerBound < offset || first.count > chunk {
+                    preconditionFailure("an image block of \(first.count) tokens does not fit a \(chunk)-token chunk")
+                }
+                if first.upperBound > end { end = first.lowerBound }
+                if inside.count > 1 { end = min(end, inside[1].lowerBound) }
+            }
+            spans.append(PrefillChunkSpan(tokenOffset: offset, tokenCount: end - offset,
+                                          startPosition: startPosition + offset,
+                                          completedCount: end))
+            offset = end
+        }
+        return spans
+    }
 }
 
 public enum PrefillKVStorageMode: String, Sendable, Equatable {

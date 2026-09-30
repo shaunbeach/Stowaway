@@ -81,4 +81,63 @@ import Testing
             }
         }
     }
+
+    /// Gemma 4 26B-A4B at a 4096-token chunk that starts at 8192: the two
+    /// attention shapes (sliding 256/16/8 over a 1024 window, full 512/16/2
+    /// over 12,288 keys) and every projection a layer runs.
+    @Test func gemmaPrefillLayerKernelTimings() throws {
+        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        let ctx = try MetalContext()
+        let t = 4096, start = 8192, D = 2816
+        func buf(_ bytes: Int) -> MTLBuffer {
+            let b = ctx.device.makeBuffer(length: max(bytes, 16), options: .storageModeShared)!
+            let p = b.contents().bindMemory(to: UInt16.self, capacity: b.length / 2)
+            for i in 0..<(b.length / 2) { p[i] = 0x2E00 &+ UInt16(i % 64) }
+            return b
+        }
+        func time(_ label: String, _ encode: (MTLCommandBuffer) throws -> Void) throws {
+            var best = Double.infinity
+            for _ in 0..<3 {
+                let cb = ctx.queue.makeCommandBuffer()!
+                try encode(cb)
+                cb.commit(); cb.waitUntilCompleted()
+                if let e = cb.error { throw e }
+                best = min(best, cb.gpuEndTime - cb.gpuStartTime)
+            }
+            print(String(format: "GEMMABENCH %-30@ %8.2f ms", label as NSString, best * 1000))
+        }
+        let attention = try PrefillAttention(context: ctx)
+        for (label, hd, qh, kvh, window) in [("attn swa 256/16/8 w1024", 256, 16, 8, 1024),
+                                             ("attn full 512/16/2", 512, 16, 2, 0)] {
+            let keys = start + t
+            let q = buf(t * qh * hd * 2), k = buf(keys * kvh * hd * 2), v = buf(keys * kvh * hd * 2)
+            let o = buf(t * qh * hd * 2)
+            let params = PrefillAttentionParams(
+                startPosition: UInt32(start), queryCount: UInt32(t), headDim: UInt32(hd),
+                numQHeads: UInt32(qh), numKVHeads: UInt32(kvh), kvValidCount: UInt32(keys),
+                slidingWindow: UInt32(window), kvTokenStrideElements: UInt32(kvh * hd),
+                qTokenStrideElements: UInt32(qh * hd), oTokenStrideElements: UInt32(qh * hd),
+                scale: 1)
+            for flash in [true, false] {
+                attention.flashAttentionEnabled = flash
+                try time("\(label) \(flash ? "flash" : "tiled")") { cb in
+                    try attention.encodeCausal(commandBuffer: cb, q: q, qOffset: 0, k: k, kOffset: 0,
+                                               v: v, vOffset: 0, out: o, outOffset: 0,
+                                               params: params, kvRingCapacity: 0,
+                                               path: .causalTiled)
+                }
+            }
+        }
+        let mpp = MPPPrefillInt4QMM(context: ctx, weightBits: 4)
+        for (label, n, k) in [("q swa 4096x2816", 4096, D), ("k/v swa 2048x2816", 2048, D),
+                              ("o swa 2816x4096", D, 4096), ("q full 8192x2816", 8192, D),
+                              ("k full 1024x2816", 1024, D), ("o full 2816x8192", D, 8192),
+                              ("mlp gate/up 2112x2816", 2112, D), ("mlp down 2816x2112", D, 2112)] {
+            let w = buf(n * k / 2), sc = buf(n * k / 64 * 2), x = buf(t * k * 2), o = buf(t * n * 2)
+            try time("mpp \(label)") { cb in
+                _ = try mpp.encode(commandBuffer: cb, weights: w, scales: sc, biases: sc, x: x, y: o,
+                                   m: t, n: n, k: k, required: true)
+            }
+        }
+    }
 }

@@ -185,7 +185,9 @@ struct ServerPromptCache: Sendable {
         let continuation = Array(request.messages.dropFirst(inputCount + 1))
 
         if entry.assistantTurn.message.toolCalls.isEmpty {
-            if tokenizer.chatTemplateOverride != nil {
+            // Gemma has no manual renderer, so like an override it continues
+            // through its template.
+            if tokenizer.chatTemplateOverride != nil || tokenizer.dialect == .gemma {
                 return matchTemplateTextContinuation(
                     entry: entry,
                     request: request,

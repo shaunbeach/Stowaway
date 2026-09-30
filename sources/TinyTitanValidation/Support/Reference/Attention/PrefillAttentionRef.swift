@@ -22,6 +22,8 @@ public enum PrefillAttentionRef {
         public var kvValid: Int
         public var window: Int
         public var scale: Float
+        /// Absolute positions whose queries see every key of the range.
+        public var bidirectionalBlock: Range<Int>?
 
         public init(q: [Float],
                     k: [Float],
@@ -36,7 +38,8 @@ public enum PrefillAttentionRef {
                     chunk: Int,
                     kvValid: Int,
                     window: Int,
-                    scale: Float) {
+                    scale: Float,
+                    bidirectionalBlock: Range<Int>? = nil) {
             self.q = q
             self.k = k
             self.v = v
@@ -51,6 +54,7 @@ public enum PrefillAttentionRef {
             self.kvValid = kvValid
             self.window = window
             self.scale = scale
+            self.bidirectionalBlock = bidirectionalBlock
         }
     }
 
@@ -65,7 +69,9 @@ public enum PrefillAttentionRef {
             } else {
                 first = max(0, absQ + 1 - fixture.window)
             }
-            let last = min(fixture.kvValid, absQ + 1)
+            let block = fixture.bidirectionalBlock
+            let end = block?.contains(absQ) == true ? block!.upperBound : absQ + 1
+            let last = min(fixture.kvValid, end)
             for qh in 0..<fixture.qHeads {
                 let kvh = qh / qPerKV
                 var scores: [Float] = []

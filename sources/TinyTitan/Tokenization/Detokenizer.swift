@@ -25,8 +25,19 @@ struct GFByteLevelDecoderConfiguration: Sendable {
         let special: Bool
     }
 
+    /// The two decoder families this runtime streams: Hugging Face ByteLevel
+    /// (Qwen's ChatML tokenizers), and SentencePiece-style metaspace with byte
+    /// fallback (`Sequence[Replace("▁" -> " "), ByteFallback, Fuse]`, Gemma 4).
+    enum Kind: Sendable {
+        case byteLevel
+        case metaspaceByteFallback
+    }
+
     private struct FileMetadata: Decodable {
-        struct DecoderMetadata: Decodable { let type: String }
+        struct DecoderMetadata: Decodable {
+            let type: String
+            let decoders: [DecoderMetadata]?
+        }
         struct AddedTokenMetadata: Decodable {
             let id: Int
             let content: String
@@ -43,14 +54,22 @@ struct GFByteLevelDecoderConfiguration: Sendable {
     }
 
     let addedTokens: [Int32: AddedToken]
+    var kind: Kind = .byteLevel
 
     static func load(from tokenizerJSON: URL,
                      tokenizer: any Tokenizer) throws -> Self {
         let data = try Data(contentsOf: tokenizerJSON)
         let metadata = try JSONDecoder().decode(FileMetadata.self, from: data)
-        guard metadata.decoder.type == "ByteLevel" else {
+        let kind: Kind
+        if metadata.decoder.type == "ByteLevel" {
+            kind = .byteLevel
+        } else if metadata.decoder.type == "Sequence",
+                  let parts = metadata.decoder.decoders?.map(\.type),
+                  parts.contains("ByteFallback"), parts.contains("Replace") {
+            kind = .metaspaceByteFallback
+        } else {
             throw GFTokenizerError.unsupportedForDialect(
-                "streaming decoder requires tokenizer.json decoder.type=ByteLevel")
+                "streaming decoder requires a ByteLevel or a metaspace + ByteFallback decoder")
         }
 
         var result: [Int32: AddedToken] = [:]
@@ -64,7 +83,7 @@ struct GFByteLevelDecoderConfiguration: Sendable {
             }
             result[id] = AddedToken(content: entry.content, special: entry.special)
         }
-        return Self(addedTokens: result)
+        return Self(addedTokens: result, kind: kind)
     }
 
     /// Compatibility initializer for callers that construct `GFTokenizer`
@@ -125,16 +144,30 @@ public struct GFDetokenizer {
     @usableFromInline let tokenizer: any Tokenizer
     @usableFromInline let configuration: GFByteLevelDecoderConfiguration
     @usableFromInline var pendingBytes: [UInt8] = []
+    /// Metaspace decoding only: the open `<0xXX>` byte-fallback run, and the
+    /// control tokens that close it so text before them is routed under the
+    /// channel state that was in effect.
+    @usableFromInline var byteRun = ByteFallbackRun()
+    @usableFromInline let barrierTokenIDs: Set<Int32>
 
     public init(tokenizer: GFTokenizer) {
         self.tokenizer = tokenizer.tokenizer
         self.configuration = tokenizer.byteLevelDecoderConfiguration
+        self.barrierTokenIDs = [
+            tokenizer.channelStartID, tokenizer.channelEndID,
+            tokenizer.toolCallStartID, tokenizer.toolCallEndID,
+            tokenizer.toolResponseID, tokenizer.toolResponseEndID,
+            tokenizer.endOfTurnID, tokenizer.eosID,
+        ]
         pendingBytes.reserveCapacity(8)
     }
 
     public mutating func push(_ id: Int32) throws -> String {
         guard id >= 0, let token = tokenizer.convertIdToToken(Int(id)) else {
             throw GFDetokenizerError.invalidTokenID(id)
+        }
+        if configuration.kind == .metaspaceByteFallback {
+            return pushMetaspace(id, token: token, skipSpecial: true)
         }
 
         if let added = configuration.addedTokens[id] {
@@ -156,7 +189,22 @@ public struct GFDetokenizer {
     }
 
     public mutating func flush() -> String {
-        drain(final: true)
+        configuration.kind == .metaspaceByteFallback ? byteRun.commit() : drain(final: true)
+    }
+
+    /// One metaspace token. A skipped special contributes nothing of its own;
+    /// a barrier also commits the byte run so the held text is returned as
+    /// this token's delta. With `skipSpecial` false (batch decoding a tool
+    /// call's payload) a special is emitted as its own text.
+    mutating func pushMetaspace(_ id: Int32, token: String, skipSpecial: Bool) -> String {
+        if let added = configuration.addedTokens[id] {
+            if added.special && skipSpecial {
+                return barrierTokenIDs.contains(id) ? byteRun.commit() : ""
+            }
+            return byteRun.commit() + added.content
+        }
+        if let byte = MetaspaceDecoding.byteValue(token) { return byteRun.push(byte) }
+        return byteRun.commit() + MetaspaceDecoding.fragment(token)
     }
 
     /// Emits all bytes except a valid but incomplete UTF-8 scalar at the end.
@@ -219,4 +267,83 @@ public struct GFDetokenizer {
             (UInt32($0.0), UInt8($0.1))
         })
     }()
+}
+
+/// The metaspace + byte-fallback decoder sequence (`Replace("▁" -> " "),
+/// ByteFallback, Fuse`), without Hugging Face's `clean_up_tokenization_spaces`
+/// pass: that pass rewrites text the model produced (`"he said ' ok '"` ->
+/// `"he said'ok'"`) and cannot be streamed. Ported from TurboFieldfare.
+enum MetaspaceDecoding {
+    static func byteValue(_ token: String) -> UInt8? {
+        guard token.count == 6, token.hasPrefix("<0x"), token.hasSuffix(">") else { return nil }
+        return UInt8(token.dropFirst(3).dropLast(), radix: 16)
+    }
+
+    static func fragment(_ token: String) -> String {
+        guard token.unicodeScalars.contains(underline) else { return token }
+        var scalars = String.UnicodeScalarView()
+        for scalar in token.unicodeScalars {
+            scalars.append(scalar == underline ? " " : scalar)
+        }
+        return String(scalars)
+    }
+
+    private static let underline: Unicode.Scalar = "\u{2581}"
+}
+
+/// A run of `<0xXX>` byte-fallback tokens with the reference ByteFallback
+/// semantics: it commits whole -- valid UTF-8 as text, anything else as one
+/// U+FFFD per byte -- and once it can no longer become valid it streams
+/// replacement characters rather than holding the stream. Ported from
+/// TurboFieldfare.
+@usableFromInline
+struct ByteFallbackRun: Sendable {
+    private var bytes: [UInt8] = []
+    private var poisoned = false
+    private var pendingContinuations = 0
+    private var nextContinuation: ClosedRange<UInt8> = 0x80...0xBF
+
+    @usableFromInline init() {}
+
+    mutating func push(_ byte: UInt8) -> String {
+        if poisoned { return "\u{FFFD}" }
+        bytes.append(byte)
+        if accept(byte) { return "" }
+        poisoned = true
+        defer { bytes.removeAll(keepingCapacity: true) }
+        return String(repeating: "\u{FFFD}", count: bytes.count)
+    }
+
+    mutating func commit() -> String {
+        defer {
+            bytes.removeAll(keepingCapacity: true)
+            poisoned = false
+            pendingContinuations = 0
+            nextContinuation = 0x80...0xBF
+        }
+        guard !poisoned, !bytes.isEmpty else { return "" }
+        return String(bytes: bytes, encoding: .utf8)
+            ?? String(repeating: "\u{FFFD}", count: bytes.count)
+    }
+
+    private mutating func accept(_ byte: UInt8) -> Bool {
+        if pendingContinuations > 0 {
+            guard nextContinuation.contains(byte) else { return false }
+            pendingContinuations -= 1
+            nextContinuation = 0x80...0xBF
+            return true
+        }
+        switch byte {
+        case 0x00...0x7F: break
+        case 0xC2...0xDF: pendingContinuations = 1
+        case 0xE0: pendingContinuations = 2; nextContinuation = 0xA0...0xBF
+        case 0xE1...0xEC, 0xEE, 0xEF: pendingContinuations = 2
+        case 0xED: pendingContinuations = 2; nextContinuation = 0x80...0x9F
+        case 0xF0: pendingContinuations = 3; nextContinuation = 0x90...0xBF
+        case 0xF1...0xF3: pendingContinuations = 3
+        case 0xF4: pendingContinuations = 3; nextContinuation = 0x80...0x8F
+        default: return false
+        }
+        return true
+    }
 }
