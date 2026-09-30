@@ -1,10 +1,10 @@
-# TinyTitan (optimized): quickstart
+# Stowaway: quickstart
 
-A private copy of [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10
-with a faster server. TinyTitan runs big mixture-of-experts models (Ornith 1.5
-35B, Qwen3.8 Flash 125B…) on a 16 GB Mac by streaming their experts from the
-SSD. This copy reads prompts several times faster, and keeps writing at full
-speed in long conversations (see [What's changed](#whats-changed)).
+Stowaway runs big mixture-of-experts models (Ornith 1.5 35B, Qwen3.8 Flash
+125B, Gemma 4 26B…) on a 16 GB Mac by streaming their experts from the SSD. It
+began as [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10 and installs
+over it: it reads prompts several times faster, and keeps writing at full speed
+in long conversations (see [What's changed](#whats-changed)).
 
 **Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
 steps below rebuild everything from nothing, for example on a new Mac.
@@ -26,11 +26,11 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/mai
 You need Apple's developer tools for the next step. If `swift --version`
 doesn't work, run `xcode-select --install`.
 
-## 2. Get this copy
+## 2. Get Stowaway
 
 ```bash
 cd ~/Documents
-gh repo clone shaunbeach/Tinytitan_optimize TinyTitan
+gh repo clone shaunbeach/Stowaway
 ```
 
 (`gh` is GitHub's tool: `brew install gh`, then `gh auth login`.)
@@ -38,7 +38,7 @@ gh repo clone shaunbeach/Tinytitan_optimize TinyTitan
 ## 3. Install the fast server
 
 ```bash
-cd ~/Documents/TinyTitan
+cd ~/Documents/Stowaway
 tools/install_optimized.sh
 ```
 
@@ -128,7 +128,7 @@ guide.
 
 ## Speeds (16 GB MacBook Air M4, Ornith 35B 4-bit)
 
-| | Stock 5.10 | This copy |
+| | Stock 5.10 | Stowaway |
 |---|---|---|
 | Read a fresh 20k-token prompt | ~25 min | ~2¾ min |
 | Read a fresh 10k-token prompt | | ~65 s |
@@ -141,7 +141,7 @@ has already read.
 ## Updating after a change
 
 ```bash
-cd ~/Documents/TinyTitan
+cd ~/Documents/Stowaway
 git pull
 tools/install_optimized.sh
 ```
@@ -171,7 +171,7 @@ helps, go back to the stock server with `tools/install_optimized.sh --restore`.
 
 ## What's changed
 
-Compared with TinyTitan 5.10, this copy adds:
+Compared with TinyTitan 5.10, Stowaway adds:
 
 - Prompt reading on the GPU's matrix units: a flash-attention kernel, and
   simdgroup-matrix kernels for the routed experts, the router, and the
@@ -193,4 +193,4 @@ documentation is upstream's
 [wiki](https://github.com/Pummelchen/TinyTitan/wiki).
 
 TinyTitan is by André Borchert, Apache License 2.0 (see [NOTICE](NOTICE) and
-[LICENSE](LICENSE)). This copy is private and not affiliated with the original project.
+[LICENSE](LICENSE)). Stowaway is private and not affiliated with the original project.

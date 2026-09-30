@@ -1,21 +1,24 @@
-# TinyTitan (optimized fork)
+# Stowaway
 
-A private fork of **[TinyTitan](https://github.com/Pummelchen/TinyTitan)** by
-André Borchert, taken at release 5.10. TinyTitan is a Swift and Metal inference
-engine that runs large mixture-of-experts models on Apple Silicon by streaming
-their routed experts from the SSD, so a model bigger than RAM still runs. It
-serves them through a local OpenAI- and Anthropic-compatible server.
+Stowaway runs mixture-of-experts models that are bigger than your Mac's memory:
+most of the model rides along on the SSD, and only the experts a token needs
+are brought aboard. It is a Swift and Metal engine for Apple Silicon with a
+local OpenAI- and Anthropic-compatible server, and it serves Qwen 3.5/3.6,
+Ornith and Gemma 4, with images.
 
-This fork keeps that engine and changes three things: it reads long prompts
-several times faster, it keeps writing at full speed in long conversations, and
-it makes adding compatible models and moving them between drives a
-single command each. It is not affiliated with the original project; for
-TinyTitan itself, its documentation and its releases, go to
-[Pummelchen/TinyTitan](https://github.com/Pummelchen/TinyTitan).
+Stowaway began as a fork of **[TinyTitan](https://github.com/Pummelchen/TinyTitan)**
+by André Borchert, taken at release 5.10, which is itself a fork of
+[turbo-fieldfare](https://github.com/drumih/turbo-fieldfare). It keeps
+TinyTitan's engine, install format and server, reads long prompts several times
+faster, keeps writing at full speed in long conversations, brings Gemma 4 back
+from turbo-fieldfare, and adds images. It is not affiliated with either
+project; see [Credits](#credits). Inside the code, the names are still
+TinyTitan's (`TinyTitanServer`, `~/.tinytitan`, `TINYTITAN_*` settings), so
+existing installs and scripts keep working.
 
 **New here? Start with [QUICKSTART.md](QUICKSTART.md).**
 
-## What this fork changes
+## What Stowaway changes
 
 Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 
@@ -49,8 +52,13 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   template (checked tensor by tensor against Ornith's checkpoint), so the
   Ornith install plus Tiel's template, `--model-id tiel-coder-35b-a3b`, is
   Tiel, and unlike Tiel on llama.cpp it reasons before tool calls.
-- **Images.** With a model's mmproj in `~/.tinytitan/mmproj/`, the server
-  takes images on all three APIs. See [Images](#images).
+- **Gemma 4 26B-A4B.** Text, thinking, tool calls and images, verified
+  against turbo-fieldfare, which it outruns on the M4 Air: 22 against 10 tok/s
+  writing a short answer, 10.6 against 5.4 at 27k tokens of context, and a
+  one-image question in 5.5–9.7 s against 10.5–16.8. See [Gemma 4](#gemma-4).
+- **Images.** With a model's mmproj in `~/.tinytitan/mmproj/` (or Gemma's
+  vision pack beside its install), the server takes images on all three APIs.
+  See [Images](#images).
 - **An installer for the faster server.** `tools/install_optimized.sh` swaps
   this build into an existing TinyTitan install, with `--restore` to undo it.
 
@@ -67,9 +75,9 @@ carry the per-kernel measurements.
 # 1. Install the official TinyTitan once (engine, a model, the `tinytitan` command)
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
 
-# 2. Build this fork's server and install it over that
-gh repo clone shaunbeach/Tinytitan_optimize ~/Documents/TinyTitan
-cd ~/Documents/TinyTitan && tools/install_optimized.sh
+# 2. Build Stowaway's server and install it over that
+gh repo clone shaunbeach/Stowaway ~/Documents/Stowaway
+cd ~/Documents/Stowaway && tools/install_optimized.sh
 
 # 3. Start it
 tinytitan --port 8081 --ram 10 --thinking on
@@ -104,11 +112,26 @@ python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check al
 The check reads only the repo's config, tensor index and chat template, and
 answers `ready`, `blocked` (the architecture is served but the repo is gated or
 incomplete) or `unsupported`, with the reason. Other sizes of the same family
-(Qwen3.5-122B-A10B, for example) and other architectures (Llama, Gemma, Qwen3
-MoE) are not supported. An added model runs on the family's default tuning,
+(Qwen3.5-122B-A10B, for example) and other architectures (Llama, Qwen3 MoE)
+are not supported; Gemma 4 has its own path, below. An added model runs on the family's default tuning,
 without the golden baseline, profile row and ANE sidecar that the catalogue
 models have. [docs/adding-a-model.md](docs/adding-a-model.md) covers both
 paths.
+
+### Gemma 4
+
+Gemma 4 26B-A4B runs from turbo-fieldfare's install of
+`mlx-community/gemma-4-26b-a4b-it-4bit` (`gemma4.gturbo`, about 16 GB), which
+Stowaway loads as it is:
+
+```bash
+TinyTitanServer --model <path>/gemma4.gturbo --ram-budget 10G
+```
+
+Its vision pack, `gemma4.vision.gturbo` beside the install, is found by
+itself. Thinking, tool calls and the prompt cache work as they do for Qwen.
+Reading long prompts is still about 15% slower than turbo-fieldfare (114
+against 136 tok/s at 27k tokens); writing is about twice as fast.
 
 ## Managing models across drives
 
@@ -153,6 +176,13 @@ and [runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Cont
 Using it from Arc is in [QUICKSTART.md](QUICKSTART.md#5-add-it-to-arc).
 
 ## Images
+
+Gemma 4 reads images through its vision pack, `<install>.vision.gturbo`,
+found beside the install (or in `~/.tinytitan/mmproj/` under the model's
+name). Each image is scaled to 280 tokens, Google's default;
+`--image-max-tokens` takes 70 to 1120 for finer detail (a 24-line parts list
+read exactly at both 280 and 1120, and 1120 costs about 14 s to encode instead
+of 2). The rest of this section is about Qwen.
 
 Qwen 3.6 and Ornith 1.5 35B-A3B are vision-language models; TinyTitan's
 installer keeps only their text weights. Their vision tower comes as an mmproj
@@ -236,20 +266,20 @@ pass. [docs/repository-layout.md](docs/repository-layout.md) maps the tree.
 
 ### Following upstream
 
-This repository's remotes are `mine` (this fork) and `upstream`
+This repository's remotes are `mine` (Stowaway) and `upstream`
 (Pummelchen/TinyTitan). The upstream push URL is disabled on purpose, so
 nothing from here can reach the original project:
 
 ```bash
 git fetch upstream
-git log --oneline HEAD..upstream/main   # what upstream has that this fork doesn't
+git log --oneline HEAD..upstream/main   # what TinyTitan has that Stowaway doesn't
 ```
 
 ## Credits
 
 - **[TinyTitan](https://github.com/Pummelchen/TinyTitan)** by André Borchert
-  is the engine, format, converter, server and tooling this fork is built on.
-  Everything not listed under [What this fork changes](#what-this-fork-changes)
+  is the engine, format, converter, server and tooling Stowaway is built on.
+  Everything not listed under [What Stowaway changes](#what-stowaway-changes)
   is his work.
 - TinyTitan is itself a fork of
   [drumih/turbo-fieldfare](https://github.com/drumih/turbo-fieldfare). Its Qwen
@@ -258,13 +288,17 @@ git log --oneline HEAD..upstream/main   # what upstream has that this fork doesn
   concise mode derives from the
   [Nail-Qwen3.6-35B-A3B](https://huggingface.co/peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-MLX)
   chat template by [peculiar-ragdoll](https://huggingface.co/peculiar-ragdoll).
+- Stowaway's Gemma 4 support, including its vision pack format and the
+  fused kernels it ports, comes from
+  [turbo-fieldfare](https://github.com/drumih/turbo-fieldfare), which it was
+  checked against.
 
-Please don't send upstream issues or email about this fork; its changes are
-not theirs to support.
+Please don't send TinyTitan or turbo-fieldfare issues or email about
+Stowaway; its changes are not theirs to support.
 
 ## License
 
-Apache License 2.0, as upstream: see [LICENSE](LICENSE) and [NOTICE](NOTICE)
-(TinyTitan, Copyright (c) 2026 André Borchert). This fork's modifications are
-described above and in its commit history, and are released under the same
-license.
+Apache License 2.0, as TinyTitan and turbo-fieldfare: see [LICENSE](LICENSE)
+and [NOTICE](NOTICE) (TinyTitan, Copyright (c) 2026 André Borchert).
+Stowaway's modifications are described above and in its commit history, and
+are released under the same license.
