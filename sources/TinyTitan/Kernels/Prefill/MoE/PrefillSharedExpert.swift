@@ -18,6 +18,10 @@ final class PrefillSharedExpert {
     /// a handful of rows (decode verify, short tails).
     static let batchedMinRows = 32
     private(set) var batchedDispatchCount = 0
+    /// Whether this GPU builds the batched pipeline at all (MPP tensor ops);
+    /// a virtualized CI GPU does not, and every chunk then takes the per-row
+    /// path.
+    var batchedAvailable: Bool { batchedQMM != nil }
 
     init(context: MetalContext, weightBits: Int = 8, siluActivation: Bool = false) throws {
         self.shared = try SharedExpertRuntime(context: context,

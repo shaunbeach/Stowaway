@@ -229,7 +229,10 @@ import TinyTitanValidationSupport
         cb.commit()
         cb.waitUntilCompleted()
         #expect(cb.error == nil)
-        #expect(batched.batchedDispatchCount == 1 && perRow.batchedDispatchCount == 0)
+        // Where the GPU cannot build the batched pipeline (GitHub's virtualized
+        // runners) both take the per-row path; the outputs must still agree.
+        let expected = batched.batchedAvailable ? 1 : 0
+        #expect(batched.batchedDispatchCount == expected && perRow.batchedDispatchCount == 0)
         let ref = Array(Fp16Buffer.read(yRef, count: prefix + c.rows * d).dropFirst(prefix))
         let got = Array(Fp16Buffer.read(yGot, count: prefix + c.rows * d).dropFirst(prefix))
         let rel = RelError.compute(actual: got, reference: ref)
