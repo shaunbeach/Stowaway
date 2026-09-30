@@ -189,6 +189,8 @@ extension RealForwardRunner {
         let qNormW = try model.qNorm(layer: L)
         let kNormW = try model.kNorm(layer: L)
         let rotaryDim = UInt32(Double(headDim) * cfg.partialRotaryFactor)
+        // After an image the rotary position trails the KV index.
+        let rotaryPosition = UInt32(ropePosition(position, slot: slot))
 
         try encodeGatedFullQKVProjection(
             cb, layer: L, qOutput: qPackedScratch,
@@ -219,7 +221,7 @@ extension RealForwardRunner {
                                eps: eps)
         try rope.encodeNeoxSubdim(commandBuffer: cb,
                               data: qScratch,
-                              position: UInt32(position),
+                              position: rotaryPosition,
                               headDim: UInt32(headDim),
                               numHeads: UInt32(cfg.numHeads),
                               rotaryDim: rotaryDim,
@@ -228,7 +230,7 @@ extension RealForwardRunner {
         try rope.encodeNeoxSubdim(commandBuffer: cb,
                               data: kWrite.buffer,
                               dataOffset: kWrite.offset,
-                              position: UInt32(position),
+                              position: rotaryPosition,
                               headDim: UInt32(headDim),
                               numHeads: UInt32(numKV),
                               rotaryDim: rotaryDim,

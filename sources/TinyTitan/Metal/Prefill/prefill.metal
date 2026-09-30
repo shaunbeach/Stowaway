@@ -1001,6 +1001,43 @@ kernel void prefill_rope_neox_subdim_block(
                                  float(start_position + t), theta_base);
 }
 
+// Interleaved mRoPE (Qwen3-VL, Qwen 3.5/3.6) over the same sub-dim pairing:
+// each row carries its own (temporal, height, width) position, and rotary
+// pair i turns with the height position when i % 3 == 1 and i < 3 * sections.x,
+// with the width position when i % 3 == 2 and i < 3 * sections.y, and with the
+// temporal one otherwise. A text row has all three equal, which is exactly
+// `prefill_rope_neox_subdim_block` at that position; image rows are why this
+// kernel exists.
+kernel void prefill_rope_mrope_neox_subdim_block(
+    device half*       data                [[buffer(0)]],
+    device const int4* positions           [[buffer(1)]],
+    constant uint&     head_dim            [[buffer(2)]],
+    constant uint&     num_heads           [[buffer(3)]],
+    constant uint&     token_stride_elems  [[buffer(4)]],
+    constant float&    theta_base          [[buffer(5)]],
+    constant uint&     rotary_dim          [[buffer(6)]],
+    constant uint2&    sections            [[buffer(7)]],
+    uint3              gid                 [[thread_position_in_grid]]
+) {
+    const uint i = gid.x;
+    const uint h = gid.y;
+    const uint t = gid.z;
+    const uint half_rotary = rotary_dim / 2u;
+    if (i >= half_rotary) return;
+    if (h >= num_heads) return;
+
+    const int4 pos = positions[t];
+    int position = pos.x;
+    if (i % 3u == 1u && i < 3u * sections.x) {
+        position = pos.y;
+    } else if (i % 3u == 2u && i < 3u * sections.y) {
+        position = pos.z;
+    }
+    device half* head_ptr = data + t * token_stride_elems + h * head_dim;
+    prefill_rope_apply_neox_pair(head_ptr, i, half_rotary, rotary_dim,
+                                 float(position), theta_base);
+}
+
 kernel void prefill_rope_yarn_neox_subdim_block(
     device half* data [[buffer(0)]],
     device const float* inverse_frequencies [[buffer(1)]],

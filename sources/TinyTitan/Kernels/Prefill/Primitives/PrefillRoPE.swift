@@ -6,6 +6,7 @@ final class PrefillRoPE {
     private let psoProportionalNeox: MTLComputePipelineState
     private let psoNeoxSubdim: MTLComputePipelineState
     private let psoYaRNNeoxSubdim: MTLComputePipelineState
+    private let psoMRoPENeoxSubdim: MTLComputePipelineState
     private let yarnInverseFrequencies: MTLBuffer?
     private let yarnAttentionFactor: Float
 
@@ -14,6 +15,7 @@ final class PrefillRoPE {
         self.psoProportionalNeox = try context.pipeline("prefill_rope_proportional_neox_block")
         self.psoNeoxSubdim = try context.pipeline("prefill_rope_neox_subdim_block")
         self.psoYaRNNeoxSubdim = try context.pipeline("prefill_rope_yarn_neox_subdim_block")
+        self.psoMRoPENeoxSubdim = try context.pipeline("prefill_rope_mrope_neox_subdim_block")
         self.yarnAttentionFactor = yarn?.attentionFactor ?? 1
         if let yarn {
             guard let buffer = yarn.inverseFrequencies.withUnsafeBytes({ bytes -> MTLBuffer? in
@@ -81,6 +83,55 @@ final class PrefillRoPE {
             threadsPerThreadgroup: MTLSize(width: min(pairs, psoNeoxSubdim.maxTotalThreadsPerThreadgroup),
                                            height: 1,
                                            depth: 1))
+        enc.endEncoding()
+    }
+
+    /// Interleaved mRoPE over a chunk: the same pairing as `encodeNeoxSubdim`,
+    /// but each row takes its (temporal, height, width) position from
+    /// `positions` (`SIMD4<Int32>` per row, the fourth lane unused) and
+    /// `sections` names how many pairs turn with height and width. A chunk of
+    /// text rows reproduces `encodeNeoxSubdim` exactly; image rows are the
+    /// reason for it.
+    func encodeMRoPENeoxSubdim(commandBuffer: MTLCommandBuffer,
+                               data: MTLBuffer,
+                               dataOffset: Int = 0,
+                               positions: MTLBuffer,
+                               positionsOffset: Int = 0,
+                               sections: SIMD2<UInt32>,
+                               queryCount: UInt32,
+                               headDim: UInt32,
+                               numHeads: UInt32,
+                               rotaryDim: UInt32,
+                               tokenStrideElements: UInt32,
+                               theta: Float) throws {
+        precondition(queryCount > 0, "queryCount must be positive")
+        precondition(rotaryDim % 2 == 0, "rotaryDim must be even")
+        precondition(rotaryDim <= headDim, "rotaryDim must not exceed headDim")
+        precondition(tokenStrideElements >= numHeads * headDim,
+                     "token stride is too small")
+        guard yarnInverseFrequencies == nil else {
+            throw PrefillError.chunkedUnsupported("mRoPE positions under YaRN scaling")
+        }
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoMRoPENeoxSubdim)
+        enc.setBuffer(data, offset: dataOffset, index: 0)
+        enc.setBuffer(positions, offset: positionsOffset, index: 1)
+        var hd = headDim, heads = numHeads, stride = tokenStrideElements
+        var thetaVar = theta, rotary = rotaryDim, sectionsVar = sections
+        enc.setBytes(&hd, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.setBytes(&heads, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&stride, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.setBytes(&thetaVar, length: MemoryLayout<Float>.size, index: 5)
+        enc.setBytes(&rotary, length: MemoryLayout<UInt32>.size, index: 6)
+        enc.setBytes(&sectionsVar, length: MemoryLayout<SIMD2<UInt32>>.size, index: 7)
+        let pairs = Int(rotaryDim) / 2
+        enc.dispatchThreads(
+            MTLSize(width: pairs, height: Int(numHeads), depth: Int(queryCount)),
+            threadsPerThreadgroup: MTLSize(
+                width: min(pairs, psoMRoPENeoxSubdim.maxTotalThreadsPerThreadgroup),
+                height: 1, depth: 1))
         enc.endEncoding()
     }
 

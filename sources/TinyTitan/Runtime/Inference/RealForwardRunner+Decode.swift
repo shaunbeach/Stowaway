@@ -23,6 +23,11 @@ extension RealForwardRunner {
             // another slot's in-flight prefill is only visible here, not before
             // the gate.
             try prefillChunkState.requireClean(operation: "produce")
+            // Images enter through the chunked prefill only; a token-at-a-time
+            // prefill would silently drop them.
+            if slot == 0, pendingVision != nil {
+                throw VisionError.unsupportedPrefill("images need the chunked prefill")
+            }
             try await produceToken(token: token,
                                    position: position,
                                    slot: slot,
@@ -860,7 +865,7 @@ extension RealForwardRunner {
                                     headDim: UInt32(headDimL),
                                     numQHeads: UInt32(cfg.numHeads),
                                     numKVHeads: UInt32(numKVL),
-                                    position: UInt32(position),
+                                    position: UInt32(ropePosition(position, slot: slot)),
                                     theta: isFull ? Float(cfg.fullRopeTheta) : Float(cfg.ropeTheta),
                                     rotatedPairs: rotated,
                                     eps: eps)

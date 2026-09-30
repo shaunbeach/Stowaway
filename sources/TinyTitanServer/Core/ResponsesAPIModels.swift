@@ -218,15 +218,29 @@ public struct CompactionRequest: Decodable, Sendable {
 
 public enum ResponsesAPIMapper {
     /// Text of a message's content: a plain string or an array of text parts.
-    /// `input_text`, `output_text` and `refusal` parts carry text; images and
-    /// files are refused because TinyTitan is text-only.
+    /// `input_text`, `output_text` and `refusal` parts carry text. Used where
+    /// an image has no place (instructions, developer guidance); `messageParts`
+    /// is the image-aware view.
     public static func messageText(_ content: JSONValue?, param: String = "input") throws -> String {
-        guard let content else { return "" }
+        let parts = try messageParts(content, param: param)
+        guard parts.allSatisfy({ $0.type == "text" }) else {
+            throw ServerRequestError.invalid(
+                message: "images are supported in user messages and function outputs only",
+                param: param, code: "unsupported_content")
+        }
+        return parts.compactMap(\.text).joined()
+    }
+
+    /// A message's content as Chat Completions parts: text parts, and each
+    /// `input_image` as an `image_url` part (inline `data:` URLs only; see
+    /// `RequestImage`).
+    public static func messageParts(_ content: JSONValue?, param: String = "input") throws -> [OpenAIContentPart] {
+        guard let content else { return [] }
         switch content {
         case .string(let text):
-            return text
+            return [.text(text)]
         case .array(let parts):
-            var out = ""
+            var out: [OpenAIContentPart] = []
             for part in parts {
                 guard case .object(let dict) = part,
                       case .string(let type)? = dict["type"] else {
@@ -236,12 +250,19 @@ public enum ResponsesAPIMapper {
                 }
                 switch type {
                 case "input_text", "output_text":
-                    if case .string(let text)? = dict["text"] { out += text }
+                    if case .string(let text)? = dict["text"] { out.append(.text(text)) }
                 case "refusal":
-                    if case .string(let text)? = dict["refusal"] { out += text }
-                case "input_image", "input_file", "input_audio":
+                    if case .string(let text)? = dict["refusal"] { out.append(.text(text)) }
+                case "input_image":
+                    guard case .string(let url)? = dict["image_url"] else {
+                        throw ServerRequestError.invalid(
+                            message: "input_image parts need an inline image_url; file_id is not supported",
+                            param: param, code: "unsupported_content")
+                    }
+                    out.append(.image(url: url))
+                case "input_file", "input_audio":
                     throw ServerRequestError.invalid(
-                        message: "\(type) parts are not supported; this server is text-only",
+                        message: "\(type) parts are not supported",
                         param: param, code: "unsupported_content")
                 default:
                     throw ServerRequestError.invalid(
@@ -255,6 +276,14 @@ public enum ResponsesAPIMapper {
                 message: "content must be a string or an array of parts",
                 param: param, code: "invalid_value")
         }
+    }
+
+    /// Parts as message content: plain text when there is no image, so a
+    /// text-only request renders exactly as it always did.
+    static func content(_ parts: [OpenAIContentPart]) -> OpenAIMessageContent {
+        parts.allSatisfy { $0.type == "text" }
+            ? .text(parts.compactMap(\.text).joined())
+            : .parts(parts)
     }
 
     /// This surface's `text.format`, reshaped into the Chat Completions
@@ -300,6 +329,14 @@ public enum ResponsesAPIMapper {
         guard let output else { return "" }
         if case .string(let text) = output { return text }
         return try messageText(output, param: "input.output")
+    }
+
+    /// A function_call_output's `output` as content, images included (a tool
+    /// that returns a screenshot).
+    static func outputContent(_ output: JSONValue?) throws -> OpenAIMessageContent {
+        guard let output else { return .text("") }
+        if case .string(let text) = output { return .text(text) }
+        return content(try messageParts(output, param: "input.output"))
     }
 
     /// Refuse the request features this server cannot honour, before any
@@ -391,12 +428,12 @@ public enum ResponsesAPIMapper {
             switch kind {
             case "message":
                 let role = item.role ?? "user"
-                let text = try messageText(item.content)
                 if role == "system" || role == "developer" {
+                    let text = try messageText(item.content)
                     if !text.isEmpty { systemParts.append(text) }
                 } else {
                     messages.append(OpenAIChatMessage(
-                        role: role, content: .text(text),
+                        role: role, content: content(try messageParts(item.content)),
                         toolCalls: nil, toolCallID: nil, name: nil))
                 }
             case "function_call":
@@ -412,7 +449,7 @@ public enum ResponsesAPIMapper {
                     toolCallID: nil, name: nil))
             case "function_call_output":
                 messages.append(OpenAIChatMessage(
-                    role: "tool", content: .text(try outputText(item.output)),
+                    role: "tool", content: try outputContent(item.output),
                     toolCalls: nil, toolCallID: item.callID, name: nil))
             case "compaction":
                 // The window `/v1/responses/compact` returned, sent back as the

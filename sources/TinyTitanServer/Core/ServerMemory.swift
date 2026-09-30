@@ -57,7 +57,10 @@ enum ServerMemory {
                                      workspace: String) -> ValidatedChatRequest {
         var transcript = ""
         for turn in turns {
-            transcript += "USER: \(turn.prompt)\n\nASSISTANT: \(turn.reply)\n\n---\n\n"
+            // The consolidation runs without the images, so a turn's image
+            // placeholder is spelled out rather than rendered as vision tokens.
+            let prompt = turn.prompt.replacingOccurrences(of: RequestImage.placeholder, with: "[image]")
+            transcript += "USER: \(prompt)\n\nASSISTANT: \(turn.reply)\n\n---\n\n"
         }
         // Keys by name only for the namespaces this session touches; the
         // other namespaces as one line each with a count. Values only for

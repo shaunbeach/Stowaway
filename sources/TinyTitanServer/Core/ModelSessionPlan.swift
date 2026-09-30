@@ -96,6 +96,8 @@ public struct ModelSessionPlan: Sendable {
     /// A chat template rendered instead of the install's own (`--chat-template`),
     /// as its text; nil renders the install's.
     public let chatTemplate: String?
+    /// The vision tower (`--mmproj`); nil serves text only.
+    public let vision: ServerVisionOptions?
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -114,7 +116,8 @@ public struct ModelSessionPlan: Sendable {
                 expertCacheBudgetBytes: Int? = nil,
                 mtpModelDirectory: URL?,
                 mtpMemoryMiB: Int,
-                chatTemplate: String? = nil) {
+                chatTemplate: String? = nil,
+                vision: ServerVisionOptions? = nil) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -133,6 +136,7 @@ public struct ModelSessionPlan: Sendable {
         self.mtpModelDirectory = mtpModelDirectory
         self.mtpMemoryMiB = mtpMemoryMiB
         self.chatTemplate = chatTemplate
+        self.vision = vision
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -169,7 +173,12 @@ public struct ModelSessionPlan: Sendable {
             expertCacheBudgetBytes: arguments.expertCacheBudgetBytes,
             mtpModelDirectory: mtpModelDirectory,
             mtpMemoryMiB: arguments.mtpMemoryMiB,
-            chatTemplate: chatTemplate)
+            chatTemplate: chatTemplate,
+            vision: arguments.visionSource.map {
+                ServerVisionOptions(source: $0,
+                                    maxImageTokens: arguments.imageMaxTokens,
+                                    minImageTokens: arguments.imageMinTokens)
+            })
     }
 
     public func makeSession(
@@ -194,6 +203,7 @@ public struct ModelSessionPlan: Sendable {
             mtpModelDirectory: mtpModelDirectory,
             mtpMemoryMiB: mtpMemoryMiB,
             chatTemplate: chatTemplate,
+            vision: vision,
             reusingContext: reusingContext)
     }
 

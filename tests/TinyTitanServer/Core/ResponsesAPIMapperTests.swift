@@ -149,16 +149,42 @@ import TinyTitan
         #expect(chat.messages.isEmpty)
     }
 
+    /// `input_image` travels as an `image_url` part (the validator decodes
+    /// it); file and audio parts, and an image without an inline URL, are
+    /// refused.
+    @Test func inputImageBecomesAnImagePart() throws {
+        let request = try decode("""
+        {
+          "model": "m",
+          "input": [{"type": "message", "role": "user",
+                     "content": [{"type": "input_text", "text": "see"},
+                                 {"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]}]
+        }
+        """)
+        let chat = try ResponsesAPIMapper.chatRequest(request)
+        #expect(chat.messages.first?.content == .parts([.text("see"), .image(url: "data:image/png;base64,AAAA")]))
+    }
+
     @Test func nonTextPartsAreRejected() throws {
         let request = try decode("""
         {
           "model": "m",
           "input": [{"type": "message", "role": "user",
-                     "content": [{"type": "input_image", "image_url": "x"}]}]
+                     "content": [{"type": "input_file", "file_id": "x"}]}]
         }
         """)
         #expect(throws: ServerRequestError.self) {
             _ = try ResponsesAPIMapper.chatRequest(request)
+        }
+        let fileImage = try decode("""
+        {
+          "model": "m",
+          "input": [{"type": "message", "role": "user",
+                     "content": [{"type": "input_image", "file_id": "x"}]}]
+        }
+        """)
+        #expect(throws: ServerRequestError.self) {
+            _ = try ResponsesAPIMapper.chatRequest(fileImage)
         }
     }
 

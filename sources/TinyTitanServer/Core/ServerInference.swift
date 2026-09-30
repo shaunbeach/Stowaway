@@ -406,6 +406,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// Concise-mode system prompt injected into every completion, or nil when
     /// concise mode is off. Selected per quantization (see ConcisePrompt).
     private nonisolated let concisePrompt: String?
+    /// The vision tower (`--mmproj`), or nil for a text-only session.
+    private let vision: ServerVision?
+    /// Whether this session takes images.
+    public nonisolated let acceptsImages: Bool
 
     private struct SlotWaiter {
         let id: UUID
@@ -472,6 +476,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             mtpModelDirectory: URL? = nil,
                             mtpMemoryMiB: Int = StreamingMTPMemoryPlan.defaultBudgetMiB,
                             chatTemplate: String? = nil,
+                            vision visionOptions: ServerVisionOptions? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
         guard let tokenizerFolder else {
@@ -688,6 +693,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             try RawCompletionScratch(context: context, vocab: model.config.vocabSize,
                                      logitSoftcap: Float(model.config.finalLogitSoftcap))
         }
+        let vision = try ServerVision.resolve(options: visionOptions,
+                                              modelID: model.modelID,
+                                              tokenizerFolder: tokenizerFolder,
+                                              tokenizer: tokenizer,
+                                              runner: runner,
+                                              hiddenSize: model.config.hiddenSize,
+                                              context: context)
         // The template the prompts are actually rendered with: an override's
         // text, so a cached prefix is never offered across templates.
         let templateBytes = try chatTemplate.map { Data($0.utf8) } ?? Data(contentsOf: templateURL)
@@ -761,7 +773,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                   promptCache: promptCache,
                                   promptStateStore: promptStateStore,
                                   concisePrompt: conciseModeEnabled()
-                                    ? ConcisePrompt.standard : nil)
+                                    ? ConcisePrompt.standard : nil,
+                                  vision: vision)
     }
 
     private init(context: MetalContext,
@@ -780,8 +793,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                  promptCacheDomain: ServerPromptCacheDomain,
                  promptCache: ServerPromptCache,
                  promptStateStore: ServerPromptStateStore?,
-                 concisePrompt: String?) {
+                 concisePrompt: String?,
+                 vision: ServerVision?) {
         self.context = context
+        self.vision = vision
+        self.acceptsImages = vision != nil
         self.model = model
         self.tokenizer = tokenizer
         self.tokenizerFolder = tokenizerFolder
@@ -917,6 +933,36 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 code: "context_length_exceeded")
         }
         return (promptIDs, cacheRequest, needsToolTemplate)
+    }
+
+    /// Encode a request's images and expand their placeholders, or nil for a
+    /// text-only request.
+    private func prepareVision(_ request: ValidatedChatRequest,
+                               promptIDs: [Int32],
+                               slot: Int) throws -> ServerVision.Prepared? {
+        guard !request.images.isEmpty else { return nil }
+        guard let vision else {
+            throw ServerRequestError.invalid(
+                message: "this server takes text only; start it with --mmproj <file> to accept images",
+                param: "messages", code: "unsupported_content")
+        }
+        guard slot == 0 else {
+            throw ServerRequestError.invalid(
+                message: "images are served one request at a time; start the server with --max-concurrent-sequences 1",
+                param: "messages", code: "unsupported_content")
+        }
+        let prepared = try vision.prepare(promptIDs: promptIDs, images: request.images)
+        FileHandle.standardError.write(Data(String(
+            format: "TinyTitan vision images=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
+            request.images.count, prepared.imageTokens, prepared.encodeSeconds,
+            prepared.promptIDs.count).utf8))
+        guard prepared.promptIDs.count < maxContext else {
+            throw ServerRequestError.invalid(
+                message: "prompt exceeds the configured context",
+                param: "messages",
+                code: "context_length_exceeded")
+        }
+        return prepared
     }
 
     /// Decide where this request's prefill starts: from scratch, or resumed on
@@ -1151,14 +1197,27 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // follow the switch. `nil` (the common case) reuses the session's.
         let renderTokenizer = try await resolvedTokenizer(for: request.reasoning)
         let prepared = try preparePrompt(request, renderTokenizer: renderTokenizer)
-        let promptIDs = prepared.promptIDs
         let cacheRequest = prepared.cacheRequest
         let needsToolTemplate = prepared.needsToolTemplate
+        let visionPrepared = try prepareVision(request, promptIDs: prepared.promptIDs, slot: slot)
+        let promptIDs = visionPrepared?.promptIDs ?? prepared.promptIDs
 
-        let resolved = try await resolveCacheStart(
-            cacheRequest: cacheRequest,
-            promptIDs: promptIDs,
-            requestedReasoning: request.reasoning)
+        let resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart)
+        if visionPrepared != nil {
+            // An image prompt is prefilled whole and never cached: its
+            // placeholders are the same token for every image, so a cached
+            // prefix could not tell two images apart. The live KV is about to
+            // be overwritten, so a single-prefix entry for it is dropped; a
+            // multi-prefix store's snapshots stay valid.
+            if promptCacheMode != .multiPrefix { promptCache.invalidate() }
+            activePromptCacheEntryID = nil
+            resolved = (promptIDs, .reset)
+        } else {
+            resolved = try await resolveCacheStart(
+                cacheRequest: cacheRequest,
+                promptIDs: promptIDs,
+                requestedReasoning: request.reasoning)
+        }
         let effectivePromptIDs = resolved.effectivePromptIDs
         let completionStart = resolved.start
 
@@ -1197,8 +1256,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // MTP drafts several tokens ahead of the sampler and never consults a
         // grammar, so a constrained request takes the ordinary decode path
         // (`runRawCompletion` refuses the MTP producer outright).
+        // Images go through the runner's chunked prefill; the MTP decoder
+        // prefills its own way and never sees them.
         let activeProducer: any LogitProducer = if config.isPureGreedy,
                                                    config.constraint == nil,
+                                                   visionPrepared == nil,
                                                    let mtpDecoder,
                                                    promptIDs.count + config.maxNewTokens
                                                     <= mtpDecoder.draftMaxContext {
@@ -1225,6 +1287,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // stop ids and special tokens coincide across a loaded folder today,
         // which is why this looked harmless; it is not guaranteed, and the
         // generation loop is the wrong place to rely on it.
+        if let visionPrepared {
+            try runner.attachVision(visionPrepared.input)
+        }
         let result = try await runRawCompletion(
             producer: activeProducer,
             tokenizer: renderTokenizer,
@@ -1323,12 +1388,14 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             reason = outcome.finishReason
             onEvent(.content(note))
         }
-        publishCacheEntry(
-            cacheRequest: cacheRequest,
-            content: generated,
-            calls: calls,
-            result: result,
-            stopStringFiltered: state.output.isStopped)
+        if visionPrepared == nil {
+            publishCacheEntry(
+                cacheRequest: cacheRequest,
+                content: generated,
+                calls: calls,
+                result: result,
+                stopStringFiltered: state.output.isStopped)
+        }
         completed = true
         return ServerCompletion(
             content: content,
@@ -1473,10 +1540,16 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// that has levels. Counting with the session's tokenizer reported the loaded
     /// level's number for a request that would not be rendered at it.
     public func countPromptTokens(_ request: ValidatedChatRequest) async throws -> Int {
-        try Self.promptTokenCount(
+        let text = try Self.promptTokenCount(
             request,
             tokenizer: try await resolvedTokenizer(for: request.reasoning),
             concisePrompt: concisePrompt)
+        // Each image's placeholder is one token of `text` and expands to its
+        // grid, sized from the image's dimensions without encoding it.
+        guard let vision else { return text }
+        return request.images.reduce(text) { total, image in
+            total + max(0, (vision.tokenCount(for: image) ?? 1) - 1)
+        }
     }
 
     /// The count from a tokenizer alone, which is how the router answers for a

@@ -14,6 +14,18 @@ public struct ServerArguments: Equatable, Sendable {
     /// and receipt stay valid. Tiel is Ornith's weights with the Sharp template:
     /// the Ornith install plus the template file is Tiel.
     public let chatTemplatePath: String?
+    /// --mmproj: a Qwen3-VL merger vision tower (the mmproj GGUF llama.cpp and
+    /// the model publishers ship). With it the server takes images; without
+    /// it, image parts are refused.
+    public let mmprojPath: String?
+    /// Where a session's vision tower comes from: the `--mmproj` file, else
+    /// discovery in `~/.tinytitan/mmproj` (`TINYTITAN_MMPROJ_DIR`), else nil --
+    /// `--no-mmproj`, or the CPU engine, which takes text only.
+    public let visionSource: ServerVisionOptions.Source?
+    /// --image-max-tokens: most prompt tokens one image may take.
+    public let imageMaxTokens: Int
+    /// --image-min-tokens: fewest prompt tokens one image is given.
+    public let imageMinTokens: Int
     public let maxContext: Int
     public let queueLimit: Int
     /// Generations that may run at once through the batched engine. One is the
@@ -139,6 +151,24 @@ public struct ServerArguments: Equatable, Sendable {
                              changed. Pair it with --model-id, since the same
                              weights under another template are another model.
                              Not with --models-dir or --cpu.
+      --mmproj <file>        Vision projector (mmproj GGUF, F32/F16/BF16) for
+                             the installed model: the server then accepts
+                             images (image_url / input_image / image blocks,
+                             inline base64). Qwen 3.5/3.6-family installs.
+                             Not with --models-dir or --cpu. Without it, each
+                             model looks for ~/.tinytitan/mmproj/<model-id>.gguf
+                             (with or without its -4bit/-8bit suffix;
+                             TINYTITAN_MMPROJ_DIR moves the folder) and takes
+                             images when one is there.
+      --no-mmproj            Text only: skip that lookup.
+      --image-max-tokens <n> Most prompt tokens one image may take, 64...16384
+                             (default 1024, about one megapixel); larger
+                             images are scaled down.
+      --image-min-tokens <n> Fewest prompt tokens one image is given, 64...16384
+                             (default 1024); smaller images are scaled up,
+                             because the vision tower misreads fine detail
+                             such as text below about 1024. Capped at
+                             --image-max-tokens.
       --max-context <tokens> Native: 4096...262144 (default 262144).
                              With YaRN: 524288 or 1048576 (default 1048576).
       --rope-scaling <mode>  Context scaling: none or yarn (default none).
@@ -232,6 +262,10 @@ public struct ServerArguments: Equatable, Sendable {
         var port = 8080
         var modelIDOverride: String?
         var chatTemplatePath: String?
+        var mmprojPath: String?
+        var noMmproj = false
+        var imageMaxTokens = ServerVisionOptions.defaultMaxImageTokens
+        var imageMinTokens = ServerVisionOptions.defaultMinImageTokens
         var maxContext = 262_144
         var maxContextWasSet = false
         var queueLimit = 4
@@ -285,6 +319,11 @@ public struct ServerArguments: Equatable, Sendable {
                 index += 1
                 continue
             }
+            if flag == "--no-mmproj" {
+                noMmproj = true
+                index += 1
+                continue
+            }
             if flag == "--no-cpu-resident" {
                 cpuResident = false
                 index += 1
@@ -325,6 +364,21 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid("--chat-template must name a file")
                 }
                 chatTemplatePath = value
+            case "--mmproj":
+                guard !value.isEmpty else {
+                    throw ServerArgumentError.invalid("--mmproj must name a file")
+                }
+                mmprojPath = value
+            case "--image-max-tokens":
+                guard let parsed = Int(value), (64...16_384).contains(parsed) else {
+                    throw ServerArgumentError.invalid("--image-max-tokens must be 64...16384")
+                }
+                imageMaxTokens = parsed
+            case "--image-min-tokens":
+                guard let parsed = Int(value), (64...16_384).contains(parsed) else {
+                    throw ServerArgumentError.invalid("--image-min-tokens must be 64...16384")
+                }
+                imageMinTokens = parsed
             case "--max-context":
                 guard let parsed = Int(value),
                       (1...RuntimeConfiguration.maximumContextTokens).contains(parsed) else {
@@ -475,6 +529,7 @@ public struct ServerArguments: Equatable, Sendable {
             // single model for it to mean.
             let conflicts: [(present: Bool, why: String)] = [
                 (modelIDOverride != nil, "--model-id: every catalog model keeps its own id"),
+                (mmprojPath != nil, "--mmproj: a vision tower belongs to one model"),
                 (chatTemplatePath != nil,
                  "--chat-template: every catalog model renders with its own template"),
                 (mtpModel != nil, "--mtp-model: a draft head belongs to one model"),
@@ -486,6 +541,13 @@ public struct ServerArguments: Equatable, Sendable {
                 throw ServerArgumentError.invalid(
                     "--models-dir cannot be combined with \(conflict.why)")
             }
+        }
+        if noMmproj, mmprojPath != nil {
+            throw ServerArgumentError.invalid("--mmproj and --no-mmproj contradict each other")
+        }
+        if cpu, mmprojPath != nil {
+            throw ServerArgumentError.invalid(
+                "--mmproj applies to GPU installs; the CPU engine takes text only")
         }
         if cpu, chatTemplatePath != nil {
             throw ServerArgumentError.invalid(
@@ -519,6 +581,13 @@ public struct ServerArguments: Equatable, Sendable {
                                port: port,
                                modelIDOverride: modelIDOverride,
                                chatTemplatePath: chatTemplatePath,
+                               mmprojPath: mmprojPath,
+                               visionSource: cpu || noMmproj ? nil
+                                   : mmprojPath.map { .file(URL(fileURLWithPath: $0).standardizedFileURL) }
+                                   ?? .discover(ServerVisionOptions.defaultDiscoveryDirectory(
+                                       environment: environment)),
+                               imageMaxTokens: imageMaxTokens,
+                               imageMinTokens: min(imageMinTokens, imageMaxTokens),
                                maxContext: maxContext,
                                queueLimit: queueLimit,
                                maxConcurrentSequences: maxConcurrentSequences,

@@ -310,6 +310,22 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// never allocates an MTLBuffer per chunk.
     var prefillTokenBuffer: MTLBuffer?
 
+    /// Image embeddings and mRoPE positions for the next prefill of slot 0, set
+    /// by `attachVision` and consumed (then cleared) by that prefill. See
+    /// `RealForwardRunner+Vision.swift`.
+    var pendingVision: VisionPrefillInput?
+    /// The whole prompt's mRoPE positions while a vision prefill runs.
+    var activeVisionPositions: MRoPEPositions.Plan?
+    /// This chunk's slice of those positions, read by the full-attention
+    /// prefill; nil for every text-only prefill.
+    var prefillMRoPEChunk: MRoPEChunkPositions?
+    /// Reused `SIMD4<Int32>` position buffer for vision prefill chunks.
+    var prefillMRoPEBuffer: MTLBuffer?
+    /// Per-slot distance between a token's rotary position and its KV index,
+    /// left by a vision prefill (an image's grid advances the position by
+    /// max(h, w), not h * w). Zero for any text-only sequence.
+    var ropePositionOffsets: [Int] = []
+
     /// Host scratch reused across prefill chunks (R38) and decode layers (R16).
     /// The runner is single-flight per generation (guarded by
     /// `prefillChunkState` and the callers' serial decode loop), so these
@@ -979,6 +995,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         resetPLEState()
         qsaIndexer?.reset()
         resetTransientState()
+        clearVisionState()
     }
 
     /// Reset one slot's KV rows and GDN state, leaving the other sequences'
@@ -991,6 +1008,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public func reset(slot: Int) {
         kv?.reset(slot: slot)
         gdnState?.reset(slot: slot)
+        clearVisionState(slot: slot)
     }
 
     /// Clear one sequence's state under the step gate, for starting a batched
@@ -1006,6 +1024,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         resetPLEState()
         if slot == 0 { qsaIndexer?.reset() }
         resetTransientState()
+        // A vision input attached for this request survives the reset that
+        // starts it; only the previous sequence's rotary offset goes.
+        setRopePositionOffset(0, slot: slot)
         await forwardStepGate.release()
     }
 
@@ -1030,6 +1051,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     ) throws -> InferenceStateSnapshot {
         guard let kv, kv.position > 0 else {
             throw InferenceStateSnapshotError.invalidPosition(kv?.position ?? 0)
+        }
+        // KV written under image positions restores only with its rotary
+        // offset, which a snapshot does not carry; refuse rather than restore
+        // a state that would decode at the wrong positions.
+        guard !hasVisionState() else {
+            throw VisionError.unsupportedPrefill("a vision sequence cannot be snapshotted")
         }
         let kvLengths = try kv.snapshotSegmentLengths(at: kv.position)
         let gdnLengths = gdnState?.snapshotSegmentLengths() ?? []
@@ -1071,6 +1098,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
 
     public func restoreInferenceState(_ snapshot: InferenceStateSnapshot) throws {
+        // A snapshot is always a text sequence (a vision one refuses to be
+        // captured), so whatever image offset the live KV had goes with it.
+        clearVisionState()
         do {
             let descriptor = snapshot.descriptor
             guard descriptor.version == InferenceStateSnapshotDescriptor.currentVersion else {

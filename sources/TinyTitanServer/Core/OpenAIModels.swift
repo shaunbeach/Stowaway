@@ -19,21 +19,72 @@ public struct OpenAIErrorEnvelope: Codable, Equatable, Sendable {
     }
 }
 
-public struct OpenAITextPart: Codable, Equatable, Sendable {
+/// Where a Chat Completions `image_url` part points. Clients send it as the
+/// documented object (`{"url": ..., "detail": ...}`) or, in the wild, as the
+/// bare URL string; both decode.
+public struct OpenAIImageURL: Codable, Equatable, Sendable {
+    public let url: String
+    public let detail: String?
+
+    public init(url: String, detail: String? = nil) {
+        self.url = url
+        self.detail = detail
+    }
+
+    private enum CodingKeys: String, CodingKey { case url, detail }
+
+    public init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let url = try? single.decode(String.self) {
+            self.url = url
+            self.detail = nil
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        url = try container.decode(String.self, forKey: .url)
+        detail = try container.decodeIfPresent(String.self, forKey: .detail)
+    }
+}
+
+/// One part of a message's content: `text`, or `image_url`. The Responses and
+/// Messages surfaces translate their own image shapes into `image_url` parts,
+/// so every image reaches the one validator the same way.
+public struct OpenAIContentPart: Codable, Equatable, Sendable {
     public let type: String
     public let text: String?
+    public let imageURL: OpenAIImageURL?
+
+    public init(type: String, text: String? = nil, imageURL: OpenAIImageURL? = nil) {
+        self.type = type
+        self.text = text
+        self.imageURL = imageURL
+    }
+
+    public static func text(_ text: String) -> OpenAIContentPart {
+        OpenAIContentPart(type: "text", text: text)
+    }
+
+    public static func image(url: String) -> OpenAIContentPart {
+        OpenAIContentPart(type: "image_url", imageURL: OpenAIImageURL(url: url))
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case type, text
+        case imageURL = "image_url"
+    }
 }
+
+public typealias OpenAITextPart = OpenAIContentPart
 
 public enum OpenAIMessageContent: Codable, Equatable, Sendable {
     case text(String)
-    case parts([OpenAITextPart])
+    case parts([OpenAIContentPart])
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let text = try? container.decode(String.self) {
             self = .text(text)
         } else {
-            self = .parts(try container.decode([OpenAITextPart].self))
+            self = .parts(try container.decode([OpenAIContentPart].self))
         }
     }
 
@@ -45,18 +96,49 @@ public enum OpenAIMessageContent: Codable, Equatable, Sendable {
         }
     }
 
+    /// The content as plain text; an image part is refused.
     func textValue() throws -> String {
+        var images: [RequestImage] = []
+        let text = try rendered(images: &images)
+        guard images.isEmpty else {
+            throw ServerRequestError.invalid(message: "only text content parts are supported here",
+                                             param: "messages", code: "unsupported_content")
+        }
+        return text
+    }
+
+    /// The content as prompt text. Each image becomes the vision placeholder
+    /// at its place in the text and is decoded into `images`, in order.
+    func rendered(images: inout [RequestImage], param: String = "messages") throws -> String {
         switch self {
         case .text(let text):
             return text
         case .parts(let parts):
-            guard parts.allSatisfy({ $0.type == "text" && $0.text != nil }) else {
-                throw ServerRequestError.invalid(
-                    message: "only text content parts are supported",
-                    param: "messages",
-                    code: "unsupported_content")
+            var out = ""
+            for part in parts {
+                switch part.type {
+                case "text":
+                    guard let text = part.text else {
+                        throw ServerRequestError.invalid(
+                            message: "text content parts require text",
+                            param: param, code: "invalid_value")
+                    }
+                    out += text
+                case "image_url":
+                    guard let url = part.imageURL?.url else {
+                        throw ServerRequestError.invalid(
+                            message: "image_url content parts require image_url.url",
+                            param: param, code: "invalid_value")
+                    }
+                    images.append(try RequestImage(url: url, param: param))
+                    out += RequestImage.placeholder
+                default:
+                    throw ServerRequestError.invalid(
+                        message: "content part type \(part.type) is not supported; use text or image_url",
+                        param: param, code: "unsupported_content")
+                }
             }
-            return parts.compactMap(\.text).joined()
+            return out
         }
     }
 }
@@ -479,6 +561,10 @@ public struct ValidatedChatRequest: Sendable {
     /// keyword is a 400 before a model is touched rather than a failure in the
     /// middle of a generation.
     public let jsonSchema: JSONSchemaNode?
+    /// The images the messages carry, in the order their placeholders appear
+    /// in the rendered prompt. Empty for a text-only request -- every request
+    /// before `--mmproj` existed.
+    public let images: [RequestImage]
 
     public init(messages: [GFTokenizer.Message],
                 tools: [GFTokenizer.FunctionDefinition],
@@ -492,8 +578,10 @@ public struct ValidatedChatRequest: Sendable {
                 model: String? = nil,
                 reasoningNotes: [String] = [],
                 reasoning: RequestReasoning? = nil,
-                jsonSchema: JSONSchemaNode? = nil) {
+                jsonSchema: JSONSchemaNode? = nil,
+                images: [RequestImage] = []) {
         self.messages = messages
+        self.images = images
         self.tools = tools
         self.stream = stream
         self.includeUsage = includeUsage
@@ -534,7 +622,8 @@ public struct ValidatedChatRequest: Sendable {
             model: model ?? self.model,
             reasoningNotes: reasoningNotes,
             reasoning: reasoning,
-            jsonSchema: jsonSchema)
+            jsonSchema: jsonSchema,
+            images: images)
     }
 
     /// The post-strip view of this request: the same request carrying the
@@ -783,7 +872,8 @@ public enum OpenAIRequestValidator {
         let tools = try (includeTools ? request.tools ?? [] : []).map {
             try validateTool($0)
         }
-        let messages = try validateMessages(request.messages)
+        var images: [RequestImage] = []
+        let messages = try validateMessages(request.messages, images: &images)
         // A client-supplied seed makes sampling deterministic.
         let config = GenerationConfig(maxNewTokens: maximum,
                                       temperature: temperature,
@@ -804,7 +894,8 @@ public enum OpenAIRequestValidator {
                                     stripCLIPrompt: stripCLIPrompt,
                                     reasoningNotes: reasoningNotes,
                                     reasoning: reasoning,
-                                    jsonSchema: jsonSchema)
+                                    jsonSchema: jsonSchema,
+                                    images: images)
     }
 
     /// The compiled schema a `response_format` asks for, or nil for plain text.
@@ -896,7 +987,8 @@ public enum OpenAIRequestValidator {
         }
     }
 
-    private static func validateMessages(_ input: [OpenAIChatMessage]) throws -> [GFTokenizer.Message] {
+    private static func validateMessages(_ input: [OpenAIChatMessage],
+                                         images: inout [RequestImage]) throws -> [GFTokenizer.Message] {
         guard !input.isEmpty else {
             throw invalid("messages must not be empty", "messages", "invalid_message")
         }
@@ -920,7 +1012,15 @@ public enum OpenAIRequestValidator {
             } else {
                 sawConversationMessage = true
             }
-            let content = try message.content?.textValue()
+            // Images in a system or assistant turn have no place in the
+            // template; a user turn and a tool result (a screenshot a tool
+            // returned) may carry them.
+            let imagesBefore = images.count
+            let content = try message.content?.rendered(images: &images)
+            if images.count > imagesBefore, role != .user, role != .tool {
+                throw invalid("images are supported in user messages and tool results only",
+                              "messages", "unsupported_content")
+            }
             let calls: [GFTokenizer.HistoricalToolCall] = try (message.toolCalls ?? []).map { call in
                 guard role == .assistant, call.type == "function",
                       !call.id.isEmpty, knownCalls[call.id] == nil,

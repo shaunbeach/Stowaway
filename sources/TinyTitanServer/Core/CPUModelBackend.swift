@@ -153,6 +153,11 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
         // thinking mode; nil (the common case) reuses the loaded one. The
         // tokenizer carries the think-block and stop token IDs for its own
         // mode, so decode follows the switch as well as the render.
+        guard request.images.isEmpty else {
+            throw ServerRequestError.invalid(
+                message: "the CPU engine takes text only; images need a GPU install with --mmproj",
+                param: "messages", code: "unsupported_content")
+        }
         let renderTokenizer = try await resolvedTokenizer(for: request.reasoning)
         let rendered = try renderTokenizer.applyChatTemplate(request.messages)
         let promptIDs = renderTokenizer.encode(rendered, addBOS: false)

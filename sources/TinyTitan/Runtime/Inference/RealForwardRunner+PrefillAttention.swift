@@ -245,7 +245,7 @@ extension RealForwardRunner {
                 qWeightOffset: Int(views.qNorm!.offset),
                 kWeight: views.kNorm!.buffer,
                 kWeightOffset: Int(views.kNorm!.offset),
-                startPosition: UInt32(startPosition),
+                startPosition: UInt32(ropePosition(startPosition, slot: slot)),
                 queryCount: UInt32(t),
                 headDim: UInt32(headDim),
                 numQHeads: UInt32(cfg.numHeads),
@@ -254,7 +254,8 @@ extension RealForwardRunner {
                 kvTokenStrideElements: UInt32(kvDim),
                 theta: Float(cfg.fullRopeTheta),
                 rotaryDim: rotaryDim,
-                eps: eps)
+                eps: eps,
+                mrope: prefillMRoPEChunk)
         } else {
             let rotatedPairs = isFull
                 ? UInt32(Double(cfg.fullHeadDim) * cfg.partialRotaryFactor / 2.0)
@@ -267,7 +268,7 @@ extension RealForwardRunner {
                                        qWeightOffset: Int(views.qNorm!.offset),
                                        kWeight: views.kNorm!.buffer,
                                        kWeightOffset: Int(views.kNorm!.offset),
-                                       startPosition: UInt32(startPosition),
+                                       startPosition: UInt32(ropePosition(startPosition, slot: slot)),
                                        queryCount: UInt32(t),
                                        headDim: UInt32(headDim),
                                        numQHeads: UInt32(cfg.numHeads),

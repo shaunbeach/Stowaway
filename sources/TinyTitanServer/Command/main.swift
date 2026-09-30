@@ -7,6 +7,19 @@ import TinyTitan
 import TinyTitanMemory
 import TinyTitanServerCore
 
+/// Whether any session may take images, so request bodies big enough to
+/// carry them are admitted: an explicit --mmproj, or a discovery folder that
+/// holds at least one GGUF.
+func visionPossible(_ arguments: ServerArguments) -> Bool {
+    switch arguments.visionSource {
+    case .file: return true
+    case .discover(let directory):
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.contains { $0.hasSuffix(".gguf") }
+    case nil: return false
+    }
+}
+
 let arguments: ServerArguments
 do {
     arguments = try ServerArguments.parse(Array(CommandLine.arguments.dropFirst()))
@@ -57,6 +70,13 @@ do {
         } catch {
             throw ServerArgumentError.invalid("--chat-template: cannot read \(path): \(error.localizedDescription)")
         }
+    }
+    if let path = arguments.mmprojPath {
+        guard FileManager.default.isReadableFile(atPath: path) else {
+            throw ServerArgumentError.invalid("--mmproj: cannot read \(path)")
+        }
+        FileHandle.standardError.write(Data(
+            "vision: \(path) (images \(arguments.imageMinTokens)...\(arguments.imageMaxTokens) tokens)\n".utf8))
     }
     if let path = arguments.chatTemplatePath {
         // stderr, which is unbuffered: stdout reaches a log file only when its
@@ -204,7 +224,10 @@ do {
         backend: servingBackend,
         reasoningProfile: try reasoningProfile ?? makePlan().reasoningProfile(),
         router: router,
-        coordinator: coordinator)
+        coordinator: coordinator,
+        maximumBodyBytes: visionPossible(arguments)
+            ? TinyTitanHTTPServer.visionMaximumBodyBytes
+            : TinyTitanHTTPServer.maximumBodyBytes)
     _ = try await server.start(port: arguments.port)
     let diskCache = facts.promptCacheMode == .off
         ? "off" : arguments.promptCacheDiskDirectory ?? "off"
@@ -223,7 +246,7 @@ do {
         let engine = initialEngine.map { " engine=\($0)" } ?? ""
         print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) models=\(router.servedModels.count) initial=\(facts.modelID)\(engine) context=\(arguments.maxContext) concurrency=\(concurrency) prompt_cache=\(facts.promptCacheMode.rawValue) reasoning=\(arguments.requestedReasoningLevel.rawValue) dynamic=on")
     } else {
-        print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")")
+        print("TinyTitanServer \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")\(arguments.mmprojPath.map { " mmproj=\($0)" } ?? "")")
     }
     WatchdogConfiguration.shared.announce()
     if arguments.unloadDiscardsWarmCache {

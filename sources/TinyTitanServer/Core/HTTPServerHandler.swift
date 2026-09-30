@@ -45,6 +45,7 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     let router: (any ModelRouting)?
     let childChannels: ChildChannelRegistry
     let responseStore: ResponseStore
+    let maximumBodyBytes: Int
     var head: HTTPRequestHead?
 
     /// The model the current request was validated for, echoed in every
@@ -88,7 +89,9 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
          reasoningProfile: ServerReasoningProfile,
          router: (any ModelRouting)?,
          childChannels: ChildChannelRegistry,
-         responseStore: ResponseStore) {
+         responseStore: ResponseStore,
+         maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes) {
+        self.maximumBodyBytes = maximumBodyBytes
         self.modelID = modelID
         self._responseModelID = modelID
         self.router = router
@@ -150,7 +153,7 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                 _ = drainAfterReject(context, bytes: part.readableBytes)
                 return
             }
-            if body.readableBytes + part.readableBytes > TinyTitanHTTPServer.maximumBodyBytes {
+            if body.readableBytes + part.readableBytes > maximumBodyBytes {
                 rejected = true
                 oversized = true
                 body.clear()

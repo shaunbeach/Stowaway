@@ -49,6 +49,8 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   template (checked tensor by tensor against Ornith's checkpoint), so the
   Ornith install plus Tiel's template, `--model-id tiel-coder-35b-a3b`, is
   Tiel, and unlike Tiel on llama.cpp it reasons before tool calls.
+- **Images.** With a model's mmproj in `~/.tinytitan/mmproj/`, the server
+  takes images on all three APIs. See [Images](#images).
 - **An installer for the faster server.** `tools/install_optimized.sh` swaps
   this build into an existing TinyTitan install, with `--restore` to undo it.
 
@@ -149,6 +151,62 @@ Code, Qwen Code, OpenCode, Zed and `curl`. For those details, see the upstream
 [server guide](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server)
 and [runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Controls).
 Using it from Arc is in [QUICKSTART.md](QUICKSTART.md#5-add-it-to-arc).
+
+## Images
+
+Qwen 3.6 and Ornith 1.5 35B-A3B are vision-language models; TinyTitan's
+installer keeps only their text weights. Their vision tower comes as an mmproj
+GGUF, the file llama.cpp uses. Put it in `~/.tinytitan/mmproj/`, named after
+the model, and the server loads it by itself -- plain `tinytitan` then takes
+images:
+
+```bash
+mkdir -p ~/.tinytitan/mmproj
+ln -s ~/Downloads/mmproj-Ornith-1.5-35B-BF16.gguf ~/.tinytitan/mmproj/ornith-1.5-35b-a3b.gguf
+ln -s ~/Downloads/mmproj-BF16.gguf               ~/.tinytitan/mmproj/qwen3.6-35b-a3b.gguf
+```
+
+The name is the install's model ID (`manifest.json`), with or without its
+`-4bit`/`-8bit` suffix, so one file serves both widths. `--mmproj <file>` names
+a file explicitly, `--no-mmproj` turns images off, and `TINYTITAN_MMPROJ_DIR`
+moves the folder. A file that doesn't fit its model is logged and skipped;
+the model still starts, text-only.
+
+| Model | mmproj |
+|---|---|
+| Ornith 1.5 35B-A3B | `mmproj-Ornith-1.5-35B-BF16.gguf` from [ornith-ai/Ornith-1.5-35B-A3B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF) |
+| Qwen 3.6 35B-A3B | `mmproj-BF16.gguf` (or F16/F32) from [unsloth/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) |
+
+The two files hold identical weights (all 334 tensors), so either works with
+either model. Only the mmproj is needed, not the large GGUFs beside it. It
+must be F32, F16 or BF16 (not quantized), a Qwen3-VL merger
+(`clip.projector_type = qwen3vl_merger`), and write rows as wide as the
+model's hidden size; the server checks all three at launch.
+
+- **Sending images.** Chat Completions `image_url` parts, Responses
+  `input_image` parts and Anthropic `image` blocks, in user messages and in
+  tool results (a screenshot a tool returned). Images must be inline
+  (`data:` URLs or base64): the server is loopback-only and fetches nothing.
+  With a vision tower available the request body limit rises from 1 MiB to
+  32 MiB.
+- **Resolution.** Each image is scaled to between `--image-min-tokens` and
+  `--image-max-tokens` prompt tokens (both default 1024, about a megapixel).
+  Don't lower the minimum to save time: at 300 tokens the model misread 64 px
+  bold text ("HIRE" for "HELLO 42"), and read it exactly at 1024. llama.cpp
+  warns about the same threshold.
+- **Cost.** On the M4 Air, encoding a 1024-token image takes about 3.4 s, and
+  its tokens are then prefilled like text. The tower's weights stay in the
+  mapped file, so they cost memory only while an image is being encoded.
+- **Limits.** Requests with images are not prompt-cached (identical image
+  tokens can't tell two images apart) and don't use MTP. Images need the GPU
+  engine, one request at a time (`--max-concurrent-sequences 1`, the default). Video is
+  not supported.
+
+The encoder is checked against transformers' `Qwen3VLVisionModel`:
+`tools/vision_reference.py` compares it on real images (0.2–1% relative
+error, where transformers' own bf16 run is 5–12% off). The multimodal rotary
+positions are unit-tested against `get_rope_index`, and text-only prompts
+decode byte-identically with and without this change.
 
 ## Development
 

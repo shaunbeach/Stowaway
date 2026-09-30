@@ -168,6 +168,11 @@ extension RealForwardRunner {
         guard !tokens.isEmpty else {
             return PrefillResult(newPosition: startPosition, seed: .logitsWritten)
         }
+        // Images ride on this prefill only; the positions are planned for the
+        // whole prompt and each chunk takes its slice.
+        let carriesVision = try beginVisionPrefill(tokenCount: tokens.count,
+                                                   startPosition: startPosition,
+                                                   slot: slot)
 
         let scratch = try ensurePrefillScratch(config: config)
         let spans = PrefillChunkPlanner.spans(tokenCount: tokens.count,
@@ -190,6 +195,7 @@ extension RealForwardRunner {
                 try Task.checkCancellation()
                 onProgress(span.completedCount)
             }
+            if carriesVision { finishVisionPrefill(slot: slot) }
         } catch {
             // Any failure — cancellation, a GPU command-buffer error, an I/O
             // error mid-routed-fetch — may have written partial KV rows and
@@ -317,6 +323,9 @@ extension RealForwardRunner {
         // The n-gram rows depend only on token ids, so the whole chunk's
         // gather runs before any layer needs it.
         try gatherPLERowsPrefill(tokens: tokens)
+        // A vision prefill's positions for this chunk; nil otherwise.
+        try prepareVisionChunk(startPosition: startPosition, tokenCount: t)
+        defer { prefillMRoPEChunk = nil }
 
         guard var cb = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
@@ -363,6 +372,10 @@ extension RealForwardRunner {
                                     d: UInt32(D),
                                     outScale: embedOutScale,
                                     vocab: UInt32(cfg.vocabSize))
+                try encodeVisionEmbeddings(commandBuffer: cb,
+                                           target: embedTarget,
+                                           startPosition: startPosition,
+                                           tokenCount: t)
                 if hyperConnection != nil {
                     try elementwise!.encodeHCExpand(
                         commandBuffer: cb,
@@ -385,6 +398,10 @@ extension RealForwardRunner {
                   !useTwoRowProjection,
                   !pairRoutedMoE,
                   preparedHidden == nil,
+                  // The sidecar rotates by KV index; image positions and the
+                  // offset they leave are the GPU path's.
+                  prefillMRoPEChunk == nil,
+                  ropePositionOffset(slot: slot) == 0,
                   ane.eligibleChunk(startPosition: startPosition,
                                     tokenCount: tokens.count,
                                     configChunkTokens: config.chunkTokens)

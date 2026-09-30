@@ -119,6 +119,9 @@ public final class MetalContext: @unchecked Sendable {
         "rope": "Metal/Primitives",
         "tensorops": "Metal/TensorCore",
         "utility": "Metal/Primitives",
+        // Not in `shaderModules`: compiled on demand by the vision encoder,
+        // so a server without an mmproj never pays for it.
+        "vision": "Metal/Vision",
     ]
 
     private static func shaderURL(module: String) -> URL? {

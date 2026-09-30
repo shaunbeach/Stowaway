@@ -164,29 +164,57 @@ public enum AnthropicMapper {
         }
     }
 
-    /// A tool_result's content: a string, or text blocks (other block kinds
-    /// inside a result are refused, as TinyTitan cannot show the model an image).
-    static func toolResultText(_ content: JSONValue?, param: String) throws -> String {
-        guard let content else { return "" }
+    /// A tool_result's content: a string, or text and image blocks (a
+    /// screenshot a tool returned). Other block kinds are refused.
+    static func toolResultContent(_ content: JSONValue?, param: String) throws -> [OpenAIContentPart] {
+        guard let content else { return [] }
         switch content {
         case .string(let text):
-            return text
+            return [.text(text)]
         case .array(let blocks):
-            var out: [String] = []
+            var out: [OpenAIContentPart] = []
             for (index, block) in blocks.enumerated() {
+                let blockParam = "\(param).content.\(index)"
                 guard case .object(let dict) = block, case .string(let type)? = dict["type"] else {
-                    throw invalid("content blocks must have a type", "\(param).content.\(index)")
+                    throw invalid("content blocks must have a type", blockParam)
                 }
-                guard type == "text", case .string(let text)? = dict["text"] else {
-                    throw unsupported("\(type) blocks in tool results are not supported; this server is text-only",
-                                      "\(param).content.\(index)")
+                switch type {
+                case "text":
+                    guard case .string(let text)? = dict["text"] else {
+                        throw invalid("text block requires text", blockParam)
+                    }
+                    // Blocks of a result were joined by newlines before images
+                    // could appear among them; text keeps that.
+                    if out.last?.type == "text" { out.append(.text("\n")) }
+                    out.append(.text(text))
+                case "image":
+                    out.append(try imagePart(dict, param: blockParam))
+                default:
+                    throw unsupported("\(type) blocks in tool results are not supported", blockParam)
                 }
-                out.append(text)
             }
-            return out.joined(separator: "\n")
+            return out
         default:
             throw invalid("tool_result content must be a string or an array of blocks", "\(param).content")
         }
+    }
+
+    /// An `image` block as a Chat Completions `image_url` part. Only base64
+    /// sources: the server fetches nothing (see `RequestImage`).
+    static func imagePart(_ block: [String: JSONValue], param: String) throws -> OpenAIContentPart {
+        guard case .object(let source)? = block["source"], case .string(let kind)? = source["type"] else {
+            throw invalid("image block requires a source with a type", "\(param).source")
+        }
+        guard kind == "base64" else {
+            throw unsupported("image source \(kind) is not supported; send the image as base64",
+                              "\(param).source.type")
+        }
+        guard case .string(let data)? = source["data"] else {
+            throw invalid("base64 image source requires data", "\(param).source.data")
+        }
+        let mediaType: String
+        if case .string(let value)? = source["media_type"] { mediaType = value } else { mediaType = "image/png" }
+        return .image(url: "data:\(mediaType);base64,\(data)")
     }
 
     /// One conversation message, in the order the chat template needs it:
@@ -205,6 +233,9 @@ public enum AnthropicMapper {
                                       toolCalls: nil, toolCallID: nil, name: nil)]
         case .array(let blocks):
             var text: [String] = []
+            // The user turn's text and images in order; `text` above stays the
+            // plain view an assistant turn is built from.
+            var userParts: [OpenAIContentPart] = []
             var toolCalls: [OpenAIToolCall] = []
             var toolResults: [OpenAIChatMessage] = []
             for (blockIndex, block) in blocks.enumerated() {
@@ -218,6 +249,13 @@ public enum AnthropicMapper {
                         throw invalid("text block requires text", blockParam)
                     }
                     text.append(value)
+                    if !userParts.isEmpty { userParts.append(.text("\n")) }
+                    userParts.append(.text(value))
+                case "image":
+                    guard message.role == "user" else {
+                        throw unsupported("image blocks belong to user messages", blockParam)
+                    }
+                    userParts.append(try imagePart(dict, param: blockParam))
                 case "tool_use":
                     guard message.role == "assistant" else {
                         throw invalid("tool_use blocks belong to assistant messages", blockParam)
@@ -237,20 +275,24 @@ public enum AnthropicMapper {
                     guard case .string(let useID)? = dict["tool_use_id"] else {
                         throw invalid("tool_result requires tool_use_id", blockParam)
                     }
-                    var result = try toolResultText(dict["content"], param: blockParam)
-                    if case .bool(true)? = dict["is_error"], !result.hasPrefix("Error") {
-                        result = "Error: " + result
+                    var parts = try toolResultContent(dict["content"], param: blockParam)
+                    if case .bool(true)? = dict["is_error"],
+                       !(parts.first?.text ?? "").hasPrefix("Error") {
+                        parts.insert(.text("Error: "), at: 0)
                     }
+                    let content: OpenAIMessageContent = parts.allSatisfy({ $0.type == "text" })
+                        ? .text(parts.compactMap(\.text).joined())
+                        : .parts(parts)
                     toolResults.append(OpenAIChatMessage(
-                        role: "tool", content: .text(result),
+                        role: "tool", content: content,
                         toolCalls: nil, toolCallID: useID, name: nil))
                 case "thinking", "redacted_thinking":
                     // Replayed thoughts from an earlier turn. TinyTitan never
                     // renders a model's prior thinking into its prompt.
                     continue
-                case "image", "document", "search_result", "server_tool_use",
+                case "document", "search_result", "server_tool_use",
                      "web_search_tool_result", "container_upload":
-                    throw unsupported("\(type) blocks are not supported; this server is text-only", blockParam)
+                    throw unsupported("\(type) blocks are not supported", blockParam)
                 default:
                     throw unsupported("unsupported content block type \(type)", blockParam)
                 }
@@ -263,9 +305,12 @@ public enum AnthropicMapper {
                     content: joined.isEmpty && !toolCalls.isEmpty ? nil : .text(joined),
                     toolCalls: toolCalls.isEmpty ? nil : toolCalls,
                     toolCallID: nil, name: nil))
-            } else if !text.isEmpty || toolResults.isEmpty {
+            } else if !userParts.isEmpty || toolResults.isEmpty {
+                let content: OpenAIMessageContent = userParts.allSatisfy({ $0.type == "text" })
+                    ? .text(text.joined(separator: "\n"))
+                    : .parts(userParts)
                 out.append(OpenAIChatMessage(
-                    role: "user", content: .text(text.joined(separator: "\n")),
+                    role: "user", content: content,
                     toolCalls: nil, toolCallID: nil, name: nil))
             }
             return out

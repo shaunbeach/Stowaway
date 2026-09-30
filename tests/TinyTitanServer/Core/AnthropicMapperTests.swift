@@ -144,6 +144,19 @@ import Testing
         #expect(chat.messages[0].content == .text("one\n\ntwo"))
     }
 
+    /// A base64 image block becomes an `image_url` part the validator
+    /// decodes; a URL source is refused by path, since the server fetches
+    /// nothing.
+    @Test func base64ImageBlocksBecomeImageParts() throws {
+        let chat = try map("""
+        {"model":"m","max_tokens":8,
+         "messages":[{"role":"user","content":[{"type":"text","text":"what is this?"},
+           {"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]}]}
+        """)
+        #expect(chat.messages[0].content == .parts([
+            .text("what is this?"), .image(url: "data:image/png;base64,iVBORw0KGgo=")]))
+    }
+
     @Test func imageBlocksAreRefusedByPath() throws {
         do {
             _ = try map("""
@@ -155,13 +168,13 @@ import Testing
             guard case .invalid(let message, let param, let code) = error else {
                 Issue.record("unexpected \(error)"); return
             }
-            #expect(param == "messages.0.content.0")
+            #expect(param == "messages.0.content.0.source.type")
             #expect(code == "unsupported_value")
-            #expect(message.contains("text-only"))
+            #expect(message.contains("base64"))
             let envelope = AnthropicErrorEnvelope.from(error, requestID: "req_1")
             #expect(envelope.type == "error")
             #expect(envelope.error.type == "invalid_request_error")
-            #expect(envelope.error.message.hasPrefix("messages.0.content.0: "))
+            #expect(envelope.error.message.hasPrefix("messages.0.content.0.source.type: "))
             #expect(envelope.httpStatus == 400)
         }
     }

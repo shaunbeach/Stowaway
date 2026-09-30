@@ -246,7 +246,9 @@ public enum ServerCompaction {
             if let content = message.content {
                 switch content {
                 case .text(let value): text = value
-                case .parts(let parts): text = parts.compactMap(\.text).joined()
+                // The summarizer sees no pixels; it is told an image was there.
+                case .parts(let parts):
+                    text = parts.map { $0.text ?? ($0.imageURL != nil ? "[image]" : "") }.joined()
                 }
             }
             if let calls = message.toolCalls, !calls.isEmpty {

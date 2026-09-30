@@ -1,6 +1,15 @@
 import Foundation
 import Metal
 
+/// A prefill chunk's per-row mRoPE positions: `SIMD4<Int32>` (temporal,
+/// height, width, unused) per row starting at `offset`, and the number of
+/// rotary pairs that turn with height and width (`mrope_section[1]`, `[2]`).
+struct MRoPEChunkPositions {
+    let buffer: MTLBuffer
+    let offset: Int
+    let sections: SIMD2<UInt32>
+}
+
 final class PrefillQKVEpilogue {
     private let perHeadNorm: PrefillPerHeadNorm
     private let rope: PrefillRoPE
@@ -32,7 +41,8 @@ final class PrefillQKVEpilogue {
                                  kvTokenStrideElements: UInt32,
                                  theta: Float,
                                  rotaryDim: UInt32,
-                                 eps: Float) throws {
+                                 eps: Float,
+                                 mrope: MRoPEChunkPositions? = nil) throws {
         precondition(queryCount > 0, "queryCount must be positive")
         precondition(headDim > 0 && headDim % 2 == 0, "headDim must be positive and even")
         precondition(numQHeads > 0, "numQHeads must be positive")
@@ -68,6 +78,26 @@ final class PrefillQKVEpilogue {
                                 numHeads: numKVHeads,
                                 tokenStrideElements: kvTokenStrideElements,
                                 eps: eps)
+        if let mrope {
+            // Image rows carry three different positions; the whole chunk
+            // takes them from the table, text rows included.
+            for (data, offset, heads, stride) in [(q, qOffset, numQHeads, qTokenStrideElements),
+                                                  (k, kOffset, numKVHeads, kvTokenStrideElements)] {
+                try rope.encodeMRoPENeoxSubdim(commandBuffer: commandBuffer,
+                                               data: data,
+                                               dataOffset: offset,
+                                               positions: mrope.buffer,
+                                               positionsOffset: mrope.offset,
+                                               sections: mrope.sections,
+                                               queryCount: queryCount,
+                                               headDim: headDim,
+                                               numHeads: heads,
+                                               rotaryDim: rotaryDim,
+                                               tokenStrideElements: stride,
+                                               theta: theta)
+            }
+            return
+        }
         try rope.encodeNeoxSubdim(commandBuffer: commandBuffer,
                               data: q,
                               dataOffset: qOffset,

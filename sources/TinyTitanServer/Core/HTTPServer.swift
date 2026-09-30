@@ -7,6 +7,10 @@ import TinyTitan
 
 public actor TinyTitanHTTPServer {
     public static let maximumBodyBytes = 1_048_576
+    /// The body ceiling when the server takes images (`--mmproj`): a base64
+    /// photo alone is several megabytes, and a conversation re-sends every
+    /// image it holds on each turn.
+    public static let visionMaximumBodyBytes = 32 * 1_048_576
 
     /// S1: close a connection that has been idle (no request in flight) for
     /// this long. Also used as the pipeline read timeout, bounding slowloris
@@ -59,6 +63,8 @@ public actor TinyTitanHTTPServer {
         maximumChannels: maximumConcurrentConnections)
     /// Finished /v1/responses kept for previous_response_id and retrieval.
     private let responseStore = ResponseStore()
+    /// Largest request body accepted; see `visionMaximumBodyBytes`.
+    private let maximumBodyBytes: Int
     private var channel: Channel?
     private var shutdownTask: Task<Void, any Error>?
 
@@ -70,8 +76,10 @@ public actor TinyTitanHTTPServer {
                 reasoningProfile: ServerReasoningProfile = .default,
                 group: MultiThreadedEventLoopGroup = .init(numberOfThreads: 1),
                 router: (any ModelRouting)? = nil,
-                coordinator: ServerCoordinator? = nil) {
+                coordinator: ServerCoordinator? = nil,
+                maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes) {
         self.group = group
+        self.maximumBodyBytes = maximumBodyBytes
         self.modelID = modelID
         self.backend = backend
         // Injectable so a resident side-engine can read the same
@@ -93,6 +101,7 @@ public actor TinyTitanHTTPServer {
         let router = self.router
         let childChannels = self.childChannels
         let responseStore = self.responseStore
+        let maximumBodyBytes = self.maximumBodyBytes
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 16)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -110,7 +119,8 @@ public actor TinyTitanHTTPServer {
                         reasoningProfile: reasoningProfile,
                         router: router,
                         childChannels: childChannels,
-                        responseStore: responseStore))
+                        responseStore: responseStore,
+                        maximumBodyBytes: maximumBodyBytes))
                 }
             }
             // S29: so_reuseaddr belongs on the listening socket only, not on
