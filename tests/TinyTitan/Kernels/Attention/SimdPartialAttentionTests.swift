@@ -34,6 +34,11 @@ import TinyTitanValidationSupport
         let context = try MetalContext()
         let cache = try KVCacheManager(device: context.device, config: config,
                                        maxContext: seqLen, precision: .int8)
+        // The stores start at 8,192 tokens and grow on demand; the long cases
+        // fill past that directly, so grow them first. Without this the fill
+        // wrote past the buffer's end and the answer depended on which test
+        // had allocated what before this one.
+        try cache.reserve(tokens: seqLen)
         let quantizer = try KVCacheQuantizer(context: context)
         let attention = try Attention(context: context)
         guard let qBuffer = Fp16Buffer.make(context.device, halves: q),

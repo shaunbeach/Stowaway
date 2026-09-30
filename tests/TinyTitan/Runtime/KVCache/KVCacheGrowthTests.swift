@@ -35,6 +35,24 @@ import Metal
         #expect(kv.capacity(layer: L) < 262_144)
     }
 
+    /// A view past the grown capacity would let a kernel write beyond the
+    /// buffer (SimdPartialAttentionTests once filled 20,000 rows into 8,192
+    /// and got answers that depended on the tests before it). Debug builds
+    /// stop it at the view; after `reserve` the same view is fine.
+    @Test func aViewPastTheCapacityTrapsUntilReserved() async throws {
+        await #expect(processExitsWith: .failure) {
+            guard let device = MTLCreateSystemDefaultDevice(),
+                  let kv = try? KVCacheManager(device: device, config: .qwen36_35B_A3B,
+                                               maxContext: 20_000),
+                  let L = (0..<ArchConfig.qwen36_35B_A3B.numLayers)
+                    .first(where: { kv.layerKind($0) == .full }) else { exit(1) }
+            _ = kv.keyView(layer: L, validTokenCount: 20_000)
+        }
+        guard let kv = try Self.make(maxContext: 20_000), let L = Self.fullLayer(kv) else { return }
+        try kv.reserve(tokens: 20_000)
+        #expect(kv.keyView(layer: L, validTokenCount: 20_000).validTokenCount == 20_000)
+    }
+
     @Test func smallMaxContextIsNotRoundedUp() throws {
         guard let kv = try Self.make(maxContext: 1_024) else { return }
         guard let L = Self.fullLayer(kv) else { return }

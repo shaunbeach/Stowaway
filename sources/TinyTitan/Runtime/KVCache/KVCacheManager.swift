@@ -591,7 +591,15 @@ public final class KVCacheManager {
 
     private func makeView(buffer: MTLBuffer, layer: Int, offset: Int,
                           validTokenCount: Int) -> KVView {
-        KVView(buffer: buffer, offset: offset, stride: strides[layer],
+        // A linear store holds `capacityTokens` rows until `reserve` grows it;
+        // a view past that lets a kernel read or write beyond the buffer, and
+        // what it then finds depends on whatever was allocated next. (A ring
+        // layer indexes modulo its capacity and may cover more tokens.)
+        assert(kinds[layer] == .linear || (fp16RingEnabled && kinds[layer] == .swa)
+                   || validTokenCount <= capacityTokens[layer],
+               "view of \(validTokenCount) tokens on layer \(layer), which holds "
+                   + "\(capacityTokens[layer]); call reserve(tokens:) first")
+        return KVView(buffer: buffer, offset: offset, stride: strides[layer],
                validTokenCount: validTokenCount, precision: precision,
                valueBytes: valueBytes[layer], groupSize: Self.quantizationGroupSize)
     }
