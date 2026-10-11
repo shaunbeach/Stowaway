@@ -1072,7 +1072,11 @@ extension RealForwardRunner {
                     topK: cfg.topKExperts,
                     numExperts: cfg.numExperts,
                     tileExpertCount: routeTileExpertCount,
-                    expertSortKeys: model.routedExpertPhysicalOffsets(layer: L))
+                    expertSortKeys: Self.prefillResidentFirst
+                        ? PrefillMoEGrouping.residentFirstSortKeys(
+                            physicalOffsets: model.routedExpertPhysicalOffsets(layer: L),
+                            resident: try model.routedExpertResidentIDs(layer: L))
+                        : model.routedExpertPhysicalOffsets(layer: L))
                 prefillRouteEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 prefillRouteNanos &+= prefillRouteEnd - prefillLayerStart
                 // One group per *distinct* expert this chunk touches. For a
@@ -1122,8 +1126,14 @@ extension RealForwardRunner {
                                              n: D)
                 }
                 sharedCB.commit()
-                try waitForCompletion(sharedCB)
-                recordKernelGPU(role: "prefill_shared_expert", sharedCB)
+                // The shared expert runs on the GPU while the first tiles'
+                // experts are read from the SSD: nothing below reads its
+                // output (h1) until the tail, which waits for it first.
+                // Waiting here put that GPU time in front of the reads.
+                if !Self.prefillSharedOverlap {
+                    try waitForCompletion(sharedCB)
+                    recordKernelGPU(role: "prefill_shared_expert", sharedCB)
+                }
 
                 let metadata = try prefillGroupedMoE.makeStreamedMetadataBuffers(
                     device: ctx.device,
@@ -1342,6 +1352,10 @@ extension RealForwardRunner {
                                                    delta: scratch.h2,
                                                    count: t * D)
                 }
+                if Self.prefillSharedOverlap {
+                    try waitForCompletion(sharedCB)
+                    recordKernelGPU(role: "prefill_shared_expert", sharedCB)
+                }
                 tailCB.commit()
                 withExtendedLifetime(metadata) {
                     do {
@@ -1364,6 +1378,16 @@ extension RealForwardRunner {
                 }
                 prefillTailNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - prefillTileEnd
     }
+
+    /// TINYTITAN_PREFILL_SHARED_OVERLAP=0 waits for the shared expert before
+    /// the routed tiles start reading experts, for an A/B on one build.
+    static let prefillSharedOverlap =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_SHARED_OVERLAP"] != "0"
+
+    /// TINYTITAN_PREFILL_RESIDENT_FIRST=0 visits a chunk's routed experts in
+    /// plain file order instead of resident-first, for an A/B on one build.
+    static let prefillResidentFirst =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_RESIDENT_FIRST"] != "0"
 
     /// One layer's prefill pass over one chunk.
     ///

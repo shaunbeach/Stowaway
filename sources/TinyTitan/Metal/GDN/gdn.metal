@@ -634,6 +634,106 @@ kernel void gdn_delta_step_prefill(
     }
 }
 
+// Prefill, four value rows per simdgroup: the same recurrence as
+// gdn_delta_step_prefill, with each simdgroup carrying rows dv, dv + 4,
+// dv + 8 and dv + 12 instead of one. The token loop is sequential by nature,
+// so the plain kernel spends each step waiting on its one dependency chain;
+// here the q/k loads and the gate math are shared by four independent chains.
+// Every row's arithmetic, and the lane order of every reduction, is the
+// plain kernel's, so the output is bit-identical. On Ornith 1.5 4-bit this
+// took the GDN layers' prefill time from ~10.4 s to ~6.5 s per 4,351 tokens.
+// One entry point per key width, so the per-lane tile is a compile-time size:
+// a runtime-sized register array costs the occupancy this kernel lives on.
+template <uint NPL>
+static inline void gdn_delta_prefill_four_rows(
+    device const half* conv_out, device const half* a_proj, device const half* b_proj,
+    device const bfloat* A_log, device const bfloat* dt_bias, device float* state,
+    device half* y, uint Hk, uint Hv, uint Dk, uint Dv, uint T, uint C,
+    device float* checkpointState, bool checkpointEnabled,
+    uint h, uint dvFirst, uint lane) {
+    constexpr uint R = 4u;
+    const uint hk = h / (Hv / Hk);
+    const float expA = exp(float(A_log[h]));
+    const float dtb = float(dt_bias[h]);
+    const uint base = lane * NPL;
+    float s[R][NPL];
+    for (uint r = 0; r < R; ++r)
+        for (uint i = 0; i < NPL; ++i)
+            s[r][i] = state[(h * Dv + dvFirst + 4u * r) * Dk + base + i];
+    for (uint t = 0; t < T; ++t) {
+        device const half* q = conv_out + t * C + hk * Dk;
+        device const half* k = conv_out + t * C + Hk * Dk + hk * Dk;
+        device const half* v = conv_out + t * C + 2u * Hk * Dk + h * Dv;
+        const float g = exp(-expA * gdn_softplus(float(a_proj[t * Hv + h]) + dtb));
+        const float beta = 1.0f / (1.0f + exp(-float(b_proj[t * Hv + h])));
+        float kf[NPL], qf[NPL];
+        for (uint i = 0; i < NPL; ++i) {
+            kf[i] = float(k[base + i]);
+            qf[i] = float(q[base + i]);
+        }
+        float kv[R];
+        for (uint r = 0; r < R; ++r) {
+            kv[r] = 0.0f;
+            for (uint i = 0; i < NPL; ++i) {
+                s[r][i] *= g;
+                kv[r] = fma(s[r][i], kf[i], kv[r]);
+            }
+        }
+        for (uint r = 0; r < R; ++r) kv[r] = simd_sum(kv[r]);
+        float out[R];
+        for (uint r = 0; r < R; ++r) {
+            const float delta = (float(v[dvFirst + 4u * r]) - kv[r]) * beta;
+            out[r] = 0.0f;
+            for (uint i = 0; i < NPL; ++i) {
+                s[r][i] = fma(kf[i], delta, s[r][i]);
+                out[r] = fma(s[r][i], qf[i], out[r]);
+            }
+        }
+        for (uint r = 0; r < R; ++r) out[r] = simd_sum(out[r]);
+        if (lane == 0)
+            for (uint r = 0; r < R; ++r)
+                y[t * Hv * Dv + h * Dv + dvFirst + 4u * r] = half(out[r]);
+        if (checkpointEnabled && t == 0u)
+            for (uint r = 0; r < R; ++r)
+                for (uint i = 0; i < NPL; ++i)
+                    checkpointState[(h * Dv + dvFirst + 4u * r) * Dk + base + i] = s[r][i];
+    }
+    for (uint r = 0; r < R; ++r)
+        for (uint i = 0; i < NPL; ++i)
+            state[(h * Dv + dvFirst + 4u * r) * Dk + base + i] = s[r][i];
+}
+
+#define GDN_DELTA_PREFILL_FOUR_ROWS(NAME, NPL)                                  \
+kernel void NAME(                                                              \
+    device const half*   conv_out [[buffer(0)]],                               \
+    device const half*   a_proj   [[buffer(1)]],                               \
+    device const half*   b_proj   [[buffer(2)]],                               \
+    device const bfloat* A_log    [[buffer(3)]],                               \
+    device const bfloat* dt_bias  [[buffer(4)]],                               \
+    device float*        state    [[buffer(5)]],                               \
+    device half*         y        [[buffer(6)]],                               \
+    constant uint&       kHeads   [[buffer(7)]],                               \
+    constant uint&       vHeads   [[buffer(8)]],                               \
+    constant uint&       keyDim   [[buffer(9)]],                               \
+    constant uint&       valueDim [[buffer(10)]],                              \
+    constant uint&       rows     [[buffer(11)]],                              \
+    constant uint&       rowStride [[buffer(12)]],                             \
+    device float*        checkpointState [[buffer(13)]],                       \
+    constant bool&       checkpointEnabled [[buffer(14)]],                     \
+    uint2 tg [[threadgroup_position_in_grid]],                                 \
+    uint2 tpos [[thread_position_in_threadgroup]]) {                           \
+    const uint h = tg.x;                                                       \
+    const uint dvFirst = tg.y * 16u + tpos.y;                                  \
+    if (h >= vHeads || dvFirst + 12u >= valueDim) return;                      \
+    gdn_delta_prefill_four_rows<NPL>(conv_out, a_proj, b_proj, A_log, dt_bias, \
+        state, y, kHeads, vHeads, keyDim, valueDim, rows, rowStride,           \
+        checkpointState, checkpointEnabled, h, dvFirst, tpos.x);               \
+}
+
+GDN_DELTA_PREFILL_FOUR_ROWS(gdn_delta_step_prefill_rows4_k32, 1)
+GDN_DELTA_PREFILL_FOUR_ROWS(gdn_delta_step_prefill_rows4_k64, 2)
+GDN_DELTA_PREFILL_FOUR_ROWS(gdn_delta_step_prefill_rows4_k128, 4)
+
 // ----------------------------------------------------------------------------
 // Gated output norm: out = rmsnorm(y; weight, eps) * gate(z), per value head,
 // where gate is silu or sigmoid (FC_GDN_SIGMOID_GATE).

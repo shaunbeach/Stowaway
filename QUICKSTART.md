@@ -161,6 +161,9 @@ Every speed-up can be turned off on its own, without rebuilding: put
 | `TINYTITAN_ROUTER_SGMM` | Prompt reading: choosing the experts |
 | `TINYTITAN_BATCHED_SHARED_EXPERT` | Prompt reading: the shared expert |
 | `TINYTITAN_BATCHED_SCALAR_GATE` | Prompt reading: the shared expert's gate |
+| `TINYTITAN_GDN_DELTA_MULTIROW` | Prompt reading: the GDN layers' running memory |
+| `TINYTITAN_PREFILL_RESIDENT_FIRST` | Prompt reading: experts already in RAM first (fewer SSD reads) |
+| `TINYTITAN_PREFILL_SHARED_OVERLAP` | Prompt reading: SSD reads start during the shared expert |
 | `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
 | `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
 

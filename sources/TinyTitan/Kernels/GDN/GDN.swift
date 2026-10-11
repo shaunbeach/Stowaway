@@ -23,6 +23,9 @@ final class GDN {
     private let qkNormPSO: MTLComputePipelineState
     private let deltaDecodePSO: MTLComputePipelineState
     private let deltaPrefillPSO: MTLComputePipelineState
+    /// Value rows each prefill simdgroup carries: 4 with the four-row kernel,
+    /// 1 with the plain one. Tests read it to prove which kernel ran.
+    let deltaPrefillRowsPerSimdgroup: Int
     private let gatedNormPSO: MTLComputePipelineState
     private let inProjPSO: MTLComputePipelineState
     private let inProjSpecializedPSO: MTLComputePipelineState?
@@ -33,9 +36,28 @@ final class GDN {
     /// input projection for the decode shape. Measured elsewhere in this
     /// package: an unspecialized INT4 GEMV runs ~102 GB/s against ~141 GB/s
     /// specialized, so the runtime path must not be the only one available.
+    /// TINYTITAN_GDN_DELTA_MULTIROW=0 keeps the prefill recurrence on the
+    /// one-row kernel, for an A/B on one build. On by default.
+    static let deltaMultiRowDefault =
+        ProcessInfo.processInfo.environment["TINYTITAN_GDN_DELTA_MULTIROW"] != "0"
+
+    /// The four-row prefill kernel exists for key widths 32, 64 and 128 and
+    /// needs whole 16-row groups of value rows; anything else takes the
+    /// one-row kernel.
+    static func fourRowPrefillKernel(for config: LinearAttentionConfig) -> String? {
+        guard config.valueHeadDim % 16 == 0 else { return nil }
+        switch config.keyHeadDim {
+        case 32: return "gdn_delta_step_prefill_rows4_k32"
+        case 64: return "gdn_delta_step_prefill_rows4_k64"
+        case 128: return "gdn_delta_step_prefill_rows4_k128"
+        default: return nil
+        }
+    }
+
     init(context: MetalContext, config: LinearAttentionConfig,
          specializedHiddenSize: Int? = nil,
-         abBF16: Bool = false) throws {
+         abBF16: Bool = false,
+         multiRowDeltaPrefill: Bool = GDN.deltaMultiRowDefault) throws {
         precondition(config.keyHeadDim > 0 && config.keyHeadDim % 32 == 0,
                      "keyHeadDim must be a positive multiple of 32")
         precondition(config.keyHeadDim / 32 <= 8,
@@ -54,7 +76,13 @@ final class GDN {
             constants: [MetalFunctionConstant(index: 95,
                                                value: .uint32(Self.normThreadsPerGroup))])
         self.deltaDecodePSO = try context.pipeline("gdn_delta_step_decode")
-        self.deltaPrefillPSO = try context.pipeline("gdn_delta_step_prefill")
+        if multiRowDeltaPrefill, let fourRow = Self.fourRowPrefillKernel(for: config) {
+            self.deltaPrefillPSO = try context.pipeline(fourRow)
+            self.deltaPrefillRowsPerSimdgroup = 4
+        } else {
+            self.deltaPrefillPSO = try context.pipeline("gdn_delta_step_prefill")
+            self.deltaPrefillRowsPerSimdgroup = 1
+        }
         self.gatedNormPSO = try context.pipeline(
             "gdn_gated_norm",
             constants: [MetalFunctionConstant(index: 95,
@@ -338,7 +366,7 @@ final class GDN {
         encoder.setBytes(&checkpointEnabled, length: MemoryLayout<Bool>.size, index: 14)
         encoder.dispatchThreadgroups(
             MTLSize(width: config.numVHeads,
-                    height: config.valueHeadDim / 4,
+                    height: config.valueHeadDim / (4 * deltaPrefillRowsPerSimdgroup),
                     depth: 1),
             threadsPerThreadgroup: MTLSize(width: 32, height: 4, depth: 1))
         encoder.endEncoding()

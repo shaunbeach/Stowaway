@@ -88,6 +88,27 @@ enum PrefillMoEGroupingError: Error, Equatable, CustomStringConvertible {
 }
 
 enum PrefillMoEGrouping {
+    /// Sort keys that put the experts already resident in a layer's slot
+    /// cache first, each half in physical file order.
+    ///
+    /// A long chunk routes nearly every expert in a layer (246 of 256 on
+    /// Ornith at 4,096 tokens) against fewer slots (112 at a 10 GB target).
+    /// Visiting them in one fixed order is the cyclic scan LRU handles worst:
+    /// each chunk ends with the tail of the order resident and starts at the
+    /// head, so every load evicts the expert needed next and the prefill hit
+    /// rate was measured at 0. Visiting the resident set first turns it into
+    /// hits, and the misses then stream in behind GPU work that needs no I/O.
+    /// Ordering cannot change results: every route writes its own
+    /// (token, rank) partial and the reduce is token-major.
+    static func residentFirstSortKeys(physicalOffsets: [UInt64],
+                                      resident: some Sequence<Int>) -> [UInt64] {
+        let residentSet = Set(resident)
+        // Offsets are byte positions in one layer file, far below 2^63.
+        return physicalOffsets.enumerated().map { expert, offset in
+            residentSet.contains(expert) ? offset : offset | (1 << 63)
+        }
+    }
+
     static func groupTokenExpertPairs(
         _ pairs: [PrefillTokenExpertPair],
         queryCount: Int,
