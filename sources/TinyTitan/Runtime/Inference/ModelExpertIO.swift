@@ -170,6 +170,34 @@ extension Model {
         for streamer in streamers { streamer?.resetExpertUseCounts() }
     }
 
+    /// Every layer's resident experts, most valuable first; an unopened layer
+    /// has none. What a warm start reloads (`warmRoutedExperts`).
+    public func routedExpertWarmList() -> [[Int]] {
+        let streamers = streamersQueue.sync { streamersBox.streamers }
+        return streamers.map { $0?.residentExpertsByPriority() ?? [] }
+    }
+
+    /// Reads `experts` of `layer` into its cache as ordinary demand loads,
+    /// skipping any already resident and keeping at most the layer's slot
+    /// count. Returns how many were read.
+    public func warmRoutedExperts(layer: Int, experts: [Int]) throws -> Int {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        let resident = Set(streamer.residentExperts())
+        let wanted = experts.filter { $0 >= 0 && $0 < streamer.layout.expertsPerLayer
+            && !resident.contains($0) }
+        let room = streamer.slotCount - resident.count
+        let chosen = Array(wanted.prefix(max(0, room)))
+        guard !chosen.isEmpty,
+              // Each streamer owns one layer file: its plans address layer 0
+              // of that file, as every other caller's do.
+              let plan = streamer.planExpertsCachedIfPossible(experts: chosen) else {
+            return 0
+        }
+        _ = try streamer.executeExpertCachePlan(plan)
+        return plan.misses.count
+    }
+
     public func routedExpertResidentIDs(layer: Int) throws -> [Int] {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }

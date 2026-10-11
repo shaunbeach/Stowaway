@@ -1047,6 +1047,18 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }.sorted()
     }
 
+    /// Resident experts, most valuable first: the cache's own eviction order
+    /// reversed (use count, then recency), so a list truncated to a smaller
+    /// cache keeps what this one would have kept.
+    public func residentExpertsByPriority() -> [Int] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return (0..<slotCount)
+            .filter { slotState[$0] == .resident && slotExpert[$0] >= 0 }
+            .sorted { shouldEvictSlot($1, before: $0) }
+            .map { slotExpert[$0] }
+    }
+
     /// Starts a bounded, raw speculative read. The destination buffers are not
     /// cache slots, so an incorrect prediction cannot evict an authoritative
     /// expert. Demand work is always scheduled at higher priority.

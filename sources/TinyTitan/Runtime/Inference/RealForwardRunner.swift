@@ -1374,6 +1374,36 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     }
 
 
+    /// The experts this runner's model has cached, per layer, most valuable
+    /// first: what a warm start saves when a session is released.
+    public func expertWarmList() -> [[Int]] {
+        model.routedExpertWarmList()
+    }
+
+    /// Warm start: reloads a previous session's resident experts, layer by
+    /// layer in small batches, so the first reply does not begin on an empty
+    /// cache. Each batch takes the forward-step gate, so it never overlaps a
+    /// prefill or decode step, and `shouldStop` is checked before every batch:
+    /// a request that arrives costs at most the batch in flight. Which
+    /// experts are resident never changes output. Returns experts read.
+    public func warmExpertCache(_ lists: [[Int]], batchSize: Int = 16,
+                                shouldStop: @Sendable () -> Bool) async -> Int {
+        var read = 0
+        for (layer, experts) in lists.enumerated() where layer < cfg.numLayers {
+            var start = 0
+            while start < experts.count {
+                if shouldStop() { return read }
+                let batch = Array(experts[start..<min(experts.count, start + batchSize)])
+                do { try await forwardStepGate.acquire() } catch { return read }
+                let loaded = (try? model.warmRoutedExperts(layer: layer, experts: batch)) ?? 0
+                await forwardStepGate.release()
+                read += loaded
+                start += batchSize
+            }
+        }
+        return read
+    }
+
     // MARK: - Chunked prefill helpers
 
 

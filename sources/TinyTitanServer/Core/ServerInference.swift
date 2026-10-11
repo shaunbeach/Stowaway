@@ -383,6 +383,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private let tokenizerFolder: URL
     private nonisolated let loadedReasoning: RequestReasoning
     private let runner: RealForwardRunner
+    /// Where this model's warm-start list is saved on release (see
+    /// `ServerExpertWarmList`); nil when warm start or the disk cache is off.
+    private nonisolated let warmStartURL: URL?
+    /// Stops the post-load warm-up when the first request arrives.
+    private nonisolated let warmStartControl = ServerWarmStartControl()
+    private nonisolated let warmIdentity: (id: String, hash: String?)
     private let mtpDecoder: StreamingMTPDecoder?
     /// One raw-completion scratch per slot: its own logits/probs/token buffers
     /// and its own sampler, so concurrent slots cannot sample from each other's
@@ -758,7 +764,17 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             promptStateStore = nil
             promptCache = ServerPromptCache(maximumEntries: 1)
         }
-        return ServerModelSession(context: context,
+        let warmStartURL = (ServerExpertWarmList.enabled && effectivePromptCacheMode != .off)
+            ? promptCacheDiskDirectory.map {
+                ServerExpertWarmList.fileURL(directory: $0, modelID: model.modelID)
+            } : nil
+        let warmIdentity = (id: model.modelID, hash: model.sourceSnapshotHash)
+        let warmLists = warmStartURL.flatMap {
+            ServerExpertWarmList.load(from: $0, modelID: warmIdentity.id,
+                                      sourceSnapshotHash: warmIdentity.hash,
+                                      layerCount: model.config.numLayers)
+        }
+        let session = ServerModelSession(context: context,
                                   model: model,
                                   tokenizer: tokenizer,
                                   tokenizerFolder: tokenizerFolder,
@@ -778,7 +794,37 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                   promptStateStore: promptStateStore,
                                   concisePrompt: conciseModeEnabled()
                                     ? ConcisePrompt.standard : nil,
-                                  vision: vision)
+                                  vision: vision,
+                                  warmStartURL: warmStartURL,
+                                  warmIdentity: warmIdentity)
+        // Warm start: read back what the last session had cached while the
+        // user is still on their way to the first message. A request that
+        // triggered this load stops it at once (`generate`), so an on-demand
+        // reload is no slower than before.
+        if let lists = warmLists {
+            let control = session.warmStartControl
+            Task.detached(priority: .utility) {
+                let started = ContinuousClock.now
+                let read = await runner.warmExpertCache(lists, shouldStop: { control.isStopped })
+                let seconds = Double((ContinuousClock.now - started).components.attoseconds) / 1e18
+                    + Double((ContinuousClock.now - started).components.seconds)
+                ServerLog.residency(String(format: "warm start read %d experts in %.1f s%@",
+                                           read, seconds, control.isStopped ? " (stopped by a request)" : ""))
+            }
+        }
+        return session
+    }
+
+    /// Saves the warm-start list as the model is released, and stops a
+    /// warm-up still running so its reads end with the session.
+    deinit {
+        warmStartControl.stop()
+        if let warmStartURL {
+            try? ServerExpertWarmList.save(layers: runner.expertWarmList(),
+                                           modelID: warmIdentity.id,
+                                           sourceSnapshotHash: warmIdentity.hash,
+                                           to: warmStartURL)
+        }
     }
 
     private init(context: MetalContext,
@@ -798,7 +844,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                  promptCache: ServerPromptCache,
                  promptStateStore: ServerPromptStateStore?,
                  concisePrompt: String?,
-                 vision: ServerVision?) {
+                 vision: ServerVision?,
+                 warmStartURL: URL? = nil,
+                 warmIdentity: (id: String, hash: String?) = ("", nil)) {
+        self.warmStartURL = warmStartURL
+        self.warmIdentity = warmIdentity
         self.context = context
         self.vision = vision
         self.acceptsImages = vision != nil
@@ -1183,6 +1233,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         _ request: ValidatedChatRequest,
         onEvent: @escaping @Sendable (ServerInferenceEvent) -> Void
     ) async throws -> ServerCompletion {
+        // Real work takes the GPU and the SSD from here on: end any warm-up.
+        warmStartControl.stop()
         // One slot per in-flight generation. The coordinator bounds concurrency
         // to this session's width, so a slot is normally free immediately; the
         // wait is a safety net if the two ever disagree.

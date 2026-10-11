@@ -72,6 +72,10 @@ requests it unloads the model (the server drops to about 0.3 GB) and reloads
 it on the next request, a few seconds before the first word. `--idle <minutes>`
 changes the wait; `--idle 0` keeps the model loaded.
 
+When you start it, it also reads back the experts it had cached last time
+(about 3 s, in the background), so the first reply doesn't start on an empty
+cache. `TINYTITAN_WARM_START=0` turns that off.
+
 ## 5. Add it to Arc
 
 Arc setup: <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then
