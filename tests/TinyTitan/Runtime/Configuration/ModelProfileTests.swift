@@ -1,6 +1,7 @@
 import Darwin
 import Testing
 @testable import TinyTitan
+import TinyTitanRepackCore
 
 /// One profile per (model, width), resolved family -> table -> environment.
 @Suite struct ModelProfileTests {
@@ -19,6 +20,32 @@ import Testing
             }
         }
         #expect(ModelProfile.table.count == 10)
+    }
+
+    /// The ids installs really carry, not the table's bare names: the
+    /// download installer writes the width into `manifest.modelID`, and a
+    /// lookup on the raw id silently missed every row. Every model the
+    /// installer can fetch must reach its own row; draft heads fall back.
+    @Test func everyInstallableModelIDReachesItsRow() {
+        for source in SupportedModelSource.all {
+            let id = source.modelID
+            let bits = id.hasSuffix("-8bit") ? 8 : 4
+            let isDraft = id.contains("-mtp")
+            let family: ModelFamily = id.hasPrefix("qwen3.8")
+                ? (isDraft ? .qwen38flashMTP : .qwen38flash)
+                : (isDraft ? .qwen36MTP : .qwen36)
+            let p = ModelProfile.resolve(modelID: id, family: family, weightBits: bits,
+                                         environment: [:])
+            #expect(p.isTabled == !isDraft, "\(id) tabled=\(p.isTabled)")
+        }
+        let ornith = ModelProfile.resolve(modelID: "ornith-1.5-35b-a3b-4bit", family: .qwen36,
+                                          weightBits: 4, environment: [:])
+        #expect(ornith.key == ModelProfile.Key("ornith-1.5-35b-a3b", 4))
+        #expect(ornith.prefetchDepth == 1 && ornith.keepExpertCacheWired)
+        // A converted install (no suffix) and a repo-style id land on the same row.
+        let repo = ModelProfile.resolve(modelID: "mlx-community/qwen3.6-35b-a3b-8bit",
+                                        family: .qwen36, weightBits: 8, environment: [:])
+        #expect(repo.key == ModelProfile.Key("qwen3.6-35b-a3b", 8) && repo.isTabled)
     }
 
     @Test func modelsSharingAFamilyResolveIndependently() {

@@ -167,7 +167,7 @@ public struct ModelProfile: Sendable, Equatable {
                                environment env: [String: String] = environment) -> ModelProfile {
         let familyTuning = RuntimeConfiguration.decodeTuning(family: family, weightBits: weightBits)
         var profile = ModelProfile(
-            key: Key(modelID, weightBits), family: family,
+            key: Key(tableModelID(modelID), weightBits), family: family,
             expertCacheBudgetBytes: familyTuning.expertCacheBudgetBytes,
             prefetchDepth: familyTuning.prefetchDepth,
             prefillChunkTokens: nil,
@@ -197,6 +197,23 @@ public struct ModelProfile: Sendable, Equatable {
         // loss (docs/qwen38-prefetch-predictor-study.md, Lever 5/8), so the
         // profile row's depth is the only source.
         return profile
+    }
+
+    /// The table names a model, the manifest names an install. The download
+    /// installer writes the width into the id (`ornith-1.5-35b-a3b-4bit`) and
+    /// the converter does not (`ornith-1.5-35b-a3b`); the width is already the
+    /// key's second half, so it comes off before the lookup. A Hugging Face
+    /// repo id is reduced to its last component, as the server's display name
+    /// is. Without this every downloaded install missed its row and ran on the
+    /// family default -- prefetch off, cache unwired, untuned budget -- which
+    /// measured 14.42 against 15.47 tok/s decode on Ornith 1.5 4-bit. Draft
+    /// heads keep their `-mtp` and still fall back to their family.
+    static func tableModelID(_ modelID: String) -> String {
+        let name = String(modelID.split(separator: "/").last ?? Substring(modelID))
+        for suffix in ["-4bit", "-8bit", "-6bit"] where name.hasSuffix(suffix) {
+            return String(name.dropLast(suffix.count))
+        }
+        return name
     }
 
     public static func resolve(identity: ManifestIdentity) -> ModelProfile {
