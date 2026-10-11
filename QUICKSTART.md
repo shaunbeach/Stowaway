@@ -42,11 +42,11 @@ cd ~/Documents/Stowaway
 tools/install_optimized.sh
 ```
 
-This builds the server (a few minutes the first time), backs up the original
-as `*.before-optimized`, and installs the fast one into `~/.tinytitan/bin`
-with its GPU code. It ends with `Installed the optimized server`.
-
-To undo it: `tools/install_optimized.sh --restore`.
+This builds Stowaway (a few minutes the first time) and installs all of its
+programs -- the server, `TinyTitanCLI`, `TinyTitanRepack` and `TinyTitanBench`
+-- into `~/.tinytitan/bin` with their GPU code. It ends with
+`Installed Stowaway (<commit>)`. No backup copies are kept: to go back to an
+older version, check out that commit and run it again.
 
 > **Don't re-run the official installer** after this. It updates TinyTitan by
 > replacing the server with the stock one. If that happens, just run
@@ -165,7 +165,7 @@ Every speed-up can be turned off on its own, without rebuilding: put
 | `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
 
 If turning one off fixes the problem, that switch has a bug. If nothing
-helps, go back to the stock server with `tools/install_optimized.sh --restore`.
+helps, check out an earlier commit and run `tools/install_optimized.sh` again.
 
 ---
 

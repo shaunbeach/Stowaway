@@ -56,8 +56,9 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 - **Images.** With a model's mmproj in `~/.tinytitan/mmproj/` (or Gemma's
   vision pack beside its install), the server takes images on all three APIs.
   See [Images](#images).
-- **An installer for the faster server.** `tools/install_optimized.sh` swaps
-  this build into an existing TinyTitan install, with `--restore` to undo it.
+- **An installer for this build.** `tools/install_optimized.sh` builds
+  Stowaway and installs all of its programs into an existing TinyTitan
+  install (`~/.tinytitan/bin`).
 
 Every kernel change has its own off switch (`TINYTITAN_FLASH_ATTN=0`,
 `TINYTITAN_DECODE_GQA=0`, …), listed in
