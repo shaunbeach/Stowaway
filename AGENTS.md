@@ -1,4 +1,4 @@
-# TinyTitan
+# Stowaway
 
 <!-- agent-harnesses:begin -->
 > **One instruction file.** This is it. Codex, DeepSeek Harness, OpenCode,
@@ -12,283 +12,199 @@
 > replaces this file for every Zed user.
 <!-- agent-harnesses:end -->
 
-Swift and Metal inference for Qwen-family MoE and dense text models on Apple
-Silicon, streaming routed experts from SSD so a model larger than RAM still runs.
-Supports 4-bit and 8-bit builds of Qwen3.8-Flash-Next 125B-A6B,
-KAT-Coder-V2.5-Dev 35B-A3B, Qwen-AgentWorld 35B-A3B, Ornith 1.5 35B-A3B and
-Qwen 3.6 35B-A3B, plus the dense Qwen 3.5 2B/4B/9B on either engine. **The README
-is the authority on which checkpoints and widths are supported** — it changes more
-often than this file, so do not treat any list here as the current matrix.
-`Qwen 3.5 <size> <bits>` (keys `qwen35-2b/4b/9b`) are dense: no routed experts,
-nothing streamed from SSD. Ornith 1.5 8-bit is the default install and the default
-golden target; 6-bit is a withdrawn legacy format.
+## What this project is
+
+Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
+(taken at 5.10): a Swift and Metal engine for Apple Silicon that runs
+mixture-of-experts models larger than RAM by streaming routed experts from the
+SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
+Ornith 1.5 / Qwen 3.6 35B-A3B, Qwen3.8-Flash-Next, Gemma 4 26B-A4B and the
+dense Qwen 3.5, with images. **The README is the authority on what is
+supported.**
+
+**This is the only source tree.** There is no second copy to keep in step: the
+programs in `~/.tinytitan/bin` are built from this checkout by
+`tools/install_optimized.sh`, and the user's commands (`stowaway`,
+`stowaway-external`, `stowaway-add`, `stowaway-models`) run this checkout's
+`tools/`. A change reaches the running server only after that script has been
+run again.
+
+**The TinyTitan names inside are deliberate.** Binaries (`TinyTitanServer`,
+`TinyTitanCLI`, …), the install folder `~/.tinytitan`, the `TINYTITAN_*`
+settings and the source module names were kept so existing installs and
+scripts keep working. "TinyTitan" in this tree means the inherited name, not
+the other project. When the other project is meant, say "upstream TinyTitan".
+
+**Upstream** is the git remote `upstream` (fetch only; pushing to it is
+disabled and must stay disabled). `docs/` and `RELEASE.md` are mostly
+upstream's history: they describe upstream's 24 GB M3, its releases, wiki and
+installs, and are context, not instructions for this project.
+`docs/handover-tinytitan.md` is upstream's last handover, not a current one.
+
+## The machine
+
+The user's Mac is a **16 GB MacBook Air M4 (8-core GPU, fanless)** on macOS 26
+with only the Command Line Tools (no Xcode). Upstream's tuning was measured on
+a 24 GB M3, and much of it does not transfer:
+
+- Expert-sized random SSD reads top out at **~2.2–2.3 GB/s** here (upstream: ~3.2).
+- The GPU **throttles after ~20 minutes** of back-to-back model runs: identical
+  work has been seen to take twice as long. See *Measuring* below.
+
+| What | Where |
+|---|---|
+| Source | `~/Documents/Stowaway` (remote `mine` → github.com/shaunbeach/Stowaway) |
+| Installed programs + bundles | `~/.tinytitan/bin` |
+| Models (Ornith, Qwen 3.6, Gemma) | `~/.tinytitan/models` |
+| Models on the external drive (Qwen3.8 Flash) | `/Volumes/External/tinytitan/models` |
+| mmproj / vision packs | `~/.tinytitan/mmproj` |
+| Prompt-cache snapshots (spill) | `~/.tinytitan/prompt-cache` |
+| User's commands | `~/.local/bin/stowaway*`, `gemma`, `models-stop` |
+| User's cheat sheet | `~/.tinytitan/CHEATSHEET.md` (`stowaway-help`) |
+| Client | Arc (`the client's models.yml`, entries `stowaway`, `stowaway-qwen38`, `stowaway-external`, `gemma4`) |
+
+Ports: 8081 Ornith/Qwen 3.6 (`stowaway`), 8082 Qwen3.8 (`stowaway-external`),
+8083 Gemma (`gemma`). Only one model server fits in memory at a time.
 
 ## Working here
 
-This is the development repository — changing source is the point, subject to the
-gates below, and a change is finished when it is tested, not when it compiles.
-What needs a reason is *optimization*: do not start performance work, change
-runtime defaults, or alter numerics unless the user asked. Report results as
+A change is finished when it is tested, not when it compiles. Report results as
 measurements, not as ceilings, and treat an unexplained slowdown as a finding.
+Performance work, runtime defaults and numerics are in scope when the user
+asks for them; say so when a change alters output, and prefer changes that
+keep greedy output bit-identical.
 
-**Scope: an LLM engine and its local server, and nothing else.** The supported way
-to use a model is the loopback OpenAI-compatible server with a client the user
-already has — Zed, Codex, Claude Code, DeepSeek Harness, `curl`. There is
-deliberately no desktop, GUI or bundled app: a second front end is a second
-surface to build, keep in step with every engine feature, and support, and it was
-removed for exactly that reason. Do not add one back, and do not take on work that
-only a GUI needs.
-
-The **one** sanctioned convenience is a client we merely install and configure, not
-build: `tools/dsh_local.sh` sets up a pinned, private DeepSeek Harness under
-`~/.tinytitan` and the launcher's `--web` opens it in the browser, so a user who
-wants a window gets one already pointed at their model. It is upstream's code with
-our plugin, isolated from any DeepSeek Harness the user runs, and it is a client of
-the loopback server like Zed or `curl` — not a front end this repository maintains.
-Keep it that way: no forking the harness, no GUI code in this tree, and nothing
-here may depend on a window existing.
+**Scope: an LLM engine and its local server, and nothing else.** The supported
+way to use a model is the loopback server with a client the user already has
+(Arc, Zed, Codex, Claude Code, `curl`). There is deliberately no desktop app or
+GUI; do not add one, and do not take on work only a GUI needs.
 
 ## Layout and commands
 
 `sources/` holds one directory per SwiftPM target. `sources/TinyTitan/` is the
 runtime; `sources/TinyTitanFormat/` plus `sources/TinyTitanKernelsC/` are its
-format types and C kernels. `sources/TinyTitanRepack/`, `sources/TinyTitanCLI/` and
-`sources/TinyTitanServer/` hold the installer, CLI and loopback server.
-`sources/TinyTitanMemory/` and `sources/ContinuityCore/` are persistent
-agent memory, `sources/TinyTitanMemoryTool/` inspects it, and
-`sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the benchmark
-driver and the validation/reference target. An executable target keeps its
-top-level or `@main` entry in `Command/`; `plugins/dsh-tinytitan/` is the DeepSeek
-Harness bundle (route writer + quiet compaction). `docs/repository-layout.md` has
-the conventions, `tests/` mirrors `sources/` path for path and never loads a model,
-and user and engineering documentation lives in the
-[GitHub Wiki](https://github.com/Pummelchen/TinyTitan/wiki). Open work is tracked
-in **one** table; the standard, and the reusable prompt for other projects, is
-`docs/task-table-standard.md`.
-
-The wiki is a **separate repository** (`TinyTitan.wiki.git`, branch `master`,
-usually cloned at the gitignored `.qwen/wiki`), and it is the project's user
-documentation. It is not deployed from here: publishing is **two pushes** —
-`main` to this repository and `master` to the wiki — and a request to push or
-publish a change means both, whether or not the change touched the wiki.
+format types and C kernels. `sources/TinyTitanRepack/`, `sources/TinyTitanCLI/`
+and `sources/TinyTitanServer/` hold the installer, CLI and loopback server.
+`sources/TinyTitanMemory/` and `sources/ContinuityCore/` are persistent agent
+memory, `sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the
+benchmark driver and the validation/reference target. `tests/` mirrors
+`sources/` path for path and never loads a model; `docs/repository-layout.md`
+has the conventions.
 
 ```bash
-swift build -c release
-swift run -c release TinyTitanCLI \
-  --model models/qwen3.5_4B_4Bit \
-  --prompt "The capital of France is" \
-  --max-new 64
+swift build -c release                     # build everything
+tools/install_optimized.sh                 # build + install all four programs into ~/.tinytitan/bin
+.build/release/TinyTitanCLI --model ~/.tinytitan/models/ornith-1.5_35B_A3B_4Bit \
+  --prompt "The capital of France is" --max-new 64
 ```
 
-That is the **portable** build and what `tools/release.sh` ships: the target is
-`arm64-apple-macos26.0` with no CPU flag, so the codegen baseline is clang's
-default for the triple — **apple-m1** — and an M3's BF16/I8MM go unused.
+The build is portable (`arm64-apple-macos26.0`, no CPU flag). Never build or
+ship x86_64 or a universal binary; `install_optimized.sh` refuses anything
+`lipo -archs` does not report as exactly `arm64`. The C kernels are built `-O2`
+through `.unsafeFlags` in `Package.swift`, which is why this package cannot be
+consumed as a dependency.
 
-The C kernels are built `-O2`: `Package.swift` sets it for `TinyTitanKernelsC`
-with `.unsafeFlags`, because SwiftPM's `swiftbuild` system otherwise compiles C
-at `-Os` in release. That is the measured win — 2.35 -> 1.94 ms per pass on the
-CPU int8 GEMV, six interleaved rounds, checksum unchanged, **1.21x** (1.24x in a
-quieter run), and the internal-speeds re-record confirms it costs nothing else
-(decode 4.653 against 4.538, prefill +6.5%).
-
-Naming this Mac's CPU as well (`-target-cpu apple-mN` for Swift, `-mcpu` for C)
-measured about 1%, inside the noise, because the kernel is float-based rather than
-an integer dot product — so there is **no native-build script**; the flags are
-here for anyone who wants them on a machine they will not ship from:
+**Tests under the Command Line Tools need the swift-testing plugin path**, or
+the build fails with `plugin for module 'TestingMacros' not found`:
 
 ```bash
-swift build -c release -Xswiftc -target-cpu -Xswiftc apple-m3 -Xcc -mcpu=apple-m3
+swift test --no-parallel \
+  -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing \
+  [--filter <pattern>]
 ```
 
-That artifact is not portable (it may use this core's instructions), so never ship
-it from `release.sh` or hand it to another Mac. The `.unsafeFlags` is also why
-this package cannot be consumed as a dependency; it is an application package and
-nothing depends on it.
+Always run the package tests serially (`--no-parallel`).
 
 ## Models
 
-**Installing a model is a separate, operator-requested job** — never run it to
-satisfy a check, a gate, a benchmark or a release. The 4-bit download is about
-19.5 GB and the 8-bit about 36.9 GB. The installer streams the pinned checkpoint
-without staging the full source, so it needs `HF_TOKEN` only if one is requested;
-cancellation preserves verified completed ranges, which `--resume` continues and
-`--discard-partial --output <model.gturbo>` removes.
+**Installing or converting a model is a separate, user-requested job**: never
+run it to satisfy a check, a gate or a benchmark. `stowaway-add <hf-url>` adds a
+model (`tools/add_model.sh`); `stowaway-models` lists, moves, swaps and deletes
+installs between the internal drive and the external drive (`tools/model_manager.sh`).
+`docs/adding-a-model.md` is the runbook for wiring a new checkpoint.
 
-```bash
-swift run -c release TinyTitanRepack --model ornith15-8bit --output models/ornith-1.5_35B_A3B_8Bit
-swift run -c release TinyTitanRepack --model ornith15-8bit --output models/ornith-1.5_35B_A3B_8Bit --resume
-```
+An install's `verified-install.json` receipt is bound to the absolute path it
+was installed to, so moving a model directory by hand makes it fail with
+`trusted receipt invalid: model directory mismatch`. That is not corruption.
+Re-issue it in place (`stowaway-models verify <model>`, or
+`TinyTitanRepack --verify-install --input-gturbo <dir>`). Never hand-edit a
+receipt: the path binding is what detects a swapped directory.
 
-An installed model's `verified-install.json` receipt is bound to the absolute path
-it was installed to, so **moving or renaming a model directory makes it fail to
-load** with `trusted receipt invalid: model directory mismatch`. This is not
-corruption and does not need a re-download — re-issue the receipt in place
-(re-hashes the payload against the manifest and rebinds it to the current path):
+## Test and run rules
 
-```bash
-swift run -c release TinyTitanRepack --verify-install --input-gturbo models/qwen3.5_2B_4Bit
-```
+Before a model run, check: enough free disk, acceptable `memory_pressure -Q`,
+the selected install complete, and no running
+`pgrep -fl 'TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
+If a check fails, tell the user and stop; never kill a server you did not start,
+never delete or reinstall a model. Run one model process at a time.
 
-Never hand-edit the receipt to match the new path: the path binding is what detects
-a moved or swapped directory, so editing it forges the attestation instead of
-re-establishing it. Adding a model is the other runbook, `docs/adding-a-model.md`:
-it lists the eight places a new checkpoint has to be wired — the last being its ANE
-prefill sidecar — the disk each width needs, the verification bar before it may be
-called supported, and how to re-issue install receipts after the checkout moves.
+Ad-hoc model runs here use **Ornith 1.5 4-bit**
+(`~/.tinytitan/models/ornith-1.5_35B_A3B_4Bit`), the user's daily model. Qwen
+3.6 4-bit is the second install. The dense Qwen 3.5 models are not installed.
 
-## Test rules
+`tools/lint.sh` runs the gates CI enforces beyond the compiler (`tools/lint.sh
+<gate>` runs one): no `as!`/`try!` under `sources/` without a
+`lint:allow-force <reason>` above it; no function over 120 lines without an
+inline `lint:allow-long <reason>` in its doc comment (keep that note directly
+above the function); every `@unchecked Sendable` carrying an
+`unchecked-invariant:` note; the converter expert-order probe; no hardcoded
+SwiftPM triple in a build path; and every shell script parsing and running
+under `/bin/bash` 3.2.57. On 3.2, write an empty-safe array expansion as
+`${a[@]+"${a[@]}"}`. The `converter` gate and the converter's python suites
+(`cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e`)
+need `numpy`, `safetensors` and `ml_dtypes`, which this Mac's default Python
+lacks; report them *not checked* rather than installing packages unasked.
 
-Before a model run, require macOS 26+, Swift 6.4+, enough disk, acceptable
-`memory_pressure -Q`, a completed selected `.gturbo` installation, and no process
-from `pgrep -fl 'TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
-If a check fails, inform the user and stop; do not terminate apps or delete or
-reinstall the model.
+**Golden baselines** (`tools/golden-baseline.sh`, `benchmark/golden/`) were
+recorded by upstream on its M3 and the script looks only in this checkout's
+`models/`, which does not exist here, so they **cannot currently be checked on
+this machine**. Report them *not checked*. For a runtime change, compare greedy
+output (temperature 0) before and after on the same prompt instead, and say
+that is what was done. Re-capturing baselines for this machine is a separate
+task to do only when the user asks.
 
-Run package tests serially (`swift test --no-parallel`), passing extra arguments
-like `--filter` through. Run only one CLI or model-using test at a time.
+## Measuring
 
-**Ad-hoc model runs use the 4B or 9B, not the 2B, unless the task says
-otherwise.** That means any run that exercises a code path against a live model —
-a feature check, a live end-to-end, a hand-driven probe:
-`models/qwen3.5_4B_4Bit` or `models/qwen3.5_9B_4Bit`, the 4B first when only one
-is needed. The 2B loads in seconds and is the wrong instrument: it fails
-instruction-following, arithmetic and summarisation in ways that read as defects
-in the code under test, and a session spent chasing one is a session wasted. Reach
-for it only when the small model *is* the subject — its own limits, its own
-behaviour — and say in the report that it was deliberate. This does not change the
-golden-baseline targets below, which are what they are.
+The protocol that gives repeatable numbers on this fanless Air:
 
-`tools/lint.sh` runs the six gates CI enforces beyond the compiler: no `as!` /
-`try!` under `sources/` without a `lint:allow-force <reason>` comment above it; no
-function over 120 lines without an inline `lint:allow-long <reason>` — the ratchet
-file `tools/func-length-baseline.txt` is currently **empty**, because every long
-function carries its own justification, and the gate fails on a stale exemption row
-as well as on a new offender; every `@unchecked Sendable` carrying an
-`unchecked-invariant:` note; a `converter` probe that files routed experts by index
-rather than arrival order; no hardcoded SwiftPM target triple in a build path,
-which points at nothing on a newer toolchain or at a stale binary on this one; and
-**every shell script parsing and running under `/bin/bash`, which is 3.2.57 on a
-factory Mac** — not the Homebrew 5.x a development machine puts first on `PATH`.
-That last one is not academic: a single-quoted heredoc holding an apostrophe
-inside `$( )` stops 3.2 parsing the file at all; `${v^^}` or `mapfile` parses and
-then dies mid-menu; and a whole-array expansion `"${a[@]}"` on an **empty** array
-is `a[@]: unbound variable` under the `set -u` these scripts set, which 5.x
-accepts silently. Write it `${a[@]+"${a[@]}"}` (likewise `[*]`), which means the
-same thing for a non-empty array on both shells — every script here does, and the
-gate fails on a bare one. `tools/lint.sh <mode>` runs a single gate (`force-cast`,
-`func-length`, `sendable`, `converter`, `arch-path`, `shell`).
+- Interleave arms (A, B, A, B…) with a **~75 s cool-down** between runs, and at
+  least two rounds. With that, baseline runs repeat within ~0.1%. Back-to-back
+  runs without it are not evidence.
+- Run benchmark scripts with `/bin/bash`, not zsh: zsh does not word-split
+  `set -- $var`, which has silently run every arm as the baseline.
+- Quote counters (expert hit/miss, bytes read, I/O wait, per-role GPU time
+  from `TINYTITAN_KERNEL_STATS=1`, prefill phases from `TURBO_FIELDFARE_PHASES=1`)
+  next to wall clock, and an output hash per arm to show numerics did not move.
+- Remember the server samples at temperature 0.6 by default; a temperature-0
+  benchmark measures the fused greedy head, not the sampler path users get.
 
-`tools/golden-baseline.sh --check <target>` compares greedy, fixed-seed generation
-against `benchmark/golden/`. It is the only check that exercises real inference, so
-run it for any change to the runtime or the model-load path — the unit tests never
-load a model. Ornith 1.5 8-bit (`8`) is the default target; bare `4` still means
-Ornith 1.5 4-bit. It counts as a model run: apply the preconditions above first. A
-baseline is valid for one (machine, build, model) triple; re-capture only for a
-deliberate numerics change, never to make a mismatch go away.
-
-The converter's gate is two python suites, run together:
-
-    cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e
-
-`test_prepare_qwen38` pins the pieces (shard validation, the constants gate, the
-retry loop) in a second. `test_qwen38_resume_e2e` runs `main()` end to end against a
-synthetic checkpoint served from 127.0.0.1 — real `curl` downloads into a scratch
-directory with transfers dropped, truncated, stalled, 404'd and range-refused, a real
-`SIGKILL` mid-conversion, a truncated adopted shard, a table reused in place or
-copied across a mounted disk image — and asserts that every recovery ends with the
-same snapshot a clean run produces. It never fetches a real shard, so it is safe in
-CI and takes about half a minute. Run both after any change to the converter, the
-resume path, the n-gram table or the download loop; CI runs them too, in a venv
-because the runner does not carry `numpy`, `safetensors` or `ml_dtypes`.
-
-**Verification uses only the models already installed under `models/`.** `models/`
-is deliberately kept smaller than the full supported set to save disk, so a golden
-target with no install there is *reported as not checked* — by `release.sh` and in
-the release notes — and never "fixed" by downloading, converting, repacking or
-re-installing it. No gate, benchmark or release step may fetch a model to satisfy
-itself. Do not download a full checkpoint, duplicate the `.gturbo` model, create a
-worktree, or purge caches just to run tests, a gate or a release.
-
-For performance results, build release once and follow the
-[community benchmark guide](https://github.com/Pummelchen/TinyTitan/wiki/Benchmarking-Guide)
-exactly. Do not enable experimental controls or profiling. Launch helpers live in
-`benchmark/`; start the server before running any benchmark script.
-
-Report the commit, hardware and RAM, macOS, Swift version, exact command, exit code,
-complete timing footer or error, and every protocol deviation.
-
-## Issues
-
-An issue report is a claim until it is checked. Work it in this order, and skip
-none of it because the report looks obviously right or obviously wrong:
-
-1. **Verify against the code**, not against the reporter's summary. Reproduce
-   their command where the machine allows it, and say plainly what was and was not
-   reproduced. Check whether the defect is already fixed on `main`: a report can
-   be true for the commit it names and stale against the current tree, and that is
-   the common case — it changes the whole reply, so establish it first.
-2. **Fix only what is true and unfixed.** When the report is already fixed, the
-   fix *is* the commit that did it and the reply names it. When part of it is
-   true, fix that part, and say which part was not.
-3. **Test the fix** — a unit test wherever one is possible, and a real run
-   wherever the defect is only visible in one (a model run for inference, an
-   export for a sidecar). A guard that exists to catch the defect and has no test
-   is half a fix. Pin any arithmetic the conclusion rests on.
-4. **Verify again** on current `main`, using the reporter's own reproduction where
-   it can run, and record the command, the exit code and the output.
-5. **Audit for the sibling defect** before closing, and report what you found: the
-   same mistake elsewhere, the guard that stops it recurring, and anywhere the fix
-   is not reachable.
-6. **Reply politely and with evidence**: what was verified, the commit, what to do
-   next, what could not be reproduced, and an invitation to reopen. No blame, and
-   never "works for me".
-7. **Close it** once a fix is on `main`, even while the release lags. The closing
-   comment names the commit and says that the next release is where to confirm it;
-   an issue left open because no release carries the fix yet becomes a stale list
-   nobody reads. If it survives the release for the reporter, it reopens with new
-   information.
+Report the commit, the exact command, exit code, the counters, and every
+deviation from this protocol.
 
 ## Local server
 
-Follow the [server guide](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server)
-for launch commands, health checks, client setup, prompt reuse, tool loops, and
-supported API behavior. Apply the model-process checks above first; never start a
-second model process or terminate an existing one.
+Keep the server on `127.0.0.1`; it has no authentication or TLS, so do not
+proxy, tunnel or expose it (the user's own SSH tunnel is theirs to run). A tool
+call from the local model never bypasses the client's permission policy. Stop
+only a server you started.
 
-Keep the server on `127.0.0.1`; it has no remote authentication or TLS, so do not
-proxy, tunnel, or expose it. A tool call from the local model never bypasses the
-client's normal permission policy. Keep the execution session alive while the
-server is needed, and stop only a server you launched.
+The prompt cache keeps 1 GiB of conversation snapshots in RAM and spills to
+`~/.tinytitan/prompt-cache` (8 GiB) only when a snapshot is pushed out of RAM,
+is too large for it, or is still in RAM when the server stops; a snapshot is
+~64 MB plus ~11 KB a token. `--prompt-cache-disk off` makes it RAM-only.
 
-## Releases and handover
+## Publishing
 
-Cutting a release is a runbook, not improvisation: `docs/release-process.md` holds
-the order (notes, changelog, version, tag, dry run, publish), the machine
-preconditions, and what `release.sh`'s failure messages actually mean — including a
-golden gate that reports a *refused* start as a "mismatch". The cross-repository
-standard is [`RELEASE.md`](RELEASE.md).
+Publishing means pushing `main` to the remote `mine`. Commit or push only when
+the user asks. Never push to `upstream`. Stowaway has no release archives, no
+wiki and no version of its own (`ServerVersion.current` still reads upstream's
+5.10); upstream's `tools/release.sh` and `RELEASE.md` do not apply unless the
+user decides to start releasing.
 
-Work in flight is handed over in `docs/handover-<name>.md`;
-`docs/handover-tinytitan.md` is the current one and starts with the prompt for the
-next session. Read it before installing, converting or moving anything: it names
-what is open, and the traps that have already cost a session.
+## Issues
 
-## Releasing
-
-**Read [`RELEASE.md`](RELEASE.md) before cutting a release.** It is this repository's
-own release standard — edited here, not deployed from anywhere — and it carries both
-the general rules and this repository's own section. Do not improvise a release.
-
-The non-negotiables:
-
-- **Apple Silicon only** — build native `arm64` (M1–M6). Never `--arch x86_64`,
-  never `ARCHS=arm64 x86_64`, and never `lipo -create`, which is how a universal
-  binary gets made.
-- **Assert it** — `lipo -archs <binary>` must report exactly `arm64`. A build that
-  silently produced a fat binary is a release defect, not a build option.
-- **Every release carries the artifacts.** A tag alone is not a release.
-- **Identity is single-sourced and enforced** — never bump one declaration of the
-  version or build number on its own; the build or CI must fail on a mismatch.
-- **Dry run first**; publish only on an explicit flag.
-- **Never fetch a model, dataset or dependency to make a gate pass.** A check that
-  cannot run is reported *not checked*, and the release notes must name it.
+An issue report is a claim until it is checked: verify it against current
+`main` (it may already be fixed), fix only what is true, test the fix (a unit
+test wherever possible, a real run where the defect only shows in one), look
+for the same mistake elsewhere, and reply with evidence: what was and was not
+reproduced, and the commit that fixes it.
