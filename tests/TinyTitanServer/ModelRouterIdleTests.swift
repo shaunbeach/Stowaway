@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import TinyTitan
+@testable import TinyTitanServerCore
+
+/// `--idle-unload-seconds` in multi-model mode: the resident model is released
+/// after a quiet spell, never while work is in flight, and the next request
+/// reloads it. Before this the flag was accepted here and did nothing.
+@Suite("Model router idle unload")
+struct ModelRouterIdleTests {
+    private typealias Fixture = RoutingFixture
+
+    @Test func theIdleClockRunsOnlyWhileNothingIsInFlight() async throws {
+        let log = RoutingEventLog()
+        let gate = RoutingGate()
+        let router = try Fixture.router(log: log, gates: [Fixture.alpha.id: gate],
+                                        idleTimeout: .seconds(300))
+        try await router.preload()
+        #expect(await router.hasReaper)
+        guard case .sleep(let remaining) = await router.reaperStep(),
+              remaining > .seconds(290) else {
+            Issue.record("a freshly loaded model should have most of the window left"); return
+        }
+
+        // A generation in flight stops the clock, however long ago work began.
+        let running = Task { try await router.generate(Fixture.request(Fixture.alpha.id)) { _ in } }
+        await Fixture.eventually("alpha to start") { await gate.isWaiting }
+        await router.backdateActivity(by: .seconds(3_600))
+        #expect(await router.reaperStep() == .sleep(.seconds(300)))
+        await gate.open()
+        _ = try await running.value
+
+        // Finishing restarts the window from now; past it, the model goes.
+        #expect(await router.reaperStep() != .stop)
+        await router.backdateActivity(by: .seconds(301))
+        #expect(await router.reaperStep() == .stop)
+    }
+
+    @Test func anIdleModelIsReleasedAndTheNextRequestReloadsIt() async throws {
+        let log = RoutingEventLog()
+        let router = try Fixture.router(log: log, idleTimeout: .milliseconds(150))
+        try await router.preload()
+        #expect(await router.residentModelID == Fixture.alpha.id)
+
+        await Fixture.eventually("the idle unload") { await router.residentModelID == nil }
+        #expect(await router.hasReaper == false)
+
+        let reply = try await router.generate(Fixture.request(Fixture.alpha.id)) { _ in }
+        #expect(reply.content == Fixture.alpha.id)
+        #expect(log.loads == ["load alpha_4-Bit", "load alpha_4-Bit"])
+        #expect(await router.hasReaper, "the reload must restart the idle clock")
+    }
+
+    @Test func withoutATimeoutTheModelStaysLoaded() async throws {
+        let log = RoutingEventLog()
+        let router = try Fixture.router(log: log)
+        try await router.preload()
+        #expect(await router.hasReaper == false)
+        #expect(await router.reaperStep() == .stop)
+        #expect(await router.residentModelID == Fixture.alpha.id)
+    }
+
+    @Test func aManualUnloadStopsTheTimerAndALoadRestartsIt() async throws {
+        let log = RoutingEventLog()
+        let router = try Fixture.router(log: log, idleTimeout: .seconds(300))
+        try await router.preload()
+        #expect(await router.unload())
+        #expect(await router.hasReaper == false)
+        _ = try await router.generate(Fixture.request(Fixture.small.id)) { _ in }
+        #expect(await router.residentModelID == Fixture.small.id)
+        #expect(await router.hasReaper)
+    }
+}

@@ -238,10 +238,12 @@ public struct ServerArguments: Equatable, Sendable {
                              to the first inference request (default off).
       --idle-unload-seconds <n>
                              Release the model weights after n seconds with no
-                             requests, 0...86400 (default 0, disabled). The
-                             next request reloads transparently. Implies
-                             --lazy-load. Pair with --prompt-cache-disk, since
-                             unloading discards the in-memory prefix cache.
+                             requests, 0...86400 (default 0, disabled); the
+                             server keeps running and the next request reloads
+                             transparently, in single- and multi-model mode.
+                             Implies --lazy-load. The prompt cache's RAM
+                             snapshots are written to --prompt-cache-disk on
+                             unload, so conversations resume after a reload.
       --cpu                  Serve on the CPU from an affine snapshot instead
                              of the GPU from an install. --model then points at
                              a snapshot directory. For models small enough that
@@ -553,8 +555,6 @@ public struct ServerArguments: Equatable, Sendable {
                  "--chat-template: every catalog model renders with its own template"),
                 (mtpModel != nil, "--mtp-model: a draft head belongs to one model"),
                 (cpu, "--cpu: the catalog knows which engine each model uses"),
-                (idleUnloadSeconds > 0,
-                 "--idle-unload-seconds: POST /v1/models/unload releases the resident model"),
             ]
             if let conflict = conflicts.first(where: \.present) {
                 throw ServerArgumentError.invalid(

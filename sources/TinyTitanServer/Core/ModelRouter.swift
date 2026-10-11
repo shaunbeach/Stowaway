@@ -165,13 +165,19 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
     /// the in-flight count above zero forever.
     private var pendingSwitches = 0
     private var waiters: [Waiter] = []
+    /// `--idle-unload-seconds`: release the resident model after this long
+    /// with no request in flight. Nil keeps it loaded until shutdown.
+    private let idleTimeout: Duration?
+    private var lastActivity = ContinuousClock.now
+    private var reaper: Task<Void, Never>?
 
     public init(catalog: ModelCatalog,
                 initialModelID: String,
                 reasoning: ReasoningLevel,
                 maximumContext: Int,
                 loader: @escaping Loader,
-                counter: @escaping Counter = ModelRouter.standardCounter) throws {
+                counter: @escaping Counter = ModelRouter.standardCounter,
+                idleTimeout: Duration? = nil) throws {
         var served: [ServedModel] = []
         var choices: [String: ReasoningChoice] = [:]
         var entries: [String: ModelCatalog.Entry] = [:]
@@ -223,6 +229,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         self.choices = choices
         self.loader = loader
         self.counter = counter
+        self.idleTimeout = idleTimeout
     }
 
     /// Mirrors `CPUModelBackend`'s own clamp, so validation bounds max_tokens
@@ -292,6 +299,9 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
     /// Releases the resident model once in-flight work drains. The next
     /// request loads whichever model it names.
     public func unload() async -> Bool {
+        // A manual unload owns the release; the next load restarts the timer.
+        reaper?.cancel()
+        reaper = nil
         while resident != nil || switching {
             if !switching, inFlight == 0, let released = resident {
                 resident = nil
@@ -305,6 +315,8 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
     }
 
     public func shutdown() {
+        reaper?.cancel()
+        reaper = nil
         resident = nil
     }
 
@@ -324,6 +336,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
             try Task.checkCancellation()
             if let resident, resident.id == target, !switching, pendingSwitches == 0 {
                 inFlight += 1
+                lastActivity = .now
                 return resident.backend
             }
             if resident?.id != target, !switching, inFlight == 0 {
@@ -364,6 +377,8 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         let loaded = try await Task { try await loader(entry, choice) }.value
         resident = Resident(id: entry.id, backend: loaded)
         inFlight += 1
+        lastActivity = .now
+        startReaper()
         let fitted = choice.effective == choice.requested
             ? "" : " (server level \(choice.requested.rawValue))"
         ServerLog.residency("loaded \(entry.id) on the \(entry.backend.rawValue)"
@@ -374,7 +389,58 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
 
     private func release() {
         inFlight -= 1
+        // Measured from when work finished, so a long generation does not
+        // count against the idle window.
+        lastActivity = .now
         if inFlight == 0 { wakeWaiters() }
+    }
+
+    // MARK: - Idle unload
+
+    /// What the idle timer should do next; the policy `ManagedModelBackend`
+    /// applies to a single model, applied to whichever model is resident.
+    func reaperStep(now: ContinuousClock.Instant = .now) -> ManagedModelBackend.ReaperStep {
+        guard let idleTimeout, resident != nil else { return .stop }
+        // Work in flight, a load running or a switch queued: the idle clock is
+        // not running, so look again no sooner than a full timeout from now.
+        guard inFlight == 0, !switching, pendingSwitches == 0 else {
+            return .sleep(idleTimeout)
+        }
+        let idleFor = now - lastActivity
+        guard idleFor >= idleTimeout else { return .sleep(idleTimeout - idleFor) }
+        return .stop
+    }
+
+    private func startReaper() {
+        guard idleTimeout != nil, reaper == nil else { return }
+        reaper = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                switch await self.reaperStep() {
+                case .sleep(let duration):
+                    try? await Task.sleep(for: duration)
+                case .stop:
+                    await self.unloadIfIdle()
+                    return
+                }
+            }
+        }
+    }
+
+    /// Releases the resident model if it is still idle, re-checked on the
+    /// actor because the decision was made before the sleep. The next request
+    /// loads whichever model it names, as after a manual unload.
+    private func unloadIfIdle() {
+        reaper = nil
+        guard let released = resident else { return }
+        guard case .stop = reaperStep() else {
+            // Activity arrived while the timer was waking: keep the model.
+            startReaper()
+            return
+        }
+        resident = nil          // the last reference: the weights go here
+        ServerLog.residency("unloaded \(released.id) after "
+            + "\(idleTimeout.map { "\($0.components.seconds)" } ?? "?") s idle")
     }
 
     private func waitForTurn() async {
@@ -413,6 +479,13 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
 
     var inFlightCount: Int { inFlight }
     var waiterCount: Int { waiters.count }
+    var hasReaper: Bool { reaper != nil }
+
+    /// Pretend the last activity happened `duration` ago, so the idle policy
+    /// can be tested without sleeping.
+    func backdateActivity(by duration: Duration) {
+        lastActivity = .now - duration
+    }
 }
 
 extension ModelRouter {

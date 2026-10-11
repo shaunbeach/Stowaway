@@ -67,6 +67,11 @@ tinytitan --port 8081 --ram 10 --thinking on
 It asks a few questions; pressing Return accepts each answer. It's ready when
 it prints the server address. Leave that Terminal window open; Ctrl+C stops it.
 
+You don't need to stop it to get your memory back: after 5 minutes with no
+requests it unloads the model (the server drops to about 0.3 GB) and reloads
+it on the next request, a few seconds before the first word. `--idle <minutes>`
+changes the wait; `--idle 0` keeps the model loaded.
+
 ## 5. Add it to Arc
 
 Arc setup: <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then

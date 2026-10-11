@@ -373,11 +373,19 @@ struct DynamicServingArgumentTests {
     }
 
     @Test func singleModelFlagsAreRefusedWithACatalog() {
-        for flags in [["--model-id", "x"], ["--cpu"], ["--mtp-model", "/d"], ["--idle-unload-seconds", "60"]] {
+        for flags in [["--model-id", "x"], ["--cpu"], ["--mtp-model", "/d"]] {
             #expect(throws: ServerArgumentError.self) {
                 try parse(["--models-dir", "/models", "--model", "a"] + flags)
             }
         }
+    }
+
+    /// The router has its own idle timer, so a catalog server takes the flag;
+    /// it used to be refused here because nothing in that mode honoured it.
+    @Test func aCatalogServerTakesAnIdleUnload() throws {
+        let arguments = try parse(["--models-dir", "/models", "--model", "a",
+                                   "--idle-unload-seconds", "300"])
+        #expect(arguments.idleUnloadSeconds == 300)
     }
 
     /// One active plus `queueLimit` queued: the default must admit four

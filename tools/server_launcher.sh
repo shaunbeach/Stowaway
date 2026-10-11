@@ -87,6 +87,10 @@
 #              draft shares the target's embedding and head), and not a catalog
 #              entry, because a sidecar has no weights for the catalog to
 #              describe. `--mtp-memory-mib <n>` sets its budget (default 384).
+#   --idle <minutes>   release the model's memory after this many minutes with
+#              no requests (default 5; 0 keeps it loaded). The server keeps
+#              running on its port, and the next request reloads the model;
+#              saved conversations come back from the prompt cache's disk copy.
 #   --help, -h
 #
 # What the server runs: every installed model is reachable by name through
@@ -177,7 +181,7 @@ if [[ "${TINYTITAN_LAUNCHER_ASSUME_TTY:-0}" == "1" ]]; then INTERACTIVE=1; fi
 
 CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
-CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""
+CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
 # --web: after the server is up, hand the terminal over to TinyTitan's own
 # DeepSeek Harness, which opens a prompt box in the default browser. It is a
 # mode rather than a `--client` entry on purpose: the client list in
@@ -234,6 +238,7 @@ while [[ $# -gt 0 ]]; do
     --mtp-model) MTP_MODEL_ARG="${2:?--mtp-model needs a directory}"; shift 2 ;;
     --mtp-memory-mib) MTP_MEMORY_ARG="${2:?--mtp-memory-mib needs a number}"; shift 2 ;;
     --port)     PORT_ARG="${2:?--port needs a number}"; shift 2 ;;
+    --idle)     IDLE_ARG="${2:?--idle needs minutes}"; shift 2 ;;
     # How many generations one server serves at once. The server's own default
     # is one, so this only ever raises it, and raising it is warned about.
     --concurrency) CONCURRENCY_ARG="${2:?--concurrency needs a power of two}"; shift 2 ;;
@@ -1124,6 +1129,19 @@ else
   else
     runtime_note="$runtime_note | expert cache, prefetch, sampling from the model profile"
   fi
+fi
+
+# Idle unload: like Ollama's keep-alive, the model's memory is released after
+# a quiet spell and reloaded by the next request; the server itself stays up.
+idle_minutes="${IDLE_ARG:-5}"
+if ! [[ "$idle_minutes" =~ ^[0-9]+$ ]] || (( idle_minutes > 1440 )); then
+  echo "--idle takes whole minutes, 0...1440 (got: $idle_minutes)" >&2; exit 2
+fi
+if (( idle_minutes > 0 )); then
+  server_cmd+=(--idle-unload-seconds "$(( idle_minutes * 60 ))")
+  runtime_note="$runtime_note | unloads after ${idle_minutes} min idle"
+else
+  runtime_note="$runtime_note | stays loaded"
 fi
 
 # The base API id is what the catalog calls the install (it ends in the
