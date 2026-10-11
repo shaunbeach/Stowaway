@@ -220,7 +220,8 @@ extension ServerHTTPHandler {
         writeCodable(context, status: .ok, OpenAIModelList(
             object: "list",
             data: models.map {
-                .init(id: $0.id, object: "model", created: nil, ownedBy: "tinytitan")
+                .init(id: $0.id, object: "model", created: nil, ownedBy: "tinytitan",
+                      capabilities: imageInput ? ["text", "image"] : ["text"])
             }))
     }
 

@@ -92,27 +92,27 @@ public struct ModelProfile: Sendable, Equatable {
         // 0.95. The rows state it rather than borrow `house`, which happens
         // to hold the same numbers today: a later house change must not move
         // a model off its series' settings.
-        Key("qwen3.6-35b-a3b", 4): (10 << 30, 1, 4_096,
+        Key("qwen3.6-35b-a3b", 4): (9 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),
-        Key("qwen3.6-35b-a3b", 8): (12 << 30, 1, 4_096,
+        Key("qwen3.6-35b-a3b", 8): (10 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),
         // Ornith 1.5, same geometry, measured on its own 2026-09-05: 4-bit
         // 128 slots 19.91 / 20.41 vs 160 20.84 / 21.02; 8-bit 64 slots
         // 8.69 / 9.12 vs 96 10.83 / 10.86, swap flat on every arm.
-        Key("ornith-1.5-35b-a3b", 4): (10 << 30, 1, 4_096, GenerationDefaults.house, true, true, false, false, true),
-        Key("ornith-1.5-35b-a3b", 8): (12 << 30, 1, 4_096, GenerationDefaults.house, true, true, false, false, true),
+        Key("ornith-1.5-35b-a3b", 4): (9 << 30, 1, 4_096, GenerationDefaults.house, true, true, false, false, true),
+        Key("ornith-1.5-35b-a3b", 8): (10 << 30, 1, 4_096, GenerationDefaults.house, true, true, false, false, true),
         // AgentWorld, measured on its own 2026-09-05: 4-bit 128 slots 20.52 /
         // 20.50 vs 160 21.11 / 20.92; 8-bit 64 slots 9.31 / 9.25 vs 96
         // 11.15 / 11.21, swap flat. Residency and barrier execution both
         // lose on it. AgentWorld is a Qwen 3.6 fine-tune (manifest family
         // qwen36, same geometry; its template is Qwen 3.6's plus an audio
         // branch), so it takes the Qwen 3.6 sampling.
-        Key("qwen-agentworld", 4): (10 << 30, 1, 4_096,
+        Key("qwen-agentworld", 4): (9 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),
-        Key("qwen-agentworld", 8): (12 << 30, 1, 4_096,
+        Key("qwen-agentworld", 8): (10 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),
         // KAT-Coder-V2.5-Dev: a Qwen3.6-35B-A3B fine-tune with the same
@@ -124,10 +124,10 @@ public struct ModelProfile: Sendable, Equatable {
         // top-p 0.95, so stating 0.6 here (the Qwen 3.6 series setting) would
         // quietly run a coding model at a temperature its authors did not ask
         // for.
-        Key("kat-coder-v2.5", 4): (10 << 30, 1, 4_096,
+        Key("kat-coder-v2.5", 4): (9 << 30, 1, 4_096,
                                    GenerationDefaults.Sampling(temperature: 1.0, topK: GenerationDefaults.topK, topP: 0.95),
                                    true, true, false, false, true),
-        Key("kat-coder-v2.5", 8): (12 << 30, 1, 4_096,
+        Key("kat-coder-v2.5", 8): (10 << 30, 1, 4_096,
                                    GenerationDefaults.Sampling(temperature: 1.0, topK: GenerationDefaults.topK, topP: 0.95),
                                    true, true, false, false, true),
         // Qwen3.8-Flash-Next: 96 slots (12 GiB) still climbing; its card
@@ -145,7 +145,7 @@ public struct ModelProfile: Sendable, Equatable {
         // Sampling is the *thinking* row here; the request's thinking mode
         // selects between it and the instruct row at validation time
         // (`GenerationDefaults.forFamily(_:thinking:)`).
-        Key("qwen3.8-flash-next", 4): (12 << 30, 1, 4_096,
+        Key("qwen3.8-flash-next", 4): (10 << 30, 1, 4_096,
                                        GenerationDefaults.qwen38Thinking,
                                        true, true, false, false, true),
         // 8-bit: 32 slots (8 GiB) 2.05 / 2.06 tok/s; 40 slots (9.5 GiB) 2.18 /

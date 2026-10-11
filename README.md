@@ -83,6 +83,15 @@ tinytitan --port 8081 --ram 10 --thinking on
 Building needs Apple's command-line tools (`xcode-select --install`). Don't
 re-run the official installer afterwards: it puts the stock server back. If
 that happens, run `tools/install_optimized.sh` again.
+### Changing the Default RAM Limit
+
+By default, the 10GB RAM limit you see when launching is hardcoded into your local wrapper script. To change this limit:
+
+1. Open `<user>/.local/bin/tinytitan` in any text editor.
+2. Locate the last line: `exec ".../server_launcher.sh" --ram 10 ...`
+3. Change the `--ram 10` value to your preferred limit in gigabytes, or remove the flag entirely to let the server use its native profile defaults.
+
+If you remove the `--ram` flag from your wrapper script, the engine will fall back to the tuned defaults defined in `sources/TinyTitan/Runtime/Configuration/ModelProfile.swift`. In `ModelProfile.swift`, the `expertCacheBudgetBytes` is natively hardcoded to 10GB (`10 << 30`) for most 4-bit models, and 12GB (`12 << 30`) for 8-bit models (it will also automatically cap to one-third of your machine's physical memory if needed to prevent freezing).
 
 ## Models
 
