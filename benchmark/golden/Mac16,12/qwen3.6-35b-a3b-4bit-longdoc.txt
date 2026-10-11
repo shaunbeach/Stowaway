@@ -1,0 +1,16 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen36-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      e48def1
+---
+
+
+<think>
+
+</think>
+
+*   **8-bit ANE prefill is shipped and default**, having passed its performance gate (≥1.5x speedup) after fixing a critical bug where the expert slot cache was not pinned, causing decode starvation; however, steady-state decode remains slower than the GPU-only path, making ANE prefill beneficial only for requests exceeding ~9,200 generated tokens.
+*   **8-bit expert I/O is closed as a runtime optimization target** because the storage path is already saturated at ~3.39–3.9 GB/s; the only viable path to higher throughput is

@@ -1,0 +1,20 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      ornith-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      e48def1
+---
+
+
+<think>
+The user wants me to summarize the decisions recorded in this document in five bullet points. Let me carefully read through this document to identify the key decisions.
+
+This is a technical document about optimizing "TinyTitan" (a large language model runtime). It's a post-v4.6 optimization inventory. Let me identify the key decisions.
+
+Let me go through the items:
+
+**Items 1-8 (pre-v4.6 release items):**
+
+1. **Item 1 — ANE model preload** — SHIPPED. Preloads next covered layer. But the "release at decode" follow-on was

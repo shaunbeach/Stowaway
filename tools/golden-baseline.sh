@@ -47,7 +47,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CLI="$ROOT/.build/release/TinyTitanCLI"
+# GOLDEN_CLI points at another build's CLI, to capture a reference from an
+# older commit (GOLDEN_COMMIT then names it in the file header).
+CLI="${GOLDEN_CLI:-$ROOT/.build/release/TinyTitanCLI}"
 SERVER="$ROOT/.build/release/TinyTitanServer"
 LAUNCHER="$ROOT/tools/server_launcher.sh"
 
@@ -63,10 +65,39 @@ bits = data["quant"]["routedExpert"]["weightBits"]
 print(f'{data["modelID"]}_{bits}-Bit')
 PY
 }
-OUT_DIR="${OUT_DIR:-$ROOT/benchmark/golden}"
+# A baseline is valid for one machine (see SCOPE), so each Mac keeps its own
+# folder, named by `hw.model`: upstream's M3 files are under Mac15,3/.
+OUT_DIR="${OUT_DIR:-$ROOT/benchmark/golden/$(sysctl -n hw.model)}"
+# Installs live under the checkout's models/ upstream, and in
+# ~/.tinytitan/models on a machine that keeps them with the install.
+if [ -n "${TINYTITAN_MODELS_DIR:-}" ]; then
+  MODELS_DIR="$TINYTITAN_MODELS_DIR"
+elif [ -d "$ROOT/models" ]; then
+  MODELS_DIR="$ROOT/models"
+else
+  MODELS_DIR="$HOME/.tinytitan/models"
+fi
+BUILD_COMMIT="${GOLDEN_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD)}"
 
+# One prompt was a thin gate: 96 tokens of one answer, too short to reach a
+# second 4,096-token prefill chunk. The suite adds code, step-by-step
+# arithmetic and a pinned ~8k-token document (two chunks), so prefill's
+# multi-chunk path is compared too. An explicit PROMPT runs that prompt alone,
+# as before, into the `mutex` file.
+SUITE_PROMPTS="mutex code reasoning longdoc"
+if [ -n "${PROMPT+x}" ]; then SUITE_PROMPTS="mutex"; fi
 PROMPT="${PROMPT:-Explain what a mutex is and when you would use one.}"
 MAX_NEW="${MAX_NEW:-96}"
+prompt_text() {
+  case "$1" in
+    mutex)     printf '%s' "$PROMPT" ;;
+    code)      printf '%s' "Write a Python function that merges overlapping intervals in a list, with a docstring and three example calls." ;;
+    reasoning) printf '%s' "A train leaves at 9:40 and travels 210 km at 84 km/h, stops for 25 minutes, then travels another 96 km at 64 km/h. At what time does it arrive? Work it out step by step." ;;
+    longdoc)   cat "$ROOT/benchmark/golden/prompts/long-document.txt"
+               printf '\n\n%s' "Summarize the decisions recorded above in five bullet points." ;;
+  esac
+}
+prompt_max_new() { case "$1" in mutex) echo "$MAX_NEW" ;; *) echo 128 ;; esac; }
 SEED="${SEED:-1234}"
 # Loading a 220 GB install off SSD is minutes, not seconds, and the readiness
 # line is block-buffered when stdout is a file — so poll the port, not the log.
@@ -280,58 +311,68 @@ for t in "${targets[@]+"${targets[@]}"}"; do
     *) echo "unknown target: $t (ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8, agentworld-4, agentworld-8, katcoder-4, katcoder-8, qwen35-2b-4, qwen35-2b-8, qwen35-4b-4, qwen35-4b-8, qwen35-9b-4, qwen35-9b-8)" >&2
        status=1; continue ;;
   esac
-  model="$ROOT/models/$dir"
+  model="$MODELS_DIR/$dir"
   if [ ! -f "$model/verified-install.json" ]; then
-    echo "missing baseline model $t: no verified install at ${model#$ROOT/}" >&2
+    echo "missing baseline model $t: no verified install at $model" >&2
     status=1
     continue
   fi
-  file="$OUT_DIR/$file"
-  work="$(mktemp "$ROOT/.build/golden-baseline.XXXXXX")"
+  base="${file%.txt}"
 
   echo "== $t =="
 
   if [ "$server_mode" = 1 ]; then
     server_check "$model" "$t" || status=1
-    rm -f "$work" "$work.err"
     continue
   fi
 
+  for name in $SUITE_PROMPTS; do
+  if [ "$name" = mutex ]; then file="$OUT_DIR/$base.txt"; else file="$OUT_DIR/$base-$name.txt"; fi
+  prompt="$(prompt_text "$name")"
+  max_new="$(prompt_max_new "$name")"
+  work="$(mktemp "$ROOT/.build/golden-baseline.XXXXXX")"
+
   # --quiet keeps the timing footer out of the compared text; only the
   # generated tokens are the contract. Timings vary run to run by design.
-  "$CLI" --model "$model" --prompt "$PROMPT" --max-new "$MAX_NEW" \
+  "$CLI" --model "$model" --prompt "$prompt" --max-new "$max_new" \
          --temperature 0 --seed "$SEED" --quiet > "$work" 2>"$work.err"
   rc=$?
   if [ $rc -ne 0 ]; then
-    echo "  FAILED (exit $rc)"; sed 's/^/  /' "$work.err" | head -20
+    echo "  $name: FAILED (exit $rc)"; sed 's/^/  /' "$work.err" | head -20
     rm -f "$work" "$work.err"; status=1; continue
   fi
 
   if [ "$mode" = capture ]; then
+    mkdir -p "$OUT_DIR"
     {
-      echo "# prompt:      $PROMPT"
-      echo "# max-new:     $MAX_NEW"
+      if [ "$name" = longdoc ]; then
+        echo "# prompt:      benchmark/golden/prompts/long-document.txt + summary request"
+      else
+        echo "# prompt:      $prompt"
+      fi
+      echo "# max-new:     $max_new"
       echo "# temperature: 0 (greedy)"
       echo "# seed:        $SEED"
       echo "# target:      $t (${q}-bit)"
       echo "# captured-on: $(sysctl -n hw.model), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB, macOS $(sw_vers -productVersion)"
-      echo "# commit:      $(git -C "$ROOT" rev-parse --short HEAD)"
+      echo "# commit:      $BUILD_COMMIT"
       echo "---"
       cat "$work"
     } > "$file"
-    echo "  captured -> ${file#$ROOT/} ($(wc -c < "$work" | tr -d ' ') bytes)"
+    echo "  $name: captured -> ${file#$ROOT/} ($(wc -c < "$work" | tr -d ' ') bytes)"
   else
     if [ ! -f "$file" ]; then
-      echo "  no baseline at ${file#$ROOT/}; run without --check first"; status=1
+      echo "  $name: no baseline at ${file#$ROOT/}; run without --check first"; status=1
     elif diff -q <(sed '1,/^---$/d' "$file") "$work" >/dev/null; then
-      echo "  ok — output identical to baseline"
+      echo "  $name: ok — output identical to baseline"
     else
-      echo "  MISMATCH against ${file#$ROOT/}:"
+      echo "  $name: MISMATCH against ${file#$ROOT/}:"
       diff <(sed '1,/^---$/d' "$file") "$work" | head -30 | sed 's/^/    /'
       status=1
     fi
   fi
   rm -f "$work" "$work.err"
+  done
 done
 
 exit $status

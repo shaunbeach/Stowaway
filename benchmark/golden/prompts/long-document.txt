@@ -1,0 +1,618 @@
+# TinyTitan post-v4.6 optimization inventory
+
+Status of the eight items identified after the v4.6 release. Five are
+implemented and merged, two are closed on evidence without building what they
+proposed, and one is not started. **Throughput qualification for the merged
+items is still outstanding** — see "Pending measurement" at the end.
+
+Item 3 (chunk-1024 variants) shipped after the others, when the ANE work moved
+past the qwen36 family and the band between 1,024 and 4,095 tokens turned out to
+have no shape at all to run. Its entry below records what it measures.
+
+Baseline for every figure below: M3, 24 GB, macOS 26.6.2, the published
+512-token continuous-generation protocol (4-bit 22.53 tok/s, 8-bit
+9.40 tok/s) and the 6,103-token prefill workload, all measured on a
+verified-idle machine.
+
+## The decode token, after v4.6
+
+| | 4-bit | 8-bit |
+| --- | ---: | ---: |
+| token | 60.04 ms (instrumented) | 119.39 ms |
+| GPU busy | 28.20 ms | 50.27 ms |
+| exposed expert I/O | 8.50 ms (14.2%) | 36.87 ms (30.9%) |
+| expert GPU compute | 7.96 ms | 13.45 ms |
+| expert bytes read | 31.4 MiB/token | 128.1 MiB/token |
+| **effective read bandwidth** | **3.61 GB/s** | **3.39 GB/s** |
+| cache hit rate | 94.31% | 87.70% |
+
+The bandwidth row is the load-bearing one; see item 7.
+
+## Item 1 — ANE model preload · SHIPPED
+
+The ANE path reloaded a Core ML model per layer-chunk (~0.5 s), serialized in
+front of the next prediction. It now preloads the next covered layer as soon
+as the current prediction returns, overlapping the MoE stage that follows.
+At most one preload is outstanding and it becomes resident only at the moment
+the previous model is dropped, so the one-arena rule that keeps the expert
+cache in RAM is intact.
+
+### The release at decode is not what that ~0.5 s costs · CLOSED ON EVIDENCE
+
+The obvious follow-on — "stop releasing the ANE models when prefill hands over
+to decode, and the next request skips the reload" — is wrong, and it was
+measured rather than argued. `RealForwardRunner+Decode.swift` times the release
+and prints `[wire] releaseModels X ms` above 1 ms under `TINYTITAN_WIRE_TRACE=1`;
+on the dense 2B it printed **nothing**, so the release is under a millisecond.
+The ~0.5 s is the one-resident-model design itself — `model(layer:history:)`
+loads a Core ML model per (layer, chunk) on every request, whatever the release
+policy does — and that design is what bounds the ANE footprint to one ~1 GB
+arena so the expert slot cache survives. Keeping models resident would be a
+bounded cache trading arena memory against those loads: a real decision, not a
+free win, and not this item.
+
+## Item 2 — 8-bit ANE prefill · SHIPPED (exporter fix + sidecar)
+
+This was scoped as "zero new code" and that was wrong: the exporter hardcoded
+4-bit nibble unpacking, while 8-bit attention weights are one byte each. It
+would have silently misread every weight. The exporter now reads `weightBits`
+from the manifest and handles both. The 8-bit sidecar is exported (541 MB,
+`sourceWeightBits: 8`) and loads; its throughput is not yet qualified.
+
+## Item 3 — chunk-1024 ANE variants · SHIPPED
+
+Extends ANE prefill coverage below 4,096 tokens, where the sidecar used to
+decline because padding a short prompt to a full chunk costs more than the whole
+GPU prefill. The exporter gained `--chunk` (restricted to the sizes the runtime
+accepts as a prefill chunk) and a non-default width is written to its own
+directory — `ane_prefill-1024` beside `ane_prefill` — because the width that
+wins depends on the prompt. The runtime resolves the directory from its
+configured prefill chunk and then insists the sidecar found there was built for
+exactly that chunk: the graph's shapes are fixed, so a nearer width is refused,
+not approximated. `tools/ane_sidecars.sh` exports and verifies either width, and
+the runbook's wiring points are nine.
+
+Measured on the dense 2B 4-bit, ~2,500-token prompt, chunk 1,024, interleaved
+arms: **GPU 23.33 s → ANE 17.88 s, 1.30×** — a band that previously fell back to
+the GPU for every prompt in it. Each width's graph is verified against an
+independent NumPy implementation of the same attention block (1,024: 0.585 %
+mean relative error; 4,096: 0.672 %), which is the check a wrong geometry cannot
+pass.
+
+## Item 4 — MoE prefill tiles · NOT STARTED
+
+After the ANE path removes the attention block, the routed-MoE tiles become
+the largest single prefill cost. From the 6,103-token GPU profile the per-role
+totals were attention 84.3 s, MoE tiles 27.6 s, GDN 13.3 s, shared expert
+6.1 s; with attention offloaded the tiles are roughly half of what remains.
+They have never been profiled with GPU counters, and the standing explanation
+for the ~435 GFLOP/s they achieve is 4-bit dequant ALU cost — the same wall
+prefill hit everywhere else. Worth one counter profile before any kernel work.
+
+## Item 5 — sidecar integrity · SHIPPED, design corrected
+
+The proposal was to cover the sidecar in the model's install receipt. That is
+wrong: the receipt attests the *downloaded* payload and is bound to the
+manifest, while the sidecar is generated afterwards by a local tool. Adding it
+would have broken the receipt's meaning and its moved-directory semantics.
+
+The real risk is a sidecar exported from *different weights* — it computes
+plausible-looking but wrong attention and nothing downstream would catch it.
+So the sidecar records the manifest digest of the `model_weights.bin` it was
+built from, and the runtime refuses a mismatch. The manifest is itself
+receipt-bound, so its digest is a trustworthy identity. With no digest
+available the runtime says the binding is unverified rather than trusting it
+silently.
+
+## Item 6 — tiled softmax · SHIPPED
+
+The softcap+softmax front-end was still running two full-vocabulary passes in
+a single 256-thread threadgroup — the same pathology the Top-K half lost in
+v4.6. It is now a tiled reduction (4,096-entry tiles → (max, sum-of-exp)
+pairs → merge → device-wide normalize), selected by the existing
+`TINYTITAN_SAMPLER_PATH` control so an A/B still measures both halves of the
+sampler. Pinned against the single-threadgroup form at the production
+vocabulary and at tile-boundary sizes; worst elementwise difference < 1e-5.
+
+## Item 7 — 8-bit expert I/O · CLOSED: the SSD is already saturated
+
+Expert I/O is 30.9% of the 8-bit token and only 14.5% of it is hidden, which
+made it look like the largest remaining decode target (Amdahl bound 1.45x).
+It is not reachable, and the reason is a single number:
+
+> **8-bit expert reads run at 3.39 GB/s; 4-bit at 3.61 GB/s. The measured
+> device ceiling for expert-sized random reads on this machine is
+> ~3.2–3.9 GB/s.** The storage path is already at the wall.
+
+That closes the scheduling family retroactively and completely. The twenty
+v4.2/v4.3 experiments — event synchronization, submission timing, pool
+layout, GPU residency classification, Metal I/O, predictive prefetch — were
+all trying to schedule a device that had no idle capacity to schedule. They
+did not fail on engineering; they were aimed at a resource running at 100%.
+
+The two other levers are also closed:
+
+- **Hit rate.** 87.70% against a 93.6% ceiling for *any* replacement policy
+  (7,808 of 122,560 activations are first-touch). The 5.9 points are
+  purchasable only with slots, i.e. RAM, and large budgets are a measured
+  trap: 8-bit at a 16 GiB budget collapses to 0.46–1.22 tok/s.
+- **Bytes per miss.** Fixed by the weight format — unless the format changes.
+
+### The one option that remains, and it is a format decision
+
+A **mixed-precision build — 8-bit attention, 4-bit routed experts** — is
+already expressible: `manifest.quant` carries independent `weightBits` per
+slot (`attention`, `embedding`, `router`, `sharedExpert`, `routedExpert`),
+and the runtime reads them. Routed experts at 4-bit is exactly what the
+shipping 4-bit model already does.
+
+Modeled from the measured rows above (8 GiB budget → 128 slots at the 4-bit
+stride, so 4-bit's hit rate and per-token expert bytes apply, while attention
+stays 8-bit):
+
+| | today (8-bit) | modeled mixed |
+| --- | ---: | ---: |
+| exposed expert I/O | 36.87 ms | ~8.50 ms |
+| expert GPU compute | 13.45 ms | ~7.96 ms |
+| GPU busy | 50.27 ms | ~44.8 ms |
+| token | 119.39 ms | ~85.5 ms |
+| **throughput** | 9.40 tok/s | **~11.7 tok/s (+24%)** |
+
+This is a **model, not a measurement**, and it assumes the non-I/O idle
+(32.25 ms) is unchanged. What it needs is a down-quantizer in the repacker
+(the installer currently streams a uniformly-quantized source checkpoint, so
+8-bit→4-bit expert conversion is new lossy work) plus a quality
+qualification. That is a product decision about what "8-bit" promises, not a
+runtime optimization.
+
+## Item 8 — 3-bit weights · CLOSED: fails both gates
+
+Two questions decided it, both answered from the installed weights with no
+runtime code (`benchmark/tinytitan_3bit_probe.py`).
+
+**Quality: fails.** Affine round-trip error (group 64, the format TinyTitan uses)
+on real attention and shared-expert tensors:
+
+| tensor | 3-bit | 4-bit | ratio |
+| --- | ---: | ---: | ---: |
+| L3 q_proj | 0.2120 | 0.0198 | 10.70x |
+| L3 o_proj | 0.2157 | 0.0204 | 10.58x |
+| L3 shared gate_proj | 0.2309 | 0.0218 | 10.57x |
+| L19 q_proj | 0.2135 | 0.0203 | 10.53x |
+
+Median **10.56x** the 4-bit error.
+
+Correction (2026-08-28): the "~2% relative error at 4-bit" once written here
+was the error of *re-quantizing the already-4-bit stored weights*, which is
+what `tinytitan_3bit_probe.py` deliberately measures ("the stored 4-bit values ARE
+the reference the model runs today"). It is not the error against the original
+bf16. Measured properly against bf16 on Qwen3.8-Flash-Next, 4-bit affine g64
+carries ~10.7% MAE ratio -- and is within 1.02x of the best that format can do
+(`benchmark/tinytitan_quant_fidelity.py`). The 3-bit conclusion is unaffected: the
+ratio is a like-for-like comparison on identical tensors, and the packing
+argument below was independently decisive.
+
+**Packing: also weak.** 3 bits does not divide a 32-bit word, so the nominal
+25% saving does not survive:
+
+| bits | bytes/64-weight group | vs 4-bit | power-of-two |
+| ---: | ---: | ---: | --- |
+| 3 (bit-exact stream) | 28.0 | 0.778x | **no** |
+| 3 (word-padded) | 32.0 | 0.889x | **no** |
+| 4 | 36.0 | 1.000x | yes |
+| 6 (withdrawn) | 52.0 | 1.444x | no |
+
+So the real saving is 22% at best, and only via the cross-word extraction
+path that costs extra ALU per weight — and TinyTitan's own precedent for
+non-power-of-two packing is 6-bit, measured at 46.8 GB/s against 60 for both
+4-bit and 8-bit, and withdrawn for exactly that reason.
+
+**Verdict:** at best 22% fewer bytes for 10.6x the weight error, using the
+packing family that already cost this project a format. No repacker, kernel,
+or receipt work was written. If a lower-precision build is ever wanted, the
+honest path is validating a community-quantized checkpoint's *output quality*
+first, not building the packing.
+
+## Pending measurement
+
+### item 2 (8-bit ANE prefill) — measured 2026-08-27, PASSES on prefill
+
+The missing A/B now exists. Interleaved gpu/ane/ane/gpu, one discarded warmup
+per arm, fresh server each run, prompt cache off, greedy, seed 41, the pinned
+10,141-token prose prompt, commit `895844a`, on the verified-idle release M3
+(GPU 0%, 88% memory free, no process above 25% CPU):
+
+| Arm | Prefill median | Runs | Decode (48 tokens) |
+| --- | ---: | --- | ---: |
+| GPU | 345.89 s | 345.699 / 346.082 | 4.550 tok/s |
+| ANE | **157.50 s** | 157.702 / 157.294 | 2.522 tok/s |
+
+**2.20x prefill**, against a >=1.5x gate. Run-to-run spread is ±0.1%, far
+inside the ±15% band. Digests were stable within each arm and differed
+between arms (expected: fp16 ANE attention), and neither ANE run logged a GPU
+fallback, so the arms measured what they claim.
+
+Absolute seconds are **not** comparable to the published 4-bit result
+(132.90 -> 57.52 s): that predates the prompt pinning and used a 6,103-token
+prompt. The ratios are comparable; the times are not.
+
+**RESOLVED 2026-08-27: the decode loss was an unpinned expert cache, not
+an ANE cost.** See "ANE handover" below — after `1b3fdfe` the 4-bit gap is
+-14.7% (was -53.6%) and end-to-end ANE goes from 1.5x to 2.1x faster. The
+paragraphs below record how it was mis-read first.
+
+**The decode column is not yet interpretable.** ANE decode read 44.6% lower,
+closely reproducing the "8-bit ANE decode regressed 41%" observation that was
+discarded as contention — reproducing it on an idle machine suggests it is
+real. But the harness generated only 48 tokens (it was built to qualify
+prefill, with decode as a liveness check), which cannot separate:
+
+- a **one-time expert-cache re-warm** after the ANE arenas evicted the slot
+  cache — a fixed ~8.2 s against 188 s of prefill saved, so ANE wins at any
+  length; from
+- a **steady-state rate loss** of 0.177 s/token — break-even at ~1,067
+  generated tokens, so ANE loses on long outputs.
+
+At 4-bit decode was unaffected (8.70 vs 8.68 tok/s), which fits the eviction
+story: the same budget buys 64 slots of double-size experts at 8-bit versus
+128 smaller ones at 4-bit. `--max-tokens` now exists on the harness to settle
+this; the 512-token rerun is **still outstanding** and no recommendation
+should be made for 8-bit ANE prefill until it lands.
+
+### items 1 and 6 — not measurable as built
+
+Neither has an isolating switch, which is why both were recorded as
+"unmeasured" without a reason:
+
+- item 1 (ANE preload) is unconditional in `ANEPrefillAttention`; there is no
+  runtime toggle, so an A/B needs a second build, not a benchmark run;
+- item 6 (tiled softmax) is reached only when `samplerPath == .tiled`
+  (`Sampler.swift`), so it shares `TINYTITAN_SAMPLER_PATH` with the tiled Top-K.
+  The published +37.0% / +7.4% already covers the pair; isolating the softmax
+  needs its own env gate first.
+
+Measuring either is a code change, not a scheduling problem.
+
+An attempted sweep produced 4-bit and 8-bit figures that are **discarded, not
+reported**: the machine was running a browser at 117% CPU and other
+applications, the GPU sat at 57% before launch, and the worst-affected run
+reported an expert cache hit rate of 0.277 against a normal 0.877 — the
+signature of the slot cache being pushed out of RAM, which looks exactly like
+a code regression and is not one.
+
+Two methodology fixes came out of that:
+
+- **The benchmark prompt is now pinned.** It was built from `README.md` and
+  `AGENTS.md`, so editing those files silently changed the prompt from 6,103
+  to 6,593 tokens between sweeps and, with attention quadratic in length,
+  made the two non-comparable.
+- **The preflight now refuses a loaded machine**, not just a busy GPU: it
+  checks other processes' CPU, free memory, and swap in use. GPU utilization
+  alone did not catch this.
+
+## ANE handover: the decode loss was an unpinned expert cache
+
+Measured 2026-08-27 on the release M3, closing the "decode unchanged" claim
+that v4.5 shipped and that did not reproduce at the pinned prompt length.
+
+### What was observed
+
+ANE prefill won everywhere (2.06x-2.81x) while decode lost 27-62%, at **both**
+quantizations and both generation lengths. That contradicted the design: ANE
+does prefill, the GPU does decode, so decode should be identical work either
+way. Two hypotheses were tried and both were wrong:
+
+- *8-bit is simply untested.* Wrong — a 4-bit control reproduced the loss in
+  the configuration v4.5 had qualified as unchanged.
+- *ANE scratch squeezes the cache.* Wrong — freeing ~530 MB of shadow rows and
+  masks moved decode 4.018 -> 3.885 tok/s, i.e. not at all.
+
+### What it actually was
+
+`TINYTITAN_LAYER_TRACE` settled it by measuring instead of arguing. Per decode
+layer, ANE arm against GPU arm:
+
+| | GPU arm | ANE arm | |
+| --- | ---: | ---: | --- |
+| body (median) | 2011 us | 2745 us | +36% |
+| expert wait (total) | 392,462 | 551,002 | +40% |
+| expert io (total) | 133,636 | 259,792 | **+94%** |
+| gpu_attn (median) | 325 us | 288 us | **-11%** |
+| gpu_routed (median) | 213 us | 145 us | **-32%** |
+
+Every GPU compute number is *lower* in the ANE arm. Decode was not computing
+more, it was **starving**. Server RSS confirmed why: 10,516 MB through decode
+on the GPU arm against **3,205 MB** on the ANE arm — the ~8 GiB slot cache
+reclaimed wholesale across the handover, then faulted back one expert at a
+time for the rest of the request.
+
+The slot cache was never wired; only the resident shared weights were. Its
+pages are filled by `F_NOCACHE` pread so the OS holds no second copy, which
+makes eviction expensive rather than cheap. Core ML's arena churn gave the
+kernel a reason to reclaim, and nothing stopped it.
+
+### The fix and the result
+
+`mlock` the slot memory (`1b3fdfe`), `munlock` before free, `TINYTITAN_NO_PIN`
+still opts out, and a partial pin now reports itself rather than being
+swallowed by a silent best-effort ignore.
+
+| 4-bit, 512 tokens | before | after |
+| --- | ---: | ---: |
+| RSS across handover | 3,205 MB | **10,079 MB** (GPU arm 10,389) |
+| decode | 3.885 tok/s | **6.305 tok/s** |
+| decode gap vs GPU arm | -53.6% | **-14.7%** |
+| prefill | 2.43x | 2.81x |
+| end-to-end vs GPU path | 1.5x | **2.1x** |
+
+Break-even moves past ~11,000 generated tokens, so ANE prefill is the better
+choice for any realistic request.
+
+### 8-bit, and why the pin moved to the handover
+
+Measured 2026-08-28 on an idle machine. The pin holds at 8-bit -- decode-window
+RSS 10,786 MB on the ANE arm against 10,729 MB on the GPU arm, full parity, the
+whole 8 GiB wired with no partial-pin warning. Decode recovered accordingly:
+
+| 8-bit, 512 tokens | unpinned | pinned at allocation |
+| --- | ---: | ---: |
+| decode gap | -32.2% | **-2.4%** (4.377 vs 4.486) |
+| prefill speedup | 2.06x | **1.46x — FAILS the >=1.5x gate** |
+
+So pinning at allocation bought decode by taxing prefill: against near-identical
+GPU arms (357.29 vs 361.53 s), ANE prefill went 175.68 -> 244.52 s, because
+8 GiB wired for the session left Core ML no room for its arenas.
+
+Residency only matters during decode, where a reclaimed page costs an SSD read
+on the critical path; prefill streams experts in bulk and wants headroom. The
+wiring now follows the phase (`703f35a`): released at prefill start, applied at
+the handover. **That pairing is unmeasured** -- the machine went busy and the
+A/Bs were held. The last measured configuration is `1b3fdfe`.
+
+### Deferred-pin A/Bs, measured 2026-08-30 on an idle machine
+
+`703f35a`'s pairing is measured. Both quantizations pass the prefill gate,
+and the result is **not uniform** -- the change is a clear win at 8-bit and a
+decode regression at 4-bit.
+
+| ~6.1K prompt | unpinned | pinned at allocation | **phase-scoped (`703f35a`)** |
+| --- | ---: | ---: | ---: |
+| 8-bit prefill | 2.06x | 1.46x **fails gate** | **2.069x passes** |
+| 8-bit decode gap | -32.2% | -2.4% | **-6.5%** |
+| 4-bit prefill | 2.43x | 2.81x | **2.67x passes** |
+| 4-bit decode gap | -53.6% | **-14.7%** | **-27.9%** |
+
+At 8-bit, pinning at allocation left Core ML no room for its arenas and the
+prefill gate failed; phase-scoping is what makes ANE prefill viable there, and
+it costs 4 points of decode against the pin. At 4-bit the model is half the
+size, the pin had headroom, and it was better on *both* axes -- so
+phase-scoping trades 13 points of decode there for nothing. **The commit
+justified the change from 8-bit data alone, and the 4-bit cost is real.**
+
+The obvious follow-up is that the wiring policy should follow available
+headroom rather than being one rule for both: pin at allocation when the model
+leaves Core ML room, defer when it does not.
+
+The arms were exceptionally clean on an idle machine -- GPU prefill
+173.495/173.544 s at 8-bit and 150.449/150.474 s at 4-bit, a 0.03% and 0.02%
+spread. Compare the earlier session, where the GPU arm drifted 8.369 to 7.389
+tok/s across hours and only within-run comparisons were load-bearing.
+
+**Two caveats on the decode column, both of which cut the same way:**
+
+- The window is **~60 tokens, not 512**. The pinned prompt hits end-of-turn
+  early, so `--max-tokens` does not bind. That window still contains the
+  handover re-warm, so every decode gap above is an *upper bound* on the
+  steady-state cost.
+- The 4-bit window is only 5.0 s of wall clock against 8-bit's 12.4 s, so the
+  same absolute penalty weighs far more heavily there. It does not explain the
+  whole difference -- the absolute penalty is 2.16 s at 4-bit against 0.86 s at
+  8-bit, so 4-bit genuinely loses more, not merely proportionally more -- but
+  it inflates the percentage.
+
+Decode cost also scales with prompt length, which no single number captures: at
+a 10.1K prompt the 8-bit gap is **-44.5%** with prefill at 2.49x. A longer ANE
+prefill leaves Core ML holding more arena space, so more of the expert cache is
+evicted and the re-warm costs more. "ANE prefill costs ~6% of decode" is true
+only at the length it was measured.
+
+### The wiring policy is not the lever (2026-08-30)
+
+The 4-bit table above invites the conclusion that `703f35a` regressed 4-bit
+decode from -14.7% to -27.9% and should be made conditional. **That
+conclusion is wrong, and the comparison behind it is one this document
+already warns against.** The -14.7% comes from a different session on a
+machine whose GPU arm drifted 8.369 to 7.389 tok/s; only within-run
+interleaved comparisons are load-bearing, and that one is not.
+
+Measured within one session on an idle machine, wiring at allocation against
+wiring at the handover:
+
+| 4-bit, ~6.1K prompt | at handover | at allocation |
+| --- | ---: | ---: |
+| prefill | 2.67x | 2.67x |
+| decode gap | -27.9% | **-28.5%** |
+
+The same, to within noise. No wiring policy ships.
+
+Two things were established on the way, both by `TINYTITAN_WIRE_TRACE=1`:
+
+- **Wiring costs ~136 ms**, not seconds: 40 `mlock` calls over 4.2 GiB at
+  4-bit. It cannot account for a 2.16 s decode penalty.
+- **`munlock` never runs.** Zero calls across a full ANE-prefill request. The
+  cache is not wired until the first decode token, so the release at prefill
+  start finds `slotsPinned` already false. The shipped behaviour is "wire
+  once, at the handover" -- not the release/re-apply cycle `703f35a`'s
+  message and the code comments described. Those comments are corrected.
+
+So the ANE decode gap (-28% at 4-bit, -6.5% at 8-bit) has **no established
+cause**. Two hypotheses have been tested and killed: handover wiring latency,
+and cache eviction during prefill.
+
+### ANE prefill is the default for this family (2026-08-30)
+
+The gates it was held behind are met: both quantizations pass >=1.5x on an
+idle machine, and the deferred-pin question is settled. End to end, on a
+9,316-token prompt with 60 generated tokens:
+
+| 4-bit | GPU prefill | ANE prefill |
+| --- | ---: | ---: |
+| prefill | 305.1 s | **90.0 s** |
+| decode | 8.5 s | 9.9 s |
+| **request** | **313.6 s** | **99.9 s (3.14x)** |
+
+8-bit is 1.91x on the same shape. The decode gap costs about 0.023 s per
+generated token against a flat ~215 s prefill saving, so it does not break
+even until roughly **9,200 generated tokens** -- past any realistic request.
+Chasing it optimizes the wrong term.
+
+`TINYTITAN_PREFILL_ANE=off` opts out. A model with no sidecar still loads: the
+runner degrades to the GPU silently, and only an explicit `=on` fails with the
+export command.
+
+**This changes output on long prompts.** The ANE reduces attention in fp16 in a
+different order, so a prompt reaching at least one full 4,096-token chunk can
+decode to different -- equally valid -- greedy text. Shorter prompts never
+reach the sidecar, which is why the golden baselines are unaffected and still
+pass.
+
+Making it the default also surfaced a latent bug the opt-in had hidden: the
+fallback notice and the unverified-binding warning were written to **stdout**,
+which carries generated tokens. They landed mid-output and broke both goldens
+on the first run. Both now go to stderr.
+
+### Still open
+
+- **Find the real cause of the ANE decode gap.** Three hypotheses are now
+  tested and dead: handover wiring latency (136 ms, cannot account for it),
+  cache eviction during prefill (wiring the cache across prefill measured
+  identically -- 3139.9 ms of expert-I/O await against 3128.7 ms), and extra
+  expert I/O. That last one was the documented claim and it is **false**:
+  decode reads the same bytes either way -- 9.18 GiB at 70.5% hit with ANE
+  off, 9.16 GiB at 70.6% with it on. What differs is how long those identical
+  reads take to complete: **859 ms of await against 3,129 ms**. Same reads,
+  3.6x the wait. The remaining candidate is that Core ML's arenas are not
+  actually returned at `releaseModels()` and continue to cost memory
+  bandwidth or residency through decode; nothing has tested that yet.
+- **Measure steady-state decode**, past the handover transient. Every decode
+  number here is a ~60-token window; the pinned benchmark prompt hits
+  end-of-turn early and cannot be made to generate more.
+- The residual -14.7% at 4-bit (allocation-time pin) is unexplained:
+  first-token re-warm still inside the window, remaining ANE arena footprint,
+  or drift.
+- These runs were taken across several hours on one machine whose GPU arm
+  drifted from 8.369 to 7.389 tok/s. **Only within-run interleaved
+  comparisons above are load-bearing**; absolute numbers are not comparable
+  across runs and should be re-taken on an idle machine before publication.
+
+---
+
+# Items 9-12 — from adaptive KV streaming
+
+Source: `RaymondHuang210129/llama.cpp-adaptive-kv-streaming`, branch
+`feature/adaptive-kv-stream` (a fork of llama.cpp, 61 commits, first pushed
+2026-08-24). It streams the KV cache from pinned host memory into a bounded
+CUDA pool shared between resident pages and a transfer ring, adapting the
+split under pressure. Research code: validated on one GPU, one model, one
+quantization pair, one server slot. Its benchmark numbers are not corroborated
+here and none are quoted below.
+
+**Unblocked 2026-09-01**: Qwen3.8-Flash-Next answers and passes parity, so
+these can start. Item 10 still needs its minimum-gain threshold re-derived
+against our +/-15% noise floor before it is allowed to decide anything.
+
+Read `qwen38-decode-20tps-concept.md` first. It puts a ceiling on what items
+9-12 can be worth: decode is bounded by expert bytes over read bandwidth, and
+at the measured 78% cache saturation that floor is 81 ms/token. Items 11 and
+12 attack the right term -- they turn demand-loads into prefetches -- but no
+item here reduces bytes, so none of them crosses 12.3 tok/s.
+
+What does *not* transfer, recorded so it is not re-litigated: the transport
+design (pinned host to VRAM over PCIe, `cudaMalloc` pools, UVM interplay) and
+the residency cost model. Unified memory means there is no VRAM/host split to
+manage, our bottleneck is NVMe to RAM under `F_NOCACHE`, and their planner
+assumes every KV page is needed every token. Routed experts are sparsely
+selected -- ten of 512 -- and reused, so our problem is prediction, not bounded
+full scans.
+
+## Item 9 — exact block-wise attention merge · NOT STARTED
+
+Keep each block's partial attention as `{max_logit, normalizer, unnormalized
+numerator}` and combine blocks by max-rescaling -- the FlashAttention fixup
+applied across *streamed* blocks rather than within one kernel. Their
+`src/llama-kv-stream-softmax.h` is the whole idea in 30 lines, and it is
+arithmetic, not CUDA, so it ports to Metal directly.
+
+Worth doing because it removes a shipped limitation: `599d454` refuses
+contexts past the window where dense attention is exact. This makes attention
+over an arbitrarily long KV exact in bounded memory. It complements QSA rather
+than replacing it -- the 2048-token indexer budget is the model's own design,
+not our approximation.
+
+- **Test:** merge N blocks against one dense pass over the same KV; then a
+  prompt longer than the window that is refused today.
+- **Gate:** matches the dense path within fp16 tolerance at position 0, and a
+  previously refused prompt completes with parity holding. Record the tok/s
+  cost of the extra passes.
+- **Risk:** low. There is an existing exact path to check against.
+
+## Item 10 — online in-process A/B tuner · NOT STARTED
+
+Their `ggml/src/ggml-cuda/kv-stream-span-tuner.h`: alternate two configs,
+discard a warmup sample per arm, accumulate a fixed number of samples per arm,
+latch the winner only on a minimum relative gain, and reset when the layout
+changes.
+
+The shape is what matters. It interleaves by construction and discards warmup,
+which is exactly the discipline this project needs -- our decode benchmarks
+carry roughly +/-15% run-to-run spread, and sequential config sweeps fake wins
+through page-cache warming. It also decides *per machine, in process*, which is
+the right answer to `RuntimeConfiguration.DecodeTuning` baking per-family
+constants: our own measurements say the optimum is machine-dependent (prefetch
+depth 1 measured +12.2%, depth 4 measured -9.8%).
+
+Their 0.5% minimum-gain threshold is far too tight for our noise floor and
+must be re-derived before the tuner is allowed to decide anything.
+
+- **Test:** let it choose prefetch depth and expert-cache size on a machine
+  where the answer is already known; compare against the hardcoded defaults
+  over at least seven interleaved runs.
+- **Gate:** converges to the known-good config, and never latches a
+  regression. Only then let it run unsupervised.
+- **Risk:** medium -- the failure mode is chasing noise, silently.
+
+## Item 11 — adaptive resident/ring split with shrink hysteresis · NOT STARTED
+
+One bounded pool whose boundary moves at runtime between resident pages and
+staging, with hysteresis on shrink to stop thrash (their
+`llama_kv_stream_extent_params`).
+
+Our analogue: the expert slot cache and the predictive prefetch ring are both
+fixed at startup from family and RAM. Cache size measured +7.5% and ring depth
+measured +12.2% as separate wins that interact, so an adaptive split is a
+plausible way to get both without a per-family constant.
+
+- **Test:** adaptive against best-fixed at several RAM budgets, on a short and
+  a long generation.
+- **Gate:** beats the best fixed split at two or more budgets without
+  regressing the tuned case, and hit rate stays at or above the 89.7% LRU@128
+  baseline.
+- **Risk:** higher. Real work, and the headroom is thin -- 93.6% is the
+  measured ceiling for any policy.
+
+## Item 12 — churn-stable residency priority · NOT STARTED
+
+Their `residency_priority` carries an explicit requirement that ordering stay
+stable across replans so pages are not promoted and demoted repeatedly. Cheap
+discipline to adopt in our LFU, and worth more than a cleverer policy given
+that the residual misses are largely compulsory.
+
+- **Test:** count promotions and evictions per token, before and after.
+- **Gate:** fewer evictions at equal or better hit rate.
+- **Risk:** low.
+
+## Incidental
+
+Their planner separates `target` from `mtp` KV regions. We will need the same
+distinction once the Qwen3.8 MTP draft head is live, and it is currently not
+modelled anywhere in the runtime.

@@ -1,0 +1,24 @@
+# prompt:      Write a Python function that merges overlapping intervals in a list, with a docstring and three example calls.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen36-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      e48def1
+---
+
+
+```python
+def merge_intervals(intervals):
+    """
+    Merges overlapping intervals in a list.
+
+    Args:
+        intervals (list of tuples): A list of intervals, where each interval is a tuple (start, end).
+
+    Returns:
+        list of tuples: A list of merged intervals.
+
+    Example:
+        >>> merge_intervals([(1, 3), (2, 6), (8, 10), (15, 18)])
+        [(1, 6), (8, 10), (15, 18)]
