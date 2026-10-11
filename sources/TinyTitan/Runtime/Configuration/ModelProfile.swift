@@ -52,6 +52,10 @@ public struct ModelProfile: Sendable, Equatable {
     /// way measured a wash on decode (-0.37%) and is gone, so a row that wires
     /// the cache keeps it wired.
     public var keepExpertCacheWired: Bool
+    /// How the expert-cache slots are shared between layers (same total).
+    /// Family-wide rather than a table column: measured on Ornith 1.5, the
+    /// Qwen 3.6 35B-A3B family's installs share its geometry.
+    public var slotLayout: ExpertSlotLayout = .uniform
 
     /// The shipped entries. Measured values, each on its own install.
     public static let table: [Key: (budget: Int, prefetch: Int, chunk: Int?,
@@ -186,6 +190,8 @@ public struct ModelProfile: Sendable, Equatable {
             profile.qsaGPUSelect = row.qsaSelect
             profile.keepExpertCacheWired = row.keepWired
         }
+        profile.slotLayout = family == .qwen36 ? .earlyHeavy : .uniform
+        if let layout = ExpertSlotLayout.environmentOverride(env) { profile.slotLayout = layout }
         if let v = env["TINYTITAN_ROUTER_TOPK_SIMD"] { profile.routerTopKSimd = v != "0" }
         if let v = env["TINYTITAN_ATTN_SIMD_PARTIAL"] { profile.attentionSimdPartial = v != "0" }
         if let v = env["TINYTITAN_HC_FUSED"] { profile.hcFused = v == "1" }
@@ -232,6 +238,7 @@ public struct ModelProfile: Sendable, Equatable {
         + "chunk=\(prefillChunkTokens.map(String.init) ?? "fallback") "
         + "sampling=\(sampling.temperature)/\(sampling.topK)/\(sampling.topP) "
         + "topk_simd=\(routerTopKSimd) attn_simd=\(attentionSimdPartial) "
-        + "hc_fused=\(hcFused) qsa_select=\(qsaGPUSelect) keep_wired=\(keepExpertCacheWired)"
+        + "hc_fused=\(hcFused) qsa_select=\(qsaGPUSelect) keep_wired=\(keepExpertCacheWired) "
+        + "slot_layout=\(slotLayout.rawValue)"
     }
 }

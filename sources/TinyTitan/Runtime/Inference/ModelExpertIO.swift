@@ -130,11 +130,19 @@ extension Model {
         return RoutedExpertFetchPlan(layer: layer, cachePlan: cachePlan)
     }
 
-    /// Cache slot count is a per-model streaming property (the same for every
-    /// layer), so it deliberately takes no layer argument.
+    /// The smallest layer's slot count: what a check that must hold on every
+    /// layer (the MTP pair plan's 2 x top-k) has to compare against.
     public func routedExpertCacheSlotCount() -> Int? {
-        guard case .pread(let slotCount) = streamingMode else { return nil }
-        return slotCount
+        guard case .pread = streamingMode else { return nil }
+        return expertSlotCounts.min()
+    }
+
+    /// One layer's slot count; layers differ under `ExpertSlotLayout.earlyHeavy`.
+    public func routedExpertCacheSlotCount(layer: Int) -> Int? {
+        guard case .pread = streamingMode, expertSlotCounts.indices.contains(layer) else {
+            return nil
+        }
+        return expertSlotCounts[layer]
     }
 
     public func routedExpertBuffers(for plan: RoutedExpertFetchPlan) throws -> [TensorView] {

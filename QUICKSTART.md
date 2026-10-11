@@ -164,6 +164,7 @@ Every speed-up can be turned off on its own, without rebuilding: put
 | `TINYTITAN_GDN_DELTA_MULTIROW` | Prompt reading: the GDN layers' running memory |
 | `TINYTITAN_PREFILL_RESIDENT_FIRST` | Prompt reading: experts already in RAM first (fewer SSD reads) |
 | `TINYTITAN_PREFILL_SHARED_OVERLAP` | Prompt reading: SSD reads start during the shared expert |
+| `TINYTITAN_SLOT_LAYOUT=uniform` | Writing: more cache slots for the early and last layers (set `uniform` to turn off) |
 | `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
 | `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
 

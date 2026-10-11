@@ -1054,7 +1054,7 @@ extension RealForwardRunner {
                                                                topK: cfg.topKExperts)
                 let schedulerConfig: PrefillRoutedTileSchedulerConfig
                 let routeTileExpertCount: Int
-                if let slotCount = model.routedExpertCacheSlotCount() {
+                if let slotCount = model.routedExpertCacheSlotCount(layer: L) {
                     guard let fitted = Self.prefillRoutedTileSchedulerConfig.fitting(
                         slotCount: slotCount) else {
                         throw PrefillError.chunkedUnsupported(

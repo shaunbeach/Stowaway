@@ -155,13 +155,22 @@ under `/bin/bash` 3.2.57. On 3.2, write an empty-safe array expansion as
 need `numpy`, `safetensors` and `ml_dtypes`, which this Mac's default Python
 lacks; report them *not checked* rather than installing packages unasked.
 
-**Golden baselines** (`tools/golden-baseline.sh`, `benchmark/golden/`) were
-recorded by upstream on its M3 and the script looks only in this checkout's
-`models/`, which does not exist here, so they **cannot currently be checked on
-this machine**. Report them *not checked*. For a runtime change, compare greedy
-output (temperature 0) before and after on the same prompt instead, and say
-that is what was done. Re-capturing baselines for this machine is a separate
-task to do only when the user asks.
+**Output quality is guarded by the golden check, and every runtime change must
+pass it.** `tools/golden-baseline.sh --check ornith-4 qwen36-4` runs four
+greedy prompts per model (a short answer, code, step-by-step arithmetic, and a
+pinned ~8k-token document that takes two prefill chunks) and requires the
+output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
+`Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
+`~/.tinytitan/models`. The Mac16,12 files were captured with the build from
+before this project's speed work (`e48def1`), so a pass means output is
+unchanged since then.
+
+A speed change that keeps output byte-identical cannot change quality, and
+that is the bar to aim for. A change that cannot be byte-identical (a different
+reduction order, lower precision) is a numerics change: it needs the user's
+agreement, a quality comparison beyond the hash (e.g.
+`benchmark/quant_perplexity_ab.py`), and only then a deliberate re-capture.
+Never re-capture to make a mismatch go away.
 
 ## Measuring
 

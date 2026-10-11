@@ -41,6 +41,10 @@ public struct Model {
     /// Empty for every family whose checkpoints already store them as bf16.
     let promotedBF16: [String: TensorView]
     public let streamingMode: ExpertStreamingMode
+    /// Cache slots per layer: `streamingMode`'s count spread by the profile's
+    /// `ExpertSlotLayout`, never more in total than that count times the
+    /// layer count.
+    public let expertSlotCounts: [Int]
     public let expertCachePolicy: ExpertCachePolicy
     public let integrityPolicy: ModelIntegrityPolicy
     public var modelID: String { manifest.modelID }
@@ -240,6 +244,15 @@ public struct Model {
         self.device = device
         self.config = config
         self.streamingMode = streamingMode
+        switch streamingMode {
+        case .pread(let slotCount):
+            let layout = ModelProfile.resolve(
+                modelID: manifest.modelID, family: config.family,
+                weightBits: manifest.quant?.routedExpert.weightBits ?? 4).slotLayout
+            self.expertSlotCounts = layout.slotCounts(
+                base: slotCount, layers: packedExpertsLayout.numLayers,
+                maxPerLayer: packedExpertsLayout.expertsPerLayer)
+        }
         self.expertCachePolicy = expertCachePolicy
         self.integrityPolicy = integrityPolicy
         self.residentBuffer = residentBuffer
@@ -804,12 +817,7 @@ public struct Model {
             expertsPerLayer: packedExpertsLayout.expertsPerLayer,
             expertStride: packedExpertsLayout.expertStride,
             expertOffsets: packedExpertsLayout.layers[L].experts.map(\.offset))
-        let slotCount: Int
-        switch streamingMode {
-        case .pread(let configuredSlotCount):
-            slotCount = configuredSlotCount
-        }
-        let effectiveSlotCount = slotCount
+        let effectiveSlotCount = expertSlotCounts[L]
         let metalStagingPool: MetalExpertStagingPool?
         let metalIOService: MetalExpertIOService?
         if try ExpertIOBackend.environmentValue() == .metal {
