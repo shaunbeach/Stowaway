@@ -316,6 +316,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// largest chunk seen so far and grown on demand, so the prefill hot path
     /// never allocates an MTLBuffer per chunk.
     var prefillTokenBuffer: MTLBuffer?
+    /// Reads each prefill layer's likely misses during its attention; nil
+    /// when TINYTITAN_PREFILL_STAGING=0. Its pool is released after each
+    /// prefill, so decode's footprint is unchanged.
+    let prefillStager: PrefillExpertStager? = PrefillExpertStager.configuredCapacity > 0
+        ? PrefillExpertStager(capacity: PrefillExpertStager.configuredCapacity) : nil
 
     /// Image embeddings and mRoPE positions for the next prefill of slot 0, set
     /// by `attachVision` and consumed (then cleared) by that prefill. See

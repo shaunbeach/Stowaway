@@ -242,13 +242,33 @@ public struct PrefillStreamedTileBinding: Sendable, Equatable {
                                            tileIndex: Int,
                                            routes: PrefillMoEGroupedRoutes,
                                            plannedFetch: RoutedExpertFetchPlan? = nil,
-                                           avoidingSlots: Set<Int> = []) async throws
+                                           avoidingSlots: Set<Int> = [],
+                                           staged: [Int: TensorView] = [:]) async throws
         -> PrefillStreamedTileFetchResult {
-        let expertIDs = try expertIDs(forTile: tileIndex, routes: routes)
+        let tileExpertIDs = try expertIDs(forTile: tileIndex, routes: routes)
+        // Staged experts (PrefillExpertStager) are bound from their pool
+        // buffers; only the rest go through the slot cache.
+        let expertIDs = tileExpertIDs.filter { staged[$0] == nil }
+        if expertIDs.isEmpty {
+            let binding = try PrefillStreamedTileBinding(
+                expertIDs: tileExpertIDs,
+                views: try tileExpertIDs.map { expert in
+                    guard let view = staged[expert] else {
+                        throw PrefillGroupedRoutedMoEError.invalidStreamedTileBinding(
+                            "staged expert \(expert) has no view")
+                    }
+                    return view
+                })
+            return PrefillStreamedTileFetchResult(expertIDs: tileExpertIDs, binding: binding,
+                                                  usedPlannedFetch: false, plannedHits: 0,
+                                                  plannedMissIndices: [],
+                                                  plannedAssignedSlots: [],
+                                                  plannedMissSlots: [])
+        }
         let plan = try plannedFetch ?? model.planRoutedExperts(layer: layer,
                                                                experts: expertIDs,
                                                                avoidingSlots: avoidingSlots)
-        let views: [TensorView]
+        let cachedViews: [TensorView]
         let usedPlannedFetch: Bool
         let plannedHits: Int
         let plannedMissIndices: [Int]
@@ -259,22 +279,31 @@ public struct PrefillStreamedTileBinding: Sendable, Equatable {
                 throw PrefillGroupedRoutedMoEError.invalidStreamedTileBinding(
                     "preplanned fetch does not match tile \(tileIndex)")
             }
-            views = try await model.fetchRoutedExperts(plan: plan)
+            cachedViews = try await model.fetchRoutedExperts(plan: plan)
             usedPlannedFetch = true
             plannedHits = plan.hits
             plannedMissIndices = plan.misses
             plannedAssignedSlots = plan.assignedSlots
             plannedMissSlots = plan.misses.map { plan.assignedSlots[$0] }
         } else {
-            views = try await model.fetchRoutedExperts(layer: layer, experts: expertIDs)
+            cachedViews = try await model.fetchRoutedExperts(layer: layer, experts: expertIDs)
             usedPlannedFetch = false
             plannedHits = 0
             plannedMissIndices = []
             plannedAssignedSlots = []
             plannedMissSlots = []
         }
-        let binding = try PrefillStreamedTileBinding(expertIDs: expertIDs, views: views)
-        return PrefillStreamedTileFetchResult(expertIDs: expertIDs,
+        var cachedByExpert: [Int: TensorView] = [:]
+        for (expert, view) in zip(expertIDs, cachedViews) { cachedByExpert[expert] = view }
+        let views = try tileExpertIDs.map { expert in
+            guard let view = staged[expert] ?? cachedByExpert[expert] else {
+                throw PrefillGroupedRoutedMoEError.invalidStreamedTileBinding(
+                    "tile expert \(expert) has no view")
+            }
+            return view
+        }
+        let binding = try PrefillStreamedTileBinding(expertIDs: tileExpertIDs, views: views)
+        return PrefillStreamedTileFetchResult(expertIDs: tileExpertIDs,
                                              binding: binding,
                                              usedPlannedFetch: usedPlannedFetch,
                                              plannedHits: plannedHits,

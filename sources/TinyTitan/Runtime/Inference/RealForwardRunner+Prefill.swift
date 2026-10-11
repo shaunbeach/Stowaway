@@ -145,7 +145,10 @@ extension RealForwardRunner {
                            into logits: MTLBuffer,
                            onProgress: (Int) -> Void) async throws -> PrefillResult {
         try prefillChunkState.requireClean(operation: "prefillChunked")
-        defer { resetExpertUseCountsAfterPrefill() }
+        defer {
+            resetExpertUseCountsAfterPrefill()
+            prefillStager?.release()
+        }
         // The chunked path does not go through `produceToken`, so it needs
         // the sparse-attention gate of its own. The chunk's last query sees
         // the most keys and decides the whole chunk.
@@ -437,6 +440,9 @@ extension RealForwardRunner {
             print("  expert fetch + tiles: \(String(format: "%.1f", Double(prefillTileNanos) / 1e6)) ms")
             print("  tail + residual:      \(String(format: "%.1f", Double(prefillTailNanos) / 1e6)) ms")
             let perLayer = Double(prefillActiveExperts) / Double(max(1, cfg.numLayers))
+            if let stager = prefillStager {
+                print("  staged experts so far: \(stager.usedCount) used of \(stager.stagedCount) read")
+            }
             print("  active experts/layer: \(String(format: "%.2f", perLayer))"
                 + " (topK=\(cfg.topKExperts), max possible \(t * cfg.topKExperts))")
         }
@@ -1011,6 +1017,9 @@ extension RealForwardRunner {
                     hiddenStrideElements: UInt32(D))
 
                 cb.commit()
+                // The SSD is idle while attention runs; start the layer's
+                // likely misses now (see PrefillExpertStager).
+                try beginPrefillStaging(layer: L, tokenCount: t)
                 try waitForCompletion(cb)
                 // Prefill had no occupancy instrumentation at all: these buffers
                 // never reached recordKernelGPU, so TINYTITAN_KERNEL_STATS reported
@@ -1176,11 +1185,16 @@ extension RealForwardRunner {
 
                 let routedTileScheduler = PrefillRoutedTileScheduler(config: schedulerConfig)
                 for (tileIndex, tile) in routes.tiles.enumerated() {
-                    let expertIDs = try PrefillStreamedTileBinding.expertIDs(
+                    let tileExperts = try PrefillStreamedTileBinding.expertIDs(
                         forTile: tileIndex,
                         routes: routes)
+                    let stagedIDs = prefillStager?.stagedExperts(in: tileExperts, layer: L) ?? []
+                    // Only experts not already staged go through the cache.
+                    let expertIDs = tileExperts.filter { !stagedIDs.contains($0) }
                     var plannedFetch: RoutedExpertFetchPlan?
-                    if !pendingTiles.isEmpty {
+                    if expertIDs.isEmpty {
+                        // Fully staged: no slots to plan or to keep apart.
+                    } else if !pendingTiles.isEmpty {
                         let pendingAssignedSlots = pendingTiles.flatMap(\.fetch.plannedAssignedSlots)
                         if !pendingAssignedSlots.isEmpty {
                             let pendingSlots = Set(pendingAssignedSlots)
@@ -1236,13 +1250,15 @@ extension RealForwardRunner {
                                 detail: "routed tile scheduler requested pending action without pending tile")
                         }
                     }
+                    let stagedViews = try await prefillStager?.views(for: stagedIDs, layer: L) ?? [:]
                     let fetch = try await PrefillStreamedTileBinding.fetchBindingForTile(
                         model: model,
                         layer: L,
                         tileIndex: tileIndex,
                         routes: routes,
                         plannedFetch: plannedFetch,
-                        avoidingSlots: Set(pendingTiles.flatMap(\.fetch.plannedAssignedSlots)))
+                        avoidingSlots: Set(pendingTiles.flatMap(\.fetch.plannedAssignedSlots)),
+                        staged: stagedViews)
                     try fetch.binding.validateCoversPairs(routes.sortedPairs,
                                                           pairStart: Int(tile.pairStart),
                                                           pairCount: Int(tile.pairCount))
@@ -1377,6 +1393,20 @@ extension RealForwardRunner {
                     cb = nextCB
                 }
                 prefillTailNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - prefillTileEnd
+    }
+
+    /// Issues this layer's staged reads: the experts not resident in its
+    /// cache, in the order the resident-first tiles will consume them. Only
+    /// for chunks long enough to route nearly every expert.
+    func beginPrefillStaging(layer L: Int, tokenCount t: Int) throws {
+        guard let stager = prefillStager, cfg.numExperts > 0,
+              t >= PrefillExpertStager.minimumChunkTokens else { return }
+        let resident = Set(try model.routedExpertResidentIDs(layer: L))
+        let offsets = model.routedExpertPhysicalOffsets(layer: L)
+        let order = (0..<cfg.numExperts)
+            .filter { !resident.contains($0) }
+            .sorted { offsets[$0] < offsets[$1] }
+        try stager.begin(model: model, device: ctx.device, layer: L, experts: order)
     }
 
     /// TINYTITAN_PREFILL_SHARED_OVERLAP=0 waits for the shared expert before

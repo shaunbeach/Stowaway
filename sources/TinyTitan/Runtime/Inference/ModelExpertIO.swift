@@ -268,16 +268,24 @@ extension Model {
         experts: [Int]
     ) -> [TensorView] {
         buffers.enumerated().map { index, entry in
-            TensorView(
-                buffer: entry.buffer,
-                offset: entry.offset,
-                length: entry.size,
-                scaleOffset: 0,
-                scaleLength: 0,
-                biasOffset: 0,
-                biasLength: 0,
-                shape: (UInt32(layer), UInt32(experts[index]), 0, 0),
-                dtype: 0)
+            routedExpertView(buffer: entry.buffer, offset: entry.offset, size: entry.size,
+                             layer: layer, expert: experts[index])
         }
+    }
+
+    /// The view a routed-expert kernel reads: one whole packed expert record,
+    /// whether it sits in a cache slot or in a staging buffer.
+    static func routedExpertView(buffer: MTLBuffer, offset: UInt64, size: UInt64,
+                                 layer: Int, expert: Int) -> TensorView {
+        TensorView(
+            buffer: buffer,
+            offset: offset,
+            length: size,
+            scaleOffset: 0,
+            scaleLength: 0,
+            biasOffset: 0,
+            biasLength: 0,
+            shape: (UInt32(layer), UInt32(expert), 0, 0),
+            dtype: 0)
     }
 }
