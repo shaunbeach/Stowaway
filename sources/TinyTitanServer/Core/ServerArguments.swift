@@ -191,9 +191,11 @@ public struct ServerArguments: Equatable, Sendable {
       --prompt-cache-entries <count>
                              Maximum retained prefixes, 1...64 (default 4).
       --prompt-cache-memory-mib <MiB>
-                             RAM snapshot budget, 0...4096 (default 256).
-      --prompt-cache-disk <dir>
-                             Optional persistent SSD cache directory.
+                             RAM snapshot budget, 0...4096 (default 1024).
+      --prompt-cache-disk <dir|off>
+                             SSD directory that snapshots spill to when they
+                             leave RAM (default ~/.tinytitan/prompt-cache);
+                             off keeps the cache in RAM only.
       --prompt-cache-disk-mib <MiB>
                              SSD snapshot budget, 0...65536 (default 8192).
       --prefill-chunk <tokens>
@@ -253,6 +255,17 @@ public struct ServerArguments: Equatable, Sendable {
       --help                 Show this help.
     """
 
+    /// 1 GiB of RAM holds one ~80k-token conversation (a snapshot is ~64 MB
+    /// plus ~11 KB a token). Anything that does not fit, or is pushed out,
+    /// spills to `defaultPromptCacheDiskDirectory` instead of being dropped
+    /// and re-read from scratch; `--prompt-cache-disk off` keeps it RAM-only.
+    public static let defaultPromptCacheMemoryMiB = 1_024
+
+    /// Where prompt-cache snapshots spill when they leave RAM. Beside the
+    /// models, binaries and mmproj files the install already keeps there.
+    public static let defaultPromptCacheDiskDirectory =
+        NSHomeDirectory() + "/.tinytitan/prompt-cache"
+
     /// lint:allow-long a flag table: one `case` per option plus its
     /// validation. Splitting it into per-group parsers would hide the
     /// exhaustive switch that makes an unhandled flag a compile-visible gap.
@@ -281,8 +294,8 @@ public struct ServerArguments: Equatable, Sendable {
         var maxConcurrentSequences = 1
         var promptCacheMode: ServerPromptCacheMode = .multiPrefix
         var promptCacheMaximumEntries = 4
-        var promptCacheMemoryMiB = 256
-        var promptCacheDiskDirectory: String?
+        var promptCacheMemoryMiB = Self.defaultPromptCacheMemoryMiB
+        var promptCacheDiskDirectory: String? = Self.defaultPromptCacheDiskDirectory
         var promptCacheDiskMiB = 8_192
         var prefillChunkTokens: Int?
         var kvCachePrecision: KVCachePrecision = .int8
@@ -441,7 +454,7 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid(
                         "--prompt-cache-disk must not be empty")
                 }
-                promptCacheDiskDirectory = value
+                promptCacheDiskDirectory = value == "off" ? nil : value
             case "--prompt-cache-disk-mib":
                 guard let parsed = Int(value), (0...65_536).contains(parsed) else {
                     throw ServerArgumentError.invalid(

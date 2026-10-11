@@ -361,8 +361,9 @@ struct ServerArgumentTests {
         #expect(arguments.queueLimit == 4)
         #expect(arguments.promptCacheMode == .multiPrefix)
         #expect(arguments.promptCacheMaximumEntries == 4)
-        #expect(arguments.promptCacheMemoryMiB == 256)
-        #expect(arguments.promptCacheDiskDirectory == nil)
+        #expect(arguments.promptCacheMemoryMiB == 1_024)
+        #expect(arguments.promptCacheDiskDirectory
+                == ServerArguments.defaultPromptCacheDiskDirectory)
         #expect(arguments.promptCacheDiskMiB == 8_192)
         #expect(arguments.prefillChunkTokens == nil)
         #expect(arguments.kvCachePrecision == .int8)
@@ -470,6 +471,11 @@ struct ServerArgumentTests {
         #expect(multi.promptCacheMemoryMiB == 512)
         #expect(multi.promptCacheDiskDirectory == "/tmp/tinytitan-cache")
         #expect(multi.promptCacheDiskMiB == 16_384)
+        let ramOnly = try ServerArguments.parse([
+            "--model", "model.gturbo",
+            "--prompt-cache-disk", "off",
+        ])
+        #expect(ramOnly.promptCacheDiskDirectory == nil)
         let rollback = try ServerArguments.parse([
             "--model", "model.gturbo",
             "--prompt-cache-mode", "off",

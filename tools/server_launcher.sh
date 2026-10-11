@@ -81,7 +81,7 @@
 #              free one.
 #   --dry-run       print the server command and client setup; start nothing
 #   --prompt-cache <multi-prefix|off>  prompt-state reuse (default multi-prefix,
-#              a 256 MiB cache). `off` is for the cache A/B harnesses, which
+#              1 GiB in RAM, spilling to ~/.tinytitan/prompt-cache). `off` is for the cache A/B harnesses, which
 #              have to be able to ask for the arm they measure.
 #   --mtp-model <dir>   attach a native speculative draft head. GPU only (the
 #              draft shares the target's embedding and head), and not a catalog
@@ -91,7 +91,8 @@
 #
 # What the server runs: every installed model is reachable by name through
 # the API (--models-dir), one resident at a time; GPU models are pinned to
-# native 262,144-token context, a 256 MiB multi-prefix prompt cache, 8-bit KV
+# native 262,144-token context, a 1 GiB multi-prefix prompt cache that spills
+# to ~/.tinytitan/prompt-cache, 8-bit KV
 # and MTP off. Everything tuned per model and quantization -- the expert-cache
 # budget, prefetch, the prefill chunk, sampling -- comes from the install's own
 # ModelProfile row, so the launcher never overrides a measured optimum.
@@ -224,7 +225,7 @@ while [[ $# -gt 0 ]]; do
     --yarn)     YARN=1; shift ;;
     # The benchmark harnesses measure the prompt cache as a variable, so the
     # launcher has to be able to turn it off; `multi-prefix` (the default) is
-    # the 256 MiB cache every published number was taken with.
+    # the 1 GiB cache (TinyTitan's published numbers used 256 MiB).
     --prompt-cache) CACHE_ARG="${2:?--prompt-cache needs multi-prefix or off}"; shift 2 ;;
     # The native speculative draft head. It is not a catalog entry (a sidecar
     # has no weights of its own for the catalog to describe), and it is the
@@ -1056,7 +1057,7 @@ fi
 
 # Pinned for GPU models; per-install tuning comes from the profile.
 prompt_cache_mode="multi-prefix"
-prompt_cache_mib=256
+prompt_cache_mib=1024
 case "$CACHE_ARG" in
   ""|multi-prefix) ;;
   off) prompt_cache_mode="off"; prompt_cache_mib=0 ;;

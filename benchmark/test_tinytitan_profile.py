@@ -62,7 +62,7 @@ class BenchmarkProfileTests(unittest.TestCase):
         self.assertEqual(DEFAULT_MODEL_PATH.name, "ornith-1.5_35B_A3B_8Bit")
         self.assertEqual(DEFAULT_CONTEXT_TOKENS, 262_144)
         self.assertEqual(DEFAULT_PROMPT_CACHE_MODE, "multi-prefix")
-        self.assertEqual(DEFAULT_PROMPT_CACHE_MEMORY_MIB, 256)
+        self.assertEqual(DEFAULT_PROMPT_CACHE_MEMORY_MIB, 1024)
 
     def test_explicit_cache_off_is_not_a_default(self) -> None:
         command = server_command("TinyTitanServer", 8081, model=self.installed_model(),

@@ -78,6 +78,9 @@ final class ServerPromptStateStore: @unchecked Sendable {
 
     private struct State {
         var memory: [UUID: InferenceStateSnapshot] = [:]
+        /// The entry each RAM snapshot belongs to, kept so a snapshot pushed
+        /// out of RAM can still be written to disk with its metadata.
+        var memoryEntries: [UUID: ServerPromptCacheEntry] = [:]
         var memoryLRU: [UUID] = []
         var memoryBytes = 0
         var disk: [UUID: DiskRecord] = [:]
@@ -207,14 +210,15 @@ final class ServerPromptStateStore: @unchecked Sendable {
         var unbacked: [UUID] = []
         var diskError: String?
 
+        // Spill, not write-through: a snapshot that fits in RAM stays there,
+        // and the SSD is written only when a snapshot is too large for RAM,
+        // is pushed out of it, or is still there when the store goes away
+        // (`deinit`). Every reply used to write its whole snapshot to disk
+        // (~64 MB plus ~11 KB a token) even when RAM alone held it.
         if snapshot.payload.count <= configuration.memoryLimitBytes,
            configuration.memoryLimitBytes > 0 {
-            insertMemory(snapshot, id: entry.id)
-        }
-
-        if configuration.diskDirectory != nil,
-           configuration.diskLimitBytes > 0,
-           snapshot.payload.count <= configuration.diskLimitBytes {
+            insertMemory(snapshot, entry: entry)
+        } else if fitsDisk(snapshot) {
             do {
                 try writeDisk(entry: entry, snapshot: snapshot)
             } catch {
@@ -223,8 +227,11 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }
 
         let memoryEvicted = evictMemoryIfNeeded()
+        if let spillError = spill(memoryEvicted) {
+            diskError = diskError ?? spillError
+        }
         let diskEvicted = evictDiskIfNeeded()
-        for id in memoryEvicted + diskEvicted where !contains(id) {
+        for id in memoryEvicted.map(\.id) + diskEvicted where !contains(id) {
             if !unbacked.contains(id) { unbacked.append(id) }
         }
         if !contains(entry.id), !unbacked.contains(entry.id) {
@@ -277,8 +284,12 @@ final class ServerPromptStateStore: @unchecked Sendable {
                 payload: payload)
             if payload.count <= configuration.memoryLimitBytes,
                configuration.memoryLimitBytes > 0 {
-                insertMemory(snapshot, id: entryID)
-                _ = evictMemoryIfNeeded()
+                insertMemory(snapshot, entry: record.metadata.entry)
+                let evicted = evictMemoryIfNeeded()
+                if !evicted.isEmpty {
+                    // Disk writes stay on the serial queue.
+                    diskQueue.async { [self] in _ = spill(evicted) }
+                }
             }
             touchDisk(entryID)
             return (snapshot, "ssd")
@@ -325,6 +336,7 @@ final class ServerPromptStateStore: @unchecked Sendable {
                 if let snapshot = state.memory.removeValue(forKey: id) {
                     state.memoryBytes -= snapshot.payload.count
                 }
+                state.memoryEntries.removeValue(forKey: id)
                 state.memoryLRU.removeAll { $0 == id }
                 if let record = state.disk.removeValue(forKey: id) {
                     state.diskBytes -= record.metadata.descriptor.payloadBytes
@@ -338,14 +350,64 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }
     }
 
-    private func insertMemory(_ snapshot: InferenceStateSnapshot, id: UUID) {
+    private func insertMemory(_ snapshot: InferenceStateSnapshot,
+                              entry: ServerPromptCacheEntry) {
+        let id = entry.id
         state.withLock { state in
             if let previous = state.memory.updateValue(snapshot, forKey: id) {
                 state.memoryBytes -= previous.payload.count
             }
+            state.memoryEntries[id] = entry
             state.memoryBytes += snapshot.payload.count
         }
         touchMemory(id)
+    }
+
+    private func fitsDisk(_ snapshot: InferenceStateSnapshot) -> Bool {
+        configuration.diskDirectory != nil
+            && configuration.diskLimitBytes > 0
+            && snapshot.payload.count <= configuration.diskLimitBytes
+    }
+
+    /// A snapshot leaving RAM, with the entry needed to write it to disk.
+    private struct EvictedSnapshot: Sendable {
+        let id: UUID
+        let entry: ServerPromptCacheEntry?
+        let snapshot: InferenceStateSnapshot
+    }
+
+    /// Writes snapshots leaving RAM to disk, unless disk already holds them.
+    /// Returns the first write error. `touch: false` is for `deinit`, which
+    /// must not hand `self` to the disk queue.
+    private func spill(_ evicted: [EvictedSnapshot], touch: Bool = true) -> String? {
+        var firstError: String?
+        for item in evicted {
+            guard let entry = item.entry,
+                  fitsDisk(item.snapshot),
+                  state.withLock({ $0.disk[item.id] == nil }) else { continue }
+            do {
+                try writeDisk(entry: entry, snapshot: item.snapshot, touch: touch)
+            } catch {
+                firstError = firstError ?? String(describing: error)
+            }
+        }
+        return firstError
+    }
+
+    /// Flush what is only in RAM, so a restart (or a model unload) can resume
+    /// those conversations from disk. Nothing else holds the store here, so
+    /// no queued disk work can be running.
+    deinit {
+        let pending = state.withLock { state in
+            state.memoryLRU.compactMap { id -> EvictedSnapshot? in
+                guard state.disk[id] == nil, let snapshot = state.memory[id] else {
+                    return nil
+                }
+                return EvictedSnapshot(id: id, entry: state.memoryEntries[id],
+                                       snapshot: snapshot)
+            }
+        }
+        _ = spill(pending, touch: false)
     }
 
     private func touchMemory(_ id: UUID) {
@@ -375,15 +437,16 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }
     }
 
-    private func evictMemoryIfNeeded() -> [UUID] {
-        state.withLock { state -> [UUID] in
-            var evicted: [UUID] = []
+    private func evictMemoryIfNeeded() -> [EvictedSnapshot] {
+        state.withLock { state -> [EvictedSnapshot] in
+            var evicted: [EvictedSnapshot] = []
             while state.memoryBytes > configuration.memoryLimitBytes,
                   let id = state.memoryLRU.first {
                 state.memoryLRU.removeFirst()
+                let entry = state.memoryEntries.removeValue(forKey: id)
                 if let snapshot = state.memory.removeValue(forKey: id) {
                     state.memoryBytes -= snapshot.payload.count
-                    evicted.append(id)
+                    evicted.append(EvictedSnapshot(id: id, entry: entry, snapshot: snapshot))
                 }
             }
             return evicted
@@ -412,7 +475,8 @@ final class ServerPromptStateStore: @unchecked Sendable {
     }
 
     private func writeDisk(entry: ServerPromptCacheEntry,
-                           snapshot: InferenceStateSnapshot) throws {
+                           snapshot: InferenceStateSnapshot,
+                           touch: Bool = true) throws {
         guard let root = configuration.diskDirectory else { return }
         let id = entry.id
         let finalDirectory = root.appendingPathComponent(id.uuidString.lowercased())
@@ -470,8 +534,12 @@ final class ServerPromptStateStore: @unchecked Sendable {
                     modificationDate: Date())
                 state.disk[id] = record
                 state.diskBytes += snapshot.payload.count
+                if !touch {
+                    state.diskLRU.removeAll { $0 == id }
+                    state.diskLRU.append(id)
+                }
             }
-            touchDisk(id)
+            if touch { touchDisk(id) }
         } catch {
             try? fileManager.removeItem(at: temporaryDirectory)
             throw error

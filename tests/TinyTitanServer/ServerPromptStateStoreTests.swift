@@ -66,6 +66,84 @@ struct ServerPromptStateStoreTests {
         #expect(try store.loadSnapshot(entryID: second.id).snapshot == secondSnapshot)
     }
 
+    /// Spill, not write-through: a snapshot RAM can hold is not written to
+    /// the SSD, so a short conversation costs no disk writes at all.
+    @Test func snapshotThatFitsInMemoryIsNotWrittenToDisk() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ServerPromptStateStore(
+            configuration: ServerPromptCacheStorageConfiguration(
+                memoryLimitBytes: 64,
+                diskDirectory: root,
+                diskLimitBytes: 1_024))
+        let entry = makeEntry(tokens: [1])
+        let saved = await store.save(
+            entry: entry, snapshot: makeSnapshot(position: 1, payload: Data(repeating: 1, count: 6)))
+        #expect(saved.diskBytes == 0)
+        #expect(saved.memoryBytes == 6)
+        #expect(saved.unbackedEntryIDs.isEmpty)
+        #expect(!FileManager.default.fileExists(
+            atPath: root.appendingPathComponent(entry.id.uuidString.lowercased()).path))
+        #expect(try store.loadSnapshot(entryID: entry.id).tier == "ram")
+    }
+
+    /// A snapshot pushed out of RAM goes to disk instead of being dropped, so
+    /// returning to an older conversation is a disk read, not a re-prefill.
+    @Test func snapshotPushedOutOfMemorySpillsToDisk() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try ServerPromptStateStore(
+            configuration: ServerPromptCacheStorageConfiguration(
+                memoryLimitBytes: 10,
+                diskDirectory: root,
+                diskLimitBytes: 1_024))
+        let first = makeEntry(tokens: [1])
+        let second = makeEntry(tokens: [2])
+        let firstSnapshot = makeSnapshot(position: 1, payload: Data(repeating: 1, count: 6))
+        _ = await store.save(entry: first, snapshot: firstSnapshot)
+        let saved = await store.save(
+            entry: second, snapshot: makeSnapshot(position: 1, payload: Data(repeating: 2, count: 6)))
+
+        #expect(saved.diskError == nil)
+        #expect(saved.unbackedEntryIDs.isEmpty)
+        #expect(saved.memoryBytes == 6)
+        #expect(saved.diskBytes == 6)
+        #expect(store.contains(first.id))
+        let restored = try store.loadSnapshot(entryID: first.id)
+        #expect(restored.tier == "ssd")
+        #expect(restored.snapshot == firstSnapshot)
+    }
+
+    /// What is only in RAM is written out when the store goes away (server
+    /// shutdown, model unload), so the next store finds it on disk.
+    @Test func memoryOnlySnapshotIsFlushedToDiskOnRelease() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = ServerPromptCacheStorageConfiguration(
+            memoryLimitBytes: 64,
+            diskDirectory: root,
+            diskLimitBytes: 1_024)
+        let entry = makeEntry(tokens: [1, 2])
+        let snapshot = makeSnapshot(position: 2, payload: Data([1, 2, 3, 4, 5, 6, 7]))
+        do {
+            let writer = try ServerPromptStateStore(configuration: configuration)
+            let saved = await writer.save(entry: entry, snapshot: snapshot)
+            #expect(saved.diskBytes == 0)
+        }
+        // The save's disk-queue block can hold the last reference for a
+        // moment after `save` returns, so the flush lands shortly after.
+        let metadata = root.appendingPathComponent(entry.id.uuidString.lowercased())
+            .appendingPathComponent("metadata.json")
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: metadata.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let reader = try ServerPromptStateStore(configuration: configuration)
+        #expect(reader.loadEntries(domain: domain) == [entry])
+        let restored = try reader.loadSnapshot(entryID: entry.id)
+        #expect(restored.tier == "ssd")
+        #expect(restored.snapshot == snapshot)
+    }
+
     @Test func diskLRUEvictsOldestUnbackedSnapshot() async throws {
         let root = temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
