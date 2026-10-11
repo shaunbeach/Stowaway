@@ -296,6 +296,13 @@ public func run(args: Args,
                             occupancy.busyMillis, occupancy.spanMillis,
                             occupancy.spanMillis > 0
                                 ? 100 * occupancy.busyMillis / occupancy.spanMillis : 0)
+            // Where the idle sits, by the pair of roles each gap separates
+            // (the server prints the same table).
+            for gap in runner.kernelGPUGaps().prefix(8) {
+                lines += String(format: "  gap %-48s %8.1f ms  x%d\n",
+                                (gap.transition as NSString).utf8String!,
+                                gap.millis, gap.count)
+            }
             stderr.write(Data(lines.utf8))
         }
         if ProcessInfo.processInfo.environment["TURBO_FIELDFARE_PHASES"] == "1" {
