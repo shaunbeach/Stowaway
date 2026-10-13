@@ -4,7 +4,7 @@
 # seed:        1234
 # target:      qwen36-4 (4-bit)
 # captured-on: Mac16,12, 16 GB, macOS 26.7.1
-# commit:      e48def1
+# commit:      6461541
 ---
 
 
@@ -14,8 +14,9 @@ To determine the arrival time of the train, we need to calculate the total trave
    - Distance: 210 km
    - Speed: 84 km/h
    - Time taken = Distance / Speed = 210 km / 84 km/h = 2.5 hours
+   - 2.5 hours = 2 hours and 30 minutes
 
 2. **Stop:**
-   - Duration: 25 minutes = 25/60 hours = 0.4167 hours (approximately)
+   - The train stops for 25 minutes.
 
 3. **
