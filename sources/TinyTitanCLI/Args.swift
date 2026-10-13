@@ -40,6 +40,10 @@ public struct Args: Equatable, Sendable {
     public var prefillChunk: PrefillChunkChoice?
     public var kvCachePrecision: KVCachePrecision
     public var ropeScalingMode: RuntimeRoPEScalingMode
+    /// `--kld-base`: score against this llama.cpp logits file instead of
+    /// generating; `--kld-chunks` caps how many of its chunks are scored.
+    public var kldBase: String?
+    public var kldChunks: Int?
 
     public init(model: String,
                 prompt: String? = nil,
@@ -65,7 +69,9 @@ public struct Args: Equatable, Sendable {
                 rdadvise: String = "default",
                 prefillChunk: PrefillChunkChoice? = nil,
                 kvCachePrecision: KVCachePrecision = .int8,
-                ropeScalingMode: RuntimeRoPEScalingMode = .none) {
+                ropeScalingMode: RuntimeRoPEScalingMode = .none,
+                kldBase: String? = nil,
+                kldChunks: Int? = nil) {
         self.model = model
         self.prompt = prompt
         self.messagesFile = messagesFile
@@ -85,6 +91,8 @@ public struct Args: Equatable, Sendable {
         self.prefillChunk = prefillChunk
         self.kvCachePrecision = kvCachePrecision
         self.ropeScalingMode = ropeScalingMode
+        self.kldBase = kldBase
+        self.kldChunks = kldChunks
         self.seed = seed
         self.stops = stops
         self.quiet = quiet
@@ -181,6 +189,11 @@ extension Args {
                                 family whose chat template defines effort
                                 levels (Qwen3.8-Flash-Next); Ornith 1.5 and
                                 Qwen 3.6 reject it.
+      --kld-base <file>         Instead of generating, score this install
+                                against a llama.cpp reference file
+                                (the KL-divergence base llama-perplexity saves) and
+                                print mean/percentile KL divergence.
+      --kld-chunks <n>          Score only the first n chunks of it.
       --quiet                   Suppress the timing footer.
       --help                    Show this message.
     """
@@ -218,6 +231,8 @@ extension Args {
         var prefillChunk: PrefillChunkChoice?
         var kvCachePrecision: KVCachePrecision = .int8
         var ropeScalingMode: RuntimeRoPEScalingMode = .none
+        var kldBase: String?
+        var kldChunks: Int?
 
         var index = 0
         while index < argv.count {
@@ -351,6 +366,14 @@ extension Args {
                 kvCachePrecision = parsed
             case "--stop":
                 stops.append(try takeValue(argv, &index, flag: flag))
+            case "--kld-base":
+                kldBase = try takeValue(argv, &index, flag: flag)
+            case "--kld-chunks":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let parsed = Int(value), parsed > 0 else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                kldChunks = parsed
             default:
                 throw ArgsError.unknownFlag(flag)
             }
@@ -360,7 +383,7 @@ extension Args {
         if prompt != nil && messagesFile != nil {
             throw ArgsError.mutuallyExclusive("--prompt", "--messages-file")
         }
-        if prompt == nil && messagesFile == nil { throw ArgsError.modeMissing }
+        if prompt == nil && messagesFile == nil && kldBase == nil { throw ArgsError.modeMissing }
         if temperature > 0, topK == nil, let topP, topP < 1 {
             throw ArgsError.invalidValue(
                 flag: "--top-p",
@@ -407,7 +430,9 @@ extension Args {
                     rdadvise: rdadvise,
                     prefillChunk: prefillChunk,
                     kvCachePrecision: kvCachePrecision,
-                    ropeScalingMode: ropeScalingMode)
+                    ropeScalingMode: ropeScalingMode,
+                    kldBase: kldBase,
+                    kldChunks: kldChunks)
     }
 
     private static func takeValue(_ argv: [String],

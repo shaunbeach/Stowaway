@@ -30,7 +30,13 @@ func drive(_ args: Args) -> Int32 {
     let box = RunBox()
     let sem = DispatchSemaphore(value: 0)
     box.task = Task {
-        let result = await run(args: args)
+        let result: RunResult
+        if let base = args.kldBase {
+            result = await runKLDivergence(args: args, basePath: base,
+                                           chunkLimit: args.kldChunks)
+        } else {
+            result = await run(args: args)
+        }
         box.code = result.exitCode
         sem.signal()
     }
