@@ -1,0 +1,29 @@
+4.38.973.463 I cmn          init: llama threadpool init, n_threads = 4
+4.54.454.185 I 
+4.54.474.749 I system_info: n_threads = 4 (n_threads_batch = 4) / 10 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | FP16_VA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | SME = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | 
+4.54.477.796 I perplexity: saving all logits to ref-test1.bin
+4.54.477.814 I perplexity: tokenizing the input ..
+4.55.634.075 I perplexity: tokenization took 1156.26 ms
+4.55.634.169 I perplexity: calculating perplexity over 1 chunks, n_ctx=512, batch_size=512, n_seq=1
+7.49.938.320 I perplexity: 174.25 seconds per pass - ETA 2.90 minutes
+[1]4.0914,
+7.50.157.174 I Final estimate: PPL = 4.0914 +/- 0.56184
+
+      472.86 real        44.92 user        49.77 sys
+         11525914624  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+             4432506  page reclaims
+             4198715  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+              972861  voluntary context switches
+             1227711  involuntary context switches
+       1159977679109  instructions retired
+        354557043384  cycles elapsed
+         37295591648  peak memory footprint

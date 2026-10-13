@@ -1,0 +1,37 @@
+== import C3
+Source fingerprint: ea703ce168160e1c69e7c4a1fd366818f5620ed1
+Model: <external-drive>/tinytitan/models/qwen3.6-calibC3_35B_A3B_4Bit
+== sanity C3
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+== score C3
+score exit 0
+
+[kl-divergence over 8160 positions]
+  mean KLD     0.019155 ± 0.000617
+  median KLD   0.006596
+  90% KLD      0.041701
+  99% KLD      0.207999
+  99.9% KLD    0.651338
+  max KLD      2.012325
+  same top     94.424%
+  PPL(Q) 5.5219   PPL(base) 5.4663
+== build C1
+build exit 0
+== import C1
+Source fingerprint: ea703ce168160e1c69e7c4a1fd366818f5620ed1
+Model: <external-drive>/tinytitan/models/qwen3.6-calibC1_35B_A3B_4Bit
+== sanity C1
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+== score C1
+score exit 0
+
+[kl-divergence over 8160 positions]
+  mean KLD     0.018543 ± 0.000539
+  median KLD   0.006608
+  90% KLD      0.041632
+  99% KLD      0.213297
+  99.9% KLD    0.664035
+  max KLD      1.420091
+  same top     94.400%
+  PPL(Q) 5.5257   PPL(base) 5.4663
+== all done

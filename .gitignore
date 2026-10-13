@@ -67,3 +67,9 @@ models/gguf/
 
 # tools/add_model.sh stages a conversion beside the models folder
 add-model-staging/
+
+# Personal notes and raw logs with machine-specific paths (never committed)
+docs/personal/
+
+# Published study results: sanitized logs, kept despite *.log above
+!benchmark/results/qwen36-kld-2026-10/*.log
