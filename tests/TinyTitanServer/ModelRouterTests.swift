@@ -169,6 +169,18 @@ struct ModelRouterTests {
                                                   "\(Fixture.dense.id)@cpu"])
     }
 
+    @Test func theModelStartedWithIsListedFirst() throws {
+        let flashFirst = try Fixture.router(initial: Fixture.flash.id, log: RoutingEventLog())
+        #expect(flashFirst.servedModels.map(\.id) == [Fixture.flash.id, Fixture.alpha.id,
+                                                       Fixture.small.id, Fixture.dense.id,
+                                                       "\(Fixture.dense.id)@cpu"])
+        // A started model's engine alias stays beside it.
+        let denseFirst = try Fixture.router(initial: Fixture.dense.id, log: RoutingEventLog())
+        #expect(denseFirst.servedModels.map(\.id) == [Fixture.dense.id, "\(Fixture.dense.id)@cpu",
+                                                       Fixture.alpha.id, Fixture.flash.id,
+                                                       Fixture.small.id])
+    }
+
     @Test func theServerLevelIsFittedToEachModelAndLoadedThatWay() async throws {
         let log = RoutingEventLog()
         let router = try Fixture.router(reasoning: .on, log: log)

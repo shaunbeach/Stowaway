@@ -222,7 +222,12 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         guard let initial = served.first(where: { $0.id == initialModelID }) else {
             throw ModelRouterError.notInCatalog(initialModelID)
         }
-        self.servedModels = served
+        // The model the server was started with is listed first, with its
+        // engine aliases, and the rest keep catalog order: a client that takes
+        // the first `/v1/models` entry then asks for the model already loaded
+        // instead of swapping to whichever install sorts first.
+        let startedWith = served.filter { $0.id == initialModelID || $0.id.hasPrefix("\(initialModelID)@") }
+        self.servedModels = startedWith + served.filter { !startedWith.map(\.id).contains($0.id) }
         self.initialModelID = initialModelID
         self.initial = initial
         self.entries = entries
