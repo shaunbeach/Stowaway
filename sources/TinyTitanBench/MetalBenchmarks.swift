@@ -497,15 +497,24 @@ extension TinyTitanBench {
                                 iterations: Int,
                                 context: MetalContext) throws {
         let device = context.device
-        let qwen38 = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_HEAD_SHAPE"] == "qwen38"
-        let rows: UInt32 = 248_320
-        let n: UInt32 = qwen38 ? 2560 : 2048
+        let env = ProcessInfo.processInfo.environment
+        let qwen38 = env["TINYTITAN_BENCH_HEAD_SHAPE"] == "qwen38"
+        // TINYTITAN_BENCH_GEMV_SHAPE=MxN measures any projection, e.g. the
+        // GDN in_proj_qkv at 8192x2048.
+        let custom = env["TINYTITAN_BENCH_GEMV_SHAPE"].flatMap { spec -> (UInt32, UInt32)? in
+            let parts = spec.split(separator: "x").compactMap { UInt32($0) }
+            return parts.count == 2 ? (parts[0], parts[1]) : nil
+        }
+        let rows: UInt32 = custom?.0 ?? 248_320
+        let n: UInt32 = custom?.1 ?? (qwen38 ? 2560 : 2048)
         let groupCount = Int(n) / 64
         let bits: Int
         let kernel: String
         switch kernelName {
         case "head_affine4": bits = 4; kernel = "affine_quant_gemv_simd"
         case "head_int4": bits = 4; kernel = "dequant_int4_gemv_simd"
+        case "head_int8": bits = 8; kernel = "dequant_int8_gemv_simd"
+        case "head_int8v": bits = 8; kernel = "dequant_int8_gemv_vec"
         default: bits = 8; kernel = "affine_quant_gemv_simd"
         }
         let rowBytes = Int(n) * bits / 8
@@ -514,7 +523,13 @@ extension TinyTitanBench {
             memset(buf.contents(), Int32(value), bytes)
             return buf
         }
-        let w = makeBuffer(Int(rows) * rowBytes, 0x5A)
+        // TINYTITAN_BENCH_GEMV_COPIES=N cycles N distinct weight matrices, so a
+        // matrix is not still in the system cache from the previous launch --
+        // the way decode meets each layer's weights once per token.
+        let copies = max(1, Int(env["TINYTITAN_BENCH_GEMV_COPIES"] ?? "1") ?? 1)
+        let ws = (0..<copies).map { makeBuffer(Int(rows) * rowBytes, UInt8(0x50 + $0 % 16)) }
+        let w = ws[0]
+        _ = w
         let s = makeBuffer(Int(rows) * groupCount * 2, 0x3C)
         let bb = makeBuffer(Int(rows) * groupCount * 2, 0x00)
         let x = device.makeBuffer(length: Int(n) * 2, options: .storageModeShared)!
@@ -538,7 +553,8 @@ extension TinyTitanBench {
         enc.setBuffer(y, offset: 0, index: 4)
         enc.setBytes(&rowsVar, length: 4, index: 5)
         enc.setBytes(&nVar, length: 4, index: 6)
-        for _ in 0..<iterations {
+        for i in 0..<iterations {
+            if copies > 1 { enc.setBuffer(ws[i % copies], offset: 0, index: 0) }
             enc.dispatchThreadgroups(MTLSize(width: threadgroups, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         }
