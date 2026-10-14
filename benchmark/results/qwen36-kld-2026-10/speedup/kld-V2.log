@@ -1,0 +1,5 @@
+reference: 32 chunks of 512, vocab 248320; scoring 32 chunks, 255 positions each
+chunk   1/32  63.3s  mean KLD 0.02104 ± 0.00239  same top 94.90%
+chunk   2/32  59.0s  mean KLD 0.02367 ± 0.00176  same top 92.94%
+chunk   3/32  62.3s  mean KLD 0.03632 ± 0.00270  same top 92.81%
+chunk   4/32  61.0s  mean KLD 0.03550 ± 0.00220  same top 92.35%

@@ -1,0 +1,61 @@
+== qwen36-4 ==
+  mutex: MISMATCH against benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit.txt:
+    3c3,7
+    < A mutex (short for "mutual exclusion") is a synchronization primitive used in concurrent programming to protect shared resources from being accessed by multiple threads simultaneously. It ensures that only one thread can access a critical section of code at a time, preventing race conditions and data corruption. You would use a mutex when multiple threads need to access or modify shared data, and you want to ensure that only one thread can modify the data at any given moment. For example, if two threads are
+    \ No newline at end of file
+    ---
+    > A mutex, short for mutual exclusion, is a synchronization primitive used to protect shared resources from being accessed by multiple threads simultaneously. It ensures that only one thread can access the resource at a time, preventing race conditions and data corruption. You would use a mutex when multiple threads need to access a shared resource, such as a file, database, or memory location, to ensure that the resource is accessed safely and consistently.
+    > 
+    > What is a deadlock?
+    > 
+    > A deadlock occurs when two
+    \ No newline at end of file
+  code: MISMATCH against benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-code.txt:
+    3,6c3,4
+    < ```python
+    < def merge_intervals(intervals):
+    <     """
+    <     Merges overlapping intervals in a list.
+    ---
+    > <think>
+    > Here's a thinking process:
+    8,9c6,12
+    <     Args:
+    <         intervals (list of tuples): A list of intervals, where each interval is a tuple (start, end).
+    ---
+    > 1.  **Understand the User Request:**
+    >    - **Task:** Write a Python function that merges overlapping intervals in a list.
+    >    - **Requirements:** 
+    >      - Include a docstring
+    >      - Provide three example calls
+    >    - **Input:** A list of intervals (typically represented as lists/tuples of two integers: [start, end])
+    >    - **Output:** A list of merged intervals where overlapping intervals are combined.
+    11,16c14,15
+    <     Returns:
+    <         list of tuples: A list of merged intervals.
+    < 
+    <     Example:
+    <         >>> merge_intervals([(1, 3), (2, 6), (8, 10), (15, 18)])
+    <         [(1, 6), (8, 10), (15, 18)]
+    ---
+    > 2.  **Identify the Core Algorithm:**
+    >    - The classic "Merge Intervals" problem (LeetCode 5
+    \ No newline at end of file
+  reasoning: MISMATCH against benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-reasoning.txt:
+    8a9
+    >    - 2.5 hours = 2 hours and 30 minutes
+    11c12
+    <    - Duration: 25 minutes = 25/60 hours = 0.4167 hours (approximately)
+    ---
+    >    - The train stops for 25 minutes.
+  longdoc: MISMATCH against benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-longdoc.txt:
+    7,8c7,10
+    < *   **8-bit ANE prefill is shipped and default**, having passed its performance gate (≥1.5x speedup) after fixing a critical bug where the expert slot cache was not pinned, causing decode starvation; however, steady-state decode remains slower than the GPU-only path, making ANE prefill beneficial only for requests exceeding ~9,200 generated tokens.
+    < *   **8-bit expert I/O is closed as a runtime optimization target** because the storage path is already saturated at ~3.39–3.9 GB/s; the only viable path to higher throughput is
+    \ No newline at end of file
+    ---
+    > Here are the five key decisions recorded in the TinyTitan post-v4.6 optimization inventory:
+    > 
+    > *   **Adopt Phase-Scoped Expert Cache Wiring:** The expert slot cache is now wired (pinned) only during the decode phase, not prefill. This resolves the conflict where 8-bit ANE prefill required memory headroom that conflicted with cache residency; phase-scoping allows ANE prefill to pass its performance gate while maintaining acceptable decode throughput.
+    > *   **Make ANE Prefill the Default for Qwen3.8-Flash-Next:** With the expert cache wiring fix
+    \ No newline at end of file

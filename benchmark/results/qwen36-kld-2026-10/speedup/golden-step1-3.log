@@ -1,0 +1,18 @@
+== ornith-4 ==
+  mutex: ok — output identical to baseline
+  code: ok — output identical to baseline
+  reasoning: ok — output identical to baseline
+  longdoc: ok — output identical to baseline
+== qwen36-4 ==
+  mutex: ok — output identical to baseline
+  code: ok — output identical to baseline
+  reasoning: ok — output identical to baseline
+  longdoc: MISMATCH against benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-longdoc.txt:
+    9,10c9,10
+    < *   **Adopt Phase-Scoped Expert Cache Wiring:** The expert slot cache is now wired (pinned) only during the decode phase, not prefill. This resolves the conflict where 8-bit ANE prefill required memory headroom that conflicted with cache residency; phase-scoping allows ANE prefill to pass its performance gate while maintaining acceptable decode throughput.
+    < *   **Make ANE Prefill the Default for Qwen3.8-Flash-Next:** With the expert cache wiring fix
+    \ No newline at end of file
+    ---
+    > *   **Adopt Phase-Scoped Expert Cache Wiring:** The expert slot cache is now wired (pinned) only during the decode phase, not prefill. This resolves the conflict where 8-bit ANE prefill required memory headroom that caused decode starvation; the new policy allows ANE prefill to pass its performance gate at 8-bit while maintaining acceptable decode performance at 4-bit.
+    > *   **Make ANE Prefill the Default for Qwen3.8-Flash-Next:**
+    \ No newline at end of file

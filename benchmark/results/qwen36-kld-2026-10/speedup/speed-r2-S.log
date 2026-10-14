@@ -1,0 +1,25 @@
+TinyTitan profile model=qwen3.6-35b-a3b bits=4 family=qwen36 tabled budget=9216MiB prefetch=1 chunk=4096 sampling=0.6/20/0.95 topk_simd=true attn_simd=true hc_fused=false qsa_select=false keep_wired=true slot_layout=early-heavy
+vision: ~/.tinytitan/mmproj/qwen3.6-35b-a3b.gguf (found for qwen3.6-35b-a3b-4bit; images 1024...1024 tokens)
+[2026-10-14T00:31:22Z] model loaded qwen3.6-35b-a3b_4-Bit on the gpu prompt_cache=off reasoning=off
+[2026-10-14T00:31:22Z] watchdogs=off
+[2026-10-14T00:31:22Z] request chatcmpl-b80e3e831af344338fafc1eedd8b36ab accepted streaming=true
+[2026-10-14T00:31:22Z] request chatcmpl-b80e3e831af344338fafc1eedd8b36ab generating
+[2026-10-14T00:31:49Z] request chatcmpl-b80e3e831af344338fafc1eedd8b36ab completed in 27.064s prompt=1822 cached=0 completion=256 finish=length
+[2026-10-14T00:31:49Z] request chatcmpl-ec6eb7d839a341d59f3e0bcf62250724 accepted streaming=true
+[2026-10-14T00:31:49Z] request chatcmpl-ec6eb7d839a341d59f3e0bcf62250724 generating
+[2026-10-14T00:32:10Z] request chatcmpl-ec6eb7d839a341d59f3e0bcf62250724 completed in 20.327s prompt=1822 cached=0 completion=256 finish=length
+[2026-10-14T00:32:10Z] request chatcmpl-8318aca15923434bb82665203826e262 accepted streaming=true
+[2026-10-14T00:32:10Z] request chatcmpl-8318aca15923434bb82665203826e262 generating
+[2026-10-14T00:32:30Z] request chatcmpl-8318aca15923434bb82665203826e262 completed in 20.132s prompt=1822 cached=0 completion=256 finish=length
+TinyTitan ram target=9.00G cache=6.33G slots=96 resident_floor=1.79G estimate=8.12G
+catalog: 1 models (1 gpu, 0 cpu) in ~/.tinytitan/models-bench; loaded qwen3.6-35b-a3b_4-Bit
+TinyTitanServer 5.10 ready at http://127.0.0.1:8081 models=1 initial=qwen3.6-35b-a3b_4-Bit engine=gpu context=262144 concurrency=1 prompt_cache=off reasoning=off dynamic=on idle_unload=3600s
+TinyTitan generation prefill_s=9.457 decode_s=17.598 decode_tok_s=14.547
+TinyTitan runner cb1_ms=2.399 io_ms=22.962 cb2_ms=0.281 head_ms=3.617 head_fused_ms=0.000 rdadvise_ms=1.039 wait_ms=34.631 body_ms=62.901 rdadvise_calls=7479 rdadvise_mib=12696.8 expert_hit_rate=0.8840 expert_hits=74076 expert_misses=9723 expert_evictions=7851 expert_reloads=4657 expert_read_mib=16407.6 expert_load_p50_ms=1.000 expert_load_p95_ms=8.000 expert_load_p99_ms=8.000 io_hidden_pct=26.47 hit_fixup_layers=4581 router_readback_ms=0.0074 cache_plan_ms=0.9738 io_queue_ms=0.0811 io_completion_to_fixup_ms=0.3746 io_host_waits=4582 io_host_waits_avoided=5618 gpu_classified_hits=0 gpu_classified_misses=0 gpu_all_hit_layers=0 prefetch_issued_per_token=21.86 prefetch_adopted_per_token=7.69 pre_ms=0.003 pre_release_ms=0.001 pre_pin_ms=0.002 pre_reserve_ms=0.001 embed_ms=0.166 gather_ms=0.000 loop_sample_ms=0.453 loop_progress_ms=0.028 loop_other_ms=0.483
+TinyTitan prefetch_ring begins=9945 free=0.94 submitted=0.00 inflight=0.06 held=0.00 spec_ops=5596 spec_queue_ms=0.01 spec_load_ms=0.84
+TinyTitan generation prefill_s=6.507 decode_s=13.810 decode_tok_s=18.537
+TinyTitan runner cb1_ms=2.383 io_ms=14.714 cb2_ms=0.273 head_ms=3.057 head_fused_ms=0.000 rdadvise_ms=0.670 wait_ms=29.398 body_ms=48.793 rdadvise_calls=4966 rdadvise_mib=8412.2 expert_hit_rate=0.9416 expert_hits=80433 expert_misses=4985 expert_evictions=5903 expert_reloads=5903 expert_read_mib=8412.2 expert_load_p50_ms=1.000 expert_load_p95_ms=4.000 expert_load_p99_ms=4.000 io_hidden_pct=27.50 hit_fixup_layers=3449 router_readback_ms=0.0069 cache_plan_ms=0.7816 io_queue_ms=0.0640 io_completion_to_fixup_ms=0.2953 io_host_waits=3449 io_host_waits_avoided=6751 gpu_classified_hits=0 gpu_classified_misses=0 gpu_all_hit_layers=0 prefetch_issued_per_token=17.32 prefetch_adopted_per_token=3.59 pre_ms=0.003 pre_release_ms=0.001 pre_pin_ms=0.002 pre_reserve_ms=0.001 embed_ms=0.164 gather_ms=0.000 loop_sample_ms=0.408 loop_progress_ms=0.025 loop_other_ms=0.436
+TinyTitan prefetch_ring begins=19890 free=0.92 submitted=0.00 inflight=0.08 held=0.00 spec_ops=10030 spec_queue_ms=0.01 spec_load_ms=0.80
+TinyTitan generation prefill_s=6.505 decode_s=13.616 decode_tok_s=18.801
+TinyTitan runner cb1_ms=2.375 io_ms=13.922 cb2_ms=0.271 head_ms=3.038 head_fused_ms=0.000 rdadvise_ms=0.640 wait_ms=29.065 body_ms=47.611 rdadvise_calls=4741 rdadvise_mib=8042.6 expert_hit_rate=0.9442 expert_hits=80652 expert_misses=4766 expert_evictions=5668 expert_reloads=5377 expert_read_mib=8042.6 expert_load_p50_ms=1.000 expert_load_p95_ms=4.000 expert_load_p99_ms=4.000 io_hidden_pct=27.75 hit_fixup_layers=3347 router_readback_ms=0.0069 cache_plan_ms=0.7714 io_queue_ms=0.0624 io_completion_to_fixup_ms=0.2883 io_host_waits=3347 io_host_waits_avoided=6853 gpu_classified_hits=0 gpu_classified_misses=0 gpu_all_hit_layers=0 prefetch_issued_per_token=16.34 prefetch_adopted_per_token=3.52 pre_ms=0.003 pre_release_ms=0.001 pre_pin_ms=0.002 pre_reserve_ms=0.001 embed_ms=0.159 gather_ms=0.000 loop_sample_ms=0.870 loop_progress_ms=0.026 loop_other_ms=0.897
+TinyTitan prefetch_ring begins=29835 free=0.92 submitted=0.00 inflight=0.08 held=0.00 spec_ops=14211 spec_queue_ms=0.01 spec_load_ms=0.79

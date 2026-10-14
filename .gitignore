@@ -72,4 +72,4 @@ add-model-staging/
 docs/personal/
 
 # Published study results: sanitized logs, kept despite *.log above
-!benchmark/results/qwen36-kld-2026-10/*.log
+!benchmark/results/qwen36-kld-2026-10/**/*.log

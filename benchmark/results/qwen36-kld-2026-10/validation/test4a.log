@@ -1,0 +1,48 @@
+
+=== ~/.tinytitan/models-bench/qwen3.6_35B_A3B_4Bit
+  ok   want=45           got='45'
+  ok   want=91           got='91'
+  ok   want=11           got='11'
+  ok   want=105          got='105'
+  ok   want=3            got='3'
+  ok   want=0.07         got='0.07'
+  ok   want=Canberra     got='Canberra'
+  ok   want=63           got='63'
+  ok   want=yes          got='Yes'
+  ok   want=[1,2,3,4,5]  got='[1, 2, 3, 4, 5]'
+  ok   want=30           got='30'
+  ok   want=Austen       got='Jane Austen'
+  ok   want=1024         got='1024'
+  ok   want=desserts     got='desserts'
+  ok   want=Saturday     got='Saturday'
+  ok   want=28           got='28'
+  ok   want=carrot       got='carrot'
+  ok   want=72           got='72'
+  ok   want=150          got='150'
+  ok   want=5040         got='5040'
+
+=== ~/.tinytitan/models/qwen3.6_35B_A3B_4Bit
+  ok   want=45           got='45'
+  ok   want=91           got='91'
+  ok   want=11           got='11'
+  ok   want=105          got='105'
+  ok   want=3            got='3'
+  ok   want=0.07         got='0.07'
+  ok   want=Canberra     got='Canberra'
+  ok   want=63           got='63'
+  ok   want=yes          got='Yes'
+  ok   want=[1,2,3,4,5]  got='[1, 2, 3, 4, 5]'
+  ok   want=30           got='30'
+  ok   want=Austen       got='Jane Austen'
+  ok   want=1024         got='1024'
+  ok   want=desserts     got='desserts'
+  ok   want=Saturday     got='Saturday'
+  ok   want=28           got='28'
+  ok   want=carrot       got='carrot'
+  ok   want=72           got='72'
+  ok   want=150          got='150'
+  ok   want=5040         got='5040'
+
+=== totals
+  ~/.tinytitan/models-bench/qwen3.6_35B_A3B_4Bit 20/20
+  ~/.tinytitan/models/qwen3.6_35B_A3B_4Bit 20/20

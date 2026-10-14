@@ -1,0 +1,57 @@
+1	P	cold	ttft 28.657s decode 6.439 tok/s (256 tok) total 68.259s rss 7.46 GB
+1	P	warm	ttft 27.229s decode 7.489 tok/s (256 tok) total 61.280s rss 7.46 GB
+1	P	sampled	ttft 27.216s decode 7.671 tok/s (256 tok) total 60.458s rss 7.46 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 48422 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+1	Q	cold	ttft 12.297s decode 9.500 tok/s (256 tok) total 39.142s rss 8.63 GB
+1	Q	warm	ttft 7.861s decode 11.804 tok/s (256 tok) total 29.466s rss 8.73 GB
+1	Q	sampled	ttft 7.832s decode 9.773 tok/s (256 tok) total 33.925s rss 8.73 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 48843 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+1	R	cold	ttft 11.857s decode 10.395 tok/s (256 tok) total 36.388s rss 9.19 GB
+1	R	warm	ttft 7.521s decode 13.087 tok/s (256 tok) total 27.008s rss 9.26 GB
+1	R	sampled	ttft 7.668s decode 10.463 tok/s (256 tok) total 32.041s rss 9.26 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 49085 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+1	S	cold	ttft 9.974s decode 14.576 tok/s (256 tok) total 27.468s rss 8.07 GB
+1	S	warm	ttft 6.558s decode 18.455 tok/s (256 tok) total 20.376s rss 8.36 GB
+1	S	sampled	ttft 6.539s decode 18.749 tok/s (256 tok) total 20.141s rss 8.36 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 49313 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+2	S	cold	ttft 9.480s decode 14.491 tok/s (256 tok) total 27.078s rss 8.17 GB
+2	S	warm	ttft 6.531s decode 18.465 tok/s (256 tok) total 20.342s rss 8.36 GB
+2	S	sampled	ttft 6.530s decode 18.729 tok/s (256 tok) total 20.146s rss 8.36 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 49487 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+2	R	cold	ttft 12.550s decode 10.224 tok/s (256 tok) total 37.493s rss 9.34 GB
+2	R	warm	ttft 7.594s decode 13.233 tok/s (256 tok) total 26.865s rss 9.41 GB
+2	R	sampled	ttft 7.644s decode 10.523 tok/s (256 tok) total 31.878s rss 9.41 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 49659 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+2	Q	cold	ttft 11.944s decode 10.052 tok/s (256 tok) total 37.313s rss 8.69 GB
+2	Q	warm	ttft 7.743s decode 11.841 tok/s (256 tok) total 29.280s rss 8.99 GB
+2	Q	sampled	ttft 7.804s decode 10.004 tok/s (256 tok) total 33.295s rss 8.99 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 49889 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+2	P	cold	ttft 28.468s decode 6.840 tok/s (256 tok) total 65.751s rss 7.46 GB
+2	P	warm	ttft 27.172s decode 7.309 tok/s (256 tok) total 62.059s rss 7.46 GB
+2	P	sampled	ttft 27.098s decode 8.770 tok/s (256 tok) total 56.174s rss 7.46 GB
+cool-down 75 s
+<work>/speedup/speed2.sh: line 42: 50128 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$T/speed-r$r-$a.rss"
+done

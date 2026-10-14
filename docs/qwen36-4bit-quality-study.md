@@ -844,3 +844,105 @@ general-purpose affine GEMV) and belongs to the deferred kernel work
 - the step 4 kernel work for C1's 8-bit attention decode;
 - an imatrix that covers the output head (computed locally with
   llama.cpp), which may make a 4-bit head viable.
+
+## 14. Step 4: 8-bit decode kernels (14 October 2026)
+
+### 14.1 Where the time went
+
+**Kernels in isolation.** `TinyTitanBench head_*` gained
+`TINYTITAN_BENCH_GEMV_SHAPE=MxN` (any projection) and
+`TINYTITAN_BENCH_GEMV_COPIES=N` (cycle N distinct weight matrices, so each
+read comes from DRAM, as in decode). With the weights coming from DRAM, the
+generic 8-bit kernel (`affine_quant_gemv_simd` at bits=8) ran at 73–90 GB/s at
+the decode shapes, the dedicated `dequant_int8_gemv_simd` at 78–95, and the
+int4 kernel at a steady ~104. Both 8-bit kernels give each lane 2 bytes of a
+64-byte group per iteration and reload scale/bias in every lane.
+
+**Two hypotheses rejected:**
+- **Paging.** Wired memory rose 9.03 GiB when C1 loaded: the 6.33 GB cache
+  plus the 2.62 GB resident weights, so both `mlock`s succeeded.
+- **`TINYTITAN_KERNEL_SPLIT=1` as a measure of per-kernel cost.** It puts
+  each kernel in its own command buffer. The plain 4-bit install's fused
+  kernels then measured as slow as C1's 8-bit ones, so the per-buffer
+  overhead swamps kernel differences. Those numbers were discarded.
+
+### 14.2 Changes
+
+1. **`dequant_int8_gemv_vec`** (`dequant_int8.metal`): the int4 kernel's
+   structure at 8 bits.
+   - A lane reads 8 contiguous bytes (four `ushort` loads; resident tensors
+     are only 2-byte aligned) and two `half4` of x, so 32 lanes cover 4 groups
+     per pass, 8 lanes per group.
+   - The affine factoring is kept per group; a 2-bytes-a-lane tail covers
+     group counts that are not a multiple of 4.
+   - `AffineQuantGEMV` uses it for every single-row 8-bit GEMV (role
+     projections, `out_proj`/`o_proj`, the 8-bit head, slot GEMVs). An x
+     offset that is not 8-byte aligned keeps the generic kernel; the two-row
+     MTP path is unchanged.
+2. **`gdn_in_proj_gemv_i8`** (`gdn.metal`): the four 8-bit GDN input
+   projections (`qkv`, `z`, `a`, `b`) in one dispatch, as the int4 path
+   already did. The row body is a copy of the vectorized one (the module must
+   be self-contained), so it is byte-identical to four separate vectorized
+   GEMVs.
+3. **`TINYTITAN_INT8_GEMV=affine`** turns both off, for A/B runs.
+
+**Kernel speed (DRAM-cycled, per launch):**
+
+| Shape | Generic 8-bit | **Vectorized 8-bit** | int4 |
+|---|---|---|---|
+| 8192×2048 | 225 µs | **169 µs** (105 GB/s) | 94 µs |
+| 4096×2048 | 102 µs | **92 µs** | 45 µs |
+| 2048×4096 | 111 µs | **93 µs** | 46 µs |
+| 2048×512 | 15.8 µs | **11.4 µs** | 7.9 µs |
+| 248,320×2048 (head) | 6.03 ms | **5.25 ms** (103 GB/s) | 2.84 ms |
+
+### 14.3 Checks
+
+- **New tests:**
+  - `int8GemvMatchesTheAffineReference` at 2048, 320 and 512 columns,
+    against an exact CPU affine dot, with an unaligned-x fallback case;
+  - `fusedInt8InputProjectionMatchesSeparateGEMVs`, byte-identical, at 256,
+    320 and 192 columns, with an offset and a ragged threadgroup.
+- **Full suite:** 1,592 tests pass. Lint is clean (converter gate not
+  checked: `ml_dtypes` missing).
+- **`ornith-4` golden:** byte-identical. 4-bit installs and the 8-bit routers
+  are untouched.
+- **`qwen36-4` golden:** `mutex`, `code` and `reasoning` are byte-identical;
+  `longdoc` changed (summation order).
+- **KLD, C1, 512-token windows:** 0.0195 ± 0.0009, against 0.0189 ± 0.0006
+  before.
+  - Median 0.00653 (was 0.00661); 90 % 0.0415 (same); same-top 94.24 %
+    (same).
+  - The whole difference in the mean is one position whose KLD went to 5.33.
+    One position adds about 0.00065 to a mean over 8,160, which is the full
+    gap. Equivalent.
+
+### 14.4 Speed
+
+Server, C1, `--ram-budget 10G`, one binary, A = `TINYTITAN_INT8_GEMV=affine`,
+B = default. 3 rounds (A B, B A, A B), 150 s cool-downs.
+
+| | A (generic kernels) | **B (vectorized + fused)** | Change |
+|---|---|---|---|
+| Warm greedy decode | 12.96 / 13.25 / 13.10 tok/s | **14.03 / 13.96 / 13.77** | **+6 %** |
+| **Sampled decode (0.6)** | 9.87 / 9.97 / 9.10 | **12.95 / 13.28 / 13.07** | **+36 %** |
+| Attention encode `cb1`, ms/token | 5.8–9.6 | **2.7–2.9** | |
+| Head, ms/token | 6.9–10.7 | **5.5–6.0** | |
+| Time to first token | ~7.6 s | ~7.6 s | |
+
+- Text hashes repeat within each arm.
+- **The per-request variance (§13.6) is gone.** Under the generic kernels the
+  sampled requests showed doubled encode and head times; under B every
+  request is flat.
+
+### 14.5 Where C1 stands now
+
+| | Start of this work | Now (`--ram 10`) | Original |
+|---|---|---|---|
+| Quality (mean KLD) | 0.0185 | 0.0195 (same within noise) | 0.0746 |
+| Decode, greedy / sampled | 8.2 / 8.5 tok/s | **13.9 / 13.1** | 18.5 / 18.7 |
+| Time to first token (1.8k prompt) | 27 s | **7.6 s** | 6.5 s |
+
+The remaining decode gap to the original is mostly bytes: 8-bit attention
+reads twice the data on a bandwidth-bound machine, and the kernels now run
+near that bandwidth.

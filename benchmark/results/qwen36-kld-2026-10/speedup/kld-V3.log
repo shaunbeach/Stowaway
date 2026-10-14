@@ -1,0 +1,43 @@
+reference: 32 chunks of 512, vocab 248320; scoring 32 chunks, 255 positions each
+chunk   1/32  39.3s  mean KLD 0.03617 ± 0.00767  same top 93.33%
+chunk   2/32  39.5s  mean KLD 0.03330 ± 0.00418  same top 91.96%
+chunk   3/32  42.3s  mean KLD 0.06143 ± 0.00699  same top 91.50%
+chunk   4/32  35.9s  mean KLD 0.06071 ± 0.00583  same top 90.88%
+chunk   5/32  39.9s  mean KLD 0.05671 ± 0.00472  same top 91.22%
+chunk   6/32  33.2s  mean KLD 0.05521 ± 0.00399  same top 91.57%
+chunk   7/32  32.7s  mean KLD 0.05458 ± 0.00348  same top 91.04%
+chunk   8/32  40.5s  mean KLD 0.05503 ± 0.00324  same top 90.69%
+chunk   9/32  39.2s  mean KLD 0.05329 ± 0.00293  same top 90.41%
+chunk  10/32  36.4s  mean KLD 0.05232 ± 0.00274  same top 90.31%
+chunk  11/32  36.5s  mean KLD 0.05149 ± 0.00257  same top 90.34%
+chunk  12/32  37.8s  mean KLD 0.05112 ± 0.00241  same top 90.36%
+chunk  13/32  41.7s  mean KLD 0.05204 ± 0.00242  same top 90.32%
+chunk  14/32  45.7s  mean KLD 0.05064 ± 0.00226  same top 90.36%
+chunk  15/32  41.0s  mean KLD 0.04926 ± 0.00212  same top 90.56%
+chunk  16/32  42.0s  mean KLD 0.04802 ± 0.00200  same top 90.81%
+chunk  17/32  46.9s  mean KLD 0.04640 ± 0.00188  same top 90.87%
+chunk  18/32  44.0s  mean KLD 0.04559 ± 0.00179  same top 90.96%
+chunk  19/32  41.7s  mean KLD 0.04525 ± 0.00171  same top 91.12%
+chunk  20/32  43.0s  mean KLD 0.04537 ± 0.00167  same top 91.14%
+chunk  21/32  46.2s  mean KLD 0.04483 ± 0.00160  same top 91.26%
+chunk  22/32  47.3s  mean KLD 0.04526 ± 0.00156  same top 91.41%
+chunk  23/32  49.6s  mean KLD 0.04580 ± 0.00153  same top 91.42%
+chunk  24/32  49.5s  mean KLD 0.04571 ± 0.00154  same top 91.45%
+chunk  25/32  45.4s  mean KLD 0.04652 ± 0.00157  same top 91.50%
+chunk  26/32  44.2s  mean KLD 0.04690 ± 0.00155  same top 91.40%
+chunk  27/32  43.5s  mean KLD 0.04704 ± 0.00151  same top 91.33%
+chunk  28/32  44.8s  mean KLD 0.04680 ± 0.00146  same top 91.36%
+chunk  29/32  44.1s  mean KLD 0.04650 ± 0.00143  same top 91.35%
+chunk  30/32  43.0s  mean KLD 0.04631 ± 0.00139  same top 91.42%
+chunk  31/32  42.6s  mean KLD 0.04624 ± 0.00135  same top 91.40%
+chunk  32/32  43.5s  mean KLD 0.04642 ± 0.00133  same top 91.37%
+
+[kl-divergence over 8160 positions]
+  mean KLD     0.046423 ± 0.001332
+  median KLD   0.018578
+  90% KLD      0.100970
+  99% KLD      0.466680
+  99.9% KLD    1.679106
+  max KLD      3.036894
+  same top     91.373%
+  PPL(Q) 5.5540   PPL(base) 5.4663

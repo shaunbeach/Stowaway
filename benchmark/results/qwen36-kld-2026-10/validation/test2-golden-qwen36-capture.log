@@ -1,0 +1,5 @@
+== qwen36-4 ==
+  mutex: captured -> benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit.txt (511 bytes)
+  code: captured -> benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-code.txt (529 bytes)
+  reasoning: captured -> benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-reasoning.txt (383 bytes)
+  longdoc: captured -> benchmark/golden/Mac16,12/qwen3.6-35b-a3b-4bit-longdoc.txt (566 bytes)

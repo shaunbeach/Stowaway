@@ -1,0 +1,37 @@
+r1 A warm1: ttft 12.354s decode 10.300 tok/s sha bc2c9cbe7a41
+r1 A warm: ttft 7.679s decode 12.962 tok/s sha bc2c9cbe7a41
+r1 A sampled: ttft 7.514s decode 9.866 tok/s sha 5dae95124956
+    cb1 6.147 io 25.121 head 8.667 wait 50.552 body 85.664 hit 0.9022
+    cb1 5.901 io 16.091 head 7.057 wait 42.564 body 67.606 hit 0.9544
+    cb1 8.335 io 20.909 head 9.576 wait 54.240 body 87.850 hit 0.9350
+r1 B warm1: ttft 12.115s decode 10.979 tok/s sha c865d53ef01b
+r1 B warm: ttft 7.544s decode 14.031 tok/s sha c865d53ef01b
+r1 B sampled: ttft 7.645s decode 12.954 tok/s sha 0aa6a0b5a30c
+    cb1 2.837 io 25.866 head 5.926 wait 50.081 body 82.369 hit 0.8989
+    cb1 2.705 io 17.390 head 5.509 wait 40.560 body 63.325 hit 0.9502
+    cb1 2.757 io 18.929 head 5.676 wait 43.808 body 68.403 hit 0.9458
+r2 B warm1: ttft 11.988s decode 10.920 tok/s sha c865d53ef01b
+r2 B warm: ttft 7.564s decode 13.957 tok/s sha c865d53ef01b
+r2 B sampled: ttft 7.607s decode 13.275 tok/s sha 0aa6a0b5a30c
+    cb1 2.915 io 25.570 head 5.990 wait 50.672 body 82.798 hit 0.8996
+    cb1 2.737 io 17.480 head 5.499 wait 40.838 body 63.729 hit 0.9507
+    cb1 2.736 io 18.688 head 5.597 wait 42.436 body 66.708 hit 0.9451
+r2 A warm1: ttft 11.998s decode 10.522 tok/s sha bc2c9cbe7a41
+r2 A warm: ttft 7.763s decode 13.246 tok/s sha bc2c9cbe7a41
+r2 A sampled: ttft 7.527s decode 9.965 tok/s sha 5dae95124956
+    cb1 6.030 io 24.328 head 8.595 wait 49.615 body 83.669 hit 0.9018
+    cb1 5.848 io 15.899 head 6.864 wait 41.456 body 66.161 hit 0.9536
+    cb1 8.093 io 21.408 head 9.433 wait 53.240 body 87.048 hit 0.9345
+r3 A warm1: ttft 12.123s decode 10.043 tok/s sha bc2c9cbe7a41
+r3 A warm: ttft 7.540s decode 13.097 tok/s sha bc2c9cbe7a41
+r3 A sampled: ttft 7.569s decode 9.098 tok/s sha 5dae95124956
+    cb1 6.506 io 24.633 head 9.218 wait 52.374 body 87.465 hit 0.9019
+    cb1 6.148 io 15.331 head 7.044 wait 42.329 body 66.813 hit 0.9544
+    cb1 9.606 io 21.372 head 10.691 wait 59.138 body 94.899 hit 0.9356
+r3 B warm1: ttft 11.954s decode 11.070 tok/s sha c865d53ef01b
+r3 B warm: ttft 7.742s decode 13.770 tok/s sha c865d53ef01b
+r3 B sampled: ttft 7.500s decode 13.071 tok/s sha 0aa6a0b5a30c
+    cb1 2.823 io 25.585 head 5.951 wait 49.648 body 81.623 hit 0.8983
+    cb1 2.712 io 17.731 head 5.532 wait 41.544 body 64.642 hit 0.9507
+    cb1 2.766 io 18.489 head 5.685 wait 43.598 body 67.717 hit 0.9461
+speed3 done

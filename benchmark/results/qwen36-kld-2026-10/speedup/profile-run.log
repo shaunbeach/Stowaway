@@ -1,0 +1,13 @@
+A1 exit 0
+
+[stop=maxTokens prefill=1822tok/9.88s new=256tok decode=17.99s tok/s=14.230]
+B1 exit 0
+
+[stop=maxTokens prefill=1822tok/28.63s new=256tok decode=25.77s tok/s=9.932]
+A2 exit 0
+
+[stop=maxTokens prefill=1822tok/9.76s new=256tok decode=16.99s tok/s=15.071]
+B2 exit 0
+
+[stop=maxTokens prefill=1822tok/28.60s new=256tok decode=26.30s tok/s=9.734]
+profile done

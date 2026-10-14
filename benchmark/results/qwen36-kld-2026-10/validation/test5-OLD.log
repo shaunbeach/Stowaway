@@ -1,0 +1,15 @@
+reference: 4 chunks of 4096, vocab 248320; scoring 4 chunks, 2047 positions each
+chunk   1/4  287.1s  mean KLD 0.09116 ± 0.00397  same top 85.34%
+chunk   2/4  252.7s  mean KLD 0.07615 ± 0.00240  same top 86.74%
+chunk   3/4  281.0s  mean KLD 0.07113 ± 0.00195  same top 87.79%
+chunk   4/4  230.3s  mean KLD 0.07310 ± 0.00172  same top 88.26%
+
+[kl-divergence over 8188 positions]
+  mean KLD     0.073096 ± 0.001719
+  median KLD   0.036112
+  90% KLD      0.159233
+  99% KLD      0.707597
+  99.9% KLD    1.840973
+  max KLD      4.333461
+  same top     88.263%
+  PPL(Q) 5.2592   PPL(base) 5.0621

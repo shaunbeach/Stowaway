@@ -1,0 +1,6 @@
+model-00001-of-00005.safetensors: 24 tensors re-quantized to 4-bit, 17s
+model-00002-of-00005.safetensors: 30 tensors re-quantized to 4-bit, 34s
+model-00003-of-00005.safetensors: 33 tensors re-quantized to 4-bit, 51s
+model-00004-of-00005.safetensors: 33 tensors re-quantized to 4-bit, 70s
+model-00005-of-00005.safetensors: 1 tensors re-quantized to 4-bit, 99s
+121 tensors in roles head,shared

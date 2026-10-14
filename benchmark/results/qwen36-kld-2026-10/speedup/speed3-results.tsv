@@ -1,0 +1,13 @@
+round	arm	req	ttft_s	decode_tok_s	sha	cb1	io	head	wait	body	hit
+1	A	warm	7.679	12.962	bc2c9cbe7a41
+1	A	sampled	7.514	9.866	5dae95124956
+1	B	warm	7.544	14.031	c865d53ef01b
+1	B	sampled	7.645	12.954	0aa6a0b5a30c
+2	B	warm	7.564	13.957	c865d53ef01b
+2	B	sampled	7.607	13.275	0aa6a0b5a30c
+2	A	warm	7.763	13.246	bc2c9cbe7a41
+2	A	sampled	7.527	9.965	5dae95124956
+3	A	warm	7.540	13.097	bc2c9cbe7a41
+3	A	sampled	7.569	9.098	5dae95124956
+3	B	warm	7.742	13.770	c865d53ef01b
+3	B	sampled	7.500	13.071	0aa6a0b5a30c

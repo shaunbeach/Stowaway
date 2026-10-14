@@ -1,0 +1,12 @@
+0.00.416.131 W common_fit_params: failed to fit params to free device memory: was unable to fit model into system memory by reducing context, abort
+1.05.049.555 I cmn          init: llama threadpool init, n_threads = 4
+1.16.260.200 I 
+1.16.260.241 I system_info: n_threads = 4 (n_threads_batch = 4) / 10 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | FP16_VA = 1 | MATMUL_INT8 = 1 | DOTPROD = 1 | SME = 1 | ACCELERATE = 1 | OPENMP = 1 | REPACK = 1 | 
+1.16.261.000 I perplexity: saving all logits to <work>/tests/ref-q8-c4096.bin
+1.16.261.005 I perplexity: tokenizing the input ..
+1.16.510.750 I perplexity: tokenization took 249.738 ms
+1.16.511.711 I perplexity: calculating perplexity over 4 chunks, n_ctx=4096, batch_size=512, n_seq=1
+16.27.887.400 I perplexity: 911.23 seconds per pass - ETA 1 hours 0.73 minutes
+[1]6.1999,[2]6.3969,[3]5.1761,[4]5.0632,
+63.41.901.461 I Final estimate: PPL = 5.0632 +/- 0.13003
+

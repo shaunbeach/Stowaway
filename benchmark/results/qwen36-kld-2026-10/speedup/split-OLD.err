@@ -1,0 +1,28 @@
+TinyTitan profile model=qwen3.6-35b-a3b bits=4 family=qwen36 tabled budget=9216MiB prefetch=1 chunk=4096 sampling=0.6/20/0.95 topk_simd=true attn_simd=true hc_fused=false qsa_select=false keep_wired=true slot_layout=early-heavy
+
+[gpu by role over 128 tokens]
+  prefill_routed_tile        3160.2 ms  x1119
+  prefill_gdn_router         2684.6 ms  x30
+  gdn.inproj                 1896.5 ms  x3810
+  moe_phase1_2_routed        1430.0 ms  x2349
+  prefill_attn_router        1114.2 ms  x10
+  head_fused                 1099.2 ms  x127
+  moe_phase1_miss_fixup_phase2   1078.1 ms  x2731
+  moe_phase1_hit             1027.5 ms  x2731
+  gdn.outproj                 619.0 ms  x3810
+  shared_expert               538.4 ms  x5080
+  qsa.qkv                     497.4 ms  x1270
+  gdn.delta                   413.3 ms  x3810
+  prefill_shared_expert       336.2 ms  x40
+  glue.router                 313.1 ms  x5080
+  busy 17354 ms of 51452 ms span (34% occupied)
+  gap prefill_routed_tile->prefill_routed_tile          13512.2 ms  x1057
+  gap moe_phase1_hit->moe_phase1_miss_fixup_phase2      12843.2 ms  x2728
+  gap prefill_shared_expert->prefill_routed_tile         5464.7 ms  x33
+  gap attn_norm_qkv->moe_phase1_2_routed                  415.9 ms  x1280
+  gap gdn.qknorm->gdn.delta                               323.2 ms  x3810
+  gap shared_expert->moe_phase1_2_routed                  285.4 ms  x1025
+  gap shared_expert->moe_phase1_hit                       284.5 ms  x1660
+  gap attn_norm_qkv->moe_phase1_hit                       220.2 ms  x1044
+
+[stop=maxTokens prefill=1822tok/26.32s new=128tok decode=25.14s tok/s=5.092]

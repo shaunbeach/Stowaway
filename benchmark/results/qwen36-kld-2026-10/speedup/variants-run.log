@@ -1,0 +1,76 @@
+=== V1 (head) Tue Oct 13 21:25:39 EDT 2026
+  resident: 2368005376 bytes
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+  KLD V1: mean 0.026779 p99 0.231625 same-top 92.377%
+  V1 r1 warm: ttft 7.592s decode 13.400 tok/s peak 8.77GB slots 
+  V1 r1 sampled: ttft 7.565s decode 12.406 tok/s peak 8.77GB slots 
+<work>/speedup/variants.sh: line 55: 52268 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r1 warm: ttft 7.935s decode 11.730 tok/s peak 9.0GB slots 
+  C1 r1 sampled: ttft 7.872s decode 9.641 tok/s peak 9.0GB slots 
+<work>/speedup/variants.sh: line 55: 52535 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  V1 r2 warm: ttft 7.574s decode 11.077 tok/s peak 8.75GB slots 
+  V1 r2 sampled: ttft 7.564s decode 7.105 tok/s peak 8.75GB slots 
+<work>/speedup/variants.sh: line 55: 52825 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r2 warm: ttft 7.877s decode 11.770 tok/s peak 9.0GB slots 
+  C1 r2 sampled: ttft 7.849s decode 7.243 tok/s peak 9.0GB slots 
+<work>/speedup/variants.sh: line 36: 53137 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+=== V2 (head,shared) Tue Oct 13 22:08:03 EDT 2026
+  resident: 2305090816 bytes
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+=== V3 (attn) Tue Oct 13 22:17:00 EDT 2026
+  resident: 1980687616 bytes
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+  KLD V3: mean 0.046423 p99 0.466680 same-top 91.373%
+  V3 r1 warm: ttft 7.496s decode 16.846 tok/s peak 8.91GB slots 
+  V3 r1 sampled: ttft 7.419s decode 14.589 tok/s peak 8.91GB slots 
+<work>/speedup/variants.sh: line 55: 54105 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r1 warm: ttft 7.827s decode 7.855 tok/s peak 9.0GB slots 
+  C1 r1 sampled: ttft 7.897s decode 6.966 tok/s peak 9.0GB slots 
+<work>/speedup/variants.sh: line 55: 54399 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  V3 r2 warm: ttft 7.392s decode 16.527 tok/s peak 8.91GB slots 
+  V3 r2 sampled: ttft 7.434s decode 14.793 tok/s peak 8.91GB slots 
+<work>/speedup/variants.sh: line 55: 54783 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r2 warm: ttft 7.836s decode 11.699 tok/s peak 9.0GB slots 
+  C1 r2 sampled: ttft 7.962s decode 7.263 tok/s peak 9.0GB slots 
+<work>/speedup/variants.sh: line 36: 55054 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+=== V4 (attn,shared) Tue Oct 13 23:01:20 EDT 2026
+  resident: 1917773056 bytes
+ Paris, a city renowned for its iconic landmarks such as the Eiffel Tower, the Louvre Museum, and the Notre
+  KLD V4: mean 0.050497 p99 0.499918 same-top 90.858%
+  V4 r1 warm: ttft 7.442s decode 15.824 tok/s peak 8.85GB slots 
+  V4 r1 sampled: ttft 7.438s decode 12.331 tok/s peak 8.85GB slots 
+<work>/speedup/variants.sh: line 55: 55911 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r1 warm: ttft 7.802s decode 12.084 tok/s peak 8.99GB slots 
+  C1 r1 sampled: ttft 7.773s decode 9.106 tok/s peak 8.99GB slots 
+<work>/speedup/variants.sh: line 55: 56175 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  V4 r2 warm: ttft 7.390s decode 16.034 tok/s peak 8.85GB slots 
+  V4 r2 sampled: ttft 7.423s decode 12.666 tok/s peak 8.85GB slots 
+<work>/speedup/variants.sh: line 55: 56473 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+  C1 r2 warm: ttft 7.908s decode 11.885 tok/s peak 9.01GB slots 
+  C1 r2 sampled: ttft 7.821s decode 9.714 tok/s peak 9.01GB slots 
+<work>/speedup/variants.sh: line 36: 56739 Terminated: 15          ( while kill -0 $pid 2> /dev/null; do
+    ps -o rss= -p $pid; sleep 1;
+done ) > "$log.rss" 2> /dev/null
+=== variants done Tue Oct 13 23:43:48 EDT 2026
