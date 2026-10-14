@@ -415,13 +415,18 @@ extension Model {
                                      columns: config.hiddenSize,
                                      slot: quant.embedding)
             // The untied lm_head is quantized with the embedding slot layout
-            // (padded to the same vocab rows). `Model.lmHeadWeightBits` falls
-            // back to that slot, so the coupling is validated here — the
-            // fallback is only reachable when this check already passed.
+            // (padded to the same vocab rows) unless the manifest gives it a
+            // width of its own -- the same rule `Model.lmHeadWeightBits`
+            // applies at run time, so what is validated is what is executed.
+            // Assuming the embedding's width refused an install that keeps
+            // the embedding at 8 bits and the head at 4 (a 4-bit head saves
+            // 254 MB read per decoded token on this vocabulary).
             try checks.requireAffine("language_model.lm_head.weight",
                                      rows: config.vocabSize,
                                      columns: config.hiddenSize,
-                                     slot: quant.embedding)
+                                     slot: quant.slot(forTensorNamed: "language_model.lm_head",
+                                                      overrides: manifest.quantOverrides,
+                                                      fallback: quant.embedding))
         case .qwen36MTP:
             // The MTP sidecar shares the target's embedding and lm_head; it
             // carries only the 2D->D projection and its two input norms.

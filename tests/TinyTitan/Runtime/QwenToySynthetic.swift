@@ -12,7 +12,9 @@ import TinyTitanFormat
 enum QwenToySynthetic {
 
     /// Build the toy directory in a temp dir and return its URL.
-    static func write(weightBits: Int = 4) throws -> URL {
+    /// `lmHeadBits` gives the head a width of its own (a per-tensor override
+    /// in the manifest), as Unsloth's UD layout with a 4-bit head does.
+    static func write(weightBits: Int = 4, lmHeadBits: Int? = nil) throws -> URL {
         precondition([4, 8].contains(weightBits))
         let toy = ArchConfig.qwenToy()
         let dir = FileManager.default.temporaryDirectory
@@ -71,7 +73,7 @@ enum QwenToySynthetic {
             affineSpec("language_model.model.embed_tokens.weight",
                            rows: toy.vocabSize, cols: d),
             affineSpec("language_model.lm_head.weight",
-                           rows: toy.vocabSize, cols: d),
+                           rows: toy.vocabSize, cols: d, bits: lmHeadBits ?? weightBits),
             bf16Spec("language_model.model.norm.weight",
                      shape: [UInt32(d), 0, 0, 0], count: d),
         ]
@@ -388,7 +390,7 @@ enum QwenToySynthetic {
                 "router": quantSlot(8),
                 "sharedExpert": quantSlot(weightBits),
                 "routedExpert": quantSlot(weightBits),
-            ],
+            ].merging(lmHeadBits.map { ["language_model.lm_head": quantSlot($0)] } ?? [:]) { a, _ in a },
             "files": files,
             "expertsPerLayer": toy.numExperts,
             "numLayers": toy.numLayers,

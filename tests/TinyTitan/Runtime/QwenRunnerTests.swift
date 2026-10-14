@@ -11,10 +11,11 @@ import TinyTitanValidationSupport
 @Suite struct QwenRunnerTests {
 
     private func makeRunner(weightBits: Int = 4,
+                            lmHeadBits: Int? = nil,
                             slots: Int = 1,
                             forceLogitsHead: Bool = false,
                             maxContext: Int = 64) throws -> (URL, MetalContext, RealForwardRunner) {
-        let dir = try QwenToySynthetic.write(weightBits: weightBits)
+        let dir = try QwenToySynthetic.write(weightBits: weightBits, lmHeadBits: lmHeadBits)
         let ctx = try MetalContext()
         let model = try Model.load(directoryURL: dir,
                                    device: ctx.device,
@@ -97,6 +98,59 @@ import TinyTitanValidationSupport
         for (lhs, rhs) in zip(actual, reference) {
             #expect(abs(Float(lhs) - Float(rhs)) < 0.05)
         }
+    }
+
+    /// A prefill of 32 tokens or more takes the MPP matmul for the attention
+    /// projections; below that, repeated GEMV. The short tests above never
+    /// reach it, and it used to be gated on 4-bit only -- an 8-bit install
+    /// fell to per-row GEMV for every `q`-family projection. Forty tokens put
+    /// both widths through MPP, which must agree with token-by-token decode.
+    @Test(arguments: [4, 8])
+    func longPrefillThroughMPPMatchesPureDecode(bits: Int) async throws {
+        let (dir, ctx, runner) = try makeRunner(weightBits: bits, forceLogitsHead: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logits = try makeLogits(ctx, vocab: 1024)
+        let tokens: [Int32] = (0..<40).map { Int32(($0 * 37 + 11) % 1000 + 1) }
+
+        for (position, token) in tokens.enumerated() {
+            try await runner.produce(token: token, position: position, into: logits)
+        }
+        let reference = Fp16Buffer.read(logits, count: 1024)
+
+        runner.reset()
+        _ = try await runner.prefillChunked(
+            tokens: tokens[...], startPosition: 0, outputMode: .logits,
+            config: .production(chunkTokens: 64), into: logits,
+            onProgress: { _ in })
+        let actual = Fp16Buffer.read(logits, count: 1024)
+
+        for (lhs, rhs) in zip(actual, reference) {
+            #expect(abs(Float(lhs) - Float(rhs)) < 0.05)
+        }
+    }
+
+    /// An install whose embedding stays at 8 bits while the head is 4 (a
+    /// per-tensor override) must load -- the schema check used to require the
+    /// head at the embedding's width -- and decode through the 4-bit head.
+    /// The fused greedy head also needs 4-bit attention, so it stays off here.
+    @Test func an8BitInstallWithA4BitHeadLoadsAndDecodes() async throws {
+        let (dir, ctx, runner) = try makeRunner(weightBits: 8, lmHeadBits: 4)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(!runner.usesFusedGreedyHead)
+        let (dir2, ctx2, logitsRunner) = try makeRunner(weightBits: 8, lmHeadBits: 4,
+                                                        forceLogitsHead: true)
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        _ = ctx
+        let logits = try makeLogits(ctx2, vocab: 1024)
+        let tokens: [Int32] = [11, 7, 5]
+        _ = try await logitsRunner.prefillChunked(
+            tokens: tokens[...], startPosition: 0, outputMode: .logits,
+            config: .production(chunkTokens: 32), into: logits,
+            onProgress: { _ in })
+        try await logitsRunner.produce(token: 9, position: 3, into: logits)
+        let values = Fp16Buffer.read(logits, count: 1024)
+        #expect(values.allSatisfy { $0.isFinite })
+        #expect(values.contains { $0 != 0 })
     }
 
     /// Two sequences decoding through one runner, interleaved token by token in
