@@ -301,6 +301,107 @@ def cmd_build(args):
     return 0
 
 
+# --- requant: move non-expert roles of a finished snapshot to 4 bits -----------
+
+# MLX tensor (without .weight) -> imatrix tensor, per role. The output head has
+# no imatrix entry (llama.cpp does not collect one for output.weight), so it is
+# searched with uniform column importance.
+ROLE_PATTERNS = {
+    "head": [("language_model.lm_head", None)],
+    "shared": [(f"language_model.model.layers.{{L}}.mlp.shared_expert.{p}_proj", f"blk.{{L}}.ffn_{p}_shexp")
+               for p in ("gate", "up", "down")],
+    "attn": [(f"language_model.model.layers.{{L}}.self_attn.{p}_proj", f"blk.{{L}}.attn_{g}")
+             for p, g in (("q", "q"), ("k", "k"), ("v", "v"), ("o", "output"))]
+            + [(f"language_model.model.layers.{{L}}.linear_attn.{p}", f"blk.{{L}}.{g}")
+               for p, g in (("in_proj_qkv", "attn_qkv"), ("in_proj_z", "attn_gate"),
+                            ("in_proj_a", "ssm_alpha"), ("in_proj_b", "ssm_beta"),
+                            ("out_proj", "ssm_out"))],
+}
+ROW_CHUNK = 4096
+
+
+def quantize_matrix(w: mx.array, imp_cols):
+    """(out, in) float32 -> 4-bit MLX affine, importance-weighted by column."""
+    rows, cols = w.shape
+    qs, ss, bs = [], [], []
+    plain_tot = calib_tot = 0.0
+    imp_row = mx.ones((cols,)) if imp_cols is None else mx.array(imp_cols)
+    for r0 in range(0, rows, ROW_CHUNK):
+        x = w[r0:r0 + ROW_CHUNK].reshape(-1, cols // GROUP, GROUP)
+        imp = mx.broadcast_to(imp_row.reshape(1, cols // GROUP, GROUP), x.shape)
+        lv, s, b, pe, ce = calibrated_groups(x, imp)
+        qs.append(pack4(lv.reshape(x.shape[0], cols)))
+        ss.append(s.astype(mx.bfloat16))
+        bs.append(b.astype(mx.bfloat16))
+        plain_tot += mx.sum(pe).item()
+        calib_tot += mx.sum(ce).item()
+        mx.clear_cache()
+    q, s, b = mx.concatenate(qs), mx.concatenate(ss), mx.concatenate(bs)
+    mx.eval(q, s, b)
+    return q, s, b, (plain_tot, calib_tot)
+
+
+def cmd_requant(args):
+    """Copy a finished snapshot, re-quantizing the chosen roles to 4 bits from the source."""
+    src_root, tmpl_root, out = Path(args.source), Path(args.template), Path(args.out)
+    out.mkdir(parents=True, exist_ok=False)
+    imatrix = load_imatrix(Path(args.imatrix), args.gguf_py)
+    src_map = json.loads((src_root / "model.safetensors.index.json").read_text())["weight_map"]
+    index = json.loads((tmpl_root / "model.safetensors.index.json").read_text())
+    layers = 1 + max(int(k.split(".layers.")[1].split(".")[0]) for k in index["weight_map"] if ".layers." in k)
+    targets = {}
+    for role in args.roles.split(","):
+        for mlx_pat, im_pat in ROLE_PATTERNS[role]:
+            for L in (range(layers) if "{L}" in mlx_pat else [None]):
+                name = mlx_pat.format(L=L) if L is not None else mlx_pat
+                if name + ".weight" in index["weight_map"]:
+                    targets[name] = im_pat.format(L=L) + ".weight" if im_pat else None
+    for f in tmpl_root.iterdir():
+        if f.is_file() and not f.name.endswith(".safetensors") and not f.name.startswith("."):
+            shutil.copy2(f, out / f.name)
+    # The per-tensor quantization overrides say 8 for these; they are 4 now.
+    cfg = json.loads((out / "config.json").read_text())
+    for key in ("quantization", "quantization_config"):
+        q = cfg.get(key)
+        if isinstance(q, dict):
+            for name in targets:
+                q[name] = {"group_size": GROUP, "bits": BITS}
+    (out / "config.json").write_text(json.dumps(cfg, indent=4))
+    by_shard: dict[str, list[str]] = {}
+    for name, shard in index["weight_map"].items():
+        by_shard.setdefault(shard, []).append(name)
+    src_cache: dict[str, dict] = {}
+    report = {"roles": args.roles, "tensors": {}}
+    started = time.time()
+    for shard, names in sorted(by_shard.items()):
+        tensors = dict(mx.load(str(tmpl_root / shard)))
+        replaced = 0
+        for name in sorted(n[:-len(".weight")] for n in names if n.endswith(".weight")):
+            if name not in targets:
+                continue
+            sshard = src_map[name + ".weight"]
+            if sshard not in src_cache:
+                src_cache.clear()
+                src_cache[sshard] = mx.load(str(src_root / sshard))
+            w = src_cache[sshard][name + ".weight"].astype(mx.float32)
+            imp = imatrix[targets[name]][0] if targets[name] else None
+            q, s, b, (pe, ce) = quantize_matrix(w, imp)
+            tensors[name + ".weight"], tensors[name + ".scales"], tensors[name + ".biases"] = q, s, b
+            report["tensors"][name] = {"plain": pe, "calibrated": ce, "imatrix": targets[name]}
+            replaced += 1
+            del w, q, s, b
+            mx.clear_cache()
+        mx.save_safetensors(str(out / shard), tensors, metadata={"format": "mlx"})
+        del tensors
+        mx.clear_cache()
+        print(f"{shard}: {replaced} tensors re-quantized to 4-bit, {time.time() - started:.0f}s", flush=True)
+    # Shards whose layout changed size need the index's total recomputed by the
+    # importer, not here; the weight map itself (names -> shard) is unchanged.
+    (out / "calibration-report.json").write_text(json.dumps(report, indent=1))
+    print(f"{len(targets)} tensors in roles {args.roles}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -316,12 +417,20 @@ def main() -> int:
     b.add_argument("--imatrix")
     b.add_argument("--mode", choices=["plain", "calibrated"], required=True)
     b.add_argument("--out", required=True)
-    for p in (c, b):
+    r = sub.add_parser("requant", help="re-quantize non-expert roles of a finished snapshot to 4 bits")
+    r.add_argument("--source", required=True, help="BF16 snapshot the roles are re-quantized from")
+    r.add_argument("--template", required=True, help="finished snapshot to copy (e.g. a calibrated build)")
+    r.add_argument("--imatrix", required=True)
+    r.add_argument("--roles", required=True, help="comma-separated: " + ",".join(ROLE_PATTERNS))
+    r.add_argument("--out", required=True)
+    for p in (c, b, r):
         p.add_argument("--gguf-py", default=os.environ.get("LLAMA_CPP_GGUF_PY"),
                        help="gguf-py folder of a llama.cpp checkout (default: $LLAMA_CPP_GGUF_PY)")
     args = ap.parse_args()
     if args.cmd == "build" and args.mode == "calibrated" and not args.imatrix:
         ap.error("--mode calibrated needs --imatrix")
+    if args.cmd == "requant":
+        return cmd_requant(args)
     return cmd_check(args) if args.cmd == "check" else cmd_build(args)
 
 
