@@ -122,9 +122,22 @@ final class GDN {
         } else {
             self.inProjSpecializedPSO = nil
         }
+        // The 8-bit fused projection (the calibrated UD layout keeps the GDN
+        // projections at 8 bits). Eight rows a threadgroup, like the int8 GEMV.
+        let int8Constants: [MetalFunctionConstant] = specializedHiddenSize.map { n in [
+            MetalFunctionConstant(index: 90, value: .uint32(UInt32(config.qkvDim))),
+            MetalFunctionConstant(index: 91, value: .uint32(UInt32(config.valueDim))),
+            MetalFunctionConstant(index: 92, value: .uint32(UInt32(config.numVHeads))),
+            MetalFunctionConstant(index: 93, value: .uint32(UInt32(n))),
+            MetalFunctionConstant(index: 94, value: .bool(true)),
+        ] } ?? []
+        self.inProjInt8PSO = try context.pipeline("gdn_in_proj_gemv_i8",
+                                                  constants: int8Constants,
+                                                  maxTotalThreadsPerThreadgroup: 256)
     }
 
     private let inProjRowsPerThreadgroup: Int
+    private let inProjInt8PSO: MTLComputePipelineState
 
     /// Fused `in_proj_qkv` / `in_proj_z` / `in_proj_a` / `in_proj_b` INT4 GEMV.
     /// One dispatch over the concatenated row space replaces four, of which two
@@ -137,7 +150,9 @@ final class GDN {
                                 z: TensorView, zOut: MTLBuffer,
                                 a: TensorView, aOut: MTLBuffer,
                                 b: TensorView, bOut: MTLBuffer,
-                                hiddenSize: Int) throws {
+                                hiddenSize: Int,
+                                weightBits: Int = 4) throws {
+        precondition(weightBits == 4 || weightBits == 8)
         precondition(hiddenSize % Quantization.groupSize == 0,
                      "hiddenSize must be a multiple of \(Quantization.groupSize)")
         // The row body reads packed weights through a `ushort*`; the repacker
@@ -148,7 +163,8 @@ final class GDN {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        encoder.setComputePipelineState(inProjSpecializedPSO ?? inProjPSO)
+        encoder.setComputePipelineState(weightBits == 8
+                                        ? inProjInt8PSO : (inProjSpecializedPSO ?? inProjPSO))
         for (slot, view) in [qkv, z, a, b].enumerated() {
             encoder.setBuffer(view.buffer, offset: Int(view.offset), index: slot * 3)
             encoder.setBuffer(view.buffer, offset: Int(view.scaleOffset), index: slot * 3 + 1)
@@ -169,7 +185,7 @@ final class GDN {
         encoder.setBytes(&n, length: MemoryLayout<UInt32>.size, index: 20)
         let totalRows = config.qkvDim + config.valueDim + 2 * config.numVHeads
         // One simdgroup per row, so threads = 32 * rowsPerThreadgroup.
-        let rpt = inProjRowsPerThreadgroup
+        let rpt = weightBits == 8 ? 8 : inProjRowsPerThreadgroup
         encoder.dispatchThreadgroups(
             MTLSize(width: (totalRows + rpt - 1) / rpt, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: 32 * rpt, height: 1, depth: 1))

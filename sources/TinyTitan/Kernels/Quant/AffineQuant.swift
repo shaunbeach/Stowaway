@@ -39,6 +39,14 @@ final class AffineQuantGEMV {
     let weightBits: Int
     private let pipeline: MTLComputePipelineState
     private let twoRowPipeline: MTLComputePipelineState
+    /// 8-bit only: `dequant_int8_gemv_vec`, same buffers and dispatch shape.
+    /// The generic kernel reads 2 bytes a lane per group; with the weights
+    /// coming from DRAM it measured 78-90 GB/s at the decode shapes (8192x2048
+    /// 225 us, the 248,320-row head 6.0 ms) against 96-105 GB/s here (169 us,
+    /// 5.25 ms). It reads x as half4, so an x offset that is not 8-byte
+    /// aligned keeps the generic kernel. TINYTITAN_INT8_GEMV=affine turns it
+    /// off for an A/B.
+    private let vectorizedPipeline: MTLComputePipelineState?
 
     init(context: MetalContext, weightBits: Int) throws {
         precondition([4, 8].contains(weightBits))
@@ -48,6 +56,12 @@ final class AffineQuantGEMV {
             constants: [MetalFunctionConstant(index: 100,
                                                value: .uint32(UInt32(weightBits)))],
             maxTotalThreadsPerThreadgroup: 256)
+        let useVectorized = weightBits == 8
+            && ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
+        self.vectorizedPipeline = useVectorized
+            ? try context.pipeline("dequant_int8_gemv_vec", constants: [],
+                                   maxTotalThreadsPerThreadgroup: 256)
+            : nil
         self.twoRowPipeline = try context.pipeline(
             "affine_quant_gemv2_simd",
             constants: [MetalFunctionConstant(index: 100,
@@ -67,7 +81,11 @@ final class AffineQuantGEMV {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        encoder.setComputePipelineState(pipeline)
+        if let vectorizedPipeline, xOffset.isMultiple(of: 8) {
+            encoder.setComputePipelineState(vectorizedPipeline)
+        } else {
+            encoder.setComputePipelineState(pipeline)
+        }
         encoder.setBuffer(weights, offset: weightsOffset, index: 0)
         encoder.setBuffer(scales, offset: scalesOffset, index: 1)
         encoder.setBuffer(biases, offset: biasesOffset, index: 2)

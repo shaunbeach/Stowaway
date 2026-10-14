@@ -8,6 +8,11 @@ import Metal
 /// file in this directory passes 1,600 lines.
 
 extension RealForwardRunner {
+    /// The vectorized int8 GEMV and the fused 8-bit GDN input projection;
+    /// TINYTITAN_INT8_GEMV=affine keeps the generic kernels for an A/B.
+    static let int8VectorizedGEMV =
+        ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
+
     func encodeLinearAttentionDecode(_ cb: inout MTLCommandBuffer, layer L: Int,
                                      slot: Int = 0) throws {
         guard let gdn, let gdnState, let gdnQKVRaw, let gdnConvOut,
@@ -33,9 +38,15 @@ extension RealForwardRunner {
         // four *are* affine: the dense Qwen 3.5 installs keep `a` and `b` at
         // bf16, and the per-projection GEMV below routes bf16, 4- and 8-bit.
         // Reading bf16 bytes as nibbles is silent nonsense, not an error.
-        let fusedIsUsable = model.attentionWeightBits == 4
-            && qkvW.dtype == 0 && zW.dtype == 0 && aW.dtype == 0 && bW.dtype == 0
-        if fusedIsUsable {
+        // The 8-bit fused kernel covers the calibrated UD layout (GDN
+        // projections at 8 bits): one dispatch instead of four 8-bit GEMVs.
+        // TINYTITAN_INT8_GEMV=affine keeps the four separate generic GEMVs.
+        let allAffine = qkvW.dtype == 0 && zW.dtype == 0 && aW.dtype == 0 && bW.dtype == 0
+        let fusedBits: Int? = !allAffine ? nil
+            : model.attentionWeightBits == 4 ? 4
+            : (model.gdnProjectionWeightBits == 8 && Self.int8VectorizedGEMV) ? 8
+            : nil
+        if let fusedBits {
             if !ablated("inproj") {
         try gdn.encodeInputProjections(commandBuffer: cb,
                                        x: normed,
@@ -43,7 +54,8 @@ extension RealForwardRunner {
                                        z: zW, zOut: gdnZ,
                                        a: aW, aOut: gdnA,
                                        b: bW, bOut: gdnB,
-                                       hiddenSize: cfg.hiddenSize)
+                                       hiddenSize: cfg.hiddenSize,
+                                       weightBits: fusedBits)
         }
         } else {
             try encodeRoleGEMV(commandBuffer: cb, projection: qkvW,

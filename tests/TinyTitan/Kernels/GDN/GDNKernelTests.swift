@@ -447,21 +447,28 @@ import TinyTitanValidationSupport
         let view: TensorView
 
         init(device: MTLDevice, rows: Int, n: Int, weightPad: Int,
-             rng: inout SplitMix64) {
-            let packedPerRow = n / 2
+             bits: Int = 4, rng: inout SplitMix64) {
+            let packedPerRow = n * bits / 8
             let groups = n / Quantization.groupSize
             var weights = [UInt8](repeating: 0, count: rows * packedPerRow)
             var scales = [UInt16](repeating: 0, count: rows * groups)
             var biases = [UInt16](repeating: 0, count: rows * groups)
             for row in 0..<rows {
                 let values = (0..<n).map { _ in rng.uniform(-0.5, 0.5) }
-                let q = Quantization.quantizeInt4Affine(values)
+                let packed: [UInt8], rowScales: [UInt16], rowBiases: [UInt16]
+                if bits == 8 {
+                    let q = Quantization.quantizeInt8Affine(values)
+                    (packed, rowScales, rowBiases) = (q.packed, q.scales, q.biases)
+                } else {
+                    let q = Quantization.quantizeInt4Affine(values)
+                    (packed, rowScales, rowBiases) = (q.packed, q.scales, q.biases)
+                }
                 for i in 0..<packedPerRow {
-                    weights[row * packedPerRow + i] = q.packed[i]
+                    weights[row * packedPerRow + i] = packed[i]
                 }
                 for i in 0..<groups {
-                    scales[row * groups + i] = q.scales[i]
-                    biases[row * groups + i] = q.biases[i]
+                    scales[row * groups + i] = rowScales[i]
+                    biases[row * groups + i] = rowBiases[i]
                 }
             }
             let weightsOffset = weightPad
@@ -500,22 +507,26 @@ import TinyTitanValidationSupport
         hiddenSize: Int,
         weightPad: Int,
         specialize: Bool,
+        bits: Int = 4,
         seed: UInt64
     ) throws {
         var rng = SplitMix64(seed: seed)
         let ctx = try MetalContext()
         let gdn = try GDN(context: ctx, config: cfg,
                           specializedHiddenSize: specialize ? hiddenSize : nil)
-        let gemv = try DequantInt4GEMV(context: ctx)
+        // At 8 bits the reference is the production 8-bit GEMV, which runs the
+        // vectorized int8 kernel the fused one copies.
+        let gemv4 = try DequantInt4GEMV(context: ctx)
+        let gemv8 = try AffineQuantGEMV(context: ctx, weightBits: 8)
 
         let qkv = PackedProjection(device: ctx.device, rows: cfg.qkvDim,
-                                   n: hiddenSize, weightPad: weightPad, rng: &rng)
+                                   n: hiddenSize, weightPad: weightPad, bits: bits, rng: &rng)
         let z = PackedProjection(device: ctx.device, rows: cfg.valueDim,
-                                 n: hiddenSize, weightPad: weightPad, rng: &rng)
+                                 n: hiddenSize, weightPad: weightPad, bits: bits, rng: &rng)
         let a = PackedProjection(device: ctx.device, rows: cfg.numVHeads,
-                                 n: hiddenSize, weightPad: weightPad, rng: &rng)
+                                 n: hiddenSize, weightPad: weightPad, bits: bits, rng: &rng)
         let b = PackedProjection(device: ctx.device, rows: cfg.numVHeads,
-                                 n: hiddenSize, weightPad: weightPad, rng: &rng)
+                                 n: hiddenSize, weightPad: weightPad, bits: bits, rng: &rng)
         let x = (0..<hiddenSize).map { _ in Float16(rng.uniform(-1.0, 1.0)) }
 
         guard let xBuf = Fp16Buffer.make(ctx.device, halves: x),
@@ -534,19 +545,29 @@ import TinyTitanValidationSupport
         for (proj, out, rows) in [(qkv, qkvRef, cfg.qkvDim), (z, zRef, cfg.valueDim),
                                   (a, aRef, cfg.numVHeads), (b, bRef, cfg.numVHeads)] {
             let v = proj.view
-            try gemv.encode(commandBuffer: cb,
-                        weights: v.buffer, weightsOffset: Int(v.offset),
-                        scales: v.buffer, scalesOffset: Int(v.scaleOffset),
-                        biases: v.buffer, biasesOffset: Int(v.biasOffset),
-                        x: xBuf, y: out,
-                        m: UInt32(rows), n: UInt32(hiddenSize))
+            if bits == 8 {
+                try gemv8.encode(commandBuffer: cb,
+                            weights: v.buffer, weightsOffset: Int(v.offset),
+                            scales: v.buffer, scalesOffset: Int(v.scaleOffset),
+                            biases: v.buffer, biasesOffset: Int(v.biasOffset),
+                            x: xBuf, y: out,
+                            m: UInt32(rows), n: UInt32(hiddenSize))
+            } else {
+                try gemv4.encode(commandBuffer: cb,
+                            weights: v.buffer, weightsOffset: Int(v.offset),
+                            scales: v.buffer, scalesOffset: Int(v.scaleOffset),
+                            biases: v.buffer, biasesOffset: Int(v.biasOffset),
+                            x: xBuf, y: out,
+                            m: UInt32(rows), n: UInt32(hiddenSize))
+            }
         }
         try gdn.encodeInputProjections(commandBuffer: cb, x: xBuf,
                                    qkv: qkv.view, qkvOut: qkvGot,
                                    z: z.view, zOut: zGot,
                                    a: a.view, aOut: aGot,
                                    b: b.view, bOut: bGot,
-                                   hiddenSize: hiddenSize)
+                                   hiddenSize: hiddenSize,
+                                   weightBits: bits)
         cb.commit()
         cb.waitUntilCompleted()
         if let error = cb.error {
@@ -591,6 +612,22 @@ import TinyTitanValidationSupport
         try Self.expectFusedInProjMatchesSeparateGEMVs(
             cfg: ragged, hiddenSize: 192, weightPad: 2, specialize: true,
             seed: 0x1D_0003)
+    }
+
+    /// The 8-bit fused projection against four separate 8-bit GEMVs, byte for
+    /// byte: 256 columns are whole 4-group blocks, 320 a block plus a tail
+    /// group, 192 tail groups only; a 4-byte weight pad (the generic 8-bit
+    /// GEMV the reference falls back to wants 4-byte offsets); the ragged
+    /// config leaves the last threadgroup partly out of range.
+    @Test(arguments: [(256, false, 0), (320, true, 4), (192, true, 0)])
+    func fusedInt8InputProjectionMatchesSeparateGEMVs(hidden: Int, specialize: Bool,
+                                                      pad: Int) throws {
+        let ragged = LinearAttentionConfig(numKHeads: 1, numVHeads: 2,
+                                           keyHeadDim: 32, valueHeadDim: 32,
+                                           convKernelSize: 4)
+        try Self.expectFusedInProjMatchesSeparateGEMVs(
+            cfg: ragged, hiddenSize: hidden, weightPad: pad, specialize: specialize,
+            bits: 8, seed: 0x1D_0100 + UInt64(hidden))
     }
 
     @Test func shortChunkTailCarry() throws {

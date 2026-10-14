@@ -289,6 +289,108 @@ kernel void gdn_in_proj_gemv_simd(
 }
 
 // ----------------------------------------------------------------------------
+// Fused GDN input projection at 8 bits: the same row routing as
+// `gdn_in_proj_gemv_simd`, with the vectorized int8 row body (a copy of
+// `dequant_int8_gemv_vec_body`; this module has to be self-contained, see
+// K24). One dispatch replaces four separate 8-bit GEMVs, two of them
+// `numVHeads`-row launches of four threadgroups. Bit-identical to those four
+// separate vectorized GEMVs: same body, same operand order.
+// ----------------------------------------------------------------------------
+static inline void gdn_dequant_int8_gemv_vec_body(
+    device const uint8_t* W,
+    device const bfloat*  scales,
+    device const bfloat*  biases,
+    device const half*    x,
+    device half*          y,
+    uint                  N,
+    uint                  row,
+    uint                  lane
+) {
+    const uint n_groups = N / kGdnGroupSize;
+    device const uint8_t* W_row = W      + uint(row) * N;
+    device const bfloat*  s_row = scales + uint(row) * n_groups;
+    device const bfloat*  b_row = biases + uint(row) * n_groups;
+    float acc = 0.0f;
+    const uint full_blocks = n_groups / 4u;
+    for (uint blk = 0; blk < full_blocks; ++blk) {
+        const uint base = blk * 256u + lane * 8u;
+        device const ushort* wp = (device const ushort*)(W_row + base);
+        const uint w0 = wp[0], w1 = wp[1], w2 = wp[2], w3 = wp[3];
+        const uint g = blk * 4u + (lane >> 3);
+        const float s = float(s_row[g]);
+        const float b = float(b_row[g]);
+        const half4 xa = *((device const half4*)(x + base));
+        const half4 xb = *((device const half4*)(x + base + 4u));
+        const float e0 = float(xa.x), e1 = float(xa.y), e2 = float(xa.z), e3 = float(xa.w);
+        const float e4 = float(xb.x), e5 = float(xb.y), e6 = float(xb.z), e7 = float(xb.w);
+        float dot = 0.0f;
+        dot = fma(float(w0 & 0xFFu), e0, dot); dot = fma(float(w0 >> 8), e1, dot);
+        dot = fma(float(w1 & 0xFFu), e2, dot); dot = fma(float(w1 >> 8), e3, dot);
+        dot = fma(float(w2 & 0xFFu), e4, dot); dot = fma(float(w2 >> 8), e5, dot);
+        dot = fma(float(w3 & 0xFFu), e6, dot); dot = fma(float(w3 >> 8), e7, dot);
+        const float sum = e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7;
+        acc = fma(s, dot, acc);
+        acc = fma(b, sum, acc);
+    }
+    for (uint g = full_blocks * 4u; g < n_groups; ++g) {
+        const uint i0 = g * kGdnGroupSize + lane * 2u;
+        const float x0 = float(x[i0]);
+        const float x1 = float(x[i0 + 1u]);
+        const float dot = float(uint(W_row[i0])) * x0 + float(uint(W_row[i0 + 1u])) * x1;
+        acc = fma(float(s_row[g]), dot, acc);
+        acc = fma(float(b_row[g]), x0 + x1, acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0) {
+        y[row] = half(acc);
+    }
+}
+
+kernel void gdn_in_proj_gemv_i8(
+    device const uint8_t* qkvW     [[buffer(0)]],
+    device const bfloat*  qkvS     [[buffer(1)]],
+    device const bfloat*  qkvB     [[buffer(2)]],
+    device const uint8_t* zW       [[buffer(3)]],
+    device const bfloat*  zS       [[buffer(4)]],
+    device const bfloat*  zB       [[buffer(5)]],
+    device const uint8_t* aW       [[buffer(6)]],
+    device const bfloat*  aS       [[buffer(7)]],
+    device const bfloat*  aB       [[buffer(8)]],
+    device const uint8_t* bW       [[buffer(9)]],
+    device const bfloat*  bS       [[buffer(10)]],
+    device const bfloat*  bB       [[buffer(11)]],
+    device const half*    x        [[buffer(12)]],
+    device half*          qkvY     [[buffer(13)]],
+    device half*          zY       [[buffer(14)]],
+    device half*          aY       [[buffer(15)]],
+    device half*          bY       [[buffer(16)]],
+    constant uint&        qkvRows  [[buffer(17)]],
+    constant uint&        zRows    [[buffer(18)]],
+    constant uint&        abRows   [[buffer(19)]],
+    constant uint&        N        [[buffer(20)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    constexpr uint rows_per_tg = 8;
+    const uint QKV = gdn_in_fc_qkv(qkvRows);
+    const uint Z   = gdn_in_fc_z(zRows);
+    const uint AB  = gdn_in_fc_ab(abRows);
+    const uint NN  = gdn_in_fc_n(N);
+    const uint global_row = tg_idx * rows_per_tg + sg_idx;
+    if (global_row >= QKV + Z + 2u * AB) return;
+    if (global_row < QKV) {
+        gdn_dequant_int8_gemv_vec_body(qkvW, qkvS, qkvB, x, qkvY, NN, global_row, lane);
+    } else if (global_row < QKV + Z) {
+        gdn_dequant_int8_gemv_vec_body(zW, zS, zB, x, zY, NN, global_row - QKV, lane);
+    } else if (global_row < QKV + Z + AB) {
+        gdn_dequant_int8_gemv_vec_body(aW, aS, aB, x, aY, NN, global_row - QKV - Z, lane);
+    } else {
+        gdn_dequant_int8_gemv_vec_body(bW, bS, bB, x, bY, NN, global_row - QKV - Z - AB, lane);
+    }
+}
+
+// ----------------------------------------------------------------------------
 // Causal depthwise conv, decode. One thread per channel. The tail buffer holds
 // the previous K-1 pre-activation rows and is shifted in place (each thread
 // owns its channel column exclusively).

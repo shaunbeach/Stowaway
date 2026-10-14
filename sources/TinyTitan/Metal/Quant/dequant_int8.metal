@@ -106,6 +106,90 @@ kernel void dequant_int8_gemv_simd(
     }
 }
 
+// Vectorized 8-bit GEMV, the int8 counterpart of `dequant_int4_gemv_simd_body`.
+//
+// `dequant_int8_gemv_simd` gives each lane 2 bytes of a 64-byte group per
+// iteration and reloads the group's scale/bias in every lane; with the
+// weights coming from DRAM rather than cache it measured 78-95 GB/s at the
+// decode shapes against the int4 kernel's steady ~104. Here a lane reads 8
+// contiguous bytes (four ushort loads -- resident tensors are only 2-byte
+// aligned, see the int4 body) and two half4 of x, so one pass of the 32
+// lanes covers 256 bytes = 4 groups, 8 lanes per group. The affine factoring
+// s*sum(q*x) + b*sum(x) is kept per group; groups past the last full block
+// take the 2-bytes-per-lane path.
+static inline void dequant_int8_gemv_vec_body(
+    device const uint8_t* W,
+    device const bfloat*  scales,
+    device const bfloat*  biases,
+    device const half*    x,
+    device half*          y,
+    uint                  M,
+    uint                  N,
+    uint                  rows_per_tg,
+    uint                  tg_idx,
+    uint                  sg_idx,
+    uint                  lane
+) {
+    const uint row = tg_idx * rows_per_tg + sg_idx;
+    if (row >= M) return;
+    const uint n_groups = N / kInt8GroupSize;
+    device const uint8_t* W_row = W      + uint(row) * N;
+    device const bfloat*  s_row = scales + uint(row) * n_groups;
+    device const bfloat*  b_row = biases + uint(row) * n_groups;
+
+    float acc = 0.0f;
+    const uint full_blocks = n_groups / 4u;
+    for (uint blk = 0; blk < full_blocks; ++blk) {
+        const uint base = blk * 256u + lane * 8u;
+        device const ushort* wp = (device const ushort*)(W_row + base);
+        const uint w0 = wp[0], w1 = wp[1], w2 = wp[2], w3 = wp[3];
+        const uint g = blk * 4u + (lane >> 3);
+        const float s = float(s_row[g]);
+        const float b = float(b_row[g]);
+        const half4 xa = *((device const half4*)(x + base));
+        const half4 xb = *((device const half4*)(x + base + 4u));
+        const float e0 = float(xa.x), e1 = float(xa.y), e2 = float(xa.z), e3 = float(xa.w);
+        const float e4 = float(xb.x), e5 = float(xb.y), e6 = float(xb.z), e7 = float(xb.w);
+        float dot = 0.0f;
+        dot = fma(float(w0 & 0xFFu), e0, dot); dot = fma(float(w0 >> 8), e1, dot);
+        dot = fma(float(w1 & 0xFFu), e2, dot); dot = fma(float(w1 >> 8), e3, dot);
+        dot = fma(float(w2 & 0xFFu), e4, dot); dot = fma(float(w2 >> 8), e5, dot);
+        dot = fma(float(w3 & 0xFFu), e6, dot); dot = fma(float(w3 >> 8), e7, dot);
+        const float sum = e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7;
+        acc = fma(s, dot, acc);
+        acc = fma(b, sum, acc);
+    }
+    for (uint g = full_blocks * 4u; g < n_groups; ++g) {
+        const uint i0 = g * kInt8GroupSize + lane * 2u;
+        const float x0 = float(x[i0]);
+        const float x1 = float(x[i0 + 1u]);
+        const float dot = float(uint(W_row[i0])) * x0 + float(uint(W_row[i0 + 1u])) * x1;
+        acc = fma(float(s_row[g]), dot, acc);
+        acc = fma(float(b_row[g]), x0 + x1, acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0) {
+        y[row] = half(acc);
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+kernel void dequant_int8_gemv_vec(
+    device const uint8_t* W      [[buffer(0)]],
+    device const bfloat*  scales [[buffer(1)]],
+    device const bfloat*  biases [[buffer(2)]],
+    device const half*    x      [[buffer(3)]],
+    device half*          y      [[buffer(4)]],
+    constant uint&        M      [[buffer(5)]],
+    constant uint&        N      [[buffer(6)]],
+    uint                  tg_idx [[threadgroup_position_in_grid]],
+    uint                  sg_idx [[simdgroup_index_in_threadgroup]],
+    uint                  lane   [[thread_index_in_simdgroup]]
+) {
+    dequant_int8_gemv_vec_body(W, scales, biases, x, y, int8_fc_m(M), int8_fc_n(N),
+                               kRowsPerTGInt8, tg_idx, sg_idx, lane);
+}
+
 [[kernel, max_total_threads_per_threadgroup(256)]]
 kernel void shared_int8_gate_up_act_simd(
     device const uint8_t* gateW      [[buffer(0)]],
