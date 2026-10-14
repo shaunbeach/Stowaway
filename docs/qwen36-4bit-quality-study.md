@@ -63,7 +63,7 @@ from 4.4 to 1.4).
 | | |
 |---|---|
 | Machine | MacBook Air M4 (`Mac16,12`), 16 GB, 8-core GPU, fanless; macOS 26.7.1 (25G241) |
-| Engine | Stowaway at commit `17d70fd` (plus the uncommitted scoring mode described in §4) |
+| Engine | Stowaway at commit `6a92726` (plus the uncommitted scoring mode described in §4) |
 | Installed model | `~/.tinytitan/models/qwen3.6_35B_A3B_4Bit`, model ID `qwen3.6-35b-a3b-4bit` |
 | Its source | [`mlx-community/Qwen3.6-35B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit) at revision `38740b847e4cb78f352aba30aa41c76e08e6eb46` (the installer's pinned revision) |
 | Its layout | Everything 4-bit affine, groups of 64, BF16 scale and bias, **except** the 80 router gates (`mlp.gate`, `mlp.shared_expert_gate`) at 8-bit. Output head and embeddings 4-bit. 19.55 GB on disk; resident (non-expert) weights 1.39 GB. |
@@ -534,8 +534,8 @@ After C1 was installed, five tests were run back to back, unattended. Logs,
 scripts and every per-problem answer are in
 [`benchmark/results/qwen36-kld-2026-10/validation/`](../benchmark/results/qwen36-kld-2026-10/validation/).
 
-**Engine for all tests:** commit `6461541` for the CLI and the already
-installed server binary (built at `17d70fd`; the commits since touch only the
+**Engine for all tests:** commit `8b7a189` for the CLI and the already
+installed server binary (built at `6a92726`; the commits since touch only the
 CLI). **Arms:**
 - **OLD:** the original plain 4-bit, copied to the internal drive for the run.
 - **C1:** the installed model.
@@ -570,7 +570,7 @@ The image pack paired by name ("found for qwen3.6-35b-a3b-4bit"). With
     algorithm correctly;
   - train arithmetic: correct (210/84 = 2.5 h);
   - long document: an accurate summary.
-- Re-captured, re-checked clean, and committed as `43df484`.
+- Re-captured, re-checked clean, and committed as `6676601`.
 
 ### 12.3 Speed: C1 is slower; this is the main finding
 

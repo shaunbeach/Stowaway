@@ -4,7 +4,7 @@
 # seed:        1234
 # target:      qwen36-4 (4-bit)
 # captured-on: Mac16,12, 16 GB, macOS 26.7.1
-# commit:      00ffc77
+# commit:      868445d
 ---
 
 

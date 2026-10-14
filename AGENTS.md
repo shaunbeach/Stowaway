@@ -164,7 +164,7 @@ pinned ~8k-token document that takes two prefill chunks) and requires the
 output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
 `Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
 `~/.tinytitan/models`. The Mac16,12 files were captured with the build from
-before this project's speed work (`e48def1`), so a pass means output is
+before this project's speed work (`73e2ff1`), so a pass means output is
 unchanged since then.
 
 A speed change that keeps output byte-identical cannot change quality, and
