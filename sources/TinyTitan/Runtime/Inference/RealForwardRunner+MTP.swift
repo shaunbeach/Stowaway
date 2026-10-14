@@ -561,7 +561,7 @@ extension RealForwardRunner {
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
-        let sharedProj = sharedExpertProjections[L]
+        let sharedProj = try sharedProjections(layer: L)
         try prefillSharedExpert.encodeBlock(commandBuffer: sharedCB,
                                             x: scratch.routedX,
                                             y: scratch.h1,

@@ -207,6 +207,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var pleContext: [Int32] = []
     let gdn: GDN?
     let gdnState: GDNStateManager?
+    /// LFM2's short-convolution kernel and per-sequence state, with the
+    /// `[3 * D]` in_proj output and the gated `[D]` result as scratch. Nil
+    /// for families without mask-3 layers.
+    let shortConv: ShortConv?
+    let shortConvState: ShortConvStateManager?
+    let shortConvBCX: MTLBuffer?
+    let shortConvY: MTLBuffer?
     let rope: RoPE?
     let int8ScalarGate: DequantInt8GEMV?
     /// Used instead of `int8ScalarGate` when the scalar gate was promoted to
@@ -375,7 +382,19 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let effectiveScaleBuffers: [MTLBuffer]
     /// The (model, width) tuning this runner was built with.
     let profile: ModelProfile
-    let sharedExpertProjections: [LayerSharedExpertProjections]
+    /// Nil at a layer that runs no shared-expert stage: LFM2's routed layers,
+    /// which have no shared expert (`ArchConfig.layerRunsSharedStage`).
+    let sharedExpertProjections: [LayerSharedExpertProjections?]
+
+    /// The shared-expert (or dense FFN) projections of a layer that has them.
+    /// Throws rather than trapping when a path asks a layer that has none.
+    func sharedProjections(layer L: Int) throws -> LayerSharedExpertProjections {
+        guard let projections = sharedExpertProjections[L] else {
+            throw ModelError.internalInconsistency(
+                detail: "layer \(L) of \(cfg.family.rawValue) has no shared-expert stage")
+        }
+        return projections
+    }
 
     public let maxContext: Int
 
@@ -475,7 +494,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.predictivePrefetch = rawPrefetchEnabled
             ? try ExpertPrefetchRing(
                 device: context.device,
-                expertStride: model.routedExpertByteStride(layer: 0),
+                // The first routed layer: LFM2's leading dense layers have no
+                // expert file to read a stride from.
+                expertStride: model.routedExpertByteStride(layer: cfg.numDenseLayers),
                 slotCount: ringDepth)
             : nil
         // Track A: the ANE prefill sidecar, opt-in. Only the qwen36 target
@@ -567,7 +588,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                           // The three families that read the attention slot
                           // until a per-tensor override promotes them.
                           model.hyperConnectionWeightBits, model.pleKeyWeightBits,
-                          model.qsaIndexerWeightBits]).sorted() where width != 4 {
+                          model.qsaIndexerWeightBits,
+                          cfg.hasShortConvLayers ? model.shortConvWeightBits : 4]).sorted()
+            where width != 4 {
             affineByWidth[width] = try AffineQuantGEMV(context: context, weightBits: width)
         }
         self.affineByWidth = affineByWidth
@@ -663,6 +686,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         let needsElementwise = cfg.attnOutputGate
             || cfg.sharedExpertGated
             || cfg.hasLinearAttentionLayers
+            // LFM2's plain residual adds run through it too.
+            || cfg.hasShortConvLayers
         self.elementwise = needsElementwise ? try Elementwise(context: context) : nil
         self.activationDumpDirectory = ProcessInfo.processInfo
             .environment["TINYTITAN_ACT_DUMP"].map { URL(fileURLWithPath: $0) }
@@ -732,6 +757,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         } else {
             self.gdn = nil
             self.gdnState = nil
+        }
+        if cfg.hasShortConvLayers {
+            self.shortConv = try ShortConv(context: context)
+            self.shortConvState = try ShortConvStateManager(device: context.device,
+                                                            config: cfg, slots: slots)
+        } else {
+            self.shortConv = nil
+            self.shortConvState = nil
         }
         self.rope = cfg.ropeNeoxSubdim
             ? try RoPE(context: context, yarn: yarnParameters) : nil
@@ -856,6 +889,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.gdnOut = nil
         }
         self.sharedScalarGateBuf = cfg.sharedExpertGated ? try buf(1, label: "decode.sharedScalarGate") : nil
+        self.shortConvBCX = cfg.hasShortConvLayers ? try buf(3 * D, label: "decode.shortConvBCX") : nil
+        self.shortConvY = cfg.hasShortConvLayers ? try buf(D, label: "decode.shortConvY") : nil
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
                 length: Self.mtpChunkCapacity * MemoryLayout<UInt32>.stride,
@@ -898,9 +933,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                  rows: rows,
                                  cols: cols)
         }
-        var sharedViews: [LayerSharedExpertProjections] = []
+        var sharedViews: [LayerSharedExpertProjections?] = []
         sharedViews.reserveCapacity(cfg.numLayers)
         for L in 0..<cfg.numLayers {
+            guard cfg.layerRunsSharedStage(L) else {
+                sharedViews.append(nil)
+                continue
+            }
             let gate = try model.sharedExpertGate(layer: L)
             let up = try model.sharedExpertUp(layer: L)
             let down = try model.sharedExpertDown(layer: L)
@@ -1058,6 +1097,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public func reset() {
         kv?.reset()
         gdnState?.reset()
+        shortConvState?.reset()
         resetPLEState()
         qsaIndexer?.reset()
         resetTransientState()
@@ -1074,6 +1114,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public func reset(slot: Int) {
         kv?.reset(slot: slot)
         gdnState?.reset(slot: slot)
+        shortConvState?.reset(slot: slot)
         clearVisionState(slot: slot)
     }
 
@@ -1087,6 +1128,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         do { try await forwardStepGate.acquire() } catch { return }
         kv?.reset(slot: slot)
         gdnState?.reset(slot: slot)
+        shortConvState?.reset(slot: slot)
         resetPLEState()
         if slot == 0 { qsaIndexer?.reset() }
         resetTransientState()
@@ -1125,7 +1167,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             throw VisionError.unsupportedPrefill("an attached image has not been prefilled")
         }
         let kvLengths = try kv.snapshotSegmentLengths(at: kv.position)
-        let gdnLengths = gdnState?.snapshotSegmentLengths() ?? []
+        // The short-convolution state rides in the recurrent ("gdn") segments:
+        // no family has both, and the descriptor's format stays unchanged.
+        let gdnLengths = gdnState?.snapshotSegmentLengths()
+            ?? shortConvState?.snapshotSegmentLengths() ?? []
         var payloadBytes = 0
         for length in kvLengths + gdnLengths {
             let (next, overflow) = payloadBytes.addingReportingOverflow(length)
@@ -1140,7 +1185,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         var payload = Data()
         payload.reserveCapacity(payloadBytes)
         try kv.appendSnapshotPayload(to: &payload, segmentLengths: kvLengths)
-        try gdnState?.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+        if let gdnState {
+            try gdnState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+        } else {
+            try shortConvState?.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+        }
         guard payload.count == payloadBytes else {
             throw InferenceStateSnapshotError.invalidPayloadSize(
                 expected: payloadBytes,
@@ -1216,6 +1265,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     offset: &offset)
                 if let gdnState {
                     try gdnState.restoreSnapshot(
+                        segmentLengths: descriptor.gdnSegmentLengths,
+                        bytes: bytes,
+                        offset: &offset)
+                } else if let shortConvState {
+                    try shortConvState.restoreSnapshot(
                         segmentLengths: descriptor.gdnSegmentLengths,
                         bytes: bytes,
                         offset: &offset)

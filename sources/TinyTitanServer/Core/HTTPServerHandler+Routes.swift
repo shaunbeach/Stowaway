@@ -221,7 +221,8 @@ extension ServerHTTPHandler {
             object: "list",
             data: models.map {
                 .init(id: $0.id, object: "model", created: nil, ownedBy: "tinytitan",
-                      capabilities: imageInput ? ["text", "image"] : ["text"])
+                      capabilities: imageInput && $0.reasoningProfile.family.acceptsImages
+                          ? ["text", "image"] : ["text"])
             }))
     }
 

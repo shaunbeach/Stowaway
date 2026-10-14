@@ -237,7 +237,8 @@ extension Model {
         // does pack experts still goes through the loop below, and a zero-expert
         // layout that names experts was already refused when the layout decoded.
         guard layout.expertsPerLayer > 0, layout.expertStride > 0 else { return }
-        for layer in layout.layers {
+        // A dense-FFN layer inside a routed model packs nothing either.
+        for layer in layout.layers where !layer.experts.isEmpty {
             let relativePath = "packed_experts/\(layer.file)"
             guard let manifestEntry = manifest.files[relativePath] else {
                 throw ModelError.trustedReceiptInvalid(
@@ -354,6 +355,9 @@ extension Model {
         let checks = RuntimeSchemaChecks(residentIndex: residentIndex, quant: quant)
 
         switch config.family {
+        case .lfm2moe:  // its own layer stack, validated in full, not by the walk below
+            return try Self.validateLFM2Schema(checks: checks, layout: layout, config: config,
+                                               quant: quant, overrides: manifest.quantOverrides)
         case .gemma4:
             // Tied head: the embedding is the only vocabulary matrix.
             try checks.requireAffine("language_model.model.embed_tokens.weight",
@@ -450,6 +454,71 @@ extension Model {
         try validateLayerSchema(checks: checks, layout: layout, config: config,
                                 quant: quant, overrides: manifest.quantOverrides)
 
+    }
+
+    /// LFM2 MoE: tied embedding, final norm, then per layer the two norms,
+    /// the mixer (short convolution on mask 3, GQA attention on mask 1), and
+    /// the FFN (dense SwiGLU below `numDenseLayers`, router + selection bias
+    /// above, whose experts the routed-layout walk checks).
+    private static func validateLFM2Schema(checks: RuntimeSchemaChecks,
+                                           layout: PackedExpertsLayout,
+                                           config: ArchConfig,
+                                           quant: ManifestQuant,
+                                           overrides: [String: Int]) throws {
+        let schema = TensorSchema.schema(for: config.family)
+        let D = config.hiddenSize
+        func slot(_ name: String, _ fallback: ManifestQuantSlot) -> ManifestQuantSlot {
+            quant.slot(forTensorNamed: name, overrides: overrides, fallback: fallback)
+        }
+        try checks.requireAffine(schema.embedding, rows: config.vocabSize, columns: D,
+                                 slot: slot(schema.embedding, quant.embedding))
+        try checks.requireBF16(schema.finalNorm, count: D)
+        try validateRoleUniformity(overrides: overrides, family: config.family,
+                                   attentionBits: quant.attention.weightBits)
+        let qDim = config.numHeads * config.fullHeadDim
+        let kvDim = config.numFullKVHeads * config.fullHeadDim
+        for L in 0..<config.numLayers {
+            try checks.requireBF16(schema.inputNorm(L), count: D)
+            try checks.requireBF16(schema.postAttnNorm(L), count: D)
+            if config.layerIsShortConv(L) {
+                try checks.requireAffine(schema.shortConvInProj(L), rows: 3 * D, columns: D,
+                                         slot: slot(schema.shortConvInProj(L), quant.attention))
+                try checks.requireAffine(schema.shortConvOutProj(L), rows: D, columns: D,
+                                         slot: slot(schema.shortConvOutProj(L), quant.attention))
+                try checks.requireBF16(schema.shortConvKernel(L),
+                                       count: D * config.shortConvKernelSize)
+            } else if config.layerIsFull(L) {
+                try checks.requireBF16(schema.qNorm(L), count: config.fullHeadDim)
+                try checks.requireBF16(schema.kNorm(L), count: config.fullHeadDim)
+                try checks.requireAffine(schema.qProj(L), rows: qDim, columns: D,
+                                         slot: slot(schema.qProj(L), quant.attention))
+                try checks.requireAffine(schema.kProj(L), rows: kvDim, columns: D,
+                                         slot: slot(schema.kProj(L), quant.attention))
+                try checks.requireAffine(schema.vProj(L), rows: kvDim, columns: D,
+                                         slot: slot(schema.vProj(L), quant.attention))
+                try checks.requireAffine(schema.oProj(L), rows: D, columns: qDim,
+                                         slot: slot(schema.oProj(L), quant.attention))
+            } else {
+                throw ModelError.unsupportedArchitecture(
+                    detail: "lfm2moe layer \(L) has mask \(config.fullAttentionLayerMask[L]); "
+                        + "only short convolution (3) and full attention (1) exist")
+            }
+            if config.layerHasDenseFFN(L) {
+                let F = config.intermediateSize
+                try checks.requireAffine(schema.sharedExpertGate(L), rows: F, columns: D,
+                                         slot: slot(schema.sharedExpertGate(L), quant.sharedExpert))
+                try checks.requireAffine(schema.sharedExpertUp(L), rows: F, columns: D,
+                                         slot: slot(schema.sharedExpertUp(L), quant.sharedExpert))
+                try checks.requireAffine(schema.sharedExpertDown(L), rows: D, columns: F,
+                                         slot: slot(schema.sharedExpertDown(L), quant.sharedExpert))
+            } else {
+                try checks.requireAffine(schema.router(L), rows: config.numExperts, columns: D,
+                                         slot: quant.router)
+                try checks.requireFP32(schema.routerExpertBias(L), count: config.numExperts)
+            }
+        }
+        try validateRoutedExpertLayout(checks: checks, layout: layout,
+                                       config: config, quant: quant)
     }
 
     /// One kernel per role is built, so a role has to be uniform — and an
@@ -803,6 +872,15 @@ extension Model {
             ("down", config.hiddenSize, config.moeIntermediateSize),
         ]
         for layer in layout.layers {
+            // The leading dense-FFN layers (LFM2) must pack nothing; every
+            // other layer must pack the full set.
+            if layer.layer < config.numDenseLayers {
+                guard layer.experts.isEmpty else {
+                    throw ModelError.indexCorrupt(
+                        detail: "dense layer \(layer.layer) packs routed experts")
+                }
+                continue
+            }
             guard let reference = layer.experts.first else {
                 throw ModelError.indexCorrupt(
                     detail: "routed layer \(layer.layer) has no experts")

@@ -24,14 +24,19 @@ public enum GenerationDefaults {
         /// OpenAI presence penalty: subtracted from the logit of every id the
         /// history already contains, once per distinct id.
         public var presencePenalty: Float
+        /// HF-style multiplicative repetition penalty over the history (prompt
+        /// and generated tokens); 1 is off, the house value. LFM2.5 ships 1.05.
+        public var repetitionPenalty: Float
         public init(temperature: Float, topK: Int, topP: Float,
                     minP: Float = GenerationDefaults.minP,
-                    presencePenalty: Float = GenerationDefaults.presencePenalty) {
+                    presencePenalty: Float = GenerationDefaults.presencePenalty,
+                    repetitionPenalty: Float = 1.0) {
             self.temperature = temperature
             self.topK = topK
             self.topP = topP
             self.minP = minP
             self.presencePenalty = presencePenalty
+            self.repetitionPenalty = repetitionPenalty
         }
     }
 
@@ -64,6 +69,11 @@ public enum GenerationDefaults {
             // Google's model card for Gemma 4: temperature 1.0, top-k 64,
             // top-p 0.95.
             return Sampling(temperature: 1.0, topK: 64, topP: 0.95)
+        case .lfm2moe:
+            // LiquidAI's generation_config.json for LFM2.5-24B-A2B:
+            // temperature 0.1, top-k 50, no top-p, repetition penalty 1.05.
+            return Sampling(temperature: 0.1, topK: 50, topP: 1.0,
+                            repetitionPenalty: 1.05)
         default:
             return house
         }

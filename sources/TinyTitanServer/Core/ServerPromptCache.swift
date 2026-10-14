@@ -197,7 +197,7 @@ struct ServerPromptCache: Sendable {
         if entry.assistantTurn.message.toolCalls.isEmpty {
             // Gemma has no manual renderer, so like an override it continues
             // through its template.
-            if tokenizer.chatTemplateOverride != nil || tokenizer.dialect == .gemma {
+            if tokenizer.chatTemplateOverride != nil || tokenizer.dialect != .chatml {
                 return matchTemplateTextContinuation(
                     entry: entry,
                     request: request,

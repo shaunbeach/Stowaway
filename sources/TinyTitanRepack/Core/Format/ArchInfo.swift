@@ -10,6 +10,10 @@ enum RepackModelFamily: String, Sendable, Equatable {
     /// Qwen 3.5's dense text models (2B, 4B, 9B). A whole model, not a draft
     /// head, and the only family here whose weights carry no routed experts.
     case qwen35Dense = "qwen3_5_dense"
+    /// LiquidAI's LFM2 MoE (LFM2.5-24B-A2B): double-gated short-convolution
+    /// blocks with full attention every fourth layer, two dense FFN layers,
+    /// then 64 sigmoid-routed experts top-4 with a selection bias.
+    case lfm2moe = "lfm2moe"
     /// A draft sidecar is loaded beside a target and prompted through the
     /// target's tokenizer, so a local import of one carries no tokenizer of
     /// its own.
@@ -186,10 +190,114 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "qwen4_exp" {
             return try loadQwen4Exp(configPath: configPath, tc: tc, root: root)
         }
+        if (root["model_type"] as? String) == "lfm2_moe" {
+            return try loadLFM2MoE(configPath: configPath, tc: tc)
+        }
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense or qwen4_exp)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp or lfm2_moe)")
+    }
+
+    // MARK: - LFM2 MoE (`model_type == "lfm2_moe"`)
+
+    /// LiquidAI LFM2 MoE. Layer mask: 3 = short convolution, 1 = full
+    /// attention. The conventions the runtime cannot read from tensor shapes
+    /// -- dense-layer count, the routing rule, the conv kernel and its lack of
+    /// a bias -- are pinned against the one geometry the runtime implements,
+    /// so a checkpoint that differs is refused here rather than run wrong.
+    private static func loadLFM2MoE(configPath: String,
+                                    tc: [String: Any]) throws -> ArchInfo {
+        func i(_ k: String) throws -> Int {
+            guard let n = (tc[k] as? Int) ?? (tc[k] as? NSNumber)?.intValue else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return n
+        }
+        func b(_ k: String) throws -> Bool {
+            guard let v = tc[k] as? Bool else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return v
+        }
+        guard let layerTypes = tc["layer_types"] as? [String] else {
+            throw RepackError.configJsonInvalid(path: configPath, detail: "missing layer_types")
+        }
+        var mask: [UInt8] = []
+        mask.reserveCapacity(layerTypes.count)
+        for t in layerTypes {
+            switch t {
+            case "conv":           mask.append(3)
+            case "full_attention": mask.append(1)
+            default:
+                throw RepackError.configJsonInvalid(
+                    path: configPath, detail: "unknown layer_types entry \"\(t)\"")
+            }
+        }
+        let rope = (tc["rope_parameters"] as? [String: Any]) ?? [:]
+        guard let theta = (rope["rope_theta"] as? Double)
+            ?? (rope["rope_theta"] as? NSNumber)?.doubleValue
+            ?? (tc["rope_theta"] as? NSNumber)?.doubleValue else {
+            throw RepackError.configJsonInvalid(
+                path: configPath, detail: "missing rope_parameters.rope_theta")
+        }
+        let hidden = try i("hidden_size")
+        let heads = try i("num_attention_heads")
+        let headDim = hidden / heads
+        let routedScale = (tc["routed_scaling_factor"] as? NSNumber)?.doubleValue ?? 1.0
+
+        var problems: [String] = []
+        if try i("num_dense_layers") != 2 { problems.append("num_dense_layers != 2") }
+        if try i("conv_L_cache") != 3 { problems.append("conv_L_cache != 3") }
+        if try b("conv_bias") { problems.append("conv_bias is true") }
+        if !(try b("use_expert_bias")) { problems.append("use_expert_bias is false") }
+        if !(try b("norm_topk_prob")) { problems.append("norm_topk_prob is false") }
+        if routedScale != 1.0 { problems.append("routed_scaling_factor != 1.0") }
+        if (rope["rope_type"] as? String).map({ $0 != "default" }) ?? false {
+            problems.append("rope_type is not default")
+        }
+        if !problems.isEmpty {
+            throw RepackError.configurationInvalid(detail:
+                "lfm2_moe differs from the implemented LFM2.5-24B-A2B: "
+                + problems.joined(separator: ", "))
+        }
+
+        return ArchInfo(
+            hiddenSize: hidden,
+            intermediateSize: try i("intermediate_size"),
+            moeIntermediateSize: try i("moe_intermediate_size"),
+            numHeads: heads,
+            numKVHeads: try i("num_key_value_heads"),
+            numFullKVHeads: try i("num_key_value_heads"),
+            headDim: headDim,
+            fullHeadDim: headDim,
+            vocabSize: try i("vocab_size"),
+            slidingWindow: 0,
+            finalLogitSoftcap: 0.0,
+            ropeTheta: theta,
+            fullRopeTheta: theta,
+            partialRotaryFactor: 1.0,
+            numLayers: try i("num_hidden_layers"),
+            numExperts: try i("num_experts"),
+            topKExperts: try i("num_experts_per_tok"),
+            tieWordEmbeddings: (tc["tie_word_embeddings"] as? Bool) ?? true,
+            attentionKEqV: false,
+            fullAttentionLayerMask: mask,
+            hiddenActivation: "silu",
+            family: .lfm2moe,
+            attnOutputGate: false,
+            attentionScale: 1.0 / Double(headDim).squareRoot(),
+            embeddingScaledBySqrtHidden: false,
+            routerScaled: false,
+            ffnSandwichNorms: false,
+            sharedExpertGated: false,
+            ropeNeoxSubdim: true,
+            linearNumKHeads: 0,
+            linearNumVHeads: 0,
+            linearKeyHeadDim: 0,
+            linearValueHeadDim: 0,
+            linearConvKernelSize: try i("conv_L_cache"),
+            routerNormTopK: true)
     }
 
     // MARK: - Qwen3.5-MoE text (`model_type == "qwen3_5_moe"`)

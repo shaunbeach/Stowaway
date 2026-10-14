@@ -172,6 +172,12 @@ public struct Model {
                        fallback: attentionWeightBits)
     }
 
+    /// The width LFM2's short-convolution projections are stored at
+    /// (`conv.in_proj` / `conv.out_proj`, one role).
+    public var shortConvWeightBits: Int {
+        roleWeightBits(roleSuffix: ".conv.in_proj", fallback: attentionWeightBits)
+    }
+
     public var routedExpertWeightBits: Int { manifest.quant?.routedExpert.weightBits ?? 4 }
     /// The manifest's recorded digest of `model_weights.bin`. The manifest is
     /// itself bound by the install receipt, so this is a trustworthy identity
@@ -372,6 +378,25 @@ public struct Model {
 
     public func router(layer L: Int) throws -> TensorView {
         try resident(name: schema.router(L))
+    }
+    /// LFM2's per-expert selection bias, fp32 `[numExperts]`: added to the
+    /// sigmoid scores to choose the top-k, never to weight them.
+    public func routerExpertBias(layer L: Int) throws -> TensorView {
+        try resident(name: schema.routerExpertBias(L))
+    }
+    // MARK: Short convolution (LFM2, mask 3)
+
+    /// `[3 * hidden, hidden]` projection producing the B, C and x gates.
+    public func shortConvInProj(layer L: Int) throws -> TensorView {
+        try resident(name: schema.shortConvInProj(L))
+    }
+    public func shortConvOutProj(layer L: Int) throws -> TensorView {
+        try resident(name: schema.shortConvOutProj(L))
+    }
+    /// bf16 depthwise kernel, `[hidden, kernel, 1]` (MLX layout): tap k of
+    /// channel c at `c * kernel + k`, tap `kernel - 1` on the current token.
+    public func shortConvKernel(layer L: Int) throws -> TensorView {
+        try resident(name: schema.shortConvKernel(L))
     }
     public func sharedExpertGate(layer L: Int) throws -> TensorView {
         try resident(name: schema.sharedExpertGate(L))
@@ -967,6 +992,21 @@ struct RuntimeSchemaChecks {
         let e = try entry(name)
         guard e.dtype == 1 || e.dtype == 3 else {
             throw ModelError.indexCorrupt(detail: "\(name) is neither BF16 nor FP32")
+        }
+        let dims = [e.shape.0, e.shape.1, e.shape.2, e.shape.3]
+        let elements = dims.reduce(1) { $0 * ($1 == 0 ? 1 : Int($1)) }
+        guard elements == count else {
+            throw ModelError.tensorSizeMismatch(
+                name: name, expected: UInt64(count), actual: UInt64(elements))
+        }
+    }
+
+    /// An fp32 vector the kernels read as float (LFM2's router selection
+    /// bias, which MLX keeps in fp32 by design).
+    func requireFP32(_ name: String, count: Int) throws {
+        let e = try entry(name)
+        guard e.dtype == 3 else {
+            throw ModelError.indexCorrupt(detail: "\(name) is not FP32")
         }
         let dims = [e.shape.0, e.shape.1, e.shape.2, e.shape.3]
         let elements = dims.reduce(1) { $0 * ($1 == 0 ? 1 : Int($1)) }

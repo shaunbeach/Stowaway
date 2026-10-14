@@ -558,9 +558,14 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         let loadedManifest = try? ManifestReader.load(directoryURL: modelDirectory,
                                                       expecting: expectedArch)
-        // Bytes one expert occupies in the cache, across every layer.
+        // Layers that stream experts: all of them except a family's leading
+        // dense-FFN layers (LFM2's two), which hold no cache.
+        let routedLayers = { (manifest: Manifest) in
+            max(0, manifest.arch.numLayers - expectedArch.numDenseLayers)
+        }
+        // Bytes one expert occupies in the cache, across every routed layer.
         let cachePerSlotBytes = loadedManifest.map {
-            Double($0.expertStride) * Double($0.arch.numLayers)
+            Double($0.expertStride) * Double(routedLayers($0))
         } ?? 0
         let residentFloor = RuntimeConfiguration.residentFloorBytes(
             residentWeightBytes: loadedManifest?.files["model_weights.bin"]
@@ -574,7 +579,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             // number the user named.
             derivedSlots = RuntimeConfiguration.expertCacheSlotsFitting(
                 expertStrideBytes: loadedManifest?.expertStride ?? 0,
-                layers: loadedManifest?.arch.numLayers ?? 0,
+                layers: loadedManifest.map(routedLayers) ?? 0,
                 cacheBytes: explicitTarget - residentFloor)
             let targetGib = gib(Double(explicitTarget))
             let floorGib = gib(Double(residentFloor))
@@ -592,7 +597,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         } else if let manifest = loadedManifest {
             derivedSlots = RuntimeConfiguration.expertCacheSlots(
                 expertStrideBytes: manifest.expertStride,
-                layers: manifest.arch.numLayers,
+                layers: routedLayers(manifest),
                 budgetBytes: tunedBudget)
             let floorGib = gib(Double(residentFloor))
             print(String(format: "TinyTitan ram profile cache=%.2fG slots=%d "

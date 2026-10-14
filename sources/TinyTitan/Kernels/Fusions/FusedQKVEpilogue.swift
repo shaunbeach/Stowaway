@@ -56,7 +56,8 @@ final class FusedQKVEpilogue {
                        position: UInt32,
                        theta: Float,
                        rotatedPairs: UInt32,
-                       eps: Float) throws {
+                       eps: Float,
+                       normalizeV: Bool = true) throws {
         precondition(headDim <= 512,
                      "headDim > 512 exceeds the fused QKV epilogue scratch")
         precondition(rotatedPairs * 2 <= headDim,
@@ -90,7 +91,10 @@ final class FusedQKVEpilogue {
         enc.setBytes(&epsVar,     length: MemoryLayout<Float>.size,  index: 11)
 
         let threads = min(Int(pso.maxTotalThreadsPerThreadgroup), 256)
-        let groups = Int(numQHeads + 2 * numKVHeads)
+        // One threadgroup per head, V heads last. A family whose V is used
+        // as projected (LFM2) dispatches only the Q and K heads, so V is not
+        // touched at all.
+        let groups = Int(numQHeads + (normalizeV ? 2 : 1) * numKVHeads)
         enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
         enc.endEncoding()

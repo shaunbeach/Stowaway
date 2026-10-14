@@ -144,7 +144,9 @@ public final class KVCacheManager {
 
         for layer in 0..<config.numLayers {
             let maskValue = config.fullAttentionLayerMask[layer]
-            if maskValue == 2 {
+            // Gated-DeltaNet (2) and short-convolution (3) layers carry their
+            // own recurrent state and keep no per-token K/V rows.
+            if ArchConfig.maskKeepsNoKV(maskValue) {
                 let placeholder: MTLBuffer
                 if let existing = linearPlaceholder {
                     placeholder = existing
@@ -235,7 +237,7 @@ public final class KVCacheManager {
         var total = 0
         for layer in 0..<config.numLayers {
             let maskValue = config.fullAttentionLayerMask[layer]
-            if maskValue == 2 { continue }
+            if ArchConfig.maskKeepsNoKV(maskValue) { continue }
             let isFull = maskValue != 0
             let elements = isFull
                 ? config.numFullKVHeads * config.fullHeadDim

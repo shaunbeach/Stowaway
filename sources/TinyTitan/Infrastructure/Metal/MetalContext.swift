@@ -97,6 +97,7 @@ public final class MetalContext: @unchecked Sendable {
         "fused",
         "prefill",
         "gdn",
+        "shortconv",
         "qsa",
         "bf16_gemv",
     ]
@@ -112,6 +113,7 @@ public final class MetalContext: @unchecked Sendable {
         "kv_cache_quantize": "Metal/Quant",
         "fused": "Metal/Fusions",
         "gdn": "Metal/GDN",
+        "shortconv": "Metal/ShortConv",
         "logit": "Metal/Sampling",
         "moe": "Metal/MoE",
         "prefill": "Metal/Prefill",

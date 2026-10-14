@@ -44,6 +44,13 @@ public struct TensorSchema: Sendable {
     public let gdnNorm: @Sendable (Int) -> String
     /// Gemma's dual-branch FFN roles; nil for every family without one.
     public let sandwich: SandwichRoles?
+    /// LFM2's short-convolution block (mask-3 layers) and the router's
+    /// selection bias. Families without them resolve to names that cannot
+    /// exist, so a stray read fails at the index lookup with the name.
+    public let shortConvInProj: @Sendable (Int) -> String
+    public let shortConvOutProj: @Sendable (Int) -> String
+    public let shortConvKernel: @Sendable (Int) -> String
+    public let routerExpertBias: @Sendable (Int) -> String
 
     /// The tensors of a sandwich-norm layer (`ArchConfig.ffnSandwichNorms`):
     /// a norm on the attention output before the residual add, separate
@@ -86,8 +93,16 @@ public struct TensorSchema: Sendable {
                 gdnALog: @escaping @Sendable (Int) -> String,
                 gdnDtBias: @escaping @Sendable (Int) -> String,
                 gdnNorm: @escaping @Sendable (Int) -> String,
-                sandwich: SandwichRoles? = nil) {
+                sandwich: SandwichRoles? = nil,
+                shortConvInProj: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.in_proj" },
+                shortConvOutProj: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.out_proj" },
+                shortConvKernel: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.conv1d" },
+                routerExpertBias: @escaping @Sendable (Int) -> String = { _ in "no_router.expert_bias" }) {
         self.sandwich = sandwich
+        self.shortConvInProj = shortConvInProj
+        self.shortConvOutProj = shortConvOutProj
+        self.shortConvKernel = shortConvKernel
+        self.routerExpertBias = routerExpertBias
         self.embedding = embedding
         self.lmHead = lmHead
         self.finalNorm = finalNorm
@@ -123,6 +138,7 @@ public struct TensorSchema: Sendable {
         case .qwen38flashMTP: return .qwen38flashMTP
         case .qwen35Dense: return .qwen35Dense
         case .gemma4: return .gemma4
+        case .lfm2moe: return .lfm2moe
         }
     }
 }

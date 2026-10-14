@@ -68,6 +68,8 @@ final class MoE {
     private let routerSelectK8SpecializedPSO: MTLComputePipelineState
     /// Used when top-k is not 8. The k8 kernel stays the golden path.
     private let routerSelectKNPSO: MTLComputePipelineState
+    /// LFM2's sigmoid + selection-bias top-k.
+    private let routerSelectSigmoidBiasPSO: MTLComputePipelineState
     /// One-simdgroup top-k for k != 8, same order as the serial kernel.
     /// Default on: both Qwen3.8 goldens are byte-identical with it, and it
     /// takes the router pair (real + next-layer probe) from 11.0 to 3.8
@@ -164,6 +166,7 @@ final class MoE {
             "router_topk_select_k8",
             constants: routerConstants)
         self.routerSelectKNPSO = try context.pipeline("router_topk_select_kn")
+        self.routerSelectSigmoidBiasPSO = try context.pipeline("router_topk_select_sigmoid_bias")
         self.routerSelectKNSimdPSO = try? context.pipeline("router_topk_select_kn_simd")
         self.residencyClassifyPSO = try context.pipeline("moe_classify_expert_residency")
         let phase1Name = routedWeightBits == 4
@@ -224,7 +227,8 @@ final class MoE {
                                    outWeights: MTLBuffer,
                                    numExperts: UInt32,
                                    d: UInt32,
-                                   topK: UInt32) throws {
+                                   topK: UInt32,
+                                   selectionBias: (buffer: MTLBuffer, offset: Int)? = nil) throws {
         precondition(d.isMultiple(of: UInt32(Quantization.groupSize)))
         // Expert ids are UInt32 end to end (ExpertResidencyTable) and the
         // kernels read num_experts dynamically, so the guard is a real width
@@ -271,6 +275,25 @@ final class MoE {
 
         guard let selector = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
+        }
+        if let selectionBias {
+            // LFM2: sigmoid scores, biased selection, unbiased weights.
+            precondition(selectionBias.buffer.length - selectionBias.offset
+                            >= Int(numExperts) * MemoryLayout<Float>.stride,
+                         "encodeRouter: selectionBias must cover [numExperts] fp32")
+            selector.setComputePipelineState(routerSelectSigmoidBiasPSO)
+            selector.setBuffer(routerLogits, offset: 0, index: 0)
+            selector.setBuffer(selectionBias.buffer, offset: selectionBias.offset, index: 1)
+            selector.setBuffer(outIndices, offset: 0, index: 2)
+            selector.setBuffer(outWeights, offset: 0, index: 3)
+            selector.setBytes(&expertCount, length: MemoryLayout<UInt32>.stride, index: 4)
+            var k = UInt32(maxStreamedExperts)
+            selector.setBytes(&k, length: MemoryLayout<UInt32>.stride, index: 5)
+            selector.dispatchThreadgroups(
+                MTLSize(width: 1, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+            selector.endEncoding()
+            return
         }
         // The one-simdgroup selector serves every k, k == 8 included: the k8
         // kernel is the same single-thread insertion sort, and the simd

@@ -160,7 +160,11 @@ extension RealForwardRunner {
         // state and logits the batched path must reproduce. It is also
         // unusably slow -- every token pays a full pass over the routed
         // experts, where a chunk amortizes them -- so it is not the default.
-        if cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill {
+        // LFM2 has no batched prefill yet: its short-convolution layers are
+        // only implemented on the decode path, so a prompt runs one token at
+        // a time through the same verified step.
+        if (cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill)
+            || cfg.hasShortConvLayers {
             return try await prefillSequentialHyperConnection(
                 tokens: tokens, startPosition: startPosition, slot: slot,
                 outputMode: outputMode, into: logits, onProgress: onProgress)
@@ -922,7 +926,7 @@ extension RealForwardRunner {
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
-        let sharedProj = sharedExpertProjections[L]
+        let sharedProj = try sharedProjections(layer: L)
         try prefillSharedExpert.encodeBlock(commandBuffer: sharedCB,
                                             x: scratch.routedX,
                                             y: scratch.h1,
@@ -1104,7 +1108,7 @@ extension RealForwardRunner {
                 guard let sharedCB = ctx.queue.makeCommandBuffer() else {
                     throw ModelError.residentBufferWrapFailed
                 }
-                let sharedProj = sharedExpertProjections[L]
+                let sharedProj = try sharedProjections(layer: L)
                 try prefillSharedExpert.encodeBlock(commandBuffer: sharedCB,
                                                     x: sandwich ? scratch.denseX : scratch.routedX,
                                                     y: scratch.h1,

@@ -32,9 +32,24 @@ public enum ModelReasoningControlError: Error, Equatable, CustomStringConvertibl
 }
 
 extension ModelFamily {
+    /// Whether this family has a vision path at all. A server with a vision
+    /// pack installed still must not advertise images for a text-only model:
+    /// clients turn image input on from that list.
+    public var acceptsImages: Bool {
+        switch self {
+        case .qwen36, .qwen35Dense, .gemma4: return true
+        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe: return false
+        }
+    }
+
     public var reasoningControl: ModelReasoningControl {
         switch self {
         case .qwen36, .qwen36MTP, .qwen35Dense, .gemma4:
+            return .binaryThinking
+        // LFM2.5's template always opens `<think>`; it defines no switch and
+        // no effort levels, so the binary control is the closest truthful
+        // description and an "off" request cannot stop it thinking.
+        case .lfm2moe:
             return .binaryThinking
         case .qwen38flash, .qwen38flashMTP:
             return .thinkingWithEffortLevels(defaultEffort: .xhigh)

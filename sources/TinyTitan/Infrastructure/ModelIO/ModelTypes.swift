@@ -34,6 +34,11 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// TurboFieldfare's repacker carry no `arch.family` and are recognised by
     /// shape.
     case gemma4 = "gemma4"
+    /// LiquidAI LFM2.5-24B-A2B (`lfm2_moe`): 40 layers of double-gated short
+    /// convolutions (kernel 3) with GQA full attention on every fourth layer,
+    /// two dense SwiGLU layers, then 64 experts top-4 routed by sigmoid scores
+    /// with a selection-only bias. Tied head, text only.
+    case lfm2moe = "lfm2moe"
 }
 
 /// Hyper-connection residual configuration (Qwen3.8-Flash-Next). The residual
@@ -230,6 +235,20 @@ public struct ArchConfig: Sendable, Equatable {
     /// Qwen3.8-Flash-Next community quantizations. The manifest records the
     /// per-slot value; this is the architecture-level default for planning.
     public let quantGroupSize: Int
+    /// Leading layers whose FFN is a plain dense SwiGLU of `intermediateSize`
+    /// instead of the routed mixture (LFM2: 2). Zero for every other family:
+    /// a dense *model* says so with `numExperts == 0` instead.
+    public let numDenseLayers: Int
+    /// Router scores are `sigmoid(logits)`; experts are *selected* on
+    /// `sigmoid + expert_bias` and *weighted* by the unbiased sigmoid scores,
+    /// renormalized over the selection (LFM2). False: softmax over the top-k.
+    public let routerSigmoidBias: Bool
+    /// Kernel width of the double-gated short convolution on mask-3 layers
+    /// (LFM2: 3, so two taps of state). Zero for families without them.
+    public let shortConvKernelSize: Int
+    /// RMSNorm epsilon for every norm of the model. 1e-6 for the Qwen and
+    /// Gemma families (the value the runtime always used); LFM2's is 1e-5.
+    public let rmsNormEps: Double
 
     public init(
         hiddenSize: Int,
@@ -266,7 +285,11 @@ public struct ArchConfig: Sendable, Equatable {
         sparseIndexer: SparseIndexerConfig = .none,
         ple: PLEConfig = .none,
         routerNormTopK: Bool = false,
-        quantGroupSize: Int = 64
+        quantGroupSize: Int = 64,
+        numDenseLayers: Int = 0,
+        routerSigmoidBias: Bool = false,
+        shortConvKernelSize: Int = 0,
+        rmsNormEps: Double = 1e-6
     ) {
         self.hiddenSize = hiddenSize
         self.intermediateSize = intermediateSize
@@ -303,6 +326,10 @@ public struct ArchConfig: Sendable, Equatable {
         self.ple = ple
         self.routerNormTopK = routerNormTopK
         self.quantGroupSize = quantGroupSize
+        self.numDenseLayers = numDenseLayers
+        self.routerSigmoidBias = routerSigmoidBias
+        self.shortConvKernelSize = shortConvKernelSize
+        self.rmsNormEps = rmsNormEps
     }
 
     /// Canonical Qwen3.6-35B-A3B baseline: a 40-layer hybrid of 30
@@ -545,6 +572,57 @@ public struct ArchConfig: Sendable, Equatable {
         return mask
     }
 
+    /// LiquidAI LFM2.5-24B-A2B (`lfm2_moe`), geometry from the checkpoint's
+    /// config.json and transformers' / mlx-lm's `lfm2_moe` modeling source.
+    /// Layers 2, 6, 10, ... 38 are GQA attention (32 query heads, 8 KV, head
+    /// dim 64, q/k RMSNorm per head, full NeoX RoPE at theta 1e7, no output
+    /// gate); the other thirty are short convolutions (mask 3). Layers 0-1
+    /// carry a dense SwiGLU of 11,776; layers 2-39 route over 64 experts of
+    /// 1,536, top-4, with no shared expert. The head is the tied embedding.
+    public static let lfm2_24B_A2B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 11_776,
+        moeIntermediateSize: 1536,
+        numHeads: 32,
+        numKVHeads: 8,
+        numFullKVHeads: 8,
+        headDim: 64,
+        fullHeadDim: 64,
+        vocabSize: 128_000,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 10_000_000.0,
+        fullRopeTheta: 10_000_000.0,
+        partialRotaryFactor: 1.0,
+        numLayers: 40,
+        numExperts: 64,
+        topKExperts: 4,
+        tieWordEmbeddings: true,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.lfm2LayerMask(),
+        hiddenActivation: "silu",
+        family: .lfm2moe,
+        attnOutputGate: false,
+        attentionScale: 0.125,    // 64^-0.5
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: true,
+        routerNormTopK: true,
+        quantGroupSize: 64,
+        numDenseLayers: 2,
+        routerSigmoidBias: true,
+        shortConvKernelSize: 3,
+        rmsNormEps: 1e-5)
+
+    private static func lfm2LayerMask() -> [UInt8] {
+        // 3 = short convolution, 1 = full attention on layers 2, 6, ..., 38.
+        var mask = [UInt8](repeating: 3, count: 40)
+        for i in stride(from: 2, to: 40, by: 4) { mask[i] = 1 }
+        return mask
+    }
+
     /// Registry keyed by `manifest.arch.family` for auto-detection at load.
     public static let knownArchitectures: [ModelFamily: ArchConfig] = [
         .qwen36: .qwen36_35B_A3B,
@@ -552,6 +630,7 @@ public struct ArchConfig: Sendable, Equatable {
         .qwen38flash: .qwen38FlashNext,
         .qwen38flashMTP: .qwen38FlashNextMTP,
         .gemma4: .gemma4_26B_A4B,
+        .lfm2moe: .lfm2_24B_A2B,
     ]
 
     /// Resident INT4 GEMV shapes this architecture issues during decode, for
@@ -589,6 +668,23 @@ public struct ArchConfig: Sendable, Equatable {
     public func layerIsFull(_ layer: Int) -> Bool { fullAttentionLayerMask[layer] == 1 }
     public func layerIsLinear(_ layer: Int) -> Bool { fullAttentionLayerMask[layer] == 2 }
     public var hasLinearAttentionLayers: Bool { fullAttentionLayerMask.contains(2) }
+    /// Mask 3: an LFM2 double-gated short convolution. Keeps no K/V rows, only
+    /// `shortConvKernelSize - 1` taps of state per sequence.
+    public func layerIsShortConv(_ layer: Int) -> Bool { fullAttentionLayerMask[layer] == 3 }
+    public var hasShortConvLayers: Bool { fullAttentionLayerMask.contains(3) }
+    /// Mask values that keep no per-token K/V rows.
+    public static func maskKeepsNoKV(_ value: UInt8) -> Bool { value == 2 || value == 3 }
+    /// Whether layer L's FFN is a dense SwiGLU rather than a routed mixture:
+    /// every layer of a dense model, and the leading `numDenseLayers` of LFM2.
+    public func layerHasDenseFFN(_ layer: Int) -> Bool {
+        numExperts == 0 || layer < numDenseLayers
+    }
+    /// Whether layer L runs the shared-expert stage: the routed families'
+    /// shared expert, or the dense FFN (which that stage executes). LFM2's
+    /// routed layers have no shared expert at all.
+    public func layerRunsSharedStage(_ layer: Int) -> Bool {
+        family != .lfm2moe || layerHasDenseFFN(layer)
+    }
 }
 
 /// Failure modes for the validation gates in `Model.load`.
@@ -677,6 +773,9 @@ public struct TensorView: @unchecked Sendable {
     public let shape: (UInt32, UInt32, UInt32, UInt32)
     /// Dtype byte. 0 = U32, 1 = BF16, 2 = FP16, 3 = FP32.
     public let dtype: UInt8
+
+    /// The view's buffer and byte offset, as kernel encoders take them.
+    public var asBufferOffset: (buffer: MTLBuffer, offset: Int) { (buffer, Int(offset)) }
 
     public init(buffer: MTLBuffer,
                 offset: UInt64, length: UInt64,

@@ -452,6 +452,62 @@ kernel void router_topk_select_kn(
     }
 }
 
+// LFM2 routing, one thread: scores = sigmoid(logits); the top-k is chosen on
+// score + selection_bias (fp32, lower index wins ties, NaN never chosen), and
+// each chosen expert is weighted by its *unbiased* score over the sum of the
+// chosen scores plus 1e-6 (`norm_topk_prob`, mlx-lm's Lfm2MoeSparseMoeBlock),
+// times routed_scaling_factor 1.0. A separate kernel rather than a flag on the
+// softmax selectors, which every shipping model's golden output runs through.
+kernel void router_topk_select_sigmoid_bias(
+    device const float* logits [[buffer(0)]],
+    device const float* selection_bias [[buffer(1)]],
+    device uint* out_indices [[buffer(2)]],
+    device half* out_weights [[buffer(3)]],
+    constant uint& num_experts [[buffer(4)]],
+    constant uint& top_k [[buffer(5)]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    if (tid != 0) return;
+    const uint NE = num_experts;
+    const uint K = min(top_k, kMaxStreamedExperts);
+    uint top_idx[kMaxStreamedExperts];
+    float top_key[kMaxStreamedExperts];
+    for (uint i = 0; i < K; ++i) {
+        top_idx[i] = 0u;
+        top_key[i] = -INFINITY;
+    }
+    for (uint e = 0; e < NE; ++e) {
+        const float score = 1.0f / (1.0f + exp(-logits[e]));
+        const float key = score + selection_bias[e];
+        if (!(key >= top_key[K - 1u])) continue;
+        uint pos = K;
+        for (uint i = 0; i < K; ++i) {
+            if (key > top_key[i] || (key == top_key[i] && e < top_idx[i])) {
+                pos = i;
+                break;
+            }
+        }
+        if (pos >= K) continue;
+        for (uint i = K - 1u; i > pos; --i) {
+            top_idx[i] = top_idx[i - 1];
+            top_key[i] = top_key[i - 1];
+        }
+        top_idx[pos] = e;
+        top_key[pos] = key;
+    }
+    float scores[kMaxStreamedExperts];
+    float sum = 0.0f;
+    for (uint i = 0; i < K; ++i) {
+        scores[i] = 1.0f / (1.0f + exp(-logits[top_idx[i]]));
+        sum += scores[i];
+    }
+    const float inv = 1.0f / (sum + 1e-6f);
+    for (uint i = 0; i < K; ++i) {
+        out_indices[i] = top_idx[i];
+        out_weights[i] = half(scores[i] * inv);
+    }
+}
+
 // Each SIMD computes one affine INT4 row. Four adjacent groups are loaded as
 // two 16-bit weight halves (sub-tensor offsets are only guaranteed 2-byte
 // aligned, so a 4-byte `uint*` load would be misaligned — undefined); the

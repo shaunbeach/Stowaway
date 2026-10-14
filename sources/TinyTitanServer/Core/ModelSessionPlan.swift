@@ -67,6 +67,7 @@ enum ServerModelIdentity {
         // dense converter always writes one.
         case .qwen35Dense: return "qwen3.5-dense"
         case .gemma4: return "gemma-4-26b-a4b-it"
+        case .lfm2moe: return "lfm2.5-24b-a2b"
         }
     }
 }

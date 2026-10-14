@@ -813,7 +813,9 @@ public enum OpenAIRequestValidator {
         guard (1...256).contains(topK) else {
             throw invalid("top_k must be between 1 and 256", "top_k", "invalid_value")
         }
-        let repetitionPenalty = request.repetitionPenalty ?? 1
+        // The family's row when the client says nothing: LFM2.5 is meant to
+        // run at 1.05, every other family at 1 (off).
+        let repetitionPenalty = request.repetitionPenalty ?? effectiveSampling.repetitionPenalty
         guard repetitionPenalty > 0 else {
             throw invalid("repetition_penalty must be positive",
                           "repetition_penalty", "invalid_value")

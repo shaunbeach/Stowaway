@@ -364,7 +364,8 @@ public enum ManifestReader {
         // dense install with a message about a file the format never promised
         // to write.
         if m.expertsPerLayer > 0 {
-            for L in 0..<m.numLayers {
+            // A dense-FFN layer (LFM2's first two) packs no experts.
+            for L in 0..<m.numLayers where L >= expected.numDenseLayers {
                 let layerFileShort = String(format: "packed_experts/layer_%d.bin", L)
                 let layerFilePadded = String(format: "packed_experts/layer_%02d.bin", L)
                 if m.files[layerFileShort] == nil && m.files[layerFilePadded] == nil {
@@ -380,7 +381,7 @@ public enum ManifestReader {
         switch family {
         case .qwen36MTP:
             allowedRouterBits = [4, 8]
-        case .qwen36, .gemma4:
+        case .qwen36, .gemma4, .lfm2moe:
             allowedRouterBits = [8]
         case .qwen38flash, .qwen38flashMTP:
             // The community MLX checkpoints quantize the router at the model's

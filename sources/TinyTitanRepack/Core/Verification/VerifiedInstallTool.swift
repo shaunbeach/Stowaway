@@ -401,12 +401,16 @@ public enum VerifiedInstallTool {
             guard layer.layer >= 0 && layer.layer < layout.numLayers else {
                 throw RepackError.configurationInvalid(detail: "packed expert layer index out of range")
             }
+            try GTurboPathValidator.validateBasename(
+                layer.file, field: "packed_experts/layout.json layers[\(layer.layer)].file")
+            // A dense-FFN layer inside a routed model (LFM2's first two) packs
+            // nothing and has no file; the structural validator already
+            // required some other layer to carry the full set.
+            if layer.experts.isEmpty { continue }
             guard layer.experts.count == layout.expertsPerLayer else {
                 throw RepackError.configurationInvalid(
                     detail: "packed_experts/\(layer.file) expert count mismatch")
             }
-            try GTurboPathValidator.validateBasename(
-                layer.file, field: "packed_experts/layout.json layers[\(layer.layer)].file")
             // A layer with no routed experts has no file, and writing one
             // empty `layer_NN.bin` per layer to satisfy this loop would be
             // worse than the check: the dense Qwen 3.5 installs are exactly

@@ -90,6 +90,21 @@ public struct GFTokenizer: @unchecked Sendable {
     public enum ChatDialect: Sendable, Equatable {
         case chatml
         case gemma
+        /// LiquidAI LFM2: ChatML turns (`<|im_start|>`, `<|im_end|>`) and
+        /// `<think>`, but Pythonic tool calls between `<|tool_call_start|>`
+        /// and `<|tool_call_end|>`, tool results as a `tool` role turn, and a
+        /// template that writes `<|startoftext|>` itself. Rendered through
+        /// its own Jinja template only.
+        case lfm
+    }
+
+    /// The literal text of the tool-call markers in this dialect.
+    public var toolCallMarkers: (start: String, end: String) {
+        switch dialect {
+        case .lfm: return ("<|tool_call_start|>", "<|tool_call_end|>")
+        case .chatml: return ("<tool_call>", "</tool_call>")
+        case .gemma: return ("<|tool_call>", "<tool_call|>")
+        }
     }
 
     public let dialect: ChatDialect
@@ -274,6 +289,15 @@ public struct GFTokenizer: @unchecked Sendable {
            Self.specialTokenID(tokenizer, Self.gemmaTurnOpen) != nil {
             self.dialect = .gemma
             resolved = try Self.resolveGemmaTokens(tokenizer)
+        } else if Self.specialTokenID(tokenizer, Self.lfmToolCallStart) != nil {
+            self.dialect = .lfm
+            resolved = try Self.resolveLFMTokens(tokenizer)
+            try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
+                                              tokenizer: tokenizer,
+                                              resolved: resolved,
+                                              toolMarkers: (Self.lfmToolCallStart,
+                                                            Self.lfmToolCallEnd),
+                                              hasToolResponseMarkers: false)
         } else {
             self.dialect = .chatml
             resolved = try Self.resolveChatMLTokens(tokenizer)
@@ -356,16 +380,22 @@ public struct GFTokenizer: @unchecked Sendable {
     private static func validateStreamingDecoder(
         _ decoder: GFByteLevelDecoderConfiguration,
         tokenizer: any Tokenizer,
-        resolved: ResolvedSpecialTokens
+        resolved: ResolvedSpecialTokens,
+        toolMarkers: (start: String, end: String) = ("<tool_call>", "</tool_call>"),
+        hasToolResponseMarkers: Bool = true
     ) throws {
-        let literalMarkers: [(Int32, String)] = [
-            (resolved.toolCallStartID, "<tool_call>"),
-            (resolved.toolCallEndID, "</tool_call>"),
-            (resolved.toolResponseID, "<tool_response>"),
-            (resolved.toolResponseEndID, "</tool_response>"),
+        var literalMarkers: [(Int32, String)] = [
+            (resolved.toolCallStartID, toolMarkers.start),
+            (resolved.toolCallEndID, toolMarkers.end),
             (resolved.channelStartID, "<think>"),
             (resolved.channelEndID, "</think>"),
         ]
+        if hasToolResponseMarkers {
+            literalMarkers += [
+                (resolved.toolResponseID, "<tool_response>"),
+                (resolved.toolResponseEndID, "</tool_response>"),
+            ]
+        }
         for (id, content) in literalMarkers {
             guard let added = decoder.addedTokens[id],
                   added.content == content, !added.special else {
@@ -491,6 +521,46 @@ public struct GFTokenizer: @unchecked Sendable {
                            Self.paddedLogitsVocabSize))
     }
 
+    private static let lfmToolCallStart = "<|tool_call_start|>"
+    private static let lfmToolCallEnd = "<|tool_call_end|>"
+    /// LFM2 has no tool-response markers (a result is a `tool` role turn).
+    /// A value no token id can take stands in for them.
+    static let absentMarkerID: Int32 = -1
+
+    /// LiquidAI LFM2's tokens: ChatML turns with `<|im_end|>` as both end of
+    /// turn and EOS, `<|startoftext|>` as BOS (written by the template), and
+    /// the Pythonic tool-call markers.
+    private static func resolveLFMTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw GFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        _ = try id(Self.imStartMark)
+        let imEnd = try id(Self.imEndMark)
+        let endOfText = try id("<|endoftext|>")
+        let thinkStart = try id("<think>")
+        let thinkEnd = try id("</think>")
+        return ResolvedSpecialTokens(
+            bosID: try id("<|startoftext|>"),
+            eosID: imEnd,
+            padID: try id("<|pad|>"),
+            endOfTurnID: imEnd,
+            toolCallStartID: try id(lfmToolCallStart),
+            toolCallEndID: try id(lfmToolCallEnd),
+            toolResponseID: absentMarkerID,
+            toolResponseEndID: absentMarkerID,
+            channelStartID: thinkStart,
+            channelEndID: thinkEnd,
+            thinkStartID: thinkStart,
+            thinkEndID: thinkEnd,
+            stopTokenIDs: [imEnd, endOfText],
+            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 128_000))
+    }
+
     /// Encode UTF-8 text to token IDs.
     ///
     /// ChatML has no BOS, so `addBOS` is a no-op there. Gemma expects `<bos>`
@@ -498,7 +568,9 @@ public struct GFTokenizer: @unchecked Sendable {
     /// prompt gets one when asked.
     public func encode(_ text: String, addBOS: Bool = true) -> [Int32] {
         let ids = tokenizer.encode(text: text, addSpecialTokens: false).map(Int32.init)
-        return dialect == .gemma && addBOS ? [bosID] + ids : ids
+        // Gemma and LFM2 both start a sequence with their BOS (each template
+        // writes it), so a raw prompt gets one when asked.
+        return (dialect == .gemma || dialect == .lfm) && addBOS ? [bosID] + ids : ids
     }
 
     /// Decode token IDs to text. `skipSpecialTokens` strips BOS/EOS/turn markers from the output.
@@ -526,7 +598,7 @@ public struct GFTokenizer: @unchecked Sendable {
         switch dialect {
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
-        case .gemma:
+        case .gemma, .lfm:
             return try encodeToolChat(messages: messages, tools: [])
         }
     }
@@ -871,6 +943,13 @@ public struct GFTokenizer: @unchecked Sendable {
         guard cachedMessages.count < incomingMessages.count,
               !incomingMessages[cachedMessages.count].toolCalls.isEmpty else {
             throw GFTokenizerError.unsupportedForDialect("tool-result KV continuation")
+        }
+        if dialect == .lfm {
+            // LFM2's template renders tool results as their own turn; the
+            // verified template continuation below covers it.
+            return try encodeTemplateContinuation(cachedMessages: cachedMessages,
+                                                  incomingMessages: incomingMessages,
+                                                  tools: tools)
         }
         if dialect == .gemma {
             return try encodeGemmaToolResultContinuation(cachedMessages: cachedMessages,

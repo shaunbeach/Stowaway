@@ -391,7 +391,8 @@ package enum GTurboManifestCodec {
               arch.partialRotaryFactor >= 0, arch.partialRotaryFactor <= 1,
               !arch.hiddenActivation.isEmpty,
               arch.fullAttentionLayerMask.count == arch.numLayers,
-              arch.fullAttentionLayerMask.allSatisfy({ $0 == 0 || $0 == 1 || $0 == 2 }) else {
+              // 0 sliding, 1 full attention, 2 Gated DeltaNet, 3 LFM2 short conv.
+              arch.fullAttentionLayerMask.allSatisfy({ (0...3).contains($0) }) else {
             throw TinyTitanFormatError.invalid(
                 field: "manifest.arch", reason: "invalid architecture values")
         }

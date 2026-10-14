@@ -124,7 +124,7 @@ extension RealForwardRunner {
         // A decode step at `position` makes position + 1 keys visible.
         try requireQSAExact(visibleKeys: position + 1)
         let D    = UInt32(cfg.hiddenSize)
-        let eps: Float = 1e-6
+        let eps = Float(cfg.rmsNormEps)
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
             ? Float(cfg.hiddenSize).squareRoot()
             : 1.0
@@ -223,19 +223,22 @@ extension RealForwardRunner {
             // skipped rather than fed a zero-expert placeholder -- the router
             // role resolves to a name that cannot exist for this family, and
             // reading it would fail the layer.
-            let denseFFN = cfg.numExperts == 0
+            // Per layer: LFM2's two leading layers are dense inside a routed
+            // model, so "dense" is a property of the layer, not the model.
+            let denseFFN = cfg.layerHasDenseFFN(L)
 
             let inNorm   = try model.inputNorm(layer: L)
             let postAttn = try model.postAttnNorm(layer: L)
-            let sharedProj = sharedExpertProjections[L]
             let nextRouterW: TensorView?
-            if !denseFFN, nextLayerPredictionEnabled, L + 1 < cfg.numLayers {
+            if !denseFFN, nextLayerPredictionEnabled, L + 1 < cfg.numLayers,
+               !cfg.layerHasDenseFFN(L + 1) {
                 nextRouterW = try model.router(layer: L + 1)
             } else {
                 nextRouterW = nil
             }
             let next2RouterW: TensorView? =
-                (!denseFFN && Self.probe2TraceEnabled && L + 2 < cfg.numLayers)
+                (!denseFFN && Self.probe2TraceEnabled && L + 2 < cfg.numLayers
+                 && !cfg.layerHasDenseFFN(L + 2))
                 ? try model.router(layer: L + 2) : nil
             let residencyResources = (!denseFFN && decodeExpertExecution == .gpuResidency)
                 ? try model.routedExpertResidency(layer: L) : nil
@@ -334,6 +337,8 @@ extension RealForwardRunner {
 
             if !denseFFN {
             let routerW = try model.router(layer: L)
+            let selectionBias = cfg.routerSigmoidBias
+                ? try model.routerExpertBias(layer: L) : nil
             try moe.encodeRouter(commandBuffer: tailCB,
                 weights: routerW.buffer, weightsOffset: Int(routerW.offset),
                 scales:  routerW.buffer, scalesOffset:  Int(routerW.scaleOffset),
@@ -343,7 +348,8 @@ extension RealForwardRunner {
                 perExpertScale: perExpertScale.buffer,
                 perExpertScaleOffset: perExpertScale.offset,
                 outIndices: outIndices, outWeights: outWeights,
-                numExperts: UInt32(cfg.numExperts), d: D, topK: UInt32(cfg.topKExperts))
+                numExperts: UInt32(cfg.numExperts), d: D, topK: UInt32(cfg.topKExperts),
+                selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) })
             try rotate(&tailCB, role: "glue.router")
             if let nextRouterW {
                 // Probe only: score the next router against the current
@@ -362,7 +368,9 @@ extension RealForwardRunner {
                     outIndices: prefetchPredictionIndices,
                     outWeights: prefetchPredictionWeights,
                     numExperts: UInt32(cfg.numExperts), d: D,
-                    topK: UInt32(cfg.topKExperts))
+                    topK: UInt32(cfg.topKExperts),
+                    selectionBias: try cfg.routerSigmoidBias
+                        ? model.routerExpertBias(layer: L + 1).asBufferOffset : nil)
             }
             if let next2RouterW {
                 // Trace-only: layer L+2's router on layer L's residual.
@@ -403,9 +411,11 @@ extension RealForwardRunner {
             // Queued before the wait below, not after: the GPU runs the shared
             // MLP while the CPU blocks on tailCB for the routing.
             let overlapCompletionClock = runnerStatsEnabled ? CommandCompletionClock() : nil
-            let sharedCB = try encodeAndCommitSharedExpert(
-                layer: L,
-                completionClock: overlapCompletionClock)
+            // LFM2's routed layers have no shared expert, so no stage runs.
+            let sharedCB: MTLCommandBuffer? = cfg.layerRunsSharedStage(L)
+                ? try encodeAndCommitSharedExpert(layer: L,
+                                                  completionClock: overlapCompletionClock)
+                : nil
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             try waitForCompletion(tailCB)
             // After the tail wait every attention-side buffer is settled and
@@ -503,9 +513,12 @@ extension RealForwardRunner {
                                              sublayer: .mlp, layer: L)
                 recordKernelGPU(role: "dense_ffn_exit", denseCB)
                 denseCB.commit()
+                // A dump reads the residual at the next layer's entry; the add
+                // above must have landed first or the dump shows a stale value.
+                if activationDumpActive(position: position) { try waitForCompletion(denseCB) }
             } else {
             try await encodeDecodeRoutedMoE(
-                layer: L, position: position, sharedProj: sharedProj,
+                layer: L, position: position,
                 attnCB: attnCB, tailCB: tailCB,
                 sharedCB: sharedCB,
                 overlapCompletionClock: overlapCompletionClock,
@@ -804,7 +817,11 @@ extension RealForwardRunner {
         let qDim     = UInt32(cfg.numHeads * headDimL)
         let kvDim    = UInt32(numKVL * headDimL)
         let seqLen   = UInt32(position + 1)
-        if isLinear {
+        if cfg.layerIsShortConv(L) {
+            // LFM2 short convolution: in_proj -> gated causal conv ->
+            // out_proj, with a fixed-size per-slot state. No KV, no RoPE.
+            try encodeShortConvDecode(attnCB, layer: L, slot: slot)
+        } else if isLinear {
             // Gated-DeltaNet linear attention: no KV slots, no RoPE — a
             // fixed-size recurrent state updated in place, one per slot.
             try encodeLinearAttentionDecode(&attnCB, layer: L, slot: slot)
@@ -894,7 +911,8 @@ extension RealForwardRunner {
                                     position: UInt32(ropePosition(position, slot: slot)),
                                     theta: isFull ? Float(cfg.fullRopeTheta) : Float(cfg.ropeTheta),
                                     rotatedPairs: rotated,
-                                    eps: eps)
+                                    eps: eps,
+                                    normalizeV: !Self.attentionLeavesVUnnormalized(cfg))
 
             guard let kv else {
                 throw ModelError.internalInconsistency(
@@ -952,6 +970,33 @@ extension RealForwardRunner {
         // Plain pre-norm residual block: hidden += attention branch,
         // then one post-attention norm feeds router, shared expert,
         // and routed phase 1 (routedX doubles as moeX).
+    }
+
+    /// Gemma 4 normalizes V (no-scale RMSNorm) in the ungated branch; LFM2,
+    /// the other family on that branch, uses V as projected.
+    static func attentionLeavesVUnnormalized(_ config: ArchConfig) -> Bool {
+        config.family == .lfm2moe
+    }
+
+    /// One LFM2 short-convolution block for one token: `normed` in, `oOut`
+    /// out, the slot's conv state advanced.
+    func encodeShortConvDecode(_ cb: MTLCommandBuffer, layer L: Int, slot: Int) throws {
+        guard let shortConv, let shortConvState, let bcx = shortConvBCX,
+              let gated = shortConvY else {
+            throw ModelError.internalInconsistency(
+                detail: "layer \(L) is a short convolution but the runner built none")
+        }
+        let D = cfg.hiddenSize
+        try encodeRoleGEMV(commandBuffer: cb, projection: try model.shortConvInProj(layer: L),
+                           weightBits: model.shortConvWeightBits,
+                           x: normed, y: bcx, m: UInt32(3 * D), n: UInt32(D))
+        try shortConv.encodeDecode(commandBuffer: cb, bcx: bcx,
+                                   kernel: try model.shortConvKernel(layer: L),
+                                   state: shortConvState.state(layer: L, slot: slot),
+                                   out: gated, d: D, kernelSize: cfg.shortConvKernelSize)
+        try encodeRoleGEMV(commandBuffer: cb, projection: try model.shortConvOutProj(layer: L),
+                           weightBits: model.shortConvWeightBits,
+                           x: gated, y: oOut, m: UInt32(D), n: UInt32(D))
     }
 
     func finishPendingRoutedCommand(_ pending: PendingRoutedCommand,
@@ -1042,7 +1087,7 @@ extension RealForwardRunner {
         layer L: Int,
         completionClock: CommandCompletionClock?
     ) throws -> MTLCommandBuffer {
-        let sharedProj = sharedExpertProjections[L]
+        let sharedProj = try sharedProjections(layer: L)
         let D = UInt32(cfg.hiddenSize)
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
@@ -1092,10 +1137,9 @@ extension RealForwardRunner {
     func encodeDecodeRoutedMoE(
         layer L: Int,
         position: Int,
-        sharedProj: LayerSharedExpertProjections,
         attnCB: MTLCommandBuffer,
         tailCB: MTLCommandBuffer,
-        sharedCB: MTLCommandBuffer,
+        sharedCB: MTLCommandBuffer?,
         overlapCompletionClock: CommandCompletionClock?,
         pending pendingRoutedCommand: inout PendingRoutedCommand?,
         bodyStart tBodyStart: UInt64,
@@ -1504,7 +1548,10 @@ extension RealForwardRunner {
                                                routedOffsets: routedOffsets,
                                                acts: moeActs,
                                                routingWeights: outWeights,
-                                               residual: sandwich ? zeroResidual : h1Buf,
+                                               // No shared stage (LFM2's routed
+                                               // layers): the reduce starts at zero.
+                                               residual: (sandwich || !cfg.layerRunsSharedStage(L))
+                                                   ? zeroResidual : h1Buf,
                                                y: h2Buf,
                                                d: D,
                                                f: FmoE,

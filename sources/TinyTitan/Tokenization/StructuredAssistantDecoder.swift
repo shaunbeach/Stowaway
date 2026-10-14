@@ -244,7 +244,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 failed = true
                 throw ToolCallParserError.malformed
             }
-            let prefix = try boundaryPrefix(delta, marker: "<tool_call>")
+            let prefix = try boundaryPrefix(delta, marker: tokenizer.toolCallMarkers.start)
             let events = channelEvents(prefix)
             toolTokens = []
             return events
@@ -254,10 +254,17 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 failed = true
                 throw ToolCallParserError.malformed
             }
-            _ = try boundaryPrefix(delta, marker: "</tool_call>")
+            _ = try boundaryPrefix(delta, marker: tokenizer.toolCallMarkers.end)
             toolTokens = nil
             let text = tokenizer.decode(tokens, skipSpecialTokens: false)
             do {
+                if tokenizer.dialect == .lfm {
+                    // One LFM2 block can hold several calls: `[f(a=1), g()]`.
+                    let calls = try LFMToolCallParser().parse(
+                        text, allowedTools: allowedTools, makeID: idGenerator)
+                    emittedCalls += calls.count
+                    return calls.map { .toolCall($0) }
+                }
                 let call = try QwenToolCallParser().parse(
                     text, allowedTools: allowedTools, id: idGenerator())
                 emittedCalls += 1
@@ -269,7 +276,8 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         }
         guard var tokens = toolTokens else { return nil }
         tokens.append(tokenID)
-        guard tokens.count * MemoryLayout<Int32>.size <= QwenToolCallParser.maximumBytes else {
+        guard tokens.count * MemoryLayout<Int32>.size <= max(QwenToolCallParser.maximumBytes,
+                                                              LFMToolCallParser.maximumBytes) else {
             failed = true
             throw ToolCallParserError.oversized
         }

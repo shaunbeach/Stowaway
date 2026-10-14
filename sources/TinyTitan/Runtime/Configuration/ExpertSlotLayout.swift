@@ -40,7 +40,9 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
     /// that could never hold anything.
     public func slotCounts(base: Int, layers: Int, maxPerLayer: Int = .max) -> [Int] {
         guard layers > 0 else { return [] }
-        let uniform = [Int](repeating: base, count: layers)
+        // Never more slots than a layer has experts (LFM2 routes over 64):
+        // the surplus would be allocated and never filled.
+        let uniform = [Int](repeating: min(base, maxPerLayer), count: layers)
         guard self == .earlyHeavy, base >= Self.minimumBaseForEarlyHeavy, layers >= 8,
               base < maxPerLayer else {
             return uniform

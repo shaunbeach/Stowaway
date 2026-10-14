@@ -97,7 +97,8 @@ package enum GTurboV1StructuralValidator {
         guard layout.numLayers > 0, layout.expertsPerLayer > 0,
               layout.expertStride > 0,
               layout.expertStride % GTurboFormatV1.alignmentBytes == 0,
-              layout.layers.count == layout.numLayers else {
+              layout.layers.count == layout.numLayers,
+              layout.layers.contains(where: { !$0.experts.isEmpty }) else {
             throw TinyTitanFormatError.invalid(field: "layout", reason: "invalid dimensions or stride")
         }
         var layerIDs = Set<Int>()
@@ -120,6 +121,11 @@ package enum GTurboV1StructuralValidator {
                     field: "layout.layers[\(layer.layer)].file",
                     reason: "duplicate layer filename")
             }
+            // A layer whose FFN is dense (LFM2's leading layers) packs no
+            // experts and writes no file, inside a layout whose other layers
+            // do. Its entry is valid empty; the runtime decides which layers
+            // may be (`ArchConfig.numDenseLayers`) and refuses any other.
+            if layer.experts.isEmpty { continue }
             guard layer.experts.count == layout.expertsPerLayer else {
                 throw TinyTitanFormatError.invalid(field: "layout.layers[\(layer.layer)].experts",
                                                 reason: "wrong expert count")
@@ -214,7 +220,7 @@ package enum GTurboV1StructuralValidator {
         // experts there is no per-layer payload to stream. The dimension
         // agreement above is the real check for that case.
         guard expectedLayerSize > 0 else { return }
-        for layer in layout.layers {
+        for layer in layout.layers where !layer.experts.isEmpty {
             let path = "packed_experts/\(layer.file)"
             guard manifestFileSizes[path] == expectedLayerSize else {
                 throw TinyTitanFormatError.invalid(field: "manifest.files.\(path)",
