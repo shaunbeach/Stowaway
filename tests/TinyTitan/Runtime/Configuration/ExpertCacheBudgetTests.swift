@@ -263,4 +263,36 @@ import Testing
         #expect(RuntimeConfiguration.affordableExpertCacheBudget(
             8 << 30, physicalMemory: 128 << 30) == 8 << 30)
     }
+
+    /// The calibrated Qwen 3.6 (UD layout) at `--ram-budget 9G`: 1,769,472 B
+    /// stride x 40 layers, 2.62 GB resident. It fits 91.9 slots; before the
+    /// in-between rungs it got 64 (1.8 GiB unused), now 88. The plain 4-bit
+    /// install (1.39 GB resident) fits 109.3 and keeps its 96.
+    @Test func ramTargetUsesTheInBetweenRungs() {
+        let stride = UInt64(1_769_472)
+        let layers = 40
+        let target = 9 << 30
+        let calibrated = RuntimeConfiguration.expertCacheSlotsFitting(
+            expertStrideBytes: stride, layers: layers,
+            cacheBytes: target - RuntimeConfiguration.residentFloorBytes(
+                residentWeightBytes: 2_622_285_056))
+        #expect(calibrated == 88)
+        let plain = RuntimeConfiguration.expertCacheSlotsFitting(
+            expertStrideBytes: stride, layers: layers,
+            cacheBytes: target - RuntimeConfiguration.residentFloorBytes(
+                residentWeightBytes: 1_389_476_096))
+        #expect(plain == 96)
+    }
+
+    /// The tuned-budget path rounds to the nearest *tuned* rung, so the new
+    /// counts never pull a profile's default down.
+    @Test func nearestRoundingIgnoresTheInBetweenRungs() {
+        let perSlot = UInt64(1_769_472) * 40
+        // 90 slots' worth would round to 88 if the new rungs were candidates.
+        let slots = RuntimeConfiguration.expertCacheSlots(
+            expertStrideBytes: 1_769_472, layers: 40,
+            budgetBytes: Int(perSlot * 90))
+        #expect(slots == 96)
+        #expect(RuntimeConfiguration.tunedExpertCacheSlots.contains(slots))
+    }
 }

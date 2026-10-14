@@ -145,7 +145,25 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     // hit rate); its route traces put the ceiling at 192 (95.5%, the rest
     // compulsory). 160 at 4-bit is 10 GiB and measured +4% with swap flat;
     // 192 is 12 GiB, +8%, and pushed 1.5 GB to swap on a 24 GB machine.
-    public static let allowedExpertCacheSlots = [8, 16, 24, 32, 40, 48, 64, 96, 112, 128, 160, 192, 256]
+    public static let tunedExpertCacheSlots = [8, 16, 24, 32, 40, 48, 64, 96, 112, 128, 160, 192, 256]
+
+    /// Every slot count the runtime accepts: the tuned rungs plus 72, 80 and 88.
+    ///
+    /// The tuned list jumps from 64 to 96, a third of the cache in one step.
+    /// A process target (`--ram-budget`) takes the largest count that fits, so
+    /// an install whose resident weights grew landed a whole rung down: the
+    /// calibrated Qwen 3.6 (UD layout, 2.62 GB resident against 1.39 GB) fits
+    /// 91.9 slots under `--ram-budget 9G` and was handed 64, leaving 1.8 GiB of
+    /// the target unused and decoding at 8.2 tok/s against 12.3 at 96. The
+    /// in-between counts are multiples of `ExpertSlotLayout.granularity`, so
+    /// the layout and the cache treat them like any other.
+    ///
+    /// The nearest-rung rounding in `expertCacheSlots` keeps the tuned list on
+    /// purpose: adding rungs there could round a tuned budget *down* (90 wanted
+    /// was 96 and would become 88), which is a silent slowdown. Only the
+    /// fitting path, which can only move up with finer steps, uses this one.
+    public static let allowedExpertCacheSlots =
+        (tunedExpertCacheSlots + [72, 80, 88]).sorted()
 
     /// Target bytes for the routed-expert slot cache when no count is given.
     ///
@@ -322,13 +340,13 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         layers: Int,
         budgetBytes: Int = defaultExpertCacheBudgetBytes) -> Int {
         guard expertStrideBytes > 0, layers > 0 else {
-            return allowedExpertCacheSlots.first ?? 8
+            return tunedExpertCacheSlots.first ?? 8
         }
         let perSlot = Double(expertStrideBytes) * Double(layers)
         let wanted = Double(budgetBytes) / perSlot
-        var choice = allowedExpertCacheSlots.min {
+        var choice = tunedExpertCacheSlots.min {
             abs(Double($0) - wanted) < abs(Double($1) - wanted)
-        } ?? allowedExpertCacheSlots.first ?? 8
+        } ?? tunedExpertCacheSlots.first ?? 8
         // Nearest, then step down until the footprint honours the budget.
         //
         // Rounding to nearest alone can overshoot, and the overshoot grows with
@@ -353,7 +371,7 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         // little; too many costs everything.
         let ceiling = Double(budgetBytes) * 1.15
         while Double(choice) * perSlot > ceiling,
-              let smaller = allowedExpertCacheSlots.last(where: { $0 < choice }) {
+              let smaller = tunedExpertCacheSlots.last(where: { $0 < choice }) {
             choice = smaller
         }
         return choice
