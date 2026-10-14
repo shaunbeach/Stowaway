@@ -529,7 +529,13 @@ extension RealForwardRunner {
             }
             return
         }
-        if tokenCount >= 32, weightBits == 4,
+        // The MPP pipeline is compiled for the attention slot's width (4 or 8,
+        // both covered by MPPPrefillInt4QMMTests), so any role at that width
+        // can take it. Gating on 4 alone sent an 8-bit attention install
+        // (Unsloth's UD-MLX layout) to per-row GEMV for every `q`-family
+        // projection, GDN in_proj_qkv included: 18.1 s of a 1,822-token
+        // prefill against 2.4 s at 4 bits.
+        if tokenCount >= 32, weightBits == model.attentionWeightBits,
            family == .q || family == .kv || family == .o,
            let candidate = prefillMPPAffineInt4 {
             let path = try candidate.encode(
