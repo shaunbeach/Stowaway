@@ -40,8 +40,15 @@ same top word.
   map", and cut the remaining error by another **17%**.
 - The result, now installed as the Qwen 3.6 model, is **4× more faithful** than
   what we started with: the top-word disagreement went from 1 in 8 to about
-  1 in 18. It is the same size and format, so it should run at the same speed
-  (not yet measured).
+  1 in 18. It holds up on longer text too.
+- **The catch, found in testing: it is slower.** It writes about 8–12 words a
+  second against the original's ~20, and takes about 4× longer to read a long
+  prompt. Stowaway's fastest code only handles the 4-bit parts, and this
+  version keeps some parts at 8-bit. That is fixable in part; it is the next
+  piece of work.
+- On real tasks (200 math problems, 164 coding problems) it was at least as
+  good as the original and slightly ahead on math. Both are near the top of
+  those tests, so the difference there is small.
 
 **What it means in practice.** Casual chat would feel similar. The gain shows
 in exacting work (code, arithmetic, precise facts, tool calls), where one wrong
@@ -462,17 +469,11 @@ numerics measure) but not for speed tests.
   ~0.002.
 - **No paired significance test.** C1 against UD (17 %) is far outside the
   unpaired standard errors. C1 against C3 is not, and we call it a tie.
-- **No task benchmarks.** KLD measures faithfulness to the original model, not
-  coding or reasoning scores.
-- **Speed not measured** for C1 (or UD). The format and streamed expert bytes
-  are unchanged, but resident weights grew by 1.2 GB, which leaves the expert
-  cache less room at the same `--ram`.
-- **Images not tested** after the swap. Stowaway pairs the separate image pack
-  `~/.tinytitan/mmproj/qwen3.6-35b-a3b.gguf` by model name, which is
-  unchanged.
-- **Golden check:** `tools/golden-baseline.sh --check qwen36-4` will now fail
-  by design, because the weights changed. Re-capturing it needs the
-  maintainer's approval, with this study as the quality evidence.
+- **Task benchmarks** were run afterwards (§12.4): near the ceiling for both
+  models, so they can only show a small difference.
+- **Speed:** measured afterwards (§12.3). C1 is substantially slower.
+- **Images:** tested afterwards (§12.1) and working.
+- **Golden check:** `qwen36-4` was re-captured from C1 after this study (§12.2).
 
 ## 10. Where everything is
 
@@ -514,14 +515,332 @@ weights.
 
 ## 11. Open next steps
 
-1. Speed: C1 against UD/original at `--ram 9` and `--ram 10`, with the
-   interleaved cool-down protocol. Image request through the server.
-2. Golden re-capture for `qwen36-4` (needs approval).
-3. A paired per-position comparison in the scorer, to separate close builds
+1. **Recover the speed** (§12.3, §12.6):
+   - an 8-bit prefill path;
+   - middle layouts scored for both KLD and speed;
+   - the cache step size at `--ram 9`.
+2. A paired per-position comparison in the scorer, to separate close builds
    properly.
-4. C2 (Bartowski's imatrix), or both imatrices combined.
-5. Ornith 1.5 with the same recipe once it is picked back up. It needs an
+3. C2 (Bartowski's imatrix), or both imatrices combined.
+4. Ornith 1.5 with the same recipe once it is picked back up. It needs an
    Ornith source (8-bit or BF16) and, since no Ornith GGUF exists, a
    Stowaway-written reference.
-6. Closing the remaining 1.6× gap to Q4_K_XL: finer per-layer widths (needs
+5. Closing the remaining 1.6× gap to Q4_K_XL: finer per-layer widths (needs
    engine work) or other formats.
+
+## 12. Validation run (13 October 2026)
+
+After C1 was installed, five tests were run back to back, unattended. Logs,
+scripts and every per-problem answer are in
+[`benchmark/results/qwen36-kld-2026-10/validation/`](../benchmark/results/qwen36-kld-2026-10/validation/).
+
+**Engine for all tests:** commit `6461541` for the CLI and the already
+installed server binary (built at `17d70fd`; the commits since touch only the
+CLI). **Arms:**
+- **OLD:** the original plain 4-bit, copied to the internal drive for the run.
+- **C1:** the installed model.
+- **UD:** test 5 only, read from the external drive.
+
+### 12.1 Smoke tests through the server: 6 of 6 pass
+
+Server started exactly as the `stowaway` launcher does (`--ram-budget 9G`,
+KV 8, multi-prefix prompt cache).
+
+| Check | Result |
+|---|---|
+| Chat (`/v1/chat/completions`) | "The capital of Japan is Tokyo." |
+| Streaming | 15 chunks, "1, 2, 3, 4, 5", finish `stop` |
+| Anthropic Messages (`/v1/messages`) | "Jupiter is the largest planet…", `end_turn` |
+| Image (a PNG made for the test, reading "PELICAN 4817") | "PELICAN 4817" |
+| Tool call (`get_weather`) | `get_weather({"city":"Paris"})`, finish `tool_calls` |
+| Thinking on | 868 characters of reasoning, answer "9" (correct) |
+
+The image pack paired by name ("found for qwen3.6-35b-a3b-4bit"). With
+`TINYTITAN_RUNNER_STATS=1` the server logs
+`profile model=qwen3.6-35b-a3b bits=4 … tabled`, so the tuned profile applies.
+
+### 12.2 Golden check
+
+- `ornith-4`: **byte-identical** on all four prompts. Today's commits did not
+  change generation.
+- `qwen36-4`: mismatched against the old baseline, as expected.
+- C1's four answers were read before re-capturing:
+  - mutex: a correct definition;
+  - merge-intervals: opens with `<think>` (raw-prompt mode) and plans the
+    algorithm correctly;
+  - train arithmetic: correct (210/84 = 2.5 h);
+  - long document: an accurate summary.
+- Re-captured, re-checked clean, and committed as `43df484`.
+
+### 12.3 Speed: C1 is slower; this is the main finding
+
+- **Arms:** OLD and C1 at `--ram 9`, plus C1 at `--ram 10`. A fresh server
+  per run with warm start and prompt cache off, so every run starts cold.
+- **Protocol:** 3 rounds in rotated order with 75 s cool-downs. One
+  1,822-token prompt, 256 generated tokens.
+- Timing measured client-side over streaming. The server's own timing line
+  is buffered and only appears when it exits.
+
+| Arm | Expert cache | Warm decode, tok/s (3 runs) | Time to first token | Prefill | Peak RSS |
+|---|---|---|---|---|---|
+| **OLD, `--ram 9`** | 6.33 GB, 96 slots | **19.7** (18.9–20.2) | 6.5 s | 281 tok/s | 8.4 GB |
+| C1, `--ram 9` | 4.22 GB, 64 slots | 8.2 (7.9–8.6) | 27.1 s | 67 tok/s | 7.5 GB |
+| C1, `--ram 10` | 6.33 GB, 96 slots | 12.3 (12.2–12.3) | 27.0 s | 67 tok/s | 9.6 GB |
+
+- **Repeatability:** repeats of an arm produced identical text, and C1 gives
+  the same text at `--ram 9` and `10`.
+- **Cold first request:** OLD 16.2, C1@9 6.9, C1@10 9.4 tok/s.
+- **Sampler path (temperature 0.6):** within 2 % of greedy.
+
+**Where the time goes**, from the runner counters (ms per token, a warm run):
+
+| | OLD @9 | C1 @9 | C1 @10 |
+|---|---|---|---|
+| attention etc. (`cb1`) | 2.4 | 7.3 | 5.4 |
+| output head | 3.2 | 14.4 | 7.2 |
+| SSD wait (`io`) | 21.7 | 39.3 | 18.7 |
+| GPU wait | 31.2 | 76.9 | 44.1 |
+| total (`body`) | 58 | 130 | 71 |
+| expert hit rate | 88.6 % | 83.7 % | 94.5 % |
+
+**Three causes:**
+
+1. **Prefill is slow because of a missing fast path.** The tensor-core
+   prefill path (MPP) for attention projections is only taken when
+   `weightBits == 4` (`RealForwardRunner+Prefill.swift`). C1's 8-bit attention
+   falls back to a slow per-row path. This is a gap, not physics, and looks
+   fixable. The MPP kernel's constructor already accepts 8-bit.
+2. **Decode reads twice the bytes in the 8-bit parts.** The 8-bit head reads
+   508 MB per token instead of 254 MB and already runs near the memory
+   bandwidth limit (~70 GB/s against ~80 for the 4-bit kernel). Kernel tuning
+   would win back little; reading fewer bytes would win back more.
+3. **Cache step size.** At `--ram 9`, C1's extra 1.15 GB of resident weights
+   cost 2.1 GB of expert cache (96 → 64 slots). The planner appears to step
+   in large increments; not yet investigated.
+
+### 12.4 Real tasks: C1 at least as good, slightly ahead on math
+
+Greedy, thinking off, the same server settings for both arms (C1 at
+`--ram 10`; output does not depend on `--ram`). HumanEval code ran under
+`sandbox-exec` with no network and writes confined to a throwaway folder. The
+harness was validated first: 164/164 reference solutions passed, a wrong
+solution failed, and the GSM8K answer parser was checked on sample formats.
+
+| Set | OLD | C1 | Only OLD solved | Only C1 solved | Sign test p |
+|---|---|---|---|---|---|
+| 4a: the repo's `quant_quality_ab.py`, 20 short checkable prompts | 20/20 | 20/20 | – | – | – |
+| 4b: GSM8K, first 200 of the test split | 186 (93.0 %) | **190 (95.0 %)** | 3 | 7 | 0.34 |
+| 4c: HumanEval, 164 | 154 (93.9 %) | 154 (93.9 %) | 3 | 3 | 1.00 |
+| **4b + 4c** | | | **6** | **10** | **0.45** |
+
+- **Datasets:** `openai/gsm8k` (revision `740312ad…`) and
+  `openai/openai_humaneval` (revision `7dce6050…`) from Hugging Face.
+- **Answer limits:** 768 tokens for math, 1,024 for code.
+- **Answers cut off at that limit:** GSM8K OLD 10, C1 7; HumanEval OLD 6, C1 5.
+- **Mean time per problem** (math / code): OLD 34.9 / 42.2 s, C1 58.1 / 54.6 s.
+
+**C1's GSM8K failures, read one by one** (first 124 problems):
+- **Three were cut off at the 768-token limit.** In one of them (#2), C1 had
+  already reached the right answer and was still re-checking.
+- **Two are disputed references:**
+  - #93: "improved his speed by 10 %" means the time divides by 1.1 =
+    36.36 s; the reference subtracts 10 % of the time.
+  - #119: "30 % higher than Lylah" read as Lylah = 40,000/1.3; the reference
+    treats it as "30 % less".
+- **One is a genuine error:** #143, where C1 counted eggs as a non-food item.
+
+The harder problems tend to defeat both models.
+
+**Reading:** on these benchmarks both models sit near the ceiling. C1 matches
+or beats OLD everywhere, but the difference is not statistically significant.
+The 4× KLD gain shows up here as a small edge, not a step change. These tests
+do not measure long, multi-step work, where small errors compound.
+
+### 12.5 Long-context KLD (4,096-token windows): ranking holds
+
+The reference was rebuilt with
+`llama-perplexity -c 4096 -b 512 --chunks 4` on the same Q8_0 and wikitext.
+Each chunk scores its second half, 4 × 2,047 = 8,188 positions. Reference
+perplexity 5.0632; 911 s per chunk.
+
+| Model | Mean KLD | Median | 90 % | 99 % | 99.9 % | Max | Same top | PPL (ref 5.062) |
+|---|---|---|---|---|---|---|---|---|
+| **C1** | **0.0180 ± 0.0005** | 0.0060 | 0.0409 | 0.192 | 0.578 | 1.19 | **94.74 %** | 5.101 |
+| UD | 0.0208 ± 0.0006 | 0.0070 | 0.0474 | 0.224 | 0.615 | 1.45 | 94.35 % | 5.109 |
+| OLD | 0.0731 ± 0.0017 | 0.0361 | 0.1592 | 0.708 | 1.841 | 4.33 | 88.26 % | 5.259 |
+
+| Ratio (mean KLD) | 512-token windows | 4,096-token windows |
+|---|---|---|
+| UD over C1 (C1's gain from calibration) | −17 % | −14 % |
+| OLD over C1 | 4.0× | 4.1× |
+
+### 12.6 What it adds up to
+
+C1 is the most faithful build and works end to end: server, images, tools and
+thinking all pass. On real tasks it is at least as good as the original. But
+it **decodes at 42 % (`--ram 9`) to 62 % (`--ram 10`) of the original's speed,
+and prefills 4× slower**, because Stowaway's fast paths only cover 4-bit
+weights. The quality gain currently costs speed; the next work is to recover
+it:
+- an 8-bit prefill path;
+- middle layouts (for example the output head back to 4-bit, calibrated),
+  measured for both KLD and speed;
+- the cache step size at `--ram 9`.
+
+## 13. Recovering C1's speed (13–14 October 2026)
+
+Logs and scripts:
+[`benchmark/results/qwen36-kld-2026-10/speedup/`](../benchmark/results/qwen36-kld-2026-10/speedup/).
+
+**Before anything was changed, C1 was protected:**
+- the installed copy was compared file by file with its test copy on the
+  external drive: identical except the model-ID label and the receipt path;
+- a full backup was made under its real model ID, outside the models folder,
+  with restore instructions;
+- the build was reproduced from BF16: all 120 per-tensor results identical,
+  so it is deterministic.
+
+### 13.1 Profile (`TINYTITAN_KERNEL_STATS=1`, CLI, same prompt, 96 slots, 256 tokens)
+
+| | Original | C1 |
+|---|---|---|
+| Prefill, 1,822 tokens | 9.8 s | 28.6 s |
+| – linear-attention projections (`prefill_gdn_router`) | 2.4 s | **18.1 s** |
+| – full-attention projections (`prefill_attn_router`) | 1.0 s | **5.7 s** |
+| Decode | 15.1 tok/s | 9.7 tok/s |
+| – attention input projections (`attn_norm_qkv`), per token | 12.9 ms | **30.2 ms** |
+| – head, per token | 3.2 ms (fused greedy) | 8.8 ms (logits + sample) |
+| – attention tail + router | 2.9 ms | 5.1 ms |
+| – shared expert | 1.8 ms | 3.2 ms |
+
+### 13.2 Step 1: the 8-bit prefill path (engine change)
+
+**Cause:** in `RealForwardRunner+Prefill.swift`, the tensor-core (MPP)
+prefill matmul was gated on `weightBits == 4`. 8-bit `q`-family projections,
+GDN `in_proj_qkv` (8192×2048) included, fell to per-row GEMV: one pass over
+the matrix per token. The MPP kernel already supported 8-bit and was tested
+at 8 against a CPU reference (`affineThreadgroupSupportsHigherBitWeights`).
+
+**Change:** the gate is now
+`weightBits == model.attentionWeightBits` (the width the pipeline is
+compiled for). For 4-bit installs nothing changes.
+
+**Verification:**
+- `TINYTITAN_PROJ_TRACE=1` shows every 8-bit `q`/`kv`/`o` projection on
+  `mpp`.
+- New test `longPrefillThroughMPPMatchesPureDecode`: a 40-token prefill
+  agrees with token-by-token decode at 4 and 8 bits. The existing tests used
+  1–5 tokens and never reached MPP.
+- `ornith-4` golden: byte-identical.
+- C1's output changes (a different summation order). KLD at 512-token windows
+  is unchanged within noise:
+
+  | | Mean | Median | 99 % | 99.9 % | Max | Same top |
+  |---|---|---|---|---|---|---|
+  | before | 0.0185 ± 0.0005 | 0.0066 | 0.213 | 0.664 | 1.42 | 94.40 % |
+  | after | 0.0189 ± 0.0006 | 0.0066 | 0.212 | 0.611 | 3.23 | 94.23 % |
+
+- `qwen36-4` golden: `mutex`, `code` and `reasoning` are identical.
+  `longdoc` (8k tokens, the only prompt that reaches the new path) changed
+  its wording slightly; both versions are accurate. **The re-capture is
+  pending the maintainer's approval.**
+
+**Result:** C1's 1,822-token prefill went from 28.6 s to 12.2 s (CLI). Through
+the server, time to first token went from 27.2 s to **7.8 s**, against 6.5 s
+for the original.
+
+### 13.3 Step 3: cache sizes between 64 and 96 (engine change)
+
+**Cause:** the expert cache came only in fixed sizes (… 48, 64, 96, 112 …).
+Under `--ram-budget 9G`, C1 fits 91.9 slots and got 64, leaving 1.8 GiB of
+the target unused.
+
+**Change:** 72, 80 and 88 are now allowed for the fit-to-target path, and for
+explicit `--expert-cache-slots`. The nearest-rung rounding for tuned budgets
+keeps the old list (`tunedExpertCacheSlots`), so no profile's default can
+round *down*.
+
+**Tests:**
+- `ramTargetUsesTheInBetweenRungs`: C1 gets 88; the original keeps 96.
+- `nearestRoundingIgnoresTheInBetweenRungs`.
+
+### 13.4 Speed after steps 1 and 3
+
+Server, warm, 1,822-token prompt, 2 rotated rounds, 75 s cool-downs.
+
+| Arm | Cache | Greedy | Sampled (0.6) | Time to first token |
+|---|---|---|---|---|
+| C1, server before the changes, `--ram 9` | 64 | 7.4 tok/s | 8.2 | 27.2 s |
+| **C1, new server, `--ram 9`** | **88** | **11.8** | **9.9** | **7.8 s** |
+| C1, new server, `--ram 10` | 96 | 13.2 | 10.5 | 7.6 s |
+| Original, new server, `--ram 9` | 96 | 18.5 | 18.7 | 6.5 s |
+
+The original's output is byte-identical (same hash), so there is no 4-bit
+regression.
+
+### 13.5 Step 2: layout variants
+
+Built with the new `requant` command of `benchmark/calibrated_expert_quant.py`.
+It takes the C1 snapshot and moves chosen roles from 8-bit to 4-bit,
+re-quantized from BF16 with the importance-weighted search. Unsloth's
+imatrix covers attention and the shared expert, but **not the output head**,
+which is searched with uniform column weights.
+
+**Engine fix needed for V1:** the Qwen 3.6 schema check required the head at
+the embedding's width, while the runtime already honours a per-tensor head
+width. The check now uses the same rule (`quant.slot(forTensorNamed:)`), with
+a test that an 8-bit install with a 4-bit head loads and decodes. The fused
+greedy head additionally requires 4-bit attention; that rule was left as it
+is.
+
+**Results** (KLD at 512-token windows; speed is warm greedy / sampled, mean of
+2 rounds, C1 measured in the same session):
+
+| Variant | Resident | Mean KLD | Same top | Speed | C1 same session |
+|---|---|---|---|---|---|
+| **C1** (attention, shared, head 8-bit) | 2.62 GB | **0.0189** | 94.2 % | ~11.8 / 7–10 | – |
+| V1: head 4-bit | 2.37 GB | 0.0268 | 92.4 % | 12.2 / 9.8 (noisy) | 11.8 / 8.4 |
+| V2: head + shared 4-bit | 2.31 GB | stopped (see below) | | | |
+| **V3: attention 4-bit** | 1.98 GB | 0.0464 | 91.4 % | **16.7 / 14.7** | 9.8 / 7.1 |
+| V4: attention + shared 4-bit | 1.92 GB | 0.0505 | 90.9 % | 15.9 / 12.5 | 12.0 / 9.4 |
+| Original (reference) | 1.39 GB | 0.0746 | 87.8 % | 18.5 / 18.7 | |
+
+**Reading:**
+- **The head is costly to shrink and saves little time.** V1 costs +42 %
+  KLD for a speed difference within the noise. V2 was stopped part-way,
+  since every variant with a 4-bit head would carry that cost. The head is
+  not where C1's decode time goes.
+- **Attention is both where the time goes and where the quality lives.**
+  V3 recovers most of the original's speed (16.7 against 18.5 tok/s
+  greedy), but its KLD is 2.5× C1's. It is still clearly better than the
+  original (0.046 against 0.075; about the Q3_K_XL region on Unsloth's chart, read by eye).
+- **V4 is dominated by V3**: worse quality, no faster.
+
+**Noise:** the machine had been under load for many hours. Speeds drifted
+(C1 greedy measured 7.9–12.1 across sessions) although no thermal warning was
+logged. The second round of V1 dropped for both arms. Cool-downs were raised
+to 150 s from V3 on. V3's runs repeated within 2 %.
+
+### 13.6 Open finding: C1's per-request variance
+
+Within one C1 server, per-token cost swings between requests: cold 130 ms,
+greedy 75 ms, sampled 118 ms. The swing is in attention encode (`cb1`
+5.8–20 ms), head (7.7–15.1 ms) and GPU wait. The expert hit rate barely moves
+(90–94 %), so it is not cache misses. V3 on the same protocol is flat
+(`cb1` 2.2–2.3 ms). This points at the 8-bit attention decode path (the
+general-purpose affine GEMV) and belongs to the deferred kernel work
+(step 4).
+
+### 13.7 Where this leaves the choice
+
+| Option | Quality (KLD) | Decode greedy / sampled | Time to first token | Note |
+|---|---|---|---|---|
+| C1 + the engine fixes, `--ram 9` | **0.019** | 11.8 / ~9–10 | 7.8 s | best quality |
+| C1, `--ram 10` | 0.019 | 13.2 / 10.5 | 7.6 s | +1 GB RAM |
+| **V3** | 0.046 | **16.7 / 14.7** | 7.4 s | middle option, not installed |
+| Original | 0.075 | 18.5 / 18.7 | 6.5 s | |
+
+**Next steps:**
+- the step 4 kernel work for C1's 8-bit attention decode;
+- an imatrix that covers the output head (computed locally with
+  llama.cpp), which may make a 4-bit head viable.

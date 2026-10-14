@@ -1,0 +1,34 @@
+TinyTitan profile model=qwen3.6-35b-a3b bits=4 family=qwen36 tabled budget=9216MiB prefetch=1 chunk=4096 sampling=0.6/20/0.95 topk_simd=true attn_simd=true hc_fused=false qsa_select=false keep_wired=true slot_layout=early-heavy
+
+[gpu by role over 256 tokens]
+  prefill_gdn_router        18141.7 ms  x30
+  attn_norm_qkv              7388.6 ms  x10200
+  prefill_attn_router        5680.7 ms  x10
+  prefill_routed_tile        2696.8 ms  x1124
+  head_logits                2143.0 ms  x255
+  moe_phase1_2_routed        1666.2 ms  x5973
+  attn_tail_router           1259.5 ms  x10200
+  moe_phase1_miss_fixup_phase2    826.6 ms  x4227
+  shared_expert               786.7 ms  x10200
+  moe_phase1_hit              762.5 ms  x4227
+  prefill_shared_expert       424.0 ms  x40
+  sample                       49.9 ms  x256
+  prefill_moe_reduce           45.9 ms  x40
+  embed                         0.9 ms  x255
+  busy 41570 ms of 54378 ms span (76% occupied)
+  gap moe_phase1_hit->moe_phase1_miss_fixup_phase2       7295.3 ms  x4227
+  gap shared_expert->moe_phase1_2_routed                 1856.1 ms  x5973
+  gap prefill_routed_tile->prefill_routed_tile           1601.6 ms  x1042
+  gap shared_expert->moe_phase1_hit                      1232.9 ms  x4225
+  gap prefill_moe_reduce->prefill_gdn_router              152.9 ms  x29
+  gap moe_phase1_miss_fixup_phase2->attn_norm_qkv         115.4 ms  x4169
+  gap embed->attn_norm_qkv                                100.1 ms  x255
+  gap sample->embed                                        90.0 ms  x255
+
+[phases over 256 tokens, decode 25774 ms]
+  cb1 encode+commit: 1375.2 ms
+  expert io await:   7148.9 ms
+  cb2 encode+commit: 84.9 ms
+  unaccounted (GPU waits): 17165.5 ms
+
+[stop=maxTokens prefill=1822tok/28.63s new=256tok decode=25.77s tok/s=9.932]

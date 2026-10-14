@@ -1,0 +1,10 @@
+This document details the post-v4.6 optimization status for TinyTitan, focusing on eight identified items. Five have been implemented and merged, two are closed based on evidence without further development, and one remains unstarted. Crucially, throughput qualification for the merged items is still pending. The baseline for all metrics is an M3 machine with 24 GB RAM, running macOS 26.6.2, utilizing a 512-token continuous-generation protocol and a 6,103-token prefill workload.
+
+Key performance data reveals that 8-bit decoding suffers from significantly higher latency (119.39 ms vs. 60.04 ms for 4-bit) and lower cache hit rates (87.70% vs. 94.31%). The load-bearing metric is effective read bandwidth, which drops slightly from 3.61 GB/s (4-bit) to 3.39 GB/s (8-bit).
+
+Item 1 (ANE model preload) was shipped by overlapping the next layer’s preload with the current prediction, maintaining a one-arena rule to keep the expert cache in RAM. A proposed follow-on to stop releasing models was closed on evidence; profiling showed release costs are[prefill phases over 1822 tokens, 9867 ms total]
+  route readback + GPU: 3532.0 ms
+  expert fetch + tiles: 6275.1 ms
+  tail + residual:      60.4 ms
+  staged experts so far: 6660 used of 7680 read
+  active experts/layer: 221.47 (topK=8, max possible 14576)

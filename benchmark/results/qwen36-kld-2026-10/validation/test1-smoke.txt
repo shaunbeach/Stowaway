@@ -1,0 +1,7 @@
+[PASS] 1b chat: 'The capital of Japan is Tokyo.'
+[PASS] 1c streaming: 15 chunks, finish=stop, '1, 2, 3, 4, 5'
+[PASS] 1d anthropic: stop=end_turn 'Jupiter is the largest planet in our solar system.'
+[PASS] 1e image: 'PELICAN 4817'
+[PASS] 1f tool call: get_weather({"city":"Paris"}) finish=tool_calls
+[PASS] 1g thinking: reasoning 868 chars, answer '9'
+{"passed": 6, "total": 6}
