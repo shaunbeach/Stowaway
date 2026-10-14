@@ -59,11 +59,24 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 - **An installer for this build.** `tools/install_optimized.sh` builds
   Stowaway and installs all of its programs into an existing TinyTitan
   install (`~/.tinytitan/bin`).
+- **8-bit layers at full speed.** Installs that keep attention and the head at
+  8 bits (Unsloth's UD-MLX layout) prefill on the tensor-core path and decode
+  through a vectorized 8-bit GEMV with a fused GDN input projection; a RAM
+  target gets cache sizes between 64 and 96 slots. On the calibrated Qwen 3.6:
+  time to first token 27 s → 7.6 s on a 1.8k-token prompt, sampled decode
+  8 → 13 tok/s.
+- **Measured quality, and a better Qwen 3.6.** `TinyTitanCLI --kld-base`
+  scores an install against a llama.cpp KL-divergence reference, and
+  `benchmark/calibrated_expert_quant.py` re-rounds a 4-bit checkpoint's experts
+  with an importance matrix. The resulting Qwen 3.6 is 4× closer to the
+  original model than the plain mlx-community 4-bit. See the
+  [quality study](docs/qwen36-4bit-quality-study.md).
 
 Every kernel change has its own off switch (`TINYTITAN_FLASH_ATTN=0`,
 `TINYTITAN_DECODE_GQA=0`, …), listed in
 [QUICKSTART.md](QUICKSTART.md#if-something-looks-wrong). The commit messages
-carry the per-kernel measurements.
+carry the per-kernel measurements. The rest of the documentation is indexed in
+[docs/README.md](docs/README.md).
 
 ## Getting started
 

@@ -2,9 +2,9 @@
 # Where this Mac keeps its models: named folders, usually one per drive.
 #
 # Sourced, never executed, by tools/model_manager.sh and tools/add_model.sh so
-# both mean the same thing by "internal" or "t7".
+# both mean the same thing by "internal" or "external".
 #
-#   TINYTITAN_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models|tinytitan;external=/Volumes/External/tinytitan/models|tinytitan-t7"
+#   TINYTITAN_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models|tinytitan;external=/Volumes/External/tinytitan/models|tinytitan-external"
 #
 # Entries are `;`-separated `<label>=<models folder>[|<start command>]`. The
 # optional command is only what the tools print as "start it with"; a

@@ -142,7 +142,7 @@ on other people:
   and never hand-edit one. The debug tree is compiled against absolute paths too
   — after the rename, 7,312 files named the old path and `swift test` died with
   `precompiled file …_Builtin_stdbool….pcm was compiled with module cache path
-  '/Users/andreborchert/Downloads/NVMAI/…'` **before a single test ran**;
+  '/Users/<name>/Downloads/NVMAI/…'` **before a single test ran**;
   `release.sh` reports that as `swift test did not report a passing run`, which
   reads like a failing test. Remove `.build/debug` and let it rebuild.
 - **A release tag that is not yet published may be force-moved.** The dry run's

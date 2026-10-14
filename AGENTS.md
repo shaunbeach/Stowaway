@@ -5,6 +5,10 @@
 > Qwen Code, Qoder and Zed read `AGENTS.md` directly, and Claude Code reads it
 > through the committed `CLAUDE.md`, which contains nothing but `@AGENTS.md`.
 > **Edit only this file** — do not add a second set of instructions anywhere.
+> The one companion is `AGENTS.local.md`: git-ignored, per-machine *facts*
+> (drives, personal commands, client config), never rules. `CLAUDE.md` imports
+> it when present; other harnesses do not read it, so nothing in it may be
+> needed to work correctly here.
 >
 > Do **not** add `.rules`, `.cursorrules`, `.windsurfrules`, `.clinerules`,
 > `.github/copilot-instructions.md` or `AGENT.md`. Zed takes the *first match*
@@ -24,10 +28,9 @@ supported.**
 
 **This is the only source tree.** There is no second copy to keep in step: the
 programs in `~/.tinytitan/bin` are built from this checkout by
-`tools/install_optimized.sh`, and the user's commands (`stowaway`,
-`stowaway-external`, `stowaway-add`, `stowaway-models`) run this checkout's
-`tools/`. A change reaches the running server only after that script has been
-run again.
+`tools/install_optimized.sh`, and the maintainer's wrapper commands (listed in
+`AGENTS.local.md` when present) run this checkout's `tools/`. A change reaches
+the running server only after that script has been run again.
 
 **The TinyTitan names inside are deliberate.** Binaries (`TinyTitanServer`,
 `TinyTitanCLI`, …), the install folder `~/.tinytitan`, the `TINYTITAN_*`
@@ -43,7 +46,7 @@ installs, and are context, not instructions for this project.
 
 ## The machine
 
-The user's Mac is a **16 GB MacBook Air M4 (8-core GPU, fanless)** on macOS 26
+The reference Mac is a **16 GB MacBook Air M4 (8-core GPU, fanless)** on macOS 26
 with only the Command Line Tools (no Xcode). Upstream's tuning was measured on
 a 24 GB M3, and much of it does not transfer:
 
@@ -53,18 +56,16 @@ a 24 GB M3, and much of it does not transfer:
 
 | What | Where |
 |---|---|
-| Source | `~/Documents/Stowaway` (remote `mine` → github.com/shaunbeach/Stowaway) |
+| Source | this checkout (remote `mine` is the fork on GitHub) |
 | Installed programs + bundles | `~/.tinytitan/bin` |
 | Models (Ornith, Qwen 3.6, Gemma) | `~/.tinytitan/models` |
-| Models on the external drive (Qwen3.8 Flash) | `/Volumes/External/tinytitan/models` |
+| Models too big for the internal drive (Qwen3.8 Flash) | a models folder on an external drive (`AGENTS.local.md`) |
 | mmproj / vision packs | `~/.tinytitan/mmproj` |
 | Prompt-cache snapshots (spill) | `~/.tinytitan/prompt-cache` |
-| User's commands | `~/.local/bin/stowaway*`, `gemma`, `models-stop` |
-| User's cheat sheet | `~/.tinytitan/CHEATSHEET.md` (`stowaway-help`) |
-| Client | Arc (`the client's models.yml`, entries `stowaway`, `stowaway-qwen38`, `stowaway-external`, `gemma4`) |
+| Personal launch commands, cheat sheet, client config | `AGENTS.local.md` |
 
-Ports: 8081 Ornith/Qwen 3.6 (`stowaway`), 8082 Qwen3.8 (`stowaway-external`),
-8083 Gemma (`gemma`). Only one model server fits in memory at a time.
+Ports: 8081 Ornith/Qwen 3.6, 8082 Qwen3.8 Flash (from the external drive),
+8083 Gemma. Only one model server fits in memory at a time.
 
 ## Working here
 
@@ -118,15 +119,16 @@ Always run the package tests serially (`--no-parallel`).
 ## Models
 
 **Installing or converting a model is a separate, user-requested job**: never
-run it to satisfy a check, a gate or a benchmark. `stowaway-add <hf-url>` adds a
-model (`tools/add_model.sh`); `stowaway-models` lists, moves, swaps and deletes
-installs between the internal drive and the external drive (`tools/model_manager.sh`).
+run it to satisfy a check, a gate or a benchmark. `tools/add_model.sh <hf-url>`
+adds a model; `tools/model_manager.sh` lists, moves, swaps and deletes installs
+between the internal drive and an external one (the maintainer's wrappers for
+both are in `AGENTS.local.md`).
 `docs/adding-a-model.md` is the runbook for wiring a new checkpoint.
 
 An install's `verified-install.json` receipt is bound to the absolute path it
 was installed to, so moving a model directory by hand makes it fail with
 `trusted receipt invalid: model directory mismatch`. That is not corruption.
-Re-issue it in place (`stowaway-models verify <model>`, or
+Re-issue it in place (`tools/model_manager.sh verify <model>`, or
 `TinyTitanRepack --verify-install --input-gturbo <dir>`). Never hand-edit a
 receipt: the path binding is what detects a swapped directory.
 

@@ -13,9 +13,16 @@ import importlib.util
 spec = importlib.util.spec_from_file_location("pq", "tools/prepare_qwen38.py")
 pq = importlib.util.module_from_spec(spec); spec.loader.exec_module(pq)
 
-SP = "/private/tmp/claude-501/-Users-andreborchert-Downloads-TinyTitan/d4ac9bc1-da72-4471-8662-cfbcc02dd766/scratchpad"
+import os
 BASE = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next/resolve/main"
-wm = json.load(open(f"{SP}/q38_index.json"))["weight_map"]
+# The shard index: a local copy if PRECISION_PROBE_INDEX names one, else fetched
+# (it is a few hundred KB, like the headers below).
+if os.environ.get("PRECISION_PROBE_INDEX"):
+    wm = json.load(open(os.environ["PRECISION_PROBE_INDEX"]))["weight_map"]
+else:
+    wm = json.loads(subprocess.run(
+        ["curl", "-sfL", "--max-time", "60", f"{BASE}/model.safetensors.index.json"],
+        capture_output=True, check=True).stdout)["weight_map"]
 _headers = {}
 
 def header(shard):

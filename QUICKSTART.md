@@ -130,10 +130,10 @@ llama.cpp model: together they don't fit in 16 GB, and everything crawls.
 | Stop | Ctrl+C in the server's window |
 | Keep the Mac awake on a long job | `caffeinate -ims tinytitan --port 8081 …` |
 
-On the maintainer's Mac, `tinytitan` (no arguments) already means `--ram 10 --port 8081`
-and stops other model servers first, and `tinytitan-t7` starts Qwen3.8 Flash
-from an external drive on port 8082. `models-help` shows the full local-models
-guide.
+A small wrapper script of your own can fix those flags: for example one that
+runs `tinytitan --ram 10 --port 8081` and stops other model servers first, and
+another that points `TINYTITAN_MODELS_DIR` at models kept on an external drive
+and uses another port.
 
 ## Speeds (16 GB MacBook Air M4, Ornith 35B 4-bit)
 
@@ -177,6 +177,7 @@ Every speed-up can be turned off on its own, without rebuilding: put
 | `TINYTITAN_SLOT_LAYOUT=uniform` | Writing: more cache slots for the early and last layers (set `uniform` to turn off) |
 | `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
 | `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
+| `TINYTITAN_INT8_GEMV=affine` | Writing with 8-bit attention/head layers: the vectorized 8-bit kernel and the fused GDN projection (set `affine` to turn off) |
 
 If turning one off fixes the problem, that switch has a bug. If nothing
 helps, check out an earlier commit and run `tools/install_optimized.sh` again.

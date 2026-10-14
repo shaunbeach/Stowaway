@@ -2,8 +2,8 @@
 
 This is the runbook for turning a green `main` into a tagged, published release
 with prebuilt binaries. It exists because the sequence has traps that cost time
-and one that can publish the wrong thing. `CONTRIBUTING.md` has the short
-version; this file is the one to follow, including what to do when it stalls.
+and one that can publish the wrong thing. This file is the one to follow,
+including what to do when it stalls.
 
 Every release is a **tag and a published GitHub Release with binaries**. The
 mechanism is `tools/release.sh`, the shape is the previous release, and the

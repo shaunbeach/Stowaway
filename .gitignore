@@ -70,6 +70,8 @@ add-model-staging/
 
 # Personal notes and raw logs with machine-specific paths (never committed)
 docs/personal/
+# Per-machine facts for agents (see AGENTS.md); imported by CLAUDE.md when present
+AGENTS.local.md
 
 # Published study results: sanitized logs, kept despite *.log above
 !benchmark/results/qwen36-kld-2026-10/**/*.log
