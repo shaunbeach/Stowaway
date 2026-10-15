@@ -180,7 +180,11 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
         let base = try LlamaLogitsBase(
             data: try Data(contentsOf: URL(fileURLWithPath: basePath), options: [.alwaysMapped]))
         let (runner, vocab, prefillConfig) = try loadKLDRunner(args: args, nCtx: base.nCtx)
-        guard vocab == base.nVocab else {
+        // An install may pad its head past the checkpoint's vocabulary (the
+        // qwen36 family is 248,320 rows; MiniCPM-V 4.7 ships 248,144 and is
+        // padded with zero rows). The padded ids are not tokens, so only the
+        // reference's own rows are compared.
+        guard vocab >= base.nVocab else {
             throw KLDError.mismatch("vocabulary differs: install \(vocab), reference \(base.nVocab)")
         }
         let chunks = min(base.nChunk, chunkLimit ?? base.nChunk)
@@ -194,7 +198,7 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
         let chunkBOS: Int32? = base.tokens.first == tokenizer.bosID ? tokenizer.bosID : nil
         stdout.write(Data(("reference: \(base.nChunk) chunks of \(base.nCtx), vocab \(base.nVocab); "
                            + "scoring \(chunks) chunks, \(base.rowsPerChunk) positions each\n").utf8))
-        let logitsBuffer = try makeLogitsBuffer(vocab: base.nVocab)
+        let logitsBuffer = try makeLogitsBuffer(vocab: vocab)
         var acc = KLDAccumulator()
         for chunk in 0..<chunks {
             try Task.checkCancellation()

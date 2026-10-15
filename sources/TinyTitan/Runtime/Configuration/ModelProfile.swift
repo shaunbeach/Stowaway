@@ -134,6 +134,15 @@ public struct ModelProfile: Sendable, Equatable {
         Key("kat-coder-v2.5", 8): (10 << 30, 1, 4_096,
                                    GenerationDefaults.Sampling(temperature: 1.0, topK: GenerationDefaults.topK, topP: 0.95),
                                    true, true, false, false, true),
+        // MiniCPM-V 4.7 35B-A3B (text): openbmb's fine-tune of the same
+        // Qwen3.5-MoE 35B-A3B text model, installed by prepare_agentworld.py
+        // with its vocabulary padded to 248,320. Budget, prefetch and wired
+        // cache follow the Ornith rows; untuned it decoded 7.2 tok/s against
+        // Ornith's 21.5 on the same 112 slots (2026-10-15). Sampling is its
+        // `generation_config.json`: temperature 1.0, top-p 0.95.
+        Key("minicpm-v-4.7-35b-a3b", 4): (9 << 30, 1, 4_096,
+                                          GenerationDefaults.Sampling(temperature: 1.0, topK: GenerationDefaults.topK, topP: 0.95),
+                                          true, true, false, false, true),
         // Qwen3.8-Flash-Next: 96 slots (12 GiB) still climbing; its card
         // specifies temperature 1.0 / top-p 0.95. The fused hyper-connection
         // gates and the GPU key select are measured washes and stay off.
