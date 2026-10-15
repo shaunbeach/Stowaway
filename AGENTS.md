@@ -22,8 +22,8 @@ Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
 (taken at 5.10): a Swift and Metal engine for Apple Silicon that runs
 mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
-Ornith 1.5 / Qwen 3.6 35B-A3B, Qwen3.8-Flash-Next, Gemma 4 26B-A4B and the
-dense Qwen 3.5, with images. **The README is the authority on what is
+Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 35B-A3B, Qwen3.8-Flash-Next, Gemma 4
+26B-A4B and the dense Qwen 3.5, with images. **The README is the authority on what is
 supported.**
 
 **This is the only source tree.** There is no second copy to keep in step: the
@@ -58,13 +58,13 @@ a 24 GB M3, and much of it does not transfer:
 |---|---|
 | Source | this checkout (remote `mine` is the fork on GitHub) |
 | Installed programs + bundles | `~/.tinytitan/bin` |
-| Models (Ornith, Qwen 3.6, Gemma) | `~/.tinytitan/models` |
-| Models too big for the internal drive (Qwen3.8 Flash) | a models folder on an external drive (`AGENTS.local.md`) |
+| Models in daily use (which ones: `AGENTS.local.md`) | `~/.tinytitan/models` |
+| Models too big for the internal drive, or parked there | a models folder on an external drive (`AGENTS.local.md`) |
 | mmproj / vision packs | `~/.tinytitan/mmproj` |
 | Prompt-cache snapshots (spill) | `~/.tinytitan/prompt-cache` |
 | Personal launch commands, cheat sheet, client config | `AGENTS.local.md` |
 
-Ports: 8081 Ornith/Qwen 3.6, 8082 Qwen3.8 Flash (from the external drive),
+Ports: 8081 the internal drive's models, 8082 the external drive's,
 8083 Gemma. Only one model server fits in memory at a time.
 
 ## Working here
@@ -163,7 +163,9 @@ greedy prompts per model (a short answer, code, step-by-step arithmetic, and a
 pinned ~8k-token document that takes two prefill chunks) and requires the
 output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
 `Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
-`~/.tinytitan/models`. The Mac16,12 files were captured with the build from
+`~/.tinytitan/models`; when an install is on the external drive, check it from
+there with `TINYTITAN_MODELS_DIR=<that models folder>` (one model directory per
+run). The Mac16,12 files were captured with the build from
 before this project's speed work (`73e2ff1`), so a pass means output is
 unchanged since then.
 

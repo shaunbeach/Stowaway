@@ -4,7 +4,7 @@ Stowaway runs mixture-of-experts models that are bigger than your Mac's memory:
 most of the model rides along on the SSD, and only the experts a token needs
 are brought aboard. It is a Swift and Metal engine for Apple Silicon with a
 local OpenAI- and Anthropic-compatible server, and it serves Qwen 3.5/3.6,
-Ornith and Gemma 4, with images.
+Ornith, MiniCPM-V 4.7 and Gemma 4, with images.
 
 Stowaway began as a fork of **[TinyTitan](https://github.com/Pummelchen/TinyTitan)**
 by André Borchert, taken at release 5.10, which is itself a fork of
@@ -129,12 +129,6 @@ tools/add_model.sh https://huggingface.co/<org>/<name>            # or add --dry
 python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check alone
 ```
 
-**MiniCPM-V 4.7 35B-A3B** is a Qwen3.5-MoE 35B-A3B inside
-openbmb's own wrapper, so `add_model.sh` does not take it yet; convert it with
-`tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <dir> --work <dir>`
-and install the snapshot with `TinyTitanRepack --input-snapshot <dir>
---model-id minicpm-v-4.7-35b-a3b-4bit --output <install>`.
-
 The check reads only the repo's config, tensor index and chat template, and
 answers `ready`, `blocked` (the architecture is served but the repo is gated or
 incomplete) or `unsupported`, with the reason. Other sizes of the same family
@@ -143,6 +137,26 @@ are not supported; Gemma 4 has its own path, below. An added model runs on the f
 without the golden baseline, profile row and ANE sidecar that the catalogue
 models have. [docs/adding-a-model.md](docs/adding-a-model.md) covers both
 paths.
+
+### MiniCPM-V 4.7 and LFM2.5
+
+These two install by hand rather than through `add_model.sh`.
+
+**MiniCPM-V 4.7 35B-A3B** is a Qwen3.5-MoE 35B-A3B inside openbmb's own
+wrapper. Convert it with
+`tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <dir> --work <dir>`
+and install the snapshot with `TinyTitanRepack --input-snapshot <dir>
+--model-id minicpm-v-4.7-35b-a3b-4bit --output <install>`. Measured here
+against openbmb's Q8_0 GGUF on wikitext: mean KLD 0.110, 87.5% same top token,
+and 18.7-20.3 tok/s decode (Ornith 4-bit: 0.183 against its own Q8_0, 21.5
+tok/s). It takes images with its own mmproj (see Images).
+
+**LFM2.5-24B-A2B** (LiquidAI, its own `lfm2moe` family: short convolutions and
+attention, 64 experts at top-4) converts from `LiquidAI/LFM2.5-24B-A2B-MLX-bf16`
+with `tools/prepare_lfm2.py --source <mlx-bf16> --out <dir> --experts-bits 4
+--rest-bits 8` (needs `mlx`) and installs the same way. Text only, with its
+Python-style tool calls. On this 16 GB Mac it decodes at about 12 tok/s: its
+5.3 MB experts make it no faster than the 35B-A3B models.
 
 ### Gemma 4
 
