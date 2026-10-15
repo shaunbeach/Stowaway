@@ -232,9 +232,9 @@ public func run(args: Args,
                 // measured at 167.5 -> 111.0 GiB of expert reads and
                 // 506.4 -> 450.5 s of prefill (-11%), identical output.
                 prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
-            case .gemma4:
+            case .gemma4, .lfm2moe:
                 // Same reason as the server's default: at the 128 fallback a
-                // Gemma prompt re-streams every layer's experts per chunk.
+                // Gemma or LFM2 prompt re-streams every layer's experts per chunk.
                 prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
             default:
                 prefillChunkTokens = loadRuntime.prefillChunkTokens

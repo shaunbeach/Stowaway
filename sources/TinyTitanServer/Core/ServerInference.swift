@@ -39,6 +39,9 @@ func defaultPrefillChunkTokens(family: ModelFamily, fallback: Int) -> Int {
     // 2k tokens, each re-streaming a layer's experts (5,647 routed-tile
     // dispatches for one 2,224-token prompt). TurboFieldfare runs it at 4,096.
     case .gemma4: return RuntimeConfiguration.qwenLongPrefillChunkTokens
+    // LFM2 at the 128 fallback read a 1,774-token prompt at 44 tok/s: each
+    // chunk routes ~52 of a layer's 64 experts and re-streams them.
+    case .lfm2moe: return RuntimeConfiguration.qwenLongPrefillChunkTokens
     default: return fallback
     }
 }
