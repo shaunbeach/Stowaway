@@ -17,9 +17,12 @@ using namespace metal;
 // MARK: - LayerNorm
 
 // One threadgroup per row: float [rows, C] -> half [rows, C], two passes so a
-// large residual does not cost the variance its precision.
+// large residual does not cost the variance its precision. The half-input
+// form (`vision_layernorm_h`) normalizes rows that are already half, such as
+// MiniCPM-V's final merger reading four post-norm rows as one.
+template <typename XT>
 kernel void vision_layernorm(
-    device const float* x [[buffer(0)]],
+    device const XT* x [[buffer(0)]],
     device const float* weight [[buffer(1)]],
     device const float* bias [[buffer(2)]],
     device half* out [[buffer(3)]],
@@ -33,10 +36,10 @@ kernel void vision_layernorm(
     uint simdgroups [[simdgroups_per_threadgroup]]
 ) {
     threadgroup float partial[32];
-    device const float* xr = x + ulong(row) * columns;
+    device const XT* xr = x + ulong(row) * columns;
 
     float sum = 0.0f;
-    for (uint i = tid; i < columns; i += nthreads) sum += xr[i];
+    for (uint i = tid; i < columns; i += nthreads) sum += float(xr[i]);
     sum = simd_sum(sum);
     if (lane == 0u) partial[sg] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -51,7 +54,7 @@ kernel void vision_layernorm(
 
     float sq = 0.0f;
     for (uint i = tid; i < columns; i += nthreads) {
-        const float d = xr[i] - mean;
+        const float d = float(xr[i]) - mean;
         sq += d * d;
     }
     sq = simd_sum(sq);
@@ -67,9 +70,14 @@ kernel void vision_layernorm(
 
     device half* orow = out + ulong(row) * columns;
     for (uint i = tid; i < columns; i += nthreads) {
-        orow[i] = half((xr[i] - mean) * rstd * weight[i] + bias[i]);
+        orow[i] = half((float(xr[i]) - mean) * rstd * weight[i] + bias[i]);
     }
 }
+
+typedef decltype(vision_layernorm<float>) vision_layernorm_f_t;
+typedef decltype(vision_layernorm<half>) vision_layernorm_h_t;
+template [[host_name("vision_layernorm")]] kernel vision_layernorm_f_t vision_layernorm<float>;
+template [[host_name("vision_layernorm_h")]] kernel vision_layernorm_h_t vision_layernorm<half>;
 
 // MARK: - GEMM
 
@@ -596,4 +604,69 @@ kernel void vision_gelu_gate_mul(
     const uint c = gid % width;
     device const float* row = gate_up + ulong(r) * 2u * width;
     out[gid] = half(vision_activation(row[c], 1u) * row[width + c]);
+}
+
+// MARK: - MiniCPM-V 4.7 vision merger
+//
+// MiniCPM-V 4.7's tower is SigLIP with two 2x2 merges: a window merger after
+// one block (window attention over each 2x2 patch window, then a 4 -> 1 MLP
+// with a mean shortcut) and the final merger. The encoder orders patches so
+// that every window -- and, after the first merge, every 2x2 block of the
+// merged grid -- is a run of four consecutive rows; these kernels rely on that.
+
+// float [4 * rows, C] -> float [rows, C], the mean of each run of four rows.
+kernel void vision_mean4(
+    device const float* x [[buffer(0)]],
+    device float* out [[buffer(1)]],
+    constant uint& rows [[buffer(2)]],
+    constant uint& columns [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= rows * columns) return;
+    const uint r = gid / columns;
+    const uint c = gid % columns;
+    device const float* base = x + ulong(r) * 4u * columns + c;
+    out[gid] = (base[0] + base[columns] + base[2u * columns] + base[3u * columns]) * 0.25f;
+}
+
+// Attention inside each window of four consecutive tokens. q, k, v: half
+// [H, N, HD]; out: half [N, H * HD]. One thread per (token, head).
+kernel void vision_window4_attention(
+    device const half* Q [[buffer(0)]],
+    device const half* K [[buffer(1)]],
+    device const half* V [[buffer(2)]],
+    device half* O [[buffer(3)]],
+    constant uint& tokens [[buffer(4)]],
+    constant uint& heads [[buffer(5)]],
+    constant uint& head_dim [[buffer(6)]],
+    constant float& scale [[buffer(7)]],
+    uint2 gid [[thread_position_in_grid]]
+) {
+    const uint t = gid.x;
+    const uint h = gid.y;
+    if (t >= tokens || h >= heads) return;
+    const uint first = t & ~3u;
+    device const half* q = Q + (ulong(h) * tokens + t) * head_dim;
+    float s[4];
+    float best = -INFINITY;
+    for (uint j = 0; j < 4u; j++) {
+        device const half* k = K + (ulong(h) * tokens + first + j) * head_dim;
+        float dot = 0.0f;
+        for (uint d = 0; d < head_dim; d++) dot += float(q[d]) * float(k[d]);
+        s[j] = dot * scale;
+        best = max(best, s[j]);
+    }
+    float total = 0.0f;
+    for (uint j = 0; j < 4u; j++) {
+        s[j] = exp(s[j] - best);
+        total += s[j];
+    }
+    device half* o = O + ulong(t) * heads * head_dim + h * head_dim;
+    for (uint d = 0; d < head_dim; d++) {
+        float acc = 0.0f;
+        for (uint j = 0; j < 4u; j++) {
+            acc += s[j] * float(V[(ulong(h) * tokens + first + j) * head_dim + d]);
+        }
+        o[d] = half(acc / total);
+    }
 }

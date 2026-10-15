@@ -77,6 +77,11 @@ final class ServerVision: @unchecked Sendable {
         /// A Gemma 4 vision pack: rows per 3x3 patch block, each image wrapped
         /// in begin/end markers, ordinary positions.
         case gemma(GemmaVisionEncoder, softTokens: Int, begin: Int32, end: Int32)
+        /// A MiniCPM-V 4.7 mmproj: rows per 4x4 patch block, each image
+        /// wrapped in `<image>`/`</image>` (written into the prompt text with
+        /// it), canvas positions. `markers` are the tokens transformers counts
+        /// into an image's frame when they follow its `</image>`.
+        case minicpm(MiniCPMVisionEncoder, sections: SIMD2<UInt32>, imageEnd: Int32, markers: Set<Int32>)
     }
 
     let tower: Tower
@@ -92,6 +97,18 @@ final class ServerVision: @unchecked Sendable {
     /// A Gemma 4 template marks an image with this one token, where the
     /// request validator writes Qwen's `RequestImage.placeholder`.
     static let gemmaPlaceholder = "<|image|>"
+
+    /// What MiniCPM-V 4.7's processor writes for the `index`th image of a
+    /// conversation (counted from 0): its id, then the image between its
+    /// markers. The one `<|image_pad|>` becomes the image's run of tokens.
+    static func miniCPMPlaceholder(index: Int) -> String {
+        "<image_id>\(index)</image_id><image><|image_pad|></image>"
+    }
+
+    var isMiniCPM: Bool {
+        if case .minicpm = tower { return true }
+        return false
+    }
 
     /// Files discovery tries for an install, most specific first: the
     /// manifest's model ID (`ornith-1.5-35b-a3b-4bit.gguf`), then the same
@@ -178,6 +195,10 @@ final class ServerVision: @unchecked Sendable {
         if let reason = runner.visionUnsupportedReason {
             throw ServerVisionError.incompatible("this model cannot take images: \(reason)")
         }
+        if MiniCPMVisionProjector.isMiniCPMV(url) {
+            return try loadMiniCPM(url: url, tokenizerFolder: tokenizerFolder, tokenizer: tokenizer,
+                                   hiddenSize: hiddenSize, context: context)
+        }
         if runner.visionUsesBidirectionalBlocks || isGemmaPack(url) {
             return try loadGemma(url: url, options: options, tokenizerFolder: tokenizerFolder,
                                  tokenizer: tokenizer, runner: runner, hiddenSize: hiddenSize,
@@ -204,6 +225,64 @@ final class ServerVision: @unchecked Sendable {
                                                     maxTokens: options.maxImageTokens)
         return ServerVision(tower: .qwen(encoder, limits, sections: config.sections),
                             imageTokenID: config.image, hiddenSize: hiddenSize)
+    }
+
+    /// Load a MiniCPM-V 4.7 mmproj and check it against the install: the
+    /// projector's width, the image markers in the tokenizer, and the
+    /// interleaved mRoPE sections in the text config.
+    static func loadMiniCPM(url: URL,
+                            tokenizerFolder: URL,
+                            tokenizer: GFTokenizer,
+                            hiddenSize: Int,
+                            context: MetalContext) throws -> ServerVision {
+        guard tokenizer.dialect == .chatml else {
+            throw ServerVisionError.incompatible("\(url.lastPathComponent) is a MiniCPM-V mmproj and this model is not")
+        }
+        let projector = try MiniCPMVisionProjector(url: url, device: context.device)
+        guard projector.config.projectionDim == hiddenSize else {
+            throw ServerVisionError.incompatible(
+                "the projector writes \(projector.config.projectionDim)-wide rows and this model's "
+                    + "hidden size is \(hiddenSize); it belongs to another model")
+        }
+        func id(_ token: String) throws -> Int32 {
+            let ids = tokenizer.encode(token, addBOS: false)
+            guard ids.count == 1 else {
+                throw ServerVisionError.incompatible("the tokenizer has no single token for \(token)")
+            }
+            return ids[0]
+        }
+        let pad = try id("<|image_pad|>")
+        let start = try id("<image>")
+        let end = try id("</image>")
+        let markers: Set<Int32> = [start, end, try id("<slice>"), try id("</slice>"), try id("\n")]
+        // The placeholder must tokenize with the markers around one pad, or
+        // expansion would put the image somewhere the positions do not expect.
+        let placeholder = tokenizer.encode(miniCPMPlaceholder(index: 0), addBOS: false)
+        guard placeholder.suffix(3) == [start, pad, end] else {
+            throw ServerVisionError.incompatible(
+                "the tokenizer encodes the MiniCPM image placeholder as \(placeholder)")
+        }
+        let sections = try readMRoPESections(tokenizerFolder.appendingPathComponent("config.json"))
+        let encoder = try MiniCPMVisionEncoder(projector: projector, context: context)
+        return ServerVision(tower: .minicpm(encoder, sections: sections, imageEnd: end, markers: markers),
+                            imageTokenID: pad, hiddenSize: hiddenSize)
+    }
+
+    /// The interleaved mRoPE sections of a Qwen 3.5-family text config.
+    static func readMRoPESections(_ url: URL) throws -> SIMD2<UInt32> {
+        guard let data = try? Data(contentsOf: url),
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw ServerVisionError.incompatible("the install has no readable \(url.lastPathComponent)")
+        }
+        let text = root["text_config"] as? [String: Any] ?? root
+        let rope = text["rope_parameters"] as? [String: Any] ?? text["rope_scaling"] as? [String: Any] ?? [:]
+        guard let section = rope["mrope_section"] as? [Int], section.count == 3 else {
+            throw ServerVisionError.incompatible("the install's config has no rope mrope_section")
+        }
+        guard rope["mrope_interleaved"] as? Bool == true else {
+            throw ServerVisionError.incompatible("only interleaved mRoPE (Qwen3-VL, Qwen 3.5/3.6) is supported")
+        }
+        return SIMD2(UInt32(section[1]), UInt32(section[2]))
     }
 
     /// Load a Gemma 4 vision pack and check it against the install: built for
@@ -265,6 +344,9 @@ final class ServerVision: @unchecked Sendable {
             return "images \(options.minImageTokens)...\(options.maxImageTokens) tokens"
         case .gemma(_, let softTokens, _, _):
             return "images \(softTokens) tokens"
+        case .minicpm(let encoder, _, _, _):
+            let side = encoder.config.imageSize / encoder.config.sideFactor
+            return "images at overview resolution, about \(side * side) tokens"
         }
     }
 
@@ -325,6 +407,11 @@ final class ServerVision: @unchecked Sendable {
             guard let size = try? GemmaImagePreprocessor.targetSize(
                 height: height, width: width, config: config, softTokens: softTokens) else { return nil }
             return (size.height / config.sideFactor, size.width / config.sideFactor)
+        case .minicpm(let encoder, _, _, _):
+            let config = encoder.config
+            guard let size = try? MiniCPMImagePreprocessor.targetSize(
+                width: width, height: height, config: config) else { return nil }
+            return (size.height / config.sideFactor, size.width / config.sideFactor)
         }
     }
 
@@ -380,6 +467,22 @@ final class ServerVision: @unchecked Sendable {
             cursor = slot + 1
         }
         expanded += ids[cursor...]
+        if case .minicpm(_, _, let imageEnd, let markers) = tower {
+            // The frame runs from `<image>` through `</image>` and any marker
+            // or newline right after it; the canvas positions need its length.
+            spans = try spans.enumerated().map { index, span in
+                var tail = 0
+                while span.tokenEnd + tail < expanded.count,
+                      markers.contains(expanded[span.tokenEnd + tail]) { tail += 1 }
+                guard tail >= 1, expanded[span.tokenEnd] == imageEnd else {
+                    throw ServerRequestError.invalid(
+                        message: "image \(images.startIndex + index + 1) is not followed by </image>",
+                        param: "messages", code: "invalid_value")
+                }
+                return VisionImageSpan(tokenStart: span.tokenStart, gridHeight: span.gridHeight,
+                                       gridWidth: span.gridWidth, frameTail: tail)
+            }
+        }
         return (expanded, spans)
     }
 
@@ -404,6 +507,10 @@ final class ServerVision: @unchecked Sendable {
                                                                     softTokens: softTokens)
                     embeddings = try encoder.encode(pre)
                     grid = (pre.gridHeight / config.poolingKernel, pre.gridWidth / config.poolingKernel)
+                case .minicpm(let encoder, _, _, _):
+                    let pre = try MiniCPMImagePreprocessor.preprocess(data: image.data, config: encoder.config)
+                    embeddings = try encoder.encode(pre)
+                    grid = (pre.gridHeight / 4, pre.gridWidth / 4)
                 }
             } catch let error as VisionImagePreprocessor.PreprocessError {
                 throw ServerRequestError.invalid(message: "image \(images.startIndex + index + 1): \(error)",
@@ -419,9 +526,14 @@ final class ServerVision: @unchecked Sendable {
             }
             rows.append(VisionPrefillInput.Image(span: span, embeddings: embeddings))
         }
-        let sections: SIMD2<UInt32>
-        if case .qwen(_, _, let qwenSections) = tower { sections = qwenSections } else { sections = .zero }
-        return VisionPrefillInput(images: rows, sections: sections)
+        switch tower {
+        case .qwen(_, _, let sections):
+            return VisionPrefillInput(images: rows, sections: sections)
+        case .minicpm(_, let sections, _, _):
+            return VisionPrefillInput(images: rows, sections: sections, style: .canvas)
+        case .gemma:
+            return VisionPrefillInput(images: rows, sections: .zero)
+        }
     }
 
     /// Number of images whose tokens lie in `ids`: runs of the image token,

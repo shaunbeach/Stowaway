@@ -129,7 +129,7 @@ extension RealForwardRunner {
         }
         if !visionUsesBidirectionalBlocks {
             activeVisionPositions = try MRoPEPositions.plan(
-                tokenCount: tokenCount, images: input.images.map(\.span))
+                tokenCount: tokenCount, images: input.images.map(\.span), style: input.style)
         }
         visionPrefillActive = true
         visionKVSlots.insert(slot)

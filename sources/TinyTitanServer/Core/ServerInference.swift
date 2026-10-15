@@ -973,8 +973,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // A Gemma template marks an image with its own token; swap it in
         // before the cache request is taken, so the cache's re-rendered
         // continuations carry the same marker the prompt does.
-        let placeholderMessages = Self.gemmaImagePlaceholders(filteredMessages,
-                                                              dialect: renderTokenizer.dialect)
+        let placeholderMessages = Self.imagePlaceholders(filteredMessages,
+                                                         dialect: renderTokenizer.dialect,
+                                                         miniCPM: vision?.isMiniCPM ?? false)
         let cacheRequest = request.replacingMessages(
             placeholderMessages,
             tools: filteredTools)
@@ -1003,9 +1004,28 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     }
 
     /// The request validator writes Qwen's image placeholder; a Gemma 4
-    /// template marks an image with its own token.
-    static func gemmaImagePlaceholders(_ messages: [GFTokenizer.Message],
-                                       dialect: GFTokenizer.ChatDialect) -> [GFTokenizer.Message] {
+    /// template marks an image with its own token, and MiniCPM-V 4.7 wraps
+    /// each image in its own numbered markers (`ServerVision.miniCPMPlaceholder`).
+    static func imagePlaceholders(_ messages: [GFTokenizer.Message],
+                                  dialect: GFTokenizer.ChatDialect,
+                                  miniCPM: Bool) -> [GFTokenizer.Message] {
+        if miniCPM {
+            var next = 0
+            return messages.map { message in
+                guard let content = message.content, content.contains(RequestImage.placeholder) else {
+                    return message
+                }
+                let pieces = content.components(separatedBy: RequestImage.placeholder)
+                var rewritten = pieces[0]
+                for piece in pieces.dropFirst() {
+                    rewritten += ServerVision.miniCPMPlaceholder(index: next) + piece
+                    next += 1
+                }
+                return GFTokenizer.Message(role: message.role, content: rewritten,
+                                           toolCalls: message.toolCalls, toolCallID: message.toolCallID,
+                                           name: message.name)
+            }
+        }
         guard dialect == .gemma else { return messages }
         return messages.map { message in
             GFTokenizer.Message(
@@ -1711,10 +1731,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let messages = concisePrompt.map {
             ConcisePrompt.appendingSystemPrompt($0, to: filteredMessages)
         } ?? filteredMessages
-        return try encodePrompt(
+        return try Self.encodePrompt(
             tokenizer: tokenizer, messages: messages, tools: filteredTools,
             usesToolTemplate: usesToolTemplate(messages: filteredMessages,
-                                               tools: filteredTools)).count
+                                               tools: filteredTools),
+            // No session here, so no tower: a MiniCPM image's markers count a
+            // few tokens short, inside this estimate's purpose.
+            miniCPMImages: false).count
     }
 
     /// The vocabulary-as-bytes table, built on first use.
@@ -1760,20 +1783,22 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         usesToolTemplate: Bool
     ) throws -> [Int32] {
         try Self.encodePrompt(tokenizer: renderTokenizer, messages: messages, tools: tools,
-                              usesToolTemplate: usesToolTemplate)
+                              usesToolTemplate: usesToolTemplate,
+                              miniCPMImages: vision?.isMiniCPM ?? false)
     }
 
     private static func encodePrompt(
         tokenizer: GFTokenizer,
         messages: [GFTokenizer.Message],
         tools: [GFTokenizer.FunctionDefinition],
-        usesToolTemplate: Bool
+        usesToolTemplate: Bool,
+        miniCPMImages: Bool
     ) throws -> [Int32] {
         // Under a chat-template override every prompt goes through that
         // template: the manual ChatML renderer mirrors the install's own
         // template, not the override (the Sharp template adds its own system
         // instruction, for one).
-        let messages = gemmaImagePlaceholders(messages, dialect: tokenizer.dialect)
+        let messages = imagePlaceholders(messages, dialect: tokenizer.dialect, miniCPM: miniCPMImages)
         if usesToolTemplate || tokenizer.chatTemplateOverride != nil {
             return try tokenizer.encodeToolChat(messages: messages, tools: tools)
         }

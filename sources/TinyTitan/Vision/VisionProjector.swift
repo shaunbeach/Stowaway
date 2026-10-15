@@ -120,38 +120,10 @@ public final class VisionProjector: @unchecked Sendable {
             return Matrix(offset: file.dataOffset + t.offset, rows: rows, columns: columns, type: t.type!)
         }
 
-        // Map the file.
-        let fd = open(url.path, O_RDONLY)
-        guard fd >= 0 else { throw VisionProjectorError.metal("cannot open \(url.path)") }
-        defer { close(fd) }
-        let page = Int(getpagesize())
-        let length = (file.fileSize + page - 1) / page * page
-        guard let base = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0), base != MAP_FAILED else {
-            throw VisionProjectorError.metal("cannot map \(url.path)")
-        }
-        guard let mapped = device.makeBuffer(bytesNoCopy: base, length: length,
-                                             options: .storageModeShared,
-                                             deallocator: { pointer, size in munmap(pointer, size) }) else {
-            munmap(base, length)
-            throw VisionProjectorError.metal("cannot wrap the mapped mmproj in a Metal buffer")
-        }
-        mapped.label = "vision.mmproj"
+        let mapped = try Self.map(url: url, fileSize: file.fileSize, device: device)
         self.mapped = mapped
-        let raw = UnsafeRawPointer(base)
-
         func floats(of t: GGUFFile.TensorInfo) -> [Float] {
-            let src = raw + file.dataOffset + t.offset
-            let n = t.elementCount
-            switch t.type! {
-            case .f32:
-                return Array(UnsafeBufferPointer(start: src.assumingMemoryBound(to: Float.self), count: n))
-            case .f16:
-                let p = src.assumingMemoryBound(to: Float16.self)
-                return (0..<n).map { Float(p[$0]) }
-            case .bf16:
-                let p = src.assumingMemoryBound(to: UInt16.self)
-                return (0..<n).map { Float(bitPattern: UInt32(p[$0]) << 16) }
-            }
+            Self.floats(of: t, in: file, mapped: mapped)
         }
 
         let hidden = config.hiddenSize
@@ -219,6 +191,42 @@ public final class VisionProjector: @unchecked Sendable {
         }
         floatBuffer.label = "vision.floats"
         self.floats = floatBuffer
+    }
+
+    /// The whole mmproj mapped read-only and wrapped in one no-copy buffer.
+    static func map(url: URL, fileSize: Int, device: MTLDevice) throws -> MTLBuffer {
+        let fd = open(url.path, O_RDONLY)
+        guard fd >= 0 else { throw VisionProjectorError.metal("cannot open \(url.path)") }
+        defer { close(fd) }
+        let page = Int(getpagesize())
+        let length = (fileSize + page - 1) / page * page
+        guard let base = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0), base != MAP_FAILED else {
+            throw VisionProjectorError.metal("cannot map \(url.path)")
+        }
+        guard let mapped = device.makeBuffer(bytesNoCopy: base, length: length,
+                                             options: .storageModeShared,
+                                             deallocator: { pointer, size in munmap(pointer, size) }) else {
+            munmap(base, length)
+            throw VisionProjectorError.metal("cannot wrap the mapped mmproj in a Metal buffer")
+        }
+        mapped.label = "vision.mmproj"
+        return mapped
+    }
+
+    /// A tensor of a mapped mmproj, widened to float.
+    static func floats(of t: GGUFFile.TensorInfo, in file: GGUFFile, mapped: MTLBuffer) -> [Float] {
+        let src = UnsafeRawPointer(mapped.contents()) + file.dataOffset + t.offset
+        let n = t.elementCount
+        switch t.type! {
+        case .f32:
+            return Array(UnsafeBufferPointer(start: src.assumingMemoryBound(to: Float.self), count: n))
+        case .f16:
+            let p = src.assumingMemoryBound(to: Float16.self)
+            return (0..<n).map { Float(p[$0]) }
+        case .bf16:
+            let p = src.assumingMemoryBound(to: UInt16.self)
+            return (0..<n).map { Float(bitPattern: UInt32(p[$0]) << 16) }
+        }
     }
 
     static func readConfig(_ file: GGUFFile) throws -> VisionTowerConfig {

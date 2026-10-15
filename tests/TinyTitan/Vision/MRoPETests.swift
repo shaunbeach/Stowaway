@@ -28,6 +28,31 @@ import TinyTitanValidationSupport
         #expect(plan.delta == -3)
     }
 
+    /// MiniCPM-V 4.7's canvas: text x2, `<image>`, a 2x3 image, `</image>`,
+    /// "\n", text x2. Expected values follow transformers'
+    /// `MiniCPMV4_7Model.get_rope_index`: the frame's base coat is the next
+    /// text position (2), `<image>` sits one step outside the canvas,
+    /// `</image>` on its far corner, the newline (a marker) keeps the base
+    /// coat, and the text after resumes at 2 + max(2, 3) + 1.
+    @Test func canvasPlanMatchesMiniCPMRopeIndex() throws {
+        let image = VisionImageSpan(tokenStart: 3, gridHeight: 2, gridWidth: 3, frameTail: 2)
+        let plan = try MRoPEPositions.plan(tokenCount: 13, images: [image], style: .canvas)
+        let expected: [(Int32, Int32, Int32)] = [
+            (0, 0, 0), (1, 1, 1),
+            (2, 1, 1),
+            (2, 2, 2), (2, 2, 3), (2, 2, 4), (2, 3, 2), (2, 3, 3), (2, 3, 4),
+            (2, 4, 5), (2, 2, 2),
+            (6, 6, 6), (7, 7, 7),
+        ]
+        #expect(plan.positions.map { [$0.x, $0.y, $0.z] } == expected.map { [$0.0, $0.1, $0.2] })
+        #expect(plan.delta == 8 - 13)
+        // A canvas image needs its `</image>` inside the prompt.
+        #expect(throws: MRoPEPositions.PlanError.spanOutOfRange(index: 0)) {
+            try MRoPEPositions.plan(tokenCount: 9, images: [
+                VisionImageSpan(tokenStart: 3, gridHeight: 2, gridWidth: 3)], style: .canvas)
+        }
+    }
+
     @Test func textOnlyPlanIsTheIdentity() throws {
         let plan = try MRoPEPositions.plan(tokenCount: 5, images: [])
         #expect(plan.positions == (0..<5).map { SIMD4(Int32($0), Int32($0), Int32($0), 0) })

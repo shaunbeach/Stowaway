@@ -24,9 +24,12 @@ public struct VisionPrefillInput: @unchecked Sendable {
     /// Rotary pairs that turn with the height and the width position
     /// (`mrope_section[1]`, `mrope_section[2]`), interleaved.
     public let sections: SIMD2<UInt32>
+    /// How the images' positions are laid out.
+    public let style: MRoPEPositions.Style
 
-    public init(images: [Image], sections: SIMD2<UInt32>) {
+    public init(images: [Image], sections: SIMD2<UInt32>, style: MRoPEPositions.Style = .qwen) {
         self.images = images
         self.sections = sections
+        self.style = style
     }
 }

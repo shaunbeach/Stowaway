@@ -129,8 +129,7 @@ tools/add_model.sh https://huggingface.co/<org>/<name>            # or add --dry
 python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check alone
 ```
 
-**MiniCPM-V 4.7 35B-A3B** runs as text only (its vision encoder is a different
-design from Qwen's and is not supported). It is a Qwen3.5-MoE 35B-A3B inside
+**MiniCPM-V 4.7 35B-A3B** is a Qwen3.5-MoE 35B-A3B inside
 openbmb's own wrapper, so `add_model.sh` does not take it yet; convert it with
 `tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <dir> --work <dir>`
 and install the snapshot with `TinyTitanRepack --input-snapshot <dir>
@@ -233,12 +232,20 @@ the model still starts, text-only.
 |---|---|
 | Ornith 1.5 35B-A3B | `mmproj-Ornith-1.5-35B-BF16.gguf` from [ornith-ai/Ornith-1.5-35B-A3B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF) |
 | Qwen 3.6 35B-A3B | `mmproj-BF16.gguf` (or F16/F32) from [unsloth/Qwen3.6-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) |
+| MiniCPM-V 4.7 35B-A3B | `mmproj-model-f16.gguf` from [openbmb/MiniCPM-V-4.7-35B-A3B-gguf](https://huggingface.co/openbmb/MiniCPM-V-4.7-35B-A3B-gguf), named `minicpm-v-4.7-35b-a3b.gguf` |
 
-The two files hold identical weights (all 334 tensors), so either works with
+The two Qwen files hold identical weights (all 334 tensors), so either works with
 either model. Only the mmproj is needed, not the large GGUFs beside it. It
 must be F32, F16 or BF16 (not quantized), a Qwen3-VL merger
 (`clip.projector_type = qwen3vl_merger`), and write rows as wide as the
 model's hidden size; the server checks all three at launch.
+
+MiniCPM-V's tower is its own design (SigLIP with two 2x2 merges, the 16x
+mode). Each image is read once at overview resolution, about 448x448 pixels
+and 64 tokens, encoded in about 0.3 s; MiniCPM's own processor also cuts a
+large image into up to nine detail slices, which this server does not, so very
+fine print in a large image is read less well than upstream. The 4x mmproj
+(`mmproj-model-f16-4x.gguf`) is not supported.
 
 - **Sending images.** Chat Completions `image_url` parts, Responses
   `input_image` parts and Anthropic `image` blocks, in user messages and in

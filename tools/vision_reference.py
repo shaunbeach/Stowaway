@@ -15,6 +15,9 @@ The dump directory holds `grid.json` ({"height", "width"} in patches),
 `embeddings.f32` ([N/4, projection] float32). The reference duplicates the
 frame for the temporal axis, as Qwen's processor does for a still image.
 
+`--minicpm` checks MiniCPM-V 4.7 (MiniCPMVisionEncoderLiveTests, which also
+dumps `coordinates.i32`) against llama.cpp's graph written out in torch.
+
 Needs numpy, torch, transformers (>= 4.57, for qwen3_vl) and gguf.
 """
 
@@ -162,6 +165,101 @@ def gemma_main(args):
     report(ours, served, reference, f"{positions.shape[1]} patches")
 
 
+def minicpm_forward(meta, tensors, patches, grid, dtype):
+    """MiniCPM-V 4.7's tower as llama.cpp's `clip_graph_minicpmv4_6` builds it:
+    patches row-major, gathers by explicit row-major indices -- deliberately not
+    the nested order TinyTitan's encoder relies on."""
+    import torch
+    import torch.nn.functional as F
+
+    def t(name):
+        return torch.from_numpy(tensors[name]).to(dtype)
+
+    hidden = int(meta["clip.vision.embedding_length"])
+    heads = int(meta["clip.vision.attention.head_count"])
+    depth = int(meta["clip.vision.block_count"])
+    eps = float(meta.get("clip.vision.attention.layer_norm_epsilon", 1e-6))
+    insert = int(np.asarray(tensors["__wa_layer_indexes"])[0])
+    gh, gw = grid["height"], grid["width"]
+    n = gh * gw
+
+    def ln(x, prefix):
+        return F.layer_norm(x, (x.shape[-1],), t(prefix + ".weight"), t(prefix + ".bias"), eps)
+
+    def linear(x, prefix):
+        return x @ t(prefix + ".weight").T + t(prefix + ".bias")
+
+    def attention(x, prefix, mask=None):
+        q, k, v = (linear(x, f"{prefix}.attn_{w}").view(-1, heads, hidden // heads).transpose(0, 1)
+                   for w in ("q", "k", "v"))
+        out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+        return linear(out.transpose(0, 1).reshape(-1, hidden), f"{prefix}.attn_out")
+
+    def block(x, i):
+        p = f"v.blk.{i}"
+        x = x + attention(ln(x, p + ".ln1"), p)
+        h = F.gelu(linear(ln(x, p + ".ln2"), p + ".ffn_up"), approximate="tanh")
+        return x + linear(h, p + ".ffn_down")
+
+    def ds_index(rows, cols, dr, dc):
+        return torch.tensor([(2 * i + dr) * cols + 2 * j + dc
+                             for i in range(rows // 2) for j in range(cols // 2)])
+
+    weight = t("v.patch_embd.weight").reshape(hidden, -1)
+    x = patches.to(dtype) @ weight.T + t("v.patch_embd.bias")
+    side = int(round(tensors["v.position_embd.weight"].shape[0] ** 0.5))
+    pos = [int(np.floor(side * i / gh)) * side + int(np.floor(side * j / gw))
+           for i in range(gh) for j in range(gw)]
+    x = x + t("v.position_embd.weight")[pos]
+    for i in range(insert + 1):
+        x = block(x, i)
+    # Window merger: window-major reorder, block-diagonal mask, back.
+    window = torch.tensor([(2 * wi + a) * gw + 2 * wj + b
+                           for wi in range(gh // 2) for wj in range(gw // 2)
+                           for a in range(2) for b in range(2)])
+    inverse = torch.empty_like(window)
+    inverse[window] = torch.arange(n)
+    mask = torch.full((n, n), float("-inf"), dtype=dtype)
+    for w in range(n // 4):
+        mask[4 * w:4 * w + 4, 4 * w:4 * w + 4] = 0
+    cur = ln(x, "v.vit_merger.ln1")[window]
+    x = attention(cur, "v.vit_merger", mask)[inverse] + x
+    parts = [x[ds_index(gh, gw, a, b)] for a in range(2) for b in range(2)]
+    mean = sum(parts) / 4
+    h = F.gelu(linear(ln(torch.cat(parts, dim=1), "v.vit_merger.ds_ln"), "v.vit_merger.ds_ffn_up"),
+               approximate="tanh")
+    x = linear(h, "v.vit_merger.ds_ffn_down") + mean
+    for i in range(insert + 1, depth):
+        x = block(x, i)
+    x = ln(x, "v.post_ln")
+    parts = [x[ds_index(gh // 2, gw // 2, a, b)] for a in range(2) for b in range(2)]
+    h = F.gelu(linear(ln(torch.cat(parts, dim=1), "mm.input_norm"), "mm.up"))
+    return linear(h, "mm.down").float().numpy()
+
+
+def minicpm_main(args):
+    import torch
+
+    dump = pathlib.Path(args.dump)
+    grid = json.loads((dump / "grid.json").read_text())
+    meta, tensors = load_tensors(args.mmproj)
+    from gguf import GGUFReader
+    field = GGUFReader(args.mmproj).fields["clip.vision.wa_layer_indexes"]
+    tensors["__wa_layer_indexes"] = np.array([int(field.parts[i][0]) for i in field.data])
+    p = int(meta["clip.vision.patch_size"])
+    patches = np.fromfile(dump / "patches.f32", dtype=np.float32).reshape(-1, 3 * p * p)
+    coords = np.fromfile(dump / "coordinates.i32", dtype=np.int32).reshape(-1, 2)
+    # TinyTitan's nested order back to row-major, which the reference indexes.
+    row_major = np.empty_like(patches)
+    row_major[coords[:, 0] * grid["width"] + coords[:, 1]] = patches
+    inputs = torch.from_numpy(row_major)
+    with torch.no_grad():
+        reference = minicpm_forward(meta, tensors, inputs, grid, torch.float32)
+        served = minicpm_forward(meta, tensors, inputs, grid, torch.bfloat16)
+    ours = np.fromfile(dump / "embeddings.f32", dtype=np.float32).reshape(reference.shape)
+    report(ours, served, reference, f"grid {grid['height']}x{grid['width']} patches")
+
+
 def report(ours, served, reference, what):
     def stats(x):
         rel = np.linalg.norm(x - reference) / np.linalg.norm(reference)
@@ -188,9 +286,13 @@ def main():
     ap.add_argument("--gemma-pack", help="Gemma 4 vision pack directory (<model>.vision.gturbo)")
     ap.add_argument("--install-config", help="with --gemma-pack: the install's tokenizer/config.json")
     ap.add_argument("--dump", required=True, help="directory TinyTitan's live test wrote")
+    ap.add_argument("--minicpm", action="store_true",
+                    help="--mmproj is a MiniCPM-V 4.7 mmproj (MiniCPMVisionEncoderLiveTests' dump)")
     args = ap.parse_args()
     if args.gemma_pack:
         return gemma_main(args)
+    if args.minicpm:
+        return minicpm_main(args)
     if not args.mmproj:
         sys.exit("one of --mmproj or --gemma-pack is required")
 
