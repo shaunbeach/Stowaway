@@ -39,6 +39,7 @@ nothing measurable. `--router-bits 8` reproduces the MLX layout. Layouts:
 
     P   --experts-bits 4 --rest-bits 4     what LiquidAI's MLX-4bit is
     L   --experts-bits 4 --rest-bits 8     C1's layout: experts 4-bit, the rest 8
+    M   --experts-bits 4 --rest-bits 4 --embed-bits 8    L with 4-bit mixers and dense FFN
     E8  --experts-bits 8 --rest-bits 8     the engine-correctness build
 
     python3.13 tools/prepare_lfm2.py --source <mlx-bf16> --out <dir> --experts-bits 4 --rest-bits 8
@@ -92,6 +93,9 @@ def destination(name: str) -> str:
     return f"language_model.model.layers.{layer}.{tail}"
 
 
+EMBED_BITS: int | None = None   # None: same as --rest-bits
+
+
 def width(dest: str, experts_bits: int, rest_bits: int) -> int | None:
     """Bits for a matrix, None for a tensor kept in its source dtype."""
     if dest.endswith(("norm.weight", "layernorm.weight", ".expert_bias", ".conv1d.weight")):
@@ -100,6 +104,8 @@ def width(dest: str, experts_bits: int, rest_bits: int) -> int | None:
         return ROUTER_BITS
     if ".mlp.switch_mlp." in dest:
         return experts_bits
+    if dest.endswith("embed_tokens.weight") and EMBED_BITS is not None:
+        return EMBED_BITS   # the tied embedding is also the output head
     return rest_bits
 
 
@@ -135,11 +141,14 @@ def main() -> int:
     ap.add_argument("--wait-for-log", type=Path,
                     help="a download log; each shard is processed once the log "
                          "reports it verified (`ok <shard>`)")
+    ap.add_argument("--embed-bits", type=int, choices=(4, 8), default=None,
+                    help="width of the tied embedding / output head (default: --rest-bits)")
     ap.add_argument("--router-bits", type=int, choices=(8,), default=None,
                     help="quantize the router (MLX's layout) instead of keeping it bf16")
     args = ap.parse_args()
-    global ROUTER_BITS
+    global ROUTER_BITS, EMBED_BITS
     ROUTER_BITS = args.router_bits
+    EMBED_BITS = args.embed_bits
 
     src, out = args.source, args.out
     config = json.loads((src / "config.json").read_text())

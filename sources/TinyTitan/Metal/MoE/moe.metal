@@ -1353,3 +1353,154 @@ kernel void moe_phase1_gate_up_act_u16load_v2(
         if (two) acts[slot1 * FF + f1] = half(moe_hidden_activation(g1) * u1);
     }
 }
+
+// ============================================================================
+// Wide routed-expert kernels, LFM2's shape: hidden 2048 (32 quantization
+// groups, one per lane), 4-bit experts with 16-byte-aligned rows. Selected by
+// the runner for that shape only; every other family stays on the kernels
+// above, whose output the golden baselines pin.
+//
+// Each lane reads its whole group with two 16-byte loads and applies one scale
+// and one bias, where the u16-load kernels above take eight 4-byte steps per
+// row. The group sums of the input are computed once per threadgroup. Word
+// order inside a group is rotated by lane so the threadgroup reads spread over
+// banks instead of hitting one.
+// ============================================================================
+
+constant constexpr uint kWideD = 2048;
+constant constexpr uint kWideGroups = kWideD / kMoEGroupSize;   // 32
+constant constexpr uint kWideMaxActs = 8192;                     // K * F bound
+
+/// One group of a 4-bit row against 64 threadgroup values: sum_j q_j * x_j.
+static inline float wide_group_dot(device const uint8_t* group_bytes,
+                                   threadgroup const half* xg, uint lane) {
+    device const uint4* p = (device const uint4*)group_bytes;
+    const uint4 a = p[0];
+    const uint4 b = p[1];
+    const uint words[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+    float dot = 0.0f;
+    for (uint i = 0; i < 8u; ++i) {
+        const uint w = (i + lane) & 7u;
+        const uint word = words[w];
+        threadgroup const half* xw = xg + w * 8u;
+        for (uint k = 0; k < 8u; ++k) {
+            dot = fma(float((word >> (4u * k)) & 0xFu), float(xw[k]), dot);
+        }
+    }
+    return dot;
+}
+
+// Phase 1 (gate, up, activation) for `active_count` slots listed in
+// `active_slots` (the identity list for a full layer). 16 rows per
+// threadgroup, one simdgroup per row.
+kernel void moe_phase1_wide_gate_up_act(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* x [[buffer(2)]],
+    device half* acts [[buffer(3)]],
+    constant uint& F [[buffer(4)]],
+    device const uint* active_slots [[buffer(5)]],
+    constant uint& active_count [[buffer(6)]],
+    device const uint* io_status [[buffer(7)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    if (!moe_io_ready(io_status)) return;
+    threadgroup half xt[kWideD];
+    threadgroup float xsum[kWideGroups];
+    for (uint i = tid; i < kWideD; i += 512u) xt[i] = x[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg_idx == 0) {
+        float s = 0.0f;
+        for (uint j = 0; j < kMoEGroupSize; ++j) s += float(xt[lane * kMoEGroupSize + j]);
+        xsum[lane] = s;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint rowg = tg_idx * 16u + sg_idx;
+    if (rowg >= active_count * F) return;
+    const uint slot = active_slots[rowg / F];
+    const uint f = rowg % F;
+    device const uint8_t* base = routed.blob[slot];
+    const uint row_bytes = kWideD / 2u;
+    device const uint8_t* g_row = base + re.gate_W_off + f * row_bytes;
+    device const uint8_t* u_row = base + re.up_W_off + f * row_bytes;
+    device const bfloat* gS = (device const bfloat*)(base + re.gate_s_off) + f * kWideGroups;
+    device const bfloat* gB = (device const bfloat*)(base + re.gate_b_off) + f * kWideGroups;
+    device const bfloat* uS = (device const bfloat*)(base + re.up_s_off) + f * kWideGroups;
+    device const bfloat* uB = (device const bfloat*)(base + re.up_b_off) + f * kWideGroups;
+
+    threadgroup const half* xg = xt + lane * kMoEGroupSize;
+    const float gd = wide_group_dot(g_row + lane * 32u, xg, lane);
+    const float ud = wide_group_dot(u_row + lane * 32u, xg, lane);
+    const float s = xsum[lane];
+    const float g = simd_sum(fma(float(gS[lane]), gd, float(gB[lane]) * s));
+    const float u = simd_sum(fma(float(uS[lane]), ud, float(uB[lane]) * s));
+    if (lane == 0) acts[slot * F + f] = half(moe_hidden_activation(g) * u);
+}
+
+// Phase 2 (down, weighted sum, residual): 32 / K rows per threadgroup, one
+// simdgroup per (row, slot); the K activation vectors and their group sums are
+// staged once per threadgroup. Slots are summed in order, as the kn kernel does.
+kernel void moe_phase2_wide_down_reduce(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* acts [[buffer(2)]],
+    device const half* routing_w [[buffer(3)]],
+    device const half* residual [[buffer(4)]],
+    device half* y [[buffer(5)]],
+    constant uint& D [[buffer(6)]],
+    constant uint& F [[buffer(7)]],
+    device const uint* io_status [[buffer(8)]],
+    constant uint& top_k [[buffer(9)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    const uint K = top_k;
+    const uint rows = 32u / K;
+    const uint e = sg_idx % K;
+    const uint r = sg_idx / K;
+    const uint d = tg_idx * rows + r;
+    if (!moe_io_ready(io_status)) {
+        if (e == 0 && lane == 0 && d < D) y[d] = residual[d];
+        return;
+    }
+    const uint nG = F / kMoEGroupSize;
+    threadgroup half at[kWideMaxActs];
+    threadgroup float asum[kMaxStreamedExperts * kWideGroups];
+    threadgroup float partial[32];
+    for (uint i = tid; i < K * F; i += 1024u) at[i] = acts[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint idx = tid; idx < K * nG; idx += 1024u) {
+        const uint slot = idx / nG, g = idx % nG;
+        threadgroup const half* a = at + slot * F + g * kMoEGroupSize;
+        float s = 0.0f;
+        for (uint j = 0; j < kMoEGroupSize; ++j) s += float(a[j]);
+        asum[slot * kWideGroups + g] = s;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float v = 0.0f;
+    if (d < D && lane < nG) {
+        device const uint8_t* base = routed.blob[e];
+        const uint row_bytes = F / 2u;
+        device const uint8_t* w_row = base + re.down_W_off + d * row_bytes;
+        device const bfloat* dS = (device const bfloat*)(base + re.down_s_off) + d * nG;
+        device const bfloat* dB = (device const bfloat*)(base + re.down_b_off) + d * nG;
+        const float dot = wide_group_dot(w_row + lane * 32u,
+                                         at + e * F + lane * kMoEGroupSize, lane);
+        v = fma(float(dS[lane]), dot, float(dB[lane]) * asum[e * kWideGroups + lane]);
+    }
+    v = simd_sum(v);
+    if (lane == 0) partial[sg_idx] = float(routing_w[e]) * v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (e == 0 && lane == 0 && d < D) {
+        float acc = float(residual[d]);
+        for (uint i = 0; i < K; ++i) acc += partial[r * K + i];
+        y[d] = half(acc);
+    }
+}

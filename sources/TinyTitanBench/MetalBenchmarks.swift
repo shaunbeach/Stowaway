@@ -39,10 +39,13 @@ extension TinyTitanBench {
         // Default shape is Qwen 3.6 35B-A3B. TINYTITAN_BENCH_MOE_SHAPE=qwen38
         // selects Qwen3.8-Flash-Next's routed expert (D 2560, F 640, top-10),
         // the shape the decode profile's moe_* numbers come from.
-        let qwen38 = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_MOE_SHAPE"] == "qwen38"
+        let shape = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_MOE_SHAPE"]
+        let qwen38 = shape == "qwen38"
+        // `lfm2`: LFM2.5-24B-A2B's routed expert (D 2048, F 1536, top-4).
+        let lfm2 = shape == "lfm2"
         let D: UInt32 = qwen38 ? 2560 : 2048   // hiddenSize
-        let F: UInt32 = qwen38 ? 640 : 512     // moeIntermediateSize
-        let topK: UInt32 = qwen38 ? 10 : 8
+        let F: UInt32 = qwen38 ? 640 : (lfm2 ? 1536 : 512)     // moeIntermediateSize
+        let topK: UInt32 = qwen38 ? 10 : (lfm2 ? 4 : 8)
         let groupCount = Int(D) / 64   // kMoEGroupSize = 64 elements
 
         // Per-blob 4-bit layout: gate_W, gate_s, gate_b, up_W, up_s, up_b,
@@ -225,9 +228,15 @@ extension TinyTitanBench {
                 enc.setBuffer(y, offset: 0, index: 5)
                 enc.setBytes(&Dv, length: MemoryLayout<UInt32>.size, index: 6)
                 enc.setBytes(&Fv, length: MemoryLayout<UInt32>.size, index: 7)
+                if topK != 8 {
+                    var k = topK
+                    enc.setBytes(&k, length: MemoryLayout<UInt32>.size, index: 9)
+                }
+                // The kn kernel's launch width is its k (one simdgroup per slot).
                 enc.dispatchThreadgroups(
                     MTLSize(width: Int(D), height: 1, depth: 1),
-                    threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                    threadsPerThreadgroup: MTLSize(width: topK == 8 ? 256 : 32 * Int(topK),
+                                                   height: 1, depth: 1))
             }
         }
         enc.endEncoding()

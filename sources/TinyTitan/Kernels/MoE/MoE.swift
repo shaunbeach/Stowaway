@@ -88,6 +88,10 @@ final class MoE {
     private let phase2ReduceK8SpecializedPSO: MTLComputePipelineState
     /// Used when top-k is not 8; the k8 kernels stay the golden path.
     private let phase2ReduceKNPSO: MTLComputePipelineState
+    /// LFM2-shaped wide kernels; nil unless the runner asked for them.
+    private let phase1WidePSO: MTLComputePipelineState?
+    private let phase2WidePSO: MTLComputePipelineState?
+    private let identitySlots: MTLBuffer?
     private let routedArgEncoder: MTLArgumentEncoder
     private let reusableRoutedArgBuffer: MTLBuffer
     private let alwaysReadyIOStatus: MTLBuffer
@@ -106,7 +110,8 @@ final class MoE {
          specializedD: UInt32 = 2816,
          specializedF: UInt32 = 704,
          specializedNumExperts: UInt32 = 128,
-         topKExperts: Int = 8) throws {
+         topKExperts: Int = 8,
+         wideExpertKernels: Bool = false) throws {
         self.routerTopKSimd = routerTopKSimd
         self.realDecodeD = specializedD
         self.realDecodeF = specializedF
@@ -194,6 +199,22 @@ final class MoE {
         self.phase2ReduceK8SpecializedPSO = try context.pipeline(
             phase2Name,
             constants: moeConstants)
+        // LFM2's shape only (see `useWideKernels`): built when asked for, so no
+        // other family compiles or dispatches them.
+        if wideExpertKernels, routedWeightBits == 4 {
+            self.phase1WidePSO = try context.pipeline(
+                "moe_phase1_wide_gate_up_act", constants: activationConstants + ioConstants)
+            self.phase2WidePSO = try context.pipeline(
+                "moe_phase2_wide_down_reduce", constants: ioConstants)
+            var identity = (0..<UInt32(16)).map { $0 }
+            self.identitySlots = context.device.makeBuffer(
+                bytes: &identity, length: 16 * MemoryLayout<UInt32>.stride,
+                options: .storageModeShared)
+        } else {
+            self.phase1WidePSO = nil
+            self.phase2WidePSO = nil
+            self.identitySlots = nil
+        }
 
         guard let logits = context.device.makeBuffer(
             length: Int(Self.maxRouterExperts) * MemoryLayout<Float>.stride,
@@ -416,6 +437,14 @@ final class MoE {
         ioStatusOffset: Int = 0
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
+        if useWideKernels(d: d, f: f, offsets: routedOffsets), let identitySlots {
+            try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: routedBlobs, routedOffsets: routedOffsets,
+                                 x: x, xOffset: xOffset, acts: acts, actsOffset: actsOffset,
+                                 activeSlots: identitySlots, activeCount: topK, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
+            return
+        }
         var dimension = d
         var intermediate = f
         var expertCount = topK
@@ -465,6 +494,15 @@ final class MoE {
         guard activeCount > 0 else { return }
         validate(routedBlobs: routedBlobs, topK: topK)
         precondition(activeSlotIndices.count == Int(activeCount))
+        if useWideKernels(d: d, f: f, offsets: routedOffsets) {
+            try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: activeSlotIndices.map { routedBlobs[Int($0)] },
+                                 routedOffsets: routedOffsets, x: x, xOffset: 0,
+                                 acts: acts, actsOffset: 0, activeSlots: activeSlots,
+                                 activeCount: activeCount, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
+            return
+        }
         var dimension = d
         var intermediate = f
         var expertCount = topK
@@ -524,6 +562,29 @@ final class MoE {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
+        if useWideKernels(d: d, f: f, offsets: routedOffsets), let phase2WidePSO {
+            encoder.setComputePipelineState(phase2WidePSO)
+            encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
+            for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+            var offsets = routedOffsets
+            encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
+            encoder.setBuffer(acts, offset: actsOffset, index: 2)
+            encoder.setBuffer(routingWeights, offset: routingWeightsOffset, index: 3)
+            encoder.setBuffer(residual, offset: residualOffset, index: 4)
+            encoder.setBuffer(y, offset: yOffset, index: 5)
+            encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 6)
+            encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 7)
+            encoder.setBuffer(ioStatus ?? alwaysReadyIOStatus,
+                              offset: ioStatus == nil ? 0 : ioStatusOffset, index: 8)
+            var k = UInt32(maxStreamedExperts)
+            encoder.setBytes(&k, length: MemoryLayout<UInt32>.stride, index: 9)
+            let rows = 32 / maxStreamedExperts
+            encoder.dispatchThreadgroups(
+                MTLSize(width: (Int(d) + rows - 1) / rows, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 1024, height: 1, depth: 1))
+            encoder.endEncoding()
+            return
+        }
         encoder.setComputePipelineState(
             maxStreamedExperts == 8
                 ? (useRealDecodeConstants(d: d, f: f)
@@ -574,6 +635,46 @@ final class MoE {
                 offset: routedBufferOffsets?[index] ?? 0,
                 index: index)
         }
+    }
+
+    /// The wide kernels' preconditions: built for this runner, hidden 2048
+    /// (one group per lane), a whole number of groups per expert row that a
+    /// simdgroup covers, K dividing 32, the K activations fitting the staged
+    /// tile, and 16-byte-aligned weight tensors.
+    private func useWideKernels(d: UInt32, f: UInt32, offsets: MoEExpertOffsets) -> Bool {
+        guard phase1WidePSO != nil, phase2WidePSO != nil, d == 2048,
+              f % 64 == 0, f / 64 <= 32, f % 32 == 0,
+              32 % maxStreamedExperts == 0, maxStreamedExperts * Int(f) <= 8192 else { return false }
+        return [offsets.gateWOff, offsets.upWOff, offsets.downWOff].allSatisfy { $0 % 16 == 0 }
+    }
+
+    private func encodeWidePhase1(commandBuffer: MTLCommandBuffer, routedArgBuffer: MTLBuffer,
+                                  routedBlobs: [MTLBuffer], routedOffsets: MoEExpertOffsets,
+                                  x: MTLBuffer, xOffset: Int, acts: MTLBuffer, actsOffset: Int,
+                                  activeSlots: MTLBuffer, activeCount: UInt32, f: UInt32,
+                                  ioStatus: MTLBuffer?, ioStatusOffset: Int) throws {
+        guard let phase1WidePSO,
+              let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        encoder.setComputePipelineState(phase1WidePSO)
+        encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
+        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        var offsets = routedOffsets
+        encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
+        encoder.setBuffer(x, offset: xOffset, index: 2)
+        encoder.setBuffer(acts, offset: actsOffset, index: 3)
+        var intermediate = f
+        var count = activeCount
+        encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 4)
+        encoder.setBuffer(activeSlots, offset: 0, index: 5)
+        encoder.setBytes(&count, length: MemoryLayout<UInt32>.stride, index: 6)
+        encoder.setBuffer(ioStatus ?? alwaysReadyIOStatus,
+                          offset: ioStatus == nil ? 0 : ioStatusOffset, index: 7)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (Int(activeCount * f) + 15) / 16, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
+        encoder.endEncoding()
     }
 
     private func useRealDecodeConstants(d: UInt32, f: UInt32) -> Bool {
