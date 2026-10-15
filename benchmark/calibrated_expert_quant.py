@@ -272,20 +272,33 @@ def cmd_build(args):
     report = {"mode": args.mode, "source": str(src.root), "template": str(tmpl_root),
               "imatrix": args.imatrix, "tensors": {}}
     started = time.time()
+    # A projection's weight, scales and biases can land in different template
+    # shards; the parts a later shard still needs are kept here until then.
+    carried: dict[str, mx.array] = {}
     for shard, names in sorted(by_shard.items()):
         tensors = dict(mx.load(str(tmpl_root / shard)))
         done = set()
         for name in names:
             if ".switch_mlp." not in name or name in done:
                 continue
+            if name in carried:
+                assert carried[name].shape == tensors[name].shape, (name, carried[name].shape)
+                tensors[name] = carried.pop(name)
+                done.add(name)
+                continue
             parts = name.split(".")
             layer = int(parts[parts.index("layers") + 1])
             proj = parts[parts.index("switch_mlp") + 1]
             base = PREFIX.format(layer, proj)
             q, s, b, errs = quantize_layer_proj(src, imatrix, layer, proj, args.mode)
-            assert q.shape == tensors[base + ".weight"].shape, (base, q.shape)
-            tensors[base + ".weight"], tensors[base + ".scales"], tensors[base + ".biases"] = q, s, b
-            done |= {base + ".weight", base + ".scales", base + ".biases"}
+            for suffix, value in ((".weight", q), (".scales", s), (".biases", b)):
+                key = base + suffix
+                if key in tensors:
+                    assert value.shape == tensors[key].shape, (key, value.shape)
+                    tensors[key] = value
+                    done.add(key)
+                else:
+                    carried[key] = value
             del q, s, b
             mx.clear_cache()
             if errs:
@@ -295,8 +308,9 @@ def cmd_build(args):
         del tensors
         src.cache.clear()
         mx.clear_cache()
-        print(f"{shard}: {len(done) // 3} expert tensors replaced, "
+        print(f"{shard}: {len(done)} expert arrays replaced, "
               f"{time.time() - started:.0f}s elapsed", flush=True)
+    assert not carried, sorted(carried)
     (out / "calibration-report.json").write_text(json.dumps(report, indent=1))
     return 0
 
@@ -354,7 +368,10 @@ def cmd_requant(args):
         for mlx_pat, im_pat in ROLE_PATTERNS[role]:
             for L in (range(layers) if "{L}" in mlx_pat else [None]):
                 name = mlx_pat.format(L=L) if L is not None else mlx_pat
-                if name + ".weight" in index["weight_map"]:
+                # Only tensors the template stores quantized: one it keeps at
+                # bf16 on purpose (the GDN a/b pair in the converter's builds)
+                # must not be pushed down to 4 bits by a role pattern.
+                if name + ".weight" in index["weight_map"] and name + ".scales" in index["weight_map"]:
                     targets[name] = im_pat.format(L=L) + ".weight" if im_pat else None
     for f in tmpl_root.iterdir():
         if f.is_file() and not f.name.endswith(".safetensors") and not f.name.startswith("."):
@@ -373,20 +390,40 @@ def cmd_requant(args):
     src_cache: dict[str, dict] = {}
     report = {"roles": args.roles, "tensors": {}}
     started = time.time()
+    # Parts of a re-quantized tensor that live in a later template shard.
+    carried: dict[str, mx.array] = {}
     for shard, names in sorted(by_shard.items()):
         tensors = dict(mx.load(str(tmpl_root / shard)))
         replaced = 0
-        for name in sorted(n[:-len(".weight")] for n in names if n.endswith(".weight")):
-            if name not in targets:
-                continue
+        for key in [k for k in names if k in carried]:
+            assert carried[key].shape == tensors[key].shape, (key, carried[key].shape)
+            tensors[key] = carried.pop(key)
+        bases = {n.rsplit(".", 1)[0] for n in names}
+        for name in sorted(b for b in bases if b in targets and b not in report["tensors"]):
             sshard = src_map[name + ".weight"]
             if sshard not in src_cache:
                 src_cache.clear()
                 src_cache[sshard] = mx.load(str(src_root / sshard))
-            w = src_cache[sshard][name + ".weight"].astype(mx.float32)
+            w = src_cache[sshard][name + ".weight"]
+            if name + ".scales" in src_map:
+                # A quantized source (an 8-bit snapshot): dequantize it first.
+                def part(suffix):
+                    sh = src_map[name + suffix]
+                    if sh not in src_cache:
+                        src_cache[sh] = mx.load(str(src_root / sh))
+                    return src_cache[sh][name + suffix]
+                sc = part(".scales")
+                bits = 32 * w.shape[-1] // (sc.shape[-1] * GROUP)
+                w = mx.dequantize(w, sc, part(".biases"), group_size=GROUP, bits=bits)
+            w = w.astype(mx.float32)
             imp = imatrix[targets[name]][0] if targets[name] else None
             q, s, b, (pe, ce) = quantize_matrix(w, imp)
-            tensors[name + ".weight"], tensors[name + ".scales"], tensors[name + ".biases"] = q, s, b
+            for suffix, value in ((".weight", q), (".scales", s), (".biases", b)):
+                if name + suffix in tensors:
+                    assert value.shape == tensors[name + suffix].shape, (name + suffix, value.shape)
+                    tensors[name + suffix] = value
+                else:
+                    carried[name + suffix] = value
             report["tensors"][name] = {"plain": pe, "calibrated": ce, "imatrix": targets[name]}
             replaced += 1
             del w, q, s, b
@@ -397,6 +434,7 @@ def cmd_requant(args):
         print(f"{shard}: {replaced} tensors re-quantized to 4-bit, {time.time() - started:.0f}s", flush=True)
     # Shards whose layout changed size need the index's total recomputed by the
     # importer, not here; the weight map itself (names -> shard) is unchanged.
+    assert not carried, sorted(carried)
     (out / "calibration-report.json").write_text(json.dumps(report, indent=1))
     print(f"{len(targets)} tensors in roles {args.roles}")
     return 0
