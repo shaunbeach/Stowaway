@@ -72,6 +72,16 @@ MODELS = {
     # the checkpoint was checked for vision tensors rather than trusted to lack
     # them.
     "katcoder":   ("Kwaipilot/KAT-Coder-V2.5-Dev",  "7be56fe773e72b6f5ca93c1ae45d828ddb893922"),
+    # MiniCPM-V 4.7 35B-A3B: openbmb's vision model around a Qwen3.5-MoE
+    # 35B-A3B text model -- `text_config.model_type` is `qwen3_5_moe_text` and
+    # the language tensors carry this table's names exactly. Converted as text
+    # only. Three differences from the rows above, each handled where it
+    # applies: the wrapper is `minicpmv4_7` (`text_model_config`), the vision
+    # tower lives under `model.vision_tower.*` / `model.merger.*`
+    # (`skipped`), and the vocabulary is 248,144 rows rather than 248,320
+    # (`VOCAB_ROWS`). Its tokenizer.json also carries the wrong pre-tokenizer
+    # (`fix_pretokenizer`).
+    "minicpmv47": ("openbmb/MiniCPM-V-4.7-35B-A3B", "f0e255279f110702b24e4cb67eddb137ee00ec30"),
 }
 REPO = MODELS["agentworld"][0]
 COMMIT = MODELS["agentworld"][1]
@@ -167,7 +177,7 @@ def skipped(name: str) -> bool:
     text model is what this snapshot is -- unless the draft head is."""
     if DRAFT_HEAD:
         return not name.startswith("mtp.")
-    return name.startswith("model.visual.") or name.startswith("mtp.")
+    return name.startswith(("model.visual.", "mtp.", "model.vision_tower.", "model.merger."))
 
 
 def rename(name: str) -> str:
@@ -424,6 +434,28 @@ def emit_fused(out_name: str, stack: list[np.ndarray], width: int,
 
 
 
+def text_model_config(config: dict) -> dict:
+    """The source config as the qwen3_5_moe text model the repacker reads.
+
+    A Qwen3.5-MoE release passes through. MiniCPM-V 4.7 wraps the same text
+    model (`text_config.model_type == "qwen3_5_moe_text"`) in its own vision
+    model; the snapshot is text only, so it is described as what it is: the
+    Qwen wrapper's model_type, no vision_config, and the padded vocabulary
+    (`pad_vocab`). The source's own type is kept under `source_model_type`.
+    """
+    kind = config.get("model_type")
+    if kind == "qwen3_5_moe":
+        return config
+    text = config.get("text_config") or {}
+    if kind == "minicpmv4_7" and text.get("model_type") == "qwen3_5_moe_text":
+        text = dict(text, vocab_size=VOCAB_ROWS)
+        return {"architectures": ["Qwen3_5MoeForConditionalGeneration"],
+                "model_type": "qwen3_5_moe", "source_model_type": kind,
+                "tie_word_embeddings": config.get("tie_word_embeddings", False),
+                "text_config": text}
+    raise SystemExit(f"unexpected model_type {kind!r}")
+
+
 def write_config(config: dict, out: Path, tensor_names, width: int) -> dict:
     """config.json with the `quantization` block TinyTitanRepack reads: a base
     width plus every tensor whose width differs, keyed by stem."""
@@ -455,7 +487,12 @@ def write_config(config: dict, out: Path, tensor_names, width: int) -> dict:
 RETRY = ["--retry", "5", "--retry-delay", "5", "--retry-all-errors", "--http1.1"]
 
 
+LOCAL: Path | None = None   # --local: read a downloaded checkpoint, fetch nothing
+
+
 def fetch_json(remote: str) -> dict:
+    if LOCAL is not None:
+        return json.loads((LOCAL / remote).read_text())
     raw = subprocess.run(["curl", "-sfL", "--max-time", "120", *RETRY, f"{BASE}/{remote}"],
                          capture_output=True, check=True).stdout
     return json.loads(raw)
@@ -685,6 +722,15 @@ def prefetch_shards(shards: list[str], fetch, fetchers: int = FETCHERS,
 
 
 def fetch_tokenizer(out: Path) -> None:
+    if LOCAL is not None:
+        for name, required in TOKENIZER_FILES:
+            if (LOCAL / name).exists():
+                (out / name).write_bytes((LOCAL / name).read_bytes())
+            elif required:
+                raise SystemExit(f"{LOCAL} has no {name}; the snapshot would be rejected at repack")
+        write_template_from_tokenizer_config(out)
+        fix_pretokenizer(out)
+        return
     for name, required in TOKENIZER_FILES:
         result = subprocess.run(["curl", "-sfL", "--max-time", "300", *RETRY, f"{BASE}/{name}"],
                                 capture_output=True)
@@ -696,6 +742,35 @@ def fetch_tokenizer(out: Path) -> None:
         (out / name).write_bytes(result.stdout)
         print(f"  {name} ({len(result.stdout) / 1e6:.2f} MB)")
     write_template_from_tokenizer_config(out)
+    fix_pretokenizer(out)
+
+
+# Qwen 3.5's pre-tokenizer split: Qwen2's, with combining marks (\\p{M}) kept
+# inside a word. Qwen3.5-MoE releases ship it; MiniCPM-V 4.7's tokenizer.json
+# carries Qwen2's older split instead (transformers 5's Qwen2Tokenizer writes
+# that one back on save), while its tokenizer_config.json and openbmb's own
+# GGUF (`tokenizer.ggml.pre = qwen35`) both say Qwen 3.5's. The two differ
+# only on text with combining marks.
+QWEN35_SPLIT = (r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
+                r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+")
+
+
+def fix_pretokenizer(out: Path) -> None:
+    """Use the split tokenizer_config.json declares when tokenizer.json's differs."""
+    tok_path, cfg_path = out / "tokenizer.json", out / "tokenizer_config.json"
+    if not tok_path.exists() or not cfg_path.exists():
+        return
+    declared = json.loads(cfg_path.read_text()).get("pretokenize_regex")
+    if declared != QWEN35_SPLIT:
+        return
+    tok = json.loads(tok_path.read_text())
+    pre = tok.get("pre_tokenizer") or {}
+    for step in pre.get("pretokenizers", []):
+        if step.get("type") == "Split" and step.get("pattern", {}).get("Regex") != declared:
+            step["pattern"]["Regex"] = declared
+            tok_path.write_text(json.dumps(tok, ensure_ascii=False, indent=1))
+            print("  tokenizer.json: pre-tokenizer split set to tokenizer_config's (Qwen 3.5)")
+            return
 
 
 def write_template_from_tokenizer_config(out: Path) -> None:
@@ -764,6 +839,26 @@ class OutputWriter:
             {"metadata": {"total_size": self.total}, "weight_map": final}, indent=1))
 
 
+# The qwen36 family's embedding and head are 248,320 rows -- the runtime, its
+# head kernels and the repacker's contract all fix that. A checkpoint with a
+# smaller vocabulary (MiniCPM-V 4.7: 248,144) is padded with zero rows up to
+# it. A zero row quantizes to exactly zero, so the padded logits are 0.0: never
+# the argmax, and never inside a top-k/top-p cut of a real distribution, whose
+# leading logits are large and positive. Their ids are not in the tokenizer.
+VOCAB_ROWS = 248_320
+
+
+def pad_vocab(out_name: str, value: np.ndarray) -> np.ndarray:
+    if not out_name.endswith(("embed_tokens.weight", "lm_head.weight")):
+        return value
+    rows = value.shape[0]
+    if rows > VOCAB_ROWS:
+        raise SystemExit(f"{out_name} has {rows} rows, more than the family's {VOCAB_ROWS}")
+    if rows == VOCAB_ROWS:
+        return value
+    return np.concatenate([value, np.zeros((VOCAB_ROWS - rows, *value.shape[1:]), value.dtype)])
+
+
 def convert_shard(path: Path, writers: dict[int, OutputWriter],
                   fused: FusedExperts, experts_per_layer: int) -> None:
     """One source shard into every requested width; the tensor is read once."""
@@ -786,7 +881,7 @@ def convert_shard(path: Path, writers: dict[int, OutputWriter],
                     piece = value[:, value.shape[1] // 2:, :]
                 else:
                     piece = value
-                piece = np.ascontiguousarray(piece)
+                piece = np.ascontiguousarray(pad_vocab(out_name, piece))
                 for width, writer in writers.items():
                     bits = quant_bits(out_name, width)
                     if bits is None:
@@ -859,6 +954,11 @@ def main() -> int:
     ap.add_argument("--output", type=Path,
                     help="snapshot directory; with two widths, a prefix that gets -4bit/-8bit")
     ap.add_argument("--work", type=Path, help="scratch for in-flight shards")
+    ap.add_argument("--local", type=Path,
+                    help="a checkpoint already downloaded (verified) to this folder: read "
+                         "its shards in place, fetch and delete nothing; --work is unused")
+    ap.add_argument("--wait-for-log", type=Path,
+                    help="with --local: a download log; convert each shard once it reports `ok <shard>`")
     args = ap.parse_args()
     if args.repo or args.revision:
         if args.model:
@@ -868,22 +968,21 @@ def main() -> int:
         select_source(args.repo, args.revision)
     else:
         select_model(args.model or "agentworld")
-    global DRAFT_HEAD, HEAD_BITS
+    global DRAFT_HEAD, HEAD_BITS, LOCAL
+    LOCAL = args.local
     DRAFT_HEAD = args.draft_head
     HEAD_BITS = args.head_bits
 
-    config = fetch_json("config.json")
-    if config.get("model_type") != "qwen3_5_moe":
-        raise SystemExit(f"unexpected model_type {config.get('model_type')!r}")
+    config = text_model_config(fetch_json("config.json"))
     index = fetch_json("model.safetensors.index.json")
     widths = sorted(set(args.bits))
     if args.plan:
         for width in widths:
             plan(index, width)
         return 0
-    if not args.output or not args.work:
-        ap.error("--output and --work are required unless --plan")
-    work = args.work
+    if not args.output or not (args.work or LOCAL):
+        ap.error("--output and --work (or --local) are required unless --plan")
+    work = args.work or LOCAL
     work.mkdir(parents=True, exist_ok=True)
     # Shards that carry only skipped tensors (vision, MTP) are not fetched.
     shards = sorted({s for n, s in index["weight_map"].items() if not skipped(n)})
@@ -911,11 +1010,21 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(SystemExit(143)))
     done = 0
     try:
-        for path in prefetch_shards(shards, lambda s: download(s, work)):
+        def local_shards():
+            # --wait-for-log: a download still running; take each shard once
+            # the downloader has verified it (`ok <shard>`).
+            for s in shards:
+                while args.wait_for_log and f"ok {s}" not in args.wait_for_log.read_text():
+                    time.sleep(15)
+                yield LOCAL / s
+        source = (local_shards() if LOCAL is not None
+                  else prefetch_shards(shards, lambda s: download(s, work)))
+        for path in source:
             done += 1
             print(f"[{done}/{len(shards)}] {path.name}", flush=True)
             convert_shard(path, writers, fused, experts_per_layer)
-            path.unlink()
+            if LOCAL is None:
+                path.unlink()
     except BaseException:
         stop_download()
         raise
