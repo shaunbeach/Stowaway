@@ -160,11 +160,11 @@ extension RealForwardRunner {
         // state and logits the batched path must reproduce. It is also
         // unusably slow -- every token pays a full pass over the routed
         // experts, where a chunk amortizes them -- so it is not the default.
-        // LFM2 has no batched prefill yet: its short-convolution layers are
-        // only implemented on the decode path, so a prompt runs one token at
-        // a time through the same verified step.
+        // TINYTITAN_SEQUENTIAL_PREFILL=1 sends any family through the same
+        // one-token-at-a-time oracle (LFM2's batched path is checked
+        // against it).
         if (cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill)
-            || cfg.hasShortConvLayers {
+            || Self.sequentialPrefill {
             return try await prefillSequentialHyperConnection(
                 tokens: tokens, startPosition: startPosition, slot: slot,
                 outputMode: outputMode, into: logits, onProgress: onProgress)
@@ -315,7 +315,7 @@ extension RealForwardRunner {
             tokenPtr[i] = UInt32(bitPattern: token)
         }
         let D = cfg.hiddenSize
-        let eps: Float = 1e-6
+        let eps = Float(cfg.rmsNormEps)
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
             ? Float(D).squareRoot()
             : 1.0
@@ -780,11 +780,14 @@ extension RealForwardRunner {
     func makeLayerPrefillViews() throws -> [LayerPrefillQKVViews] {
         try (0..<cfg.numLayers).map { L in
             let isFull = cfg.fullAttentionLayerMask[L] == 1
-            let isLinear = cfg.layerIsLinear(L)
+            // A short-convolution layer has none of the attention roles; its
+            // own tensors are read where it runs. Treated like a GDN layer here.
+            let isLinear = cfg.layerIsLinear(L) || cfg.layerIsShortConv(L)
+            let gdn = cfg.layerIsLinear(L)
             return LayerPrefillQKVViews(
                 inputNorm: try model.inputNorm(layer: L),
                 postAttention: try model.postAttnNorm(layer: L),
-                router: cfg.numExperts == 0 ? nil : try model.router(layer: L),
+                router: cfg.layerHasDenseFFN(L) ? nil : try model.router(layer: L),
                 q: isLinear ? nil : try model.qProj(layer: L),
                 k: isLinear ? nil : try model.kProj(layer: L),
                 v: isLinear ? nil
@@ -794,15 +797,15 @@ extension RealForwardRunner {
                 o: isLinear ? nil : try model.oProj(layer: L),
                 qNorm: isLinear ? nil : try model.qNorm(layer: L),
                 kNorm: isLinear ? nil : try model.kNorm(layer: L),
-                linQKV: isLinear ? try model.linearInProjQKV(layer: L) : nil,
-                linZ: isLinear ? try model.linearInProjZ(layer: L) : nil,
-                linA: isLinear ? try model.linearInProjA(layer: L) : nil,
-                linB: isLinear ? try model.linearInProjB(layer: L) : nil,
-                linOut: isLinear ? try model.linearOutProj(layer: L) : nil,
-                linConv: isLinear ? try model.linearConv1d(layer: L) : nil,
-                linALog: isLinear ? try model.linearALog(layer: L) : nil,
-                linDtBias: isLinear ? try model.linearDtBias(layer: L) : nil,
-                linNorm: isLinear ? try model.linearNorm(layer: L) : nil)
+                linQKV: gdn ? try model.linearInProjQKV(layer: L) : nil,
+                linZ: gdn ? try model.linearInProjZ(layer: L) : nil,
+                linA: gdn ? try model.linearInProjA(layer: L) : nil,
+                linB: gdn ? try model.linearInProjB(layer: L) : nil,
+                linOut: gdn ? try model.linearOutProj(layer: L) : nil,
+                linConv: gdn ? try model.linearConv1d(layer: L) : nil,
+                linALog: gdn ? try model.linearALog(layer: L) : nil,
+                linDtBias: gdn ? try model.linearDtBias(layer: L) : nil,
+                linNorm: gdn ? try model.linearNorm(layer: L) : nil)
         }
     }
 
@@ -987,11 +990,14 @@ extension RealForwardRunner {
         // A dense model has no routed mixture: its FFN is the shared-expert
         // block, so the router, the readback and the routed tiles do not exist
         // for it. Taken here, at the top, so none of them is encoded.
-        if cfg.numExperts == 0 {
+        if cfg.layerHasDenseFFN(L) {
             try encodeDenseFFNPrefill(cb: &cb, layer: L, scratch: scratch,
                                       tokenCount: t, hiddenSize: D)
             return
         }
+        // LFM2's routed layers have no shared expert: no stage, and the tail
+        // adds the routed branch alone.
+        let runsShared = cfg.layerRunsSharedStage(L)
         guard let routerView = views.router else {
             throw ModelError.internalInconsistency(
                 detail: "routed prefill stage reached for a model with no router")
@@ -1024,7 +1030,9 @@ extension RealForwardRunner {
                     numExperts: UInt32(cfg.numExperts),
                     d: UInt32(D),
                     topK: UInt32(cfg.topKExperts),
-                    hiddenStrideElements: UInt32(D))
+                    hiddenStrideElements: UInt32(D),
+                    selectionBias: cfg.routerSigmoidBias
+                        ? try model.routerExpertBias(layer: L).asBufferOffset : nil)
 
                 cb.commit()
                 // The SSD is idle while attention runs; start the layer's
@@ -1108,6 +1116,7 @@ extension RealForwardRunner {
                 guard let sharedCB = ctx.queue.makeCommandBuffer() else {
                     throw ModelError.residentBufferWrapFailed
                 }
+                if runsShared {
                 let sharedProj = try sharedProjections(layer: L)
                 try prefillSharedExpert.encodeBlock(commandBuffer: sharedCB,
                                                     x: sandwich ? scratch.denseX : scratch.routedX,
@@ -1143,6 +1152,7 @@ extension RealForwardRunner {
                                              gateScratch: scratch.sharedScalarGate,
                                              rows: t,
                                              n: D)
+                }
                 }
                 sharedCB.commit()
                 // The shared expert runs on the GPU while the first tiles'
@@ -1369,10 +1379,12 @@ extension RealForwardRunner {
                 } else {
                     // Plain pre-norm tail: hidden += gated shared branch
                     // + routed branch.
+                    if runsShared {
                     try elementwise!.encodeResidualAdd(commandBuffer: tailCB,
                                                    hidden: scratch.hidden,
                                                    delta: scratch.h1,
                                                    count: t * D)
+                    }
                     try elementwise!.encodeResidualAdd(commandBuffer: tailCB,
                                                    hidden: scratch.hidden,
                                                    delta: scratch.h2,
@@ -1417,6 +1429,43 @@ extension RealForwardRunner {
             .filter { !resident.contains($0) }
             .sorted { offsets[$0] < offsets[$1] }
         try stager.begin(model: model, device: ctx.device, layer: L, experts: order)
+    }
+
+    /// TINYTITAN_SEQUENTIAL_PREFILL=1: every family prefills one token at a
+    /// time through the decode step -- the oracle a batched path is checked
+    /// against, far too slow to ship.
+    static let sequentialPrefill =
+        ProcessInfo.processInfo.environment["TINYTITAN_SEQUENTIAL_PREFILL"] == "1"
+
+    /// One LFM2 short-convolution block over a prefill chunk: in_proj into
+    /// `q` (`[t, 3D]`), the gated causal conv into `normed` (free once in_proj
+    /// has read it), out_proj into `h1`, where the attention output goes.
+    func encodeShortConvPrefill(cb: MTLCommandBuffer, layer L: Int,
+                                scratch: PrefillChunkScratchBuffers,
+                                tokenCount t: Int, hiddenSize D: Int, slot: Int) throws {
+        guard let shortConv, let shortConvState else {
+            throw ModelError.internalInconsistency(
+                detail: "layer \(L) is a short convolution but the runner built none")
+        }
+        try encodeAffineProjection(commandBuffer: cb, family: .q,
+                                   weightBits: model.shortConvWeightBits,
+                                   weights: try model.shortConvInProj(layer: L),
+                                   x: scratch.normed, y: scratch.q,
+                                   rows: 3 * D, columns: D, tokenCount: t,
+                                   xStrideElements: D, yStrideElements: 3 * D,
+                                   useTwoRowProjection: false)
+        try shortConv.encodePrefill(commandBuffer: cb, bcx: scratch.q,
+                                    kernel: try model.shortConvKernel(layer: L),
+                                    state: shortConvState.state(layer: L, slot: slot),
+                                    out: scratch.normed, outStride: D,
+                                    d: D, kernelSize: cfg.shortConvKernelSize, tokens: t)
+        try encodeAffineProjection(commandBuffer: cb, family: .o,
+                                   weightBits: model.shortConvWeightBits,
+                                   weights: try model.shortConvOutProj(layer: L),
+                                   x: scratch.normed, y: scratch.h1,
+                                   rows: D, columns: D, tokenCount: t,
+                                   xStrideElements: D, yStrideElements: D,
+                                   useTwoRowProjection: false)
     }
 
     /// TINYTITAN_PREFILL_SHARED_OVERLAP=0 waits for the shared expert before
@@ -1486,7 +1535,10 @@ extension RealForwardRunner {
             cb: &cb, blockInput: scratch.normed,
             layer: L, startPosition: startPosition,
             tokens: t, eps: eps)
-        if isLinear {
+        if cfg.layerIsShortConv(L) {
+            try encodeShortConvPrefill(cb: cb, layer: L, scratch: scratch,
+                                       tokenCount: t, hiddenSize: D, slot: slot)
+        } else if isLinear {
             try encodeLinearAttentionPrefill(
                 cb: cb, layer: L, views: views, scratch: scratch,
                 tokenCount: t, hiddenSize: D,

@@ -74,7 +74,8 @@ final class PrefillRouter {
                                   numExperts: UInt32,
                                   d: UInt32,
                                   topK: UInt32,
-                                  hiddenStrideElements: UInt32) throws {
+                                  hiddenStrideElements: UInt32,
+                                  selectionBias: (buffer: MTLBuffer, offset: Int)? = nil) throws {
         precondition(queryCount > 0, "queryCount must be positive")
         // Must track kPrefillRouterMaxExperts in prefill.metal: past it the
         // kernel clamps rather than failing, which routes as if the surplus
@@ -126,6 +127,11 @@ final class PrefillRouter {
         enc.setBuffer(scoreBuffer ?? outWeights, offset: scoreBuffer == nil ? outWeightsOffset : 0,
                       index: 13)
         enc.setBytes(&useScores, length: MemoryLayout<UInt32>.size, index: 14)
+        // LFM2's sigmoid + selection-bias top-k; the slot is bound either way.
+        var sigmoidSelect: UInt32 = selectionBias == nil ? 0 : 1
+        enc.setBuffer(selectionBias?.buffer ?? outWeights,
+                      offset: selectionBias?.offset ?? outWeightsOffset, index: 15)
+        enc.setBytes(&sigmoidSelect, length: MemoryLayout<UInt32>.size, index: 16)
         enc.setBuffer(weights, offset: weightsOffset, index: 0)
         enc.setBuffer(scales, offset: scalesOffset, index: 1)
         enc.setBuffer(biases, offset: biasesOffset, index: 2)

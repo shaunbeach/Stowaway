@@ -30,8 +30,12 @@ in transformers' Lfm2MoeRMSNorm), so nothing is folded.
 
 Widths: `--experts-bits` for the routed experts, `--rest-bits` for every other
 matrix (attention, conv projections, dense FFN, embedding/tied head), and the
-router at 8 bits always (the runtime's router kernel is 8-bit, and MLX's own
-LFM2 quantization keeps it there). Layouts used in the study:
+router kept unquantized in bf16 (the checkpoint ships it in fp32). The router
+is 10 MB, and it is the one tensor this model cannot afford to round: LFM2
+picks 4 of 64 experts by thin margins, and an 8-bit router -- what MLX's own
+LFM2 quantization and LiquidAI's MLX-4bit use -- flips enough choices to cost a
+mean KLD of 0.065 against the full model on its own, where a bf16 router costs
+nothing measurable. `--router-bits 8` reproduces the MLX layout. Layouts:
 
     P   --experts-bits 4 --rest-bits 4     what LiquidAI's MLX-4bit is
     L   --experts-bits 4 --rest-bits 8     C1's layout: experts 4-bit, the rest 8
@@ -52,6 +56,7 @@ from pathlib import Path
 import mlx.core as mx
 
 GROUP = 64
+ROUTER_BITS: int | None = None   # None: bf16, unquantized
 SHARD_BYTES = 4 << 30
 mx.set_cache_limit(1 << 30)
 
@@ -92,7 +97,7 @@ def width(dest: str, experts_bits: int, rest_bits: int) -> int | None:
     if dest.endswith(("norm.weight", "layernorm.weight", ".expert_bias", ".conv1d.weight")):
         return None
     if dest.endswith(".mlp.gate.weight"):
-        return 8
+        return ROUTER_BITS
     if ".mlp.switch_mlp." in dest:
         return experts_bits
     return rest_bits
@@ -130,7 +135,11 @@ def main() -> int:
     ap.add_argument("--wait-for-log", type=Path,
                     help="a download log; each shard is processed once the log "
                          "reports it verified (`ok <shard>`)")
+    ap.add_argument("--router-bits", type=int, choices=(8,), default=None,
+                    help="quantize the router (MLX's layout) instead of keeping it bf16")
     args = ap.parse_args()
+    global ROUTER_BITS
+    ROUTER_BITS = args.router_bits
 
     src, out = args.source, args.out
     config = json.loads((src / "config.json").read_text())
@@ -154,7 +163,10 @@ def main() -> int:
             w = tensors[name]
             bits = width(dest, args.experts_bits, args.rest_bits)
             if bits is None:
-                writer.add(dest, w)
+                # The router is stored bf16 (the runtime's bf16 router path);
+                # norms, the conv kernel and the selection bias keep the source
+                # dtype.
+                writer.add(dest, w.astype(mx.bfloat16) if dest.endswith(".mlp.gate.weight") else w)
                 continue
             wq, scales, biases = mx.quantize(w.astype(mx.bfloat16), group_size=GROUP, bits=bits)
             stem = dest[: -len(".weight")]

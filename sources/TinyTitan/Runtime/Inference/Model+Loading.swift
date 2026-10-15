@@ -512,8 +512,9 @@ extension Model {
                 try checks.requireAffine(schema.sharedExpertDown(L), rows: D, columns: F,
                                          slot: slot(schema.sharedExpertDown(L), quant.sharedExpert))
             } else {
-                try checks.requireAffine(schema.router(L), rows: config.numExperts, columns: D,
-                                         slot: quant.router)
+                // bf16 by default: an 8-bit router flips LFM2's expert choices.
+                try checks.requireAffineOrBF16(schema.router(L), rows: config.numExperts,
+                                               columns: D, slot: quant.router)
                 try checks.requireFP32(schema.routerExpertBias(L), count: config.numExperts)
             }
         }

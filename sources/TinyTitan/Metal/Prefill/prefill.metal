@@ -357,6 +357,11 @@ kernel void prefill_router_block(
     // and this kernel only selects; otherwise it computes them per row.
     device const float*   precomputed      [[buffer(13)]],
     constant uint&        use_scores       [[buffer(14)]],
+    // sigmoid_select != 0: LFM2 routing -- select on sigmoid(score) +
+    // selection_bias, weight by the unbiased sigmoid over the selection's sum
+    // plus 1e-6 (the decode path's router_topk_select_sigmoid_bias).
+    device const float*   selection_bias   [[buffer(15)]],
+    constant uint&        sigmoid_select   [[buffer(16)]],
     uint                  row              [[threadgroup_position_in_grid]],
     uint                  tid              [[thread_position_in_threadgroup]],
     uint                  tg_size          [[threads_per_threadgroup]]
@@ -420,6 +425,45 @@ kernel void prefill_router_block(
         scores[e] = acc;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (tid == 0 && sigmoid_select != 0u) {
+        uint top_idx[kPrefillRouterMaxTopK];
+        float top_key[kPrefillRouterMaxTopK];
+        for (uint i = 0; i < KK; ++i) {
+            top_idx[i] = 0u;
+            top_key[i] = -INFINITY;
+        }
+        for (uint e = 0; e < NE; ++e) {
+            const float key = 1.0f / (1.0f + exp(-scores[e])) + selection_bias[e];
+            if (KK == 0 || !(key >= top_key[KK - 1])) continue;
+            uint pos = KK;
+            for (uint i = 0; i < KK; ++i) {
+                if (key > top_key[i] || (key == top_key[i] && e < top_idx[i])) {
+                    pos = i;
+                    break;
+                }
+            }
+            if (pos >= KK) continue;
+            for (uint i = KK - 1; i > pos; --i) {
+                top_idx[i] = top_idx[i - 1];
+                top_key[i] = top_key[i - 1];
+            }
+            top_idx[pos] = e;
+            top_key[pos] = key;
+        }
+        float sig[kPrefillRouterMaxTopK];
+        float sum = 0.0f;
+        for (uint i = 0; i < KK; ++i) {
+            sig[i] = 1.0f / (1.0f + exp(-scores[top_idx[i]]));
+            sum += sig[i];
+        }
+        const float inv = 1.0f / (sum + 1e-6f);
+        for (uint i = 0; i < KK; ++i) {
+            out_indices[row * top_k + i] = top_idx[i];
+            out_weights[row * top_k + i] = half(sig[i] * inv);
+        }
+        return;
+    }
 
     if (tid == 0) {
         uint top_idx[kPrefillRouterMaxTopK];

@@ -184,6 +184,14 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
             throw KLDError.mismatch("vocabulary differs: install \(vocab), reference \(base.nVocab)")
         }
         let chunks = min(base.nChunk, chunkLimit ?? base.nChunk)
+        // llama.cpp replaces each chunk's first token with BOS when its
+        // tokenizer adds one (`tokens[batch_start] = bos`), but the file keeps
+        // the raw tokens. Its tokenizer added one exactly when the stream
+        // begins with the model's BOS id, so do the same then (LFM2 does,
+        // Qwen does not).
+        let tokenizer = try await GFTokenizer.load(
+            forModelDirectory: URL(fileURLWithPath: args.model))
+        let chunkBOS: Int32? = base.tokens.first == tokenizer.bosID ? tokenizer.bosID : nil
         stdout.write(Data(("reference: \(base.nChunk) chunks of \(base.nCtx), vocab \(base.nVocab); "
                            + "scoring \(chunks) chunks, \(base.rowsPerChunk) positions each\n").utf8))
         let logitsBuffer = try makeLogitsBuffer(vocab: base.nVocab)
@@ -192,6 +200,7 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
             try Task.checkCancellation()
             let started = Date()
             try await scoreChunk(base: base, chunk: chunk, runner: runner,
+                                 chunkBOS: chunkBOS,
                                  prefillConfig: prefillConfig,
                                  logitsBuffer: logitsBuffer, into: &acc)
             let s = acc.summary()
@@ -211,9 +220,11 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
 }
 
 private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRunner,
+                        chunkBOS: Int32?,
                         prefillConfig: PrefillRuntimeConfig, logitsBuffer: MTLBuffer,
                         into acc: inout KLDAccumulator) async throws {
-    let tokens = base.tokens[(chunk * base.nCtx)..<((chunk + 1) * base.nCtx)]
+    var tokens = base.tokens[(chunk * base.nCtx)..<((chunk + 1) * base.nCtx)]
+    if let chunkBOS { tokens[tokens.startIndex] = chunkBOS }
     let first = tokens.startIndex + base.firstScored
     var row = [Float](repeating: 0, count: base.nVocab)
     func score(_ r: Int) {

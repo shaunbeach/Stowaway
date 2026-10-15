@@ -28,7 +28,11 @@ extension RealForwardRunner {
     /// layers and the first full-attention one. The residual at every layer
     /// entry is dumped regardless -- it is 20 KB a layer and it is what
     /// locates the first stage where a run leaves the reference.
-    var dumpLayerLimit: Int { 3 }
+    /// Deepest layer whose per-layer stages are dumped (3 unless
+    /// `TINYTITAN_ACT_DUMP_LAYERS` raises it).
+    var dumpLayerLimit: Int { Self.actDumpLayerLimit }
+    static let actDumpLayerLimit = ProcessInfo.processInfo
+        .environment["TINYTITAN_ACT_DUMP_LAYERS"].flatMap(Int.init) ?? 3
 
     /// Positions to dump, from 0. One is enough to check the per-layer math;
     /// more is what catches state threaded between tokens -- the KV cache,

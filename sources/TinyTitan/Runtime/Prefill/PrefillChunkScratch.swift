@@ -41,8 +41,10 @@ struct PrefillChunkScratchLayout: Sendable, Equatable {
         self.routedPairMicrobatchRows = max(1, min(routedPairMicrobatchRows, 128))
         let qDim = config.numHeads * max(config.headDim, config.fullHeadDim)
         let hasLinear = config.hasLinearAttentionLayers
+        // `q` also holds LFM2's short-convolution in_proj output, [B | C | x].
         self.qProjElementsPerToken = max(config.attnOutputGate ? 2 * qDim : qDim,
-                                         hasLinear ? config.linearAttention.qkvDim : 0)
+                                         hasLinear ? config.linearAttention.qkvDim : 0,
+                                         config.hasShortConvLayers ? 3 * config.hiddenSize : 0)
         self.attnGateElementsPerToken = config.attnOutputGate ? qDim : 0
         self.gdnQKVDim = hasLinear ? config.linearAttention.qkvDim : 0
         self.gdnValueDim = hasLinear ? config.linearAttention.valueDim : 0

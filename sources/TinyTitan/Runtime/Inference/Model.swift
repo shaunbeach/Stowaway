@@ -86,7 +86,8 @@ public struct Model {
     /// that can differ: getting it from the slot is exactly the mistake the
     /// INT4-only kernels made.
     public var effectiveRouterWeightBits: Int {
-        guard let view = try? router(layer: 0) else { return routerWeightBits }
+        // The first routed layer: LFM2's leading dense layers have no router.
+        guard let view = try? router(layer: config.numDenseLayers) else { return routerWeightBits }
         return view.dtype == 1 ? 16 : routerWeightBits
     }
     public var sharedExpertWeightBits: Int { manifest.quant?.sharedExpert.weightBits ?? 8 }

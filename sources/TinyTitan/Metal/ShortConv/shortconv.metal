@@ -37,3 +37,34 @@ kernel void shortconv_decode(
     }
     y[c] = half(float(bcx[D + c]) * acc);
 }
+
+// A prefill chunk of T tokens for one sequence: one thread per channel walks
+// the chunk in order, carrying the state in registers, and stores it back at
+// the end. `y` rows are `y_stride` apart.
+kernel void shortconv_prefill(
+    device const half*   bcx      [[buffer(0)]],   // [T, 3 * D]
+    device const bfloat* w        [[buffer(1)]],   // [D, K]
+    device float*        state    [[buffer(2)]],   // [K - 1, D]
+    device half*         y        [[buffer(3)]],   // [T, y_stride]
+    constant uint&       D        [[buffer(4)]],
+    constant uint&       K        [[buffer(5)]],
+    constant uint&       T        [[buffer(6)]],
+    constant uint&       y_stride [[buffer(7)]],
+    uint c [[thread_position_in_grid]])
+{
+    if (c >= D || K > 8u || K == 0u) return;
+    float taps[8];
+    float window[8];
+    for (uint k = 0; k < K; ++k) taps[k] = float(w[c * K + k]);
+    for (uint j = 0; j + 1u < K; ++j) window[j] = state[j * D + c];
+    for (uint t = 0; t < T; ++t) {
+        device const half* row = bcx + t * 3u * D;
+        const float bx = float(row[c]) * float(row[2u * D + c]);
+        float acc = taps[K - 1u] * bx;
+        for (uint j = 0; j + 1u < K; ++j) acc = fma(taps[j], window[j], acc);
+        for (uint j = 0; j + 2u < K; ++j) window[j] = window[j + 1u];
+        if (K > 1u) window[K - 2u] = bx;
+        y[t * y_stride + c] = half(float(row[D + c]) * acc);
+    }
+    for (uint j = 0; j + 1u < K; ++j) state[j * D + c] = window[j];
+}
