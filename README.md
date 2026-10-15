@@ -129,6 +129,13 @@ tools/add_model.sh https://huggingface.co/<org>/<name>            # or add --dry
 python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check alone
 ```
 
+**MiniCPM-V 4.7 35B-A3B** runs as text only (its vision encoder is a different
+design from Qwen's and is not supported). It is a Qwen3.5-MoE 35B-A3B inside
+openbmb's own wrapper, so `add_model.sh` does not take it yet; convert it with
+`tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <dir> --work <dir>`
+and install the snapshot with `TinyTitanRepack --input-snapshot <dir>
+--model-id minicpm-v-4.7-35b-a3b-4bit --output <install>`.
+
 The check reads only the repo's config, tensor index and chat template, and
 answers `ready`, `blocked` (the architecture is served but the repo is gated or
 incomplete) or `unsupported`, with the reason. Other sizes of the same family
