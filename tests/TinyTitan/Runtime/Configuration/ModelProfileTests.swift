@@ -19,7 +19,11 @@ import TinyTitanRepackCore
                 #expect(p.key == ModelProfile.Key(id, bits))
             }
         }
-        #expect(ModelProfile.table.count == 10)
+        // MiniCPM-V 4.7 is installed by hand at 4-bit only, so it has one row.
+        let minicpm = ModelProfile.resolve(modelID: "minicpm-v-4.7-35b-a3b-4bit", family: .qwen36,
+                                           weightBits: 4, environment: [:])
+        #expect(minicpm.isTabled && minicpm.key == ModelProfile.Key("minicpm-v-4.7-35b-a3b", 4))
+        #expect(ModelProfile.table.count == 11)
     }
 
     /// The ids installs really carry, not the table's bare names: the
