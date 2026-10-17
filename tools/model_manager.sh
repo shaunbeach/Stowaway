@@ -249,7 +249,7 @@ ensure_no_server() {
   local running
   running="$(pgrep -fl "$SERVER_PATTERN" 2>/dev/null || true)"
   if [[ -n "$running" ]]; then
-    say "A TinyTitan process is running and may be reading these models:"
+    say "A Stowaway process is running and may be reading these models:"
     printf '%s\n' "$running" | sed 's/^/  /'
     confirm "Stop it now?" y || die "nothing changed; stop the server first"
     pkill -f "$SERVER_PATTERN" 2>/dev/null

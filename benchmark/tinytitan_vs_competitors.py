@@ -315,7 +315,7 @@ def run_tinytitan(prompt: str) -> tuple[float | None, float | None, str]:
             proc.kill()
     rate = None
     for line in log.read_text().splitlines():
-        if "decode_tok_s=" in line and ("TinyTitan generation" in line or "TinyTitan mtp " in line):
+        if "decode_tok_s=" in line and (re.search(r"(?:Stowaway|TinyTitan) generation", line) or re.search(r"(?:Stowaway|TinyTitan) mtp ", line)):
             rate = float(line.split("decode_tok_s=")[1].split()[0])
     return rate, rss, "" if rate else "no decode footer"
 

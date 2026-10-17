@@ -45,3 +45,33 @@ done
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 git diff --quiet HEAD -- 2>/dev/null || commit="$commit + uncommitted changes"
 echo "Installed Stowaway ($commit) in $bin. Restart the server to use it."
+
+# The `stowaway` command: this checkout's launcher, these programs, the models
+# in ~/.tinytitan/models, port 8081 (8080 is often taken by llama.cpp). Written
+# when there is none, and rewritten only when it is one this script wrote, so a
+# command of your own is never replaced. STOWAWAY_COMMAND sets where it goes.
+command_path="${STOWAWAY_COMMAND:-$HOME/.local/bin/stowaway}"
+marker="# Written by Stowaway's tools/install_optimized.sh."
+if [ ! -e "$command_path" ] || grep -qF "$marker" "$command_path" 2>/dev/null; then
+  mkdir -p "$(dirname "$command_path")" "$HOME/.tinytitan/models"
+  cat > "$command_path.new" <<EOF
+#!/bin/sh
+$marker Run it again to update.
+# Starts the Stowaway server; every launcher flag passes through
+# (stowaway --help). \`stowaway add-model <hf-url>\` adds a model.
+export TINYTITAN_BIN_DIR="$bin"
+export TINYTITAN_MODELS_DIR="\${TINYTITAN_MODELS_DIR:-\$HOME/.tinytitan/models}"
+export TINYTITAN_PORT="\${TINYTITAN_PORT:-8081}"
+exec "$repo/tools/server_launcher.sh" "\$@"
+EOF
+  chmod +x "$command_path.new"
+  mv "$command_path.new" "$command_path"
+  echo "Start it with: stowaway   ($command_path)"
+  case ":$PATH:" in
+    *":$(dirname "$command_path"):"*) ;;
+    *) echo "  $(dirname "$command_path") is not on your PATH; add it with:"
+       echo "    echo 'export PATH=\"$(dirname "$command_path"):\$PATH\"' >> ~/.zshrc" ;;
+  esac
+else
+  echo "Left your own $command_path as it is."
+fi

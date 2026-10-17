@@ -357,7 +357,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
             // stderr for the same reason as the fallback notice below:
             // stdout is the generated text.
             FileHandle.standardError.write(Data(
-                ("TinyTitan ane-prefill: sidecar/weights binding unverified "
+                ("Stowaway ane-prefill: sidecar/weights binding unverified "
                  + "(no receipt digest available); a stale sidecar would not "
                  + "be detected\n").utf8))
         }
@@ -423,7 +423,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
                 // never fired; corrupting once it became the default, which
                 // is how the golden baselines caught it.
                 FileHandle.standardError.write(Data(
-                    ("TinyTitan ane-prefill fallback: chunk at \(startPosition) "
+                    ("Stowaway ane-prefill fallback: chunk at \(startPosition) "
                      + "(+\(tokenCount)) outside sidecar coverage "
                      + "(chunk \(chunkTokens), max prompt \(maxPromptTokens)); "
                      + "using the GPU path\n").utf8))
@@ -739,7 +739,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
                 // stderr for the same reason as the fallback notice: stdout is
                 // the generated text.
                 FileHandle.standardError.write(Data(
-                    ("TinyTitan ane-prefill: TINYTITAN_ANE_MASK=causal feeds the "
+                    ("Stowaway ane-prefill: TINYTITAN_ANE_MASK=causal feeds the "
                      + "causal-only mask, which is WRONG for this sparse-indexed "
                      + "model past \(exact) visible keys; verification control "
                      + "only\n").utf8))

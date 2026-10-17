@@ -63,7 +63,7 @@ $TINYTITAN_PYTHON_DEPS" >/dev/null 2>&1 || continue
   done
 
   {
-    echo "no usable Python interpreter found for the TinyTitan tools." >&2
+    echo "no usable Python interpreter found for the Stowaway tools." >&2
     echo "  need: Python >= $TINYTITAN_PYTHON_MIN_MAJOR.$TINYTITAN_PYTHON_MIN_MINOR with $TINYTITAN_PYTHON_DEPS" >&2
     echo "  tried (newest first): python3.14 python3.13 python3.12 python3.11 python3.10 python3" >&2
     echo "  fix:  install the packages for a Python 3, e.g." >&2

@@ -33,7 +33,7 @@ public final class ExpertIOEventCoordinator: @unchecked Sendable {
 
     init?(device: MTLDevice) {
         guard let event = device.makeSharedEvent() else { return nil }
-        event.label = "TinyTitan expert I/O completion"
+        event.label = "Stowaway expert I/O completion"
         self.device = device
         self.event = event
     }

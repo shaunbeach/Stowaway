@@ -6,6 +6,7 @@ requests; the second is the representative warm measurement.
 import http.client
 import json
 import os
+import re
 import subprocess
 import time
 import sys
@@ -72,13 +73,13 @@ with open(log_path) as f:
     lines = f.readlines()
 gen, runner, kernels = [], [], []
 for line in lines:
-    if "TinyTitan generation" in line and "decode_tok_s=" in line:
+    if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
         gen.append(line.strip())
-    if "TinyTitan runner" in line and "cb1_ms=" in line:
+    if re.search(r"(?:Stowaway|TinyTitan) runner", line) and "cb1_ms=" in line:
         runner.append(line.strip())
-    if "TinyTitan kernel role=" in line:
+    if re.search(r"(?:Stowaway|TinyTitan) kernel role=", line):
         kernels.append(line.strip())
-    if "TinyTitan kernel total_gpu_ms=" in line:
+    if re.search(r"(?:Stowaway|TinyTitan) kernel total_gpu_ms=", line):
         kernels.append(line.strip())
 print("=== generation footers ===")
 for l in gen: print(l)

@@ -28,15 +28,28 @@ supported.**
 
 **This is the only source tree.** There is no second copy to keep in step: the
 programs in `~/.tinytitan/bin` are built from this checkout by
-`tools/install_optimized.sh`, and the maintainer's wrapper commands (listed in
-`AGENTS.local.md` when present) run this checkout's `tools/`. A change reaches
-the running server only after that script has been run again.
+`tools/install_optimized.sh`, which also writes a `stowaway` command that runs
+this checkout's launcher (only where there is none, or one it wrote). The
+maintainer's wrapper commands (listed in `AGENTS.local.md` when present) run
+this checkout's `tools/` too. A change reaches the running server only after
+that script has been run again. Upstream's `tools/install_tinytitan.sh` is not
+part of setting up Stowaway.
 
-**The TinyTitan names inside are deliberate.** Binaries (`TinyTitanServer`,
-`TinyTitanCLI`, …), the install folder `~/.tinytitan`, the `TINYTITAN_*`
-settings and the source module names were kept so existing installs and
-scripts keep working. "TinyTitan" in this tree means the inherited name, not
-the other project. When the other project is meant, say "upstream TinyTitan".
+**What a person sees is called Stowaway; the TinyTitan names underneath are
+deliberate.** The `stowaway` command, the ready banner (`Stowaway 1.0
+(TinyTitan 5.10) ready at …`), the server's log lines (`Stowaway generation …`,
+`Stowaway prompt_cache …`), tool messages and the display names written into
+client configs say Stowaway. Binaries (`TinyTitanServer`, `TinyTitanCLI`, …),
+the install folder `~/.tinytitan`, the `TINYTITAN_*` settings, the source
+module names and the client-config keys (`tinytitan` providers,
+`~/.codex-tinytitan`) were kept so existing installs, scripts and configs keep
+working. New user-facing text names the product Stowaway and a binary,
+folder or setting by its real name. Scripts that read log lines accept both
+prefixes (`(?:Stowaway|TinyTitan) generation`) so older logs still parse.
+Never rename the fingerprint domains (`TinyTitan.RemoteInstallPlan.v1`, …) or
+receipt fields, and never edit the golden prompts, which mention TinyTitan.
+"TinyTitan" in this tree means the inherited name, not the other project. When
+the other project is meant, say "upstream TinyTitan".
 
 **Upstream** is the git remote `upstream` (fetch only; pushing to it is
 disabled and must stay disabled). `docs/` and `RELEASE.md` are mostly
@@ -209,10 +222,11 @@ is too large for it, or is still in RAM when the server stops; a snapshot is
 ## Publishing
 
 Publishing means pushing `main` to the remote `mine`. Commit or push only when
-the user asks. Never push to `upstream`. Stowaway has no release archives, no
-wiki and no version of its own (`ServerVersion.current` still reads upstream's
-5.10); upstream's `tools/release.sh` and `RELEASE.md` do not apply unless the
-user decides to start releasing.
+the user asks. Never push to `upstream`. Stowaway's version is
+`ServerVersion.current` (1.0; `ServerVersion.upstreamBase` records the
+upstream release it was taken from). It has no release archives and no wiki;
+upstream's `tools/release.sh` and `RELEASE.md` do not apply unless the user
+decides to start releasing.
 
 ## Issues
 

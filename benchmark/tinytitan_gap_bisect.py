@@ -5,6 +5,7 @@ an rdadvise-off comparison, using authoritative server footers.
 import http.client
 import json
 import os
+import re
 import subprocess
 import time
 import sys
@@ -71,13 +72,13 @@ def run(max_tokens, tag, extra_env=None):
     out = {"gen": [], "runner": [], "gpu": []}
     with open(log_path) as f:
         for line in f:
-            if "TinyTitan generation" in line and "decode_tok_s=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
                 out["gen"].append(line.strip())
-            if "TinyTitan runner" in line and "cb1_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) runner", line) and "cb1_ms=" in line:
                 out["runner"].append(line.strip())
-            if "TinyTitan kernel role=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) kernel role=", line):
                 out["gpu"].append(line.strip())
-            if "TinyTitan kernel total_gpu_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) kernel total_gpu_ms=", line):
                 out["gpu"].append(line.strip())
     print(f"--- {tag} (max_tokens={max_tokens}) ---")
     for l in out["gen"]: print(l)

@@ -1655,6 +1655,6 @@ func tracePrefillProjection(_ path: String, family: PrefillProjectionFamily,
     let isNew = prefillProjectionTraceSeen.insert(key).inserted
     prefillProjectionTraceLock.unlock()
     if isNew {
-        FileHandle.standardError.write(Data("TinyTitan proj-trace \(key) tokens=\(tokens)\n".utf8))
+        FileHandle.standardError.write(Data("Stowaway proj-trace \(key) tokens=\(tokens)\n".utf8))
     }
 }

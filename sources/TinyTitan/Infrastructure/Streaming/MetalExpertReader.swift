@@ -86,7 +86,7 @@ public final class MetalExpertReader: @unchecked Sendable {
             return
         }
         let commandBuffer = ioService.queue.makeCommandBuffer()
-        commandBuffer.label = "TinyTitan expert-slot loads"
+        commandBuffer.label = "Stowaway expert-slot loads"
         for index in offsets.indices {
             let offset = offsets[index]
             let buffer = buffers[index]

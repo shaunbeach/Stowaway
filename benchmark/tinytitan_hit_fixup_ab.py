@@ -136,9 +136,9 @@ def parse_footers(log_path: pathlib.Path) -> tuple[list[str], list[str]]:
     generation: list[str] = []
     runner: list[str] = []
     for line in log_path.read_text().splitlines():
-        if "TinyTitan generation" in line and "decode_tok_s=" in line:
+        if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
             generation.append(line.strip())
-        if "TinyTitan runner" in line and "expert_hit_rate=" in line:
+        if re.search(r"(?:Stowaway|TinyTitan) runner", line) and "expert_hit_rate=" in line:
             runner.append(line.strip())
     return generation, runner
 

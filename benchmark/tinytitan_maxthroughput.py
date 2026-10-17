@@ -7,6 +7,7 @@ prompt. Usage: python3 benchmark/tinytitan_maxthroughput.py
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -133,7 +134,7 @@ def run_quant(model, label, mtp_model=None, engine="gpu"):
     rates, cts = [], []
     with open(log_path) as f:
         for line in f:
-            if (("TinyTitan generation" in line or "TinyTitan mtp " in line)
+            if ((re.search(r"(?:Stowaway|TinyTitan) generation", line) or re.search(r"(?:Stowaway|TinyTitan) mtp ", line))
                     and "decode_tok_s=" in line):
                 rates.append(float(line.split("decode_tok_s=")[1].split()[0]))
             if "completed in" in line and "completion=" in line:

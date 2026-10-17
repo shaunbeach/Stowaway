@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Can TinyTitan install this Hugging Face checkpoint as it stands?
+"""Can Stowaway install this Hugging Face checkpoint as it stands?
 
     python3 tools/model_check.py https://huggingface.co/<org>/<name>
     python3 tools/model_check.py <org>/<name> [--revision <sha|branch>]
@@ -305,7 +305,7 @@ def check(repo: str, revision: str = "") -> Report:
 
 
 def print_human(report: Report) -> None:
-    label = {"ready": "READY -- TinyTitan can install this model",
+    label = {"ready": "READY -- Stowaway can install this model",
              "blocked": "BLOCKED -- supported architecture, but this repo cannot be installed",
              "unsupported": "UNSUPPORTED -- the runtime does not implement this model"}
     print(f"{report.repo} @ {report.revision[:12] or '?'}")

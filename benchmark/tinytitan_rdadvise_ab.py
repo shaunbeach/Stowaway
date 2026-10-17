@@ -5,6 +5,7 @@ servers, 512-token greedy, warm-cache second request, server footers.
 import http.client
 import json
 import os
+import re
 import subprocess
 import time
 import sys
@@ -70,11 +71,11 @@ def run(mode):
     gen, runner, gpu = [], [], []
     with open(log_path) as f:
         for line in f:
-            if "TinyTitan generation" in line and "decode_tok_s=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
                 gen.append(line.strip())
-            if "TinyTitan runner" in line and "cb1_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) runner", line) and "cb1_ms=" in line:
                 runner.append(line.strip())
-            if "TinyTitan kernel total_gpu_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) kernel total_gpu_ms=", line):
                 gpu.append(line.strip())
     print(f"--- {mode} ---")
     for l in gen: print(l)

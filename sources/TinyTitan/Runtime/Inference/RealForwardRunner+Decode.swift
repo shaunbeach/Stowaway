@@ -1592,7 +1592,7 @@ extension RealForwardRunner {
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let attnUs = (attnCB.gpuEndTime - attnCB.gpuStartTime) * 1_000_000
             let tailUs = (tailCB.gpuEndTime - tailCB.gpuStartTime) * 1_000_000
-            print("TinyTitan layer pos=\(position) L=\(L) "
+            print("Stowaway layer pos=\(position) L=\(L) "
                 + "body_us=\((now - tBodyStart) / 1000) "
                 + "wait_us=\(waitNanos / 1000) io_us=\(layerIo / 1000) "
                 + "cb1_us=\((tWait - tCb1Start) / 1000) "

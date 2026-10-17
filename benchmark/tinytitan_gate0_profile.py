@@ -77,19 +77,19 @@ MODEL_OVERRIDE = None
 API_MODEL = None
 
 GENERATION_RE = re.compile(
-    r"TinyTitan generation prefill_s=([0-9.]+) decode_s=([0-9.]+) "
+    r"(?:Stowaway|TinyTitan) generation prefill_s=([0-9.]+) decode_s=([0-9.]+) "
     r"decode_tok_s=([0-9.]+)")
-RUNNER_RE = re.compile(r"TinyTitan runner (.+)")
+RUNNER_RE = re.compile(r"(?:Stowaway|TinyTitan) runner (.+)")
 ROLE_RE = re.compile(
-    r"TinyTitan kernel role=(\S+) gpu_ms=([0-9.]+) per_token_ms=([0-9.]+) "
+    r"(?:Stowaway|TinyTitan) kernel role=(\S+) gpu_ms=([0-9.]+) per_token_ms=([0-9.]+) "
     r"count=(\d+)")
 GAP_RE = re.compile(
-    r"TinyTitan gap (\S+) total_ms=([0-9.]+) per_token_ms=([0-9.]+) count=(\d+)")
+    r"(?:Stowaway|TinyTitan) gap (\S+) total_ms=([0-9.]+) per_token_ms=([0-9.]+) count=(\d+)")
 OCCUPANCY_RE = re.compile(
-    r"TinyTitan kernel busy_ms=([0-9.]+) span_ms=([0-9.]+) occupancy=([0-9.]+)% "
+    r"(?:Stowaway|TinyTitan) kernel busy_ms=([0-9.]+) span_ms=([0-9.]+) occupancy=([0-9.]+)% "
     r"busy_share_of_decode=([0-9.]+)% busy_per_token_ms=([0-9.]+)")
 TOTAL_GPU_RE = re.compile(
-    r"TinyTitan kernel total_gpu_ms=([0-9.]+) gpu_share_of_decode=([0-9.]+)%")
+    r"(?:Stowaway|TinyTitan) kernel total_gpu_ms=([0-9.]+) gpu_share_of_decode=([0-9.]+)%")
 
 _servers: list[subprocess.Popen] = []
 

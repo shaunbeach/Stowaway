@@ -185,7 +185,7 @@ def main():
 
     print("\n--- server footers ---", flush=True)
     for line in open(benchmark_log_path("longctx_server.log")):
-        if "TinyTitan generation" in line or "completed in" in line:
+        if re.search(r"(?:Stowaway|TinyTitan) generation", line) or "completed in" in line:
             print(line.strip(), flush=True)
 
 

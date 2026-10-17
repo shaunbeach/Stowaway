@@ -12,9 +12,11 @@ by André Borchert, taken at release 5.10, which is itself a fork of
 TinyTitan's engine, install format and server, reads long prompts several times
 faster, keeps writing at full speed in long conversations, brings Gemma 4 back
 from turbo-fieldfare, and adds images. It is not affiliated with either
-project; see [Credits](#credits). Inside the code, the names are still
-TinyTitan's (`TinyTitanServer`, `~/.tinytitan`, `TINYTITAN_*` settings), so
-existing installs and scripts keep working.
+project; see [Credits](#credits). What you see is called Stowaway: the
+`stowaway` command, the server's ready line (`Stowaway 1.0 (TinyTitan 5.10)
+ready at …`) and its log lines. Underneath, the names are still TinyTitan's
+(`TinyTitanServer`, `~/.tinytitan`, `TINYTITAN_*` settings), so existing
+installs and scripts keep working.
 
 **New here? Start with [QUICKSTART.md](QUICKSTART.md).**
 
@@ -56,9 +58,9 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 - **Images.** With a model's mmproj in `~/.tinytitan/mmproj/` (or Gemma's
   vision pack beside its install), the server takes images on all three APIs.
   See [Images](#images).
-- **An installer for this build.** `tools/install_optimized.sh` builds
-  Stowaway and installs all of its programs into an existing TinyTitan
-  install (`~/.tinytitan/bin`).
+- **An installer of its own.** `tools/install_optimized.sh` builds Stowaway,
+  installs all of its programs into `~/.tinytitan/bin` and creates the
+  `stowaway` command; upstream's installer is not needed.
 - **8-bit layers at full speed.** Installs that keep attention and the head at
   8 bits (Unsloth's UD-MLX layout) prefill on the tensor-core path and decode
   through a vectorized 8-bit GEMV with a fused GDN input projection; a RAM
@@ -83,29 +85,33 @@ carry the per-kernel measurements. The rest of the documentation is indexed in
 [QUICKSTART.md](QUICKSTART.md) is the full walkthrough. In short:
 
 ```bash
-# 1. Install the official TinyTitan once (engine, a model, the `tinytitan` command)
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
-
-# 2. Build Stowaway's server and install it over that
+# 1. Build Stowaway and install it, with a `stowaway` command
 gh repo clone shaunbeach/Stowaway ~/Documents/Stowaway
 cd ~/Documents/Stowaway && tools/install_optimized.sh
 
+# 2. Add a model: Ornith 1.5 35B-A3B, about 70 GB downloaded and 20 GB kept.
+#    Name it ornith-1.5-35b-a3b when asked, so it gets its measured profile.
+stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
+
 # 3. Start it
-tinytitan --port 8081 --ram 10 --thinking on
+stowaway --ram 10 --thinking on
 ```
 
-Building needs Apple's command-line tools (`xcode-select --install`). Don't
-re-run the official installer afterwards: it puts the stock server back. If
-that happens, run `tools/install_optimized.sh` again.
-### Changing the Default RAM Limit
+Building needs Apple's command-line tools (`xcode-select --install`). Nothing
+from upstream TinyTitan's own installer is needed: the programs go into
+`~/.tinytitan/bin`, the models into `~/.tinytitan/models`, and `stowaway` runs
+this checkout's launcher on port 8081. `install_optimized.sh` writes that
+command only when there is none, or when it is one it wrote, so a wrapper of
+your own at `~/.local/bin/stowaway` is left alone.
 
-By default, the 10GB RAM limit you see when launching is hardcoded into your local wrapper script. To change this limit:
+### Memory
 
-1. Open `<user>/.local/bin/tinytitan` in any text editor.
-2. Locate the last line: `exec ".../server_launcher.sh" --ram 10 ...`
-3. Change the `--ram 10` value to your preferred limit in gigabytes, or remove the flag entirely to let the server use its native profile defaults.
-
-If you remove the `--ram` flag from your wrapper script, the engine will fall back to the tuned defaults defined in `sources/TinyTitan/Runtime/Configuration/ModelProfile.swift`. In `ModelProfile.swift`, the `expertCacheBudgetBytes` is natively hardcoded to 10GB (`10 << 30`) for most 4-bit models, and 12GB (`12 << 30`) for 8-bit models (it will also automatically cap to one-third of your machine's physical memory if needed to prevent freezing).
+`--ram <GB>` is a target for the whole server process: the expert cache gets
+what is left after the resident weights. 10 suits a 16 GB Mac with little else
+running; 8 leaves room for a browser. Without `--ram`, the cache uses the
+install's measured profile (`ModelProfile.swift`: 9 GiB for the 35B-A3B models
+at 4-bit, 10 GiB at 8-bit), held to a third of physical memory and rounded down to
+whole cache slots: on a 16 GB Mac, Ornith 4-bit gets 4.2 GB (64 slots).
 
 ## Models
 
@@ -201,7 +207,7 @@ export TINYTITAN_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models;external=/Vol
 Unset, it uses the launcher's models folder plus any mounted volume that has a
 `TinyTitan/models` folder. The add wizard offers the same drives. The server
 reads one models folder at a time, so start a model on another drive with
-`TINYTITAN_MODELS_DIR=<folder> tinytitan`.
+`TINYTITAN_MODELS_DIR=<folder> stowaway`.
 
 ## Using it
 
@@ -224,10 +230,10 @@ name). Each image is scaled to 280 tokens, Google's default;
 read exactly at both 280 and 1120, and 1120 costs about 14 s to encode instead
 of 2). The rest of this section is about Qwen.
 
-Qwen 3.6 and Ornith 1.5 35B-A3B are vision-language models; TinyTitan's
-installer keeps only their text weights. Their vision tower comes as an mmproj
+Qwen 3.6 and Ornith 1.5 35B-A3B are vision-language models; the installer
+keeps only their text weights. Their vision tower comes as an mmproj
 GGUF, the file llama.cpp uses. Put it in `~/.tinytitan/mmproj/`, named after
-the model, and the server loads it by itself -- plain `tinytitan` then takes
+the model, and the server loads it by itself -- plain `stowaway` then takes
 images:
 
 ```bash
@@ -297,14 +303,11 @@ cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e \
 ```
 
 With only the Command Line Tools installed (no Xcode), `swift test` fails with
-`no such module 'Testing'`: the framework is there but not on the search path.
-Add it:
+`plugin for module 'TestingMacros' not found`. Point it at the plugin:
 
 ```bash
-F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
-swift test --no-parallel -Xswiftc -F -Xswiftc $F -Xlinker -F -Xlinker $F \
-  -Xlinker -rpath -Xlinker $F \
-  -Xlinker -rpath -Xlinker /Library/Developer/CommandLineTools/Library/Developer/usr/lib
+swift test --no-parallel \
+  -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
 ```
 
 [AGENTS.md](AGENTS.md) holds the working rules, including the model-run

@@ -139,7 +139,7 @@ public struct WatchdogSet: Sendable {
     public var explanation: String? {
         var notes: [String] = []
         if let stopMessage {
-            notes.append("[TinyTitan stopped this generation: \(stopMessage).]")
+            notes.append("[Stowaway stopped this generation: \(stopMessage).]")
         }
         guard !notes.isEmpty else { return nil }
         return "\n\n" + notes.joined(separator: " ")

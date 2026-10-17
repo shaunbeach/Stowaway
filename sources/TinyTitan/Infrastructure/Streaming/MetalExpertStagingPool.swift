@@ -34,7 +34,7 @@ public final class MetalExpertStagingPool: @unchecked Sendable {
             else {
                 throw ModelError.residentBufferWrapFailed
             }
-            buffer.label = "TinyTitan Metal I/O staging"
+            buffer.label = "Stowaway Metal I/O staging"
             allocated.append(buffer)
         }
         self.buffers = allocated

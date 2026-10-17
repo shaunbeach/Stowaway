@@ -62,11 +62,11 @@ SIDECAR = ROOT / "models/ornith-1.5_35B_A3B_MTP_4Bit"
 PORT = 8095
 
 MTP_RE = re.compile(
-    r"TinyTitan mtp drafted=(\d+) accepted=(\d+) acceptance=([0-9.]+)% "
+    r"(?:Stowaway|TinyTitan) mtp drafted=(\d+) accepted=(\d+) acceptance=([0-9.]+)% "
     r"target_passes=(\d+) emitted_per_pass=([0-9.]+) "
     r"prefill_s=([0-9.]+) decode_s=([0-9.]+) decode_tok_s=([0-9.]+)")
 PHASES_RE = re.compile(
-    r"TinyTitan mtp-phases per_pass_ms proposal=([0-9.]+) checkpoint=([0-9.]+) "
+    r"(?:Stowaway|TinyTitan) mtp-phases per_pass_ms proposal=([0-9.]+) checkpoint=([0-9.]+) "
     r"verify=([0-9.]+) verify_backbone=([0-9.]+) verify_head=([0-9.]+) "
     r"verify_argmax=([0-9.]+) commit=([0-9.]+) rollback=([0-9.]+) passes=(\d+)")
 

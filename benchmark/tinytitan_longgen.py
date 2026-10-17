@@ -6,6 +6,7 @@ quant. Usage: python3 benchmark/tinytitan_longgen.py [model1] [model2] ...
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -87,7 +88,7 @@ def run_quant(model_path, label):
     rates, cts = [], []
     with open(log_path) as f:
         for line in f:
-            if "TinyTitan generation" in line and "decode_tok_s=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
                 rates.append(float(line.split("decode_tok_s=")[1].split()[0]))
             if "completed in" in line and "completion=" in line:
                 ct = int(line.split("completion=")[1].split()[0])

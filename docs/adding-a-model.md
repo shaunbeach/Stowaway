@@ -16,7 +16,7 @@ To *use* a compatible checkpoint on your own Mac — not to ship it as a family
 member — none of the wiring below is needed:
 
 ```bash
-tinytitan add-model https://huggingface.co/<org>/<name>   # or tools/add_model.sh
+stowaway add-model https://huggingface.co/<org>/<name>   # or tools/add_model.sh
 ```
 
 `tools/model_check.py` reads the repo's metadata (never its weights) and answers

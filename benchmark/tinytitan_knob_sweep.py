@@ -172,11 +172,11 @@ def run_arm(name: str, env_delta: dict[str, str]) -> dict:
 
     text = Path(log_path).read_text()
     rates = [float(m) for m in
-             re.findall(r"TinyTitan generation .*?decode_tok_s=([\d.]+)", text)]
+             re.findall(r"(?:Stowaway|TinyTitan) generation .*?decode_tok_s=([\d.]+)", text)]
     if not rates:
         return {"arm": name, "ok": False, "note": "no decode footer"}
     out = {"arm": name, "ok": True, "tok_s": rates[-1]}
-    runner = re.findall(r"TinyTitan runner (.+)", text)
+    runner = re.findall(r"(?:Stowaway|TinyTitan) runner (.+)", text)
     if runner:
         fields = dict(kv.split("=", 1) for kv in runner[-1].split()
                       if "=" in kv)

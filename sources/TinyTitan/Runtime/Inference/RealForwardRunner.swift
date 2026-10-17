@@ -464,7 +464,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
         if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
             || ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
-            FileHandle.standardError.write(Data(("TinyTitan \(profile.summary)\n").utf8))
+            FileHandle.standardError.write(Data(("Stowaway \(profile.summary)\n").utf8))
         }
         // A model with no routed experts has nothing to prefetch -- the ring
         // reads expert blobs, and `topKExperts`/`prefetchDepth` both describe a

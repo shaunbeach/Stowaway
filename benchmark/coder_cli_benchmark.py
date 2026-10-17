@@ -425,7 +425,7 @@ def prepare_client_config(output: pathlib.Path, client: str, base_url: str,
     elif client == "qwen":
         write_json(home / "settings.json", {
             "modelProviders": {"openai": [{
-                "id": model, "name": f"[TinyTitan] {model}", "baseUrl": base_url,
+                "id": model, "name": f"[Stowaway] {model}", "baseUrl": base_url,
                 "description": "TinyTitan local benchmark", "envKey": "OPENAI_API_KEY",
             }]},
             "security": {"auth": {"selectedType": "openai"}},

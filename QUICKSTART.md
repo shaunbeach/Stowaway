@@ -2,31 +2,19 @@
 
 Stowaway runs big mixture-of-experts models (Ornith 1.5 35B, Qwen3.8 Flash
 125B, Gemma 4 26B…) on a 16 GB Mac by streaming their experts from the SSD. It
-began as [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10 and installs
-over it: it reads prompts several times faster, and keeps writing at full speed
-in long conversations (see [What's changed](#whats-changed)).
+began as [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10: it reads
+prompts several times faster, and keeps writing at full speed in long
+conversations (see [What's changed](#whats-changed)).
 
 **Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
-steps below rebuild everything from nothing, for example on a new Mac.
+steps below set everything up from nothing, for example on a new Mac.
 
 ---
 
-## 1. Install the official TinyTitan (once)
+## 1. Get Stowaway
 
-This downloads the engine and a model, and creates the `tinytitan` command:
-
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/Pummelchen/TinyTitan/main/tools/install_tinytitan.sh)"
-```
-
-- When it asks for a model, choose **Ornith 1.5 35B, 4-bit** (about 20 GB).
-- When it offers to start the server, say **no**: step 3 swaps in the fast one first.
-- Everything goes in `~/.tinytitan`. The model is in `~/.tinytitan/models`.
-
-You need Apple's developer tools for the next step. If `swift --version`
-doesn't work, run `xcode-select --install`.
-
-## 2. Get Stowaway
+You need Apple's developer tools. If `swift --version` doesn't work, run
+`xcode-select --install`.
 
 ```bash
 cd ~/Documents
@@ -35,7 +23,7 @@ gh repo clone shaunbeach/Stowaway
 
 (`gh` is GitHub's tool: `brew install gh`, then `gh auth login`.)
 
-## 3. Install the fast server
+## 2. Install it
 
 ```bash
 cd ~/Documents/Stowaway
@@ -45,22 +33,44 @@ tools/install_optimized.sh
 This builds Stowaway (a few minutes the first time) and installs all of its
 programs -- the server, `TinyTitanCLI`, `TinyTitanRepack` and `TinyTitanBench`
 -- into `~/.tinytitan/bin` with their GPU code. It ends with
-`Installed Stowaway (<commit>)`. No backup copies are kept: to go back to an
-older version, check out that commit and run it again.
+`Installed Stowaway (<commit>)` and creates the `stowaway` command in
+`~/.local/bin` (it tells you if that folder needs adding to your `PATH`). No
+backup copies are kept: to go back to an older version, check out that commit
+and run it again.
 
-> **Don't re-run the official installer** after this. It updates TinyTitan by
-> replacing the server with the stock one. If that happens, just run
-> `tools/install_optimized.sh` again.
+The `~/.tinytitan` folder name is inherited from TinyTitan and kept on
+purpose. You don't need upstream TinyTitan's own installer; if you have run it,
+don't run it again, because it puts its stock server back (if that happens, run
+`tools/install_optimized.sh` again).
+
+## 3. Add a model
+
+```bash
+stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
+```
+
+It checks that Stowaway can run the model and asks three things:
+
+- **Name:** type `ornith-1.5-35b-a3b`. The suggested name has the publisher in
+  front (`ornith-ai-…`), which keeps a fine-tune from taking a catalogue
+  model's name, but then the install misses Ornith's measured speed settings.
+- **Width:** **4-bit**, about 20 GB.
+- **Drive:** the internal one (`~/.tinytitan/models`) unless it is short of space.
+
+It then downloads (about 70 GB, one piece
+at a time), converts, installs and verifies it in `~/.tinytitan/models`. The
+first run also sets up the Python packages the converter needs, in
+`~/.tinytitan/converter-venv`. Converting needs about 50 GB free while it runs.
 
 ## 4. Start the server
 
 ```bash
-tinytitan --port 8081 --ram 10 --thinking on
+stowaway --ram 10 --thinking on
 ```
 
 | Part | Why |
 |---|---|
-| `--port 8081` | Keeps it off 8080, which Arc uses for its own llama.cpp models |
+| port 8081 | `stowaway` uses it by default, keeping off 8080, which Arc uses for its own llama.cpp models (`--port` changes it) |
 | `--ram 10` | Memory target in GB. 10 suits a 16 GB Mac; use 8 if the Mac feels tight |
 | `--thinking on` | Or `off`. **Must match Arc's mode** (see step 6) |
 
@@ -80,14 +90,14 @@ cache. `TINYTITAN_WARM_START=0` turns that off.
 
 Arc setup: <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then
 add this under `providers:` in `~/.arc/models.yml` (two spaces before
-`tinytitan:`):
+`stowaway:`):
 
 ```yaml
-  tinytitan:
+  stowaway:
     baseUrl: http://localhost:8081/v1
     auth: none
     discover: true
-    name: TinyTitan
+    name: Stowaway
     contextWindow: 49152          # 48k keeps writing fast and re-reads short
     reasoning: true
     maxTokens: 16384
@@ -100,7 +110,7 @@ add this under `providers:` in `~/.arc/models.yml` (two spaces before
 
 ```bash
 cd ~/some-project
-arc -m TinyTitan
+arc -m Stowaway
 ```
 
 **The one rule:** Arc's mode must match how the server was started.
@@ -110,11 +120,11 @@ arc -m TinyTitan
 | `--thinking on` | `/mode thinking` |
 | `--thinking off` | `/mode instruct` |
 
-If they don't match it still works, but TinyTitan re-reads the whole
+If they don't match it still works, but Stowaway re-reads the whole
 conversation on every message, which is very slow. To switch, stop the
 server (Ctrl+C) and start it again with the other setting.
 
-**One big model at a time.** Don't run TinyTitan alongside Gemma or a large
+**One big model at a time.** Don't run Stowaway alongside Gemma or a large
 llama.cpp model: together they don't fit in 16 GB, and everything crawls.
 
 ---
@@ -123,17 +133,18 @@ llama.cpp model: together they don't fit in 16 GB, and everything crawls.
 
 | Do this | Type |
 |---|---|
-| Start (thinking) | `tinytitan --port 8081 --ram 10 --thinking on` |
-| Start (fast answers) | `tinytitan --port 8081 --ram 10 --thinking off` |
-| Use it | `arc -m TinyTitan`, in a project folder |
+| Start (thinking) | `stowaway --ram 10 --thinking on` |
+| Start (fast answers) | `stowaway --ram 10 --thinking off` |
+| Use it | `arc -m Stowaway`, in a project folder |
 | Is it running? | `curl -s localhost:8081/v1/models` |
 | Stop | Ctrl+C in the server's window |
-| Keep the Mac awake on a long job | `caffeinate -ims tinytitan --port 8081 …` |
+| Keep the Mac awake on a long job | `caffeinate -ims stowaway …` |
 
 A small wrapper script of your own can fix those flags: for example one that
-runs `tinytitan --ram 10 --port 8081` and stops other model servers first, and
-another that points `TINYTITAN_MODELS_DIR` at models kept on an external drive
-and uses another port.
+runs `stowaway --ram 10` and stops other model servers first, and another that
+points `TINYTITAN_MODELS_DIR` at models kept on an external drive and uses
+another port. Put it at `~/.local/bin/stowaway` and `install_optimized.sh`
+leaves it alone.
 
 ## Speeds (16 GB MacBook Air M4, Ornith 35B 4-bit)
 
@@ -161,7 +172,7 @@ Then restart the server.
 
 Every speed-up can be turned off on its own, without rebuilding: put
 `NAME=0` in front of the start command, for example
-`TINYTITAN_DECODE_GQA=0 tinytitan --port 8081 …`.
+`TINYTITAN_DECODE_GQA=0 stowaway …`.
 
 | Switch | What it speeds up |
 |---|---|
@@ -199,7 +210,7 @@ Compared with TinyTitan 5.10, Stowaway adds:
 - Adding any compatible model from its Hugging Face URL
   (`tools/add_model.sh`), and listing, moving, swapping and deleting models
   across drives (`tools/model_manager.sh`); see the [README](README.md).
-- `tools/install_optimized.sh` and this guide.
+- `tools/install_optimized.sh`, the `stowaway` command, and this guide.
 
 Tests for the new kernels are under `tests/` (for example
 `SimdPartialAttentionTests`, `PrefillAttentionTests`). The original

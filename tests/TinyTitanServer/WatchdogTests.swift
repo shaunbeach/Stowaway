@@ -505,7 +505,7 @@ import Testing
         let outcome = set.resolve(content: "partial answer", finishReason: "stop")
         #expect(outcome.finishReason == "length")
         #expect(outcome.content.hasPrefix("partial answer"))
-        #expect(outcome.content.contains("TinyTitan stopped this generation"))
+        #expect(outcome.content.contains("Stowaway stopped this generation"))
         #expect(outcome.content.contains("loop"))
     }
 

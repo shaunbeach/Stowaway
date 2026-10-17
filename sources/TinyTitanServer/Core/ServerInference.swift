@@ -587,12 +587,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             let targetGib = gib(Double(explicitTarget))
             let floorGib = gib(Double(residentFloor))
             let cacheGib = slotsGib(derivedSlots)
-            print(String(format: "TinyTitan ram target=%.2fG cache=%.2fG slots=%d "
+            print(String(format: "Stowaway ram target=%.2fG cache=%.2fG slots=%d "
                          + "resident_floor=%.2fG estimate=%.2fG",
                          targetGib, cacheGib, derivedSlots, floorGib,
                          floorGib + cacheGib))
             if targetGib < floorGib + cacheGib {
-                print(String(format: "TinyTitan ram warning: %.2fG is below this install's "
+                print(String(format: "Stowaway ram warning: %.2fG is below this install's "
                              + "%.2fG floor (%.2fG resident + the %d-slot minimum cache); "
                              + "the cache is already at its smallest.",
                              targetGib, floorGib + cacheGib, floorGib, derivedSlots))
@@ -603,7 +603,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 layers: routedLayers(manifest),
                 budgetBytes: tunedBudget)
             let floorGib = gib(Double(residentFloor))
-            print(String(format: "TinyTitan ram profile cache=%.2fG slots=%d "
+            print(String(format: "Stowaway ram profile cache=%.2fG slots=%d "
                          + "resident_floor=%.2fG estimate=%.2fG (cache budget, not a "
                          + "process target)",
                          slotsGib(derivedSlots), derivedSlots, floorGib,
@@ -669,7 +669,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             budgetBytes: slotBudget)
         if effectiveSlots < requestedSlots {
             FileHandle.standardError.write(Data(
-                ("TinyTitan batch width \(requestedSlots) exceeds the memory budget "
+                ("Stowaway batch width \(requestedSlots) exceeds the memory budget "
                     + "(per-slot \(perSlotBytes / 1_048_576) MiB, budget "
                     + "\(slotBudget / 1_048_576) MiB); serving \(effectiveSlots) at once\n").utf8))
         }
@@ -1105,7 +1105,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         let input = spans.isEmpty ? nil : try vision.encode(request.images[first...], spans: spans)
         FileHandle.standardError.write(Data(String(
-            format: "TinyTitan vision images=%d cached=%d encoded=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
+            format: "Stowaway vision images=%d cached=%d encoded=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
             request.images.count, first, spans.count, spans.reduce(0) { $0 + $1.tokenCount },
             Date().timeIntervalSince(started), resolved.effectivePromptIDs.count).utf8))
         return (resolved, input)
@@ -1197,7 +1197,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     // restore or a full prefill instead of resuming from a
                     // stale or mismatched KV.
                     print(
-                        "TinyTitan prompt_cache hit tier=live "
+                        "Stowaway prompt_cache hit tier=live "
                             + "cached_tokens=\(cached) entry=\(entryID.uuidString.lowercased())")
                 } else {
                     do {
@@ -1208,13 +1208,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             entryID: entryID,
                             into: runner)
                         print(
-                            "TinyTitan prompt_cache hit tier=\(tier) "
+                            "Stowaway prompt_cache hit tier=\(tier) "
                                 + "cached_tokens=\(cached) entry=\(entryID.uuidString.lowercased())")
                     } catch {
                         // Drop the stale entry and prefill from scratch rather
                         // than trust it.
                         FileHandle.standardError.write(Data(
-                            ("TinyTitan prompt_cache restore_failed "
+                            ("Stowaway prompt_cache restore_failed "
                                 + "entry=\(entryID.uuidString.lowercased()) error=\(error)\n").utf8))
                         promptStateStore?.remove(entryIDs: [entryID])
                         promptCache.remove(entryIDs: [entryID])
@@ -1634,10 +1634,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             snapshot: snapshot)
                         if let diskError = saved.diskError {
                             FileHandle.standardError.write(Data(
-                                ("TinyTitan prompt_cache disk_write_failed error=\(diskError)\n").utf8))
+                                ("Stowaway prompt_cache disk_write_failed error=\(diskError)\n").utf8))
                         }
                         print(
-                            "TinyTitan prompt_cache stored "
+                            "Stowaway prompt_cache stored "
                                 + "tokens=\(entry.kvPosition) "
                                 + "state_bytes=\(snapshot.payload.count) "
                                 + "ram_bytes=\(saved.memoryBytes) "
@@ -1649,7 +1649,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     // never left published without backing; drop the entry so
                     // the next hit re-prefills instead of a doomed restore.
                     FileHandle.standardError.write(Data(
-                        ("TinyTitan prompt_cache snapshot_failed error=\(error)\n").utf8))
+                        ("Stowaway prompt_cache snapshot_failed error=\(error)\n").utf8))
                     promptCache.remove(entryIDs: [publication.entry.id])
                     activePromptCacheEntryID = nil
                 }
@@ -1820,7 +1820,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             let decodeRate = result.decodeSeconds > 0
                 ? Double(result.newTokens) / result.decodeSeconds : 0
             print(String(format:
-                "TinyTitan mtp drafted=%d accepted=%d acceptance=%.1f%% "
+                "Stowaway mtp drafted=%d accepted=%d acceptance=%.1f%% "
                     + "target_passes=%d emitted_per_pass=%.3f "
                     + "prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f "
                     + "memory_required_mib=%.1f memory_budget_mib=%.1f",
@@ -1842,7 +1842,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 let passes = Double(stats.targetBackbonePasses)
                 let ms: (UInt64) -> Double = { Double($0) / passes / 1_000_000 }
                 print(String(format:
-                    "TinyTitan mtp-phases per_pass_ms proposal=%.3f checkpoint=%.3f "
+                    "Stowaway mtp-phases per_pass_ms proposal=%.3f checkpoint=%.3f "
                         + "verify=%.3f verify_backbone=%.3f verify_head=%.3f "
                         + "verify_argmax=%.3f commit=%.3f rollback=%.3f passes=%d",
                     ms(stats.proposalNanos),
@@ -1859,7 +1859,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             let decodeRate = result.decodeSeconds > 0
                 ? Double(result.newTokens) / result.decodeSeconds : 0
             print(String(format:
-                "TinyTitan generation prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f",
+                "Stowaway generation prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f",
                 result.prefillSeconds,
                 result.decodeSeconds,
                 decodeRate))
@@ -1890,7 +1890,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let gpuMisses = runner.totalGPUClassifiedMisses - snapshot.gpuClassifiedMisses
         let gpuAllHit = runner.totalGPUResidencyAllHitLayers - snapshot.gpuAllHitLayers
         print(String(
-            format: "TinyTitan runner cb1_ms=%.3f io_ms=%.3f cb2_ms=%.3f "
+            format: "Stowaway runner cb1_ms=%.3f io_ms=%.3f cb2_ms=%.3f "
                 + "head_ms=%.3f head_fused_ms=%.3f rdadvise_ms=%.3f "
                 + "wait_ms=%.3f body_ms=%.3f rdadvise_calls=%llu rdadvise_mib=%.1f "
                 + "expert_hit_rate=%.4f expert_hits=%llu expert_misses=%llu "
@@ -1939,7 +1939,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             ms(runner.totalLoopSampleNanos, snapshot.loopSample),
             ms(runner.totalLoopProgressNanos, snapshot.loopProgress),
             ms(runner.totalLoopOtherNanos, snapshot.loopOther)))
-        if let ring = runner.prefetchRingSummary { print("TinyTitan \(ring)") }
+        if let ring = runner.prefetchRingSummary { print("Stowaway \(ring)") }
     }
 
     private func emitKernelDiagnostics(result: RawDecodeResult) {
@@ -1948,22 +1948,22 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let totalGPU = summary.reduce(0) { $0 + $1.millis }
         for entry in summary {
             print(String(
-                format: "TinyTitan kernel role=%@ gpu_ms=%.3f per_token_ms=%.3f count=%d",
+                format: "Stowaway kernel role=%@ gpu_ms=%.3f per_token_ms=%.3f count=%d",
                 entry.role, entry.millis, entry.millis / Double(tokens), entry.count))
         }
         // Role sums overlap by design. Merged busy/span is the actual queue
         // occupancy and distinguishes useful concurrency from idle gaps.
         let occupancy = runner.kernelGPUOccupancy()
-        print(String(format: "TinyTitan kernel total_gpu_ms=%.3f gpu_share_of_decode=%.1f%%",
+        print(String(format: "Stowaway kernel total_gpu_ms=%.3f gpu_share_of_decode=%.1f%%",
             totalGPU,
             result.decodeSeconds > 0
                 ? totalGPU / (result.decodeSeconds * 1000) * 100 : 0))
         for gap in runner.kernelGPUGaps().prefix(8) {
             print(String(
-                format: "TinyTitan gap %@ total_ms=%.1f per_token_ms=%.3f count=%d",
+                format: "Stowaway gap %@ total_ms=%.1f per_token_ms=%.3f count=%d",
                 gap.transition, gap.millis, gap.millis / Double(tokens), gap.count))
         }
-        print(String(format: "TinyTitan kernel busy_ms=%.3f span_ms=%.3f "
+        print(String(format: "Stowaway kernel busy_ms=%.3f span_ms=%.3f "
             + "occupancy=%.1f%% busy_share_of_decode=%.1f%% busy_per_token_ms=%.3f",
             occupancy.busyMillis, occupancy.spanMillis,
             occupancy.spanMillis > 0

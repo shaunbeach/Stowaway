@@ -5,7 +5,7 @@
 #   tools/add_model.sh                                   # asks for everything
 #   tools/add_model.sh https://huggingface.co/<org>/<name>
 #   tools/add_model.sh <org>/<name> --dry-run            # stop before downloading
-#   tinytitan add-model [...]                            # the same, via the launcher
+#   stowaway add-model [...]                             # the same, via the launcher
 #
 # What it can install is what the runtime serves: a Qwen3.5-MoE checkpoint at
 # the 35B-A3B geometry (Qwen 3.6, Ornith 1.5, KAT-Coder, AgentWorld and their
@@ -89,7 +89,7 @@ done
 command -v curl >/dev/null || die "curl is required"
 
 echo
-bold "TinyTitan: add a model from Hugging Face"
+bold "Stowaway: add a model from Hugging Face"
 echo
 
 # --- 1. the model ------------------------------------------------------------
@@ -136,7 +136,7 @@ case "$verdict" in
     if [[ "$verdict" == blocked ]]; then
       bold "This repo cannot be installed as it stands:"
     else
-      bold "TinyTitan does not run this model:"
+      bold "Stowaway does not run this model:"
     fi
     for r in ${reasons[@]+"${reasons[@]}"}; do say "  $r"; done
     exit 1
@@ -424,9 +424,9 @@ say "Start it:"
 if [[ -n "$start_cmd" ]]; then
   say "  $start_cmd --model ${model_id}_${installed[0]}-Bit"
 elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
-  say "  tinytitan --model ${model_id}_${installed[0]}-Bit"
+  say "  stowaway --model ${model_id}_${installed[0]}-Bit"
 else
-  say "  TINYTITAN_MODELS_DIR=\"$models_dir\" tinytitan --model ${model_id}_${installed[0]}-Bit"
+  say "  TINYTITAN_MODELS_DIR=\"$models_dir\" stowaway --model ${model_id}_${installed[0]}-Bit"
   say "(the launcher reads one models folder; put that export in ~/.zshrc to make it stick)"
 fi
 say "First check: ask it to complete \"The capital of France is\" and expect Paris."

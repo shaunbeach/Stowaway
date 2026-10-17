@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The one TinyTitan launcher: start the server, or start it and open a coding
+# The one Stowaway launcher: start the server, or start it and open a coding
 # client against it. Interactive by default; every question has a default, so
 # pressing Enter through them launches the recommended setup.
 #
@@ -125,7 +125,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BASE_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-# `tinytitan add-model` is the model wizard, not a launch; hand it over before
+# `stowaway add-model` is the model wizard, not a launch; hand it over before
 # any launcher state is read.
 if [[ "${1:-}" == add-model ]]; then
   shift
@@ -1172,7 +1172,7 @@ api_model_note=""
 print_setup() {
   echo ""
   echo "============================================================"
-  echo " TinyTitanServer ready — $MODEL_NAME ${MODEL_QUANT}-bit ($( [[ "$MODEL_BACKEND" == cpu ]] && echo CPU || echo GPU ))"
+  echo " Stowaway ready — $MODEL_NAME ${MODEL_QUANT}-bit ($( [[ "$MODEL_BACKEND" == cpu ]] && echo CPU || echo GPU ))"
   echo "                                            answers ${mode_word}, thinking ${think_word}"
   echo "============================================================"
   echo ""
@@ -1310,7 +1310,7 @@ if [[ ! -e "$MODEL_DIR" ]]; then
   exit 1
 fi
 
-echo "Starting TinyTitanServer ($MODEL_NAME ${MODEL_QUANT}-bit, $model_word, $mode_word, thinking $think_word) on port $PORT..."
+echo "Starting Stowaway ($MODEL_NAME ${MODEL_QUANT}-bit, $model_word, $mode_word, thinking $think_word) on port $PORT..."
 
 # --web runs the engine in **fast mode**: TINYTITAN_STRIP_CLI_PROMPT enables the
 # same CLI-strip the "<model>-fast" alias selects, for every request. The harness
@@ -1379,12 +1379,12 @@ configure_codex() {
   mkdir -p "$dir"
   backup_once "$dir/config.toml"
   cat > "$dir/config.toml" <<EOF
-# Written by TinyTitan tools/server_launcher.sh
+# Written by Stowaway tools/server_launcher.sh
 model = "$launch_model"
 model_provider = "tinytitan"
 
 [model_providers.tinytitan]
-name = "TinyTitan"
+name = "Stowaway"
 base_url = "$BASE_URL"
 wire_api = "responses"
 EOF
@@ -1418,9 +1418,9 @@ configure_qwen() {
     "openai": [
       {
         "id": "$launch_model",
-        "name": "[TinyTitan] $launch_model",
+        "name": "[Stowaway] $launch_model",
         "baseUrl": "$BASE_URL",
-        "description": "TinyTitan local server",
+        "description": "Stowaway local server",
         "envKey": "OPENAI_API_KEY"
       }
     ]
@@ -1533,11 +1533,11 @@ def table(parent, key):
 if schema == "opencode":
     block = {
         "npm": "@ai-sdk/openai-compatible",
-        "name": "TinyTitan (local)",
+        "name": "Stowaway (local)",
         "options": {"baseURL": base_url, "apiKey": "tinytitan"},
         "models": {
             model: {
-                "name": f"TinyTitan — {model}",
+                "name": f"Stowaway — {model}",
                 "limit": {"context": context, "output": 65536},
             }
         },
@@ -1549,7 +1549,7 @@ else:  # zed
         "available_models": [
             {
                 "name": model,
-                "display_name": f"TinyTitan — {model}",
+                "display_name": f"Stowaway — {model}",
                 "max_tokens": context,
                 "capabilities": {
                     "tools": True,

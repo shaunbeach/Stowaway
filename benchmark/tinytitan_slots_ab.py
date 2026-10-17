@@ -8,6 +8,7 @@ Usage: python3 benchmark/tinytitan_slots_ab.py [slots...]
 import http.client
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -82,11 +83,11 @@ def run(slots, pin=None):
     gen, runner, gpu = [], [], []
     with open(log_path) as f:
         for line in f:
-            if "TinyTitan generation" in line and "decode_tok_s=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) generation", line) and "decode_tok_s=" in line:
                 gen.append(line.strip())
-            if "TinyTitan runner" in line and "cb1_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) runner", line) and "cb1_ms=" in line:
                 runner.append(line.strip())
-            if "TinyTitan kernel total_gpu_ms=" in line:
+            if re.search(r"(?:Stowaway|TinyTitan) kernel total_gpu_ms=", line):
                 gpu.append(line.strip())
     for l in gen: print(l)
     for l in runner: print(l)
