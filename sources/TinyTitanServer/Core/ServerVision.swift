@@ -311,7 +311,7 @@ final class ServerVision: @unchecked Sendable {
         }
         if let expected = pack.compatibleTextManifestSha256 {
             let manifest = tokenizerFolder.deletingLastPathComponent().appendingPathComponent("manifest.json")
-            if let data = try? Data(contentsOf: manifest), SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() != expected {
+            if let data = try? Data(contentsOf: manifest), SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() != expected {
                 throw ServerVisionError.incompatible(
                     "\(url.lastPathComponent) was built for another install (manifest SHA-256 \(expected.prefix(12))...)")
             }

@@ -1144,7 +1144,6 @@ extension RealForwardRunner {
                     // out = sigmoid(shared_expert_gate(moeX)) * shared_mlp(moeX),
                     // per chunk row.
                     let gateView = sharedProj.scalarGate!
-                    let halfBytes = MemoryLayout<Float16>.stride
                     try encodeScalarGateRows(commandBuffer: sharedCB,
                                              view: gateView,
                                              x: scratch.routedX,
