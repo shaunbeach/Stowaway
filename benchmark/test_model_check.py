@@ -187,6 +187,34 @@ class ClassifyTests(unittest.TestCase):
         verdicts = [line for line in out.getvalue().splitlines() if line.startswith("verdict=")]
         self.assertEqual(verdicts, ["verdict=unsupported"])
 
+    def test_kv_errors_say_what_kind(self) -> None:
+        # tools/add_model.sh turns these into ADD-BAD-URL, ADD-ACCESS and
+        # ADD-NETWORK, whose fixes differ.
+        import contextlib
+        import io
+        import json as json_module
+
+        def kind_for(exc: Exception | None, source: str = "org/name") -> str:
+            def fake_check(repo: str, revision: str = "") -> mc.Report:
+                raise exc
+            saved = mc.check
+            mc.check = fake_check
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    self.assertEqual(mc.main([source, "--kv"]), 2)
+            finally:
+                mc.check = saved
+            lines = out.getvalue().splitlines()
+            self.assertEqual(lines[0], "verdict=error")
+            return lines[1]
+
+        self.assertEqual(kind_for(None, "datasets/org/name"), "error_kind=input")
+        self.assertEqual(kind_for(mc.AccessError("HTTP 401")), "error_kind=access")
+        self.assertEqual(kind_for(RuntimeError("HTTP 500")), "error_kind=network")
+        self.assertEqual(kind_for(TimeoutError("timed out")), "error_kind=network")
+        self.assertEqual(kind_for(json_module.JSONDecodeError("x", "", 0)), "error_kind=network")
+
 
 @unittest.skipIf(converter is None, f"prepare_agentworld unavailable: {IMPORT_ERROR}")
 class ConverterSourceTests(unittest.TestCase):

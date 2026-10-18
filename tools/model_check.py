@@ -253,6 +253,12 @@ def classify(repo: str, api: dict, config: dict, index: dict | None,
 # --- network -----------------------------------------------------------------
 
 
+class AccessError(RuntimeError):
+    """HTTP 401/403: the repo is gated, private or does not exist. Kept apart
+    from other network failures because the fix is different (a token or a
+    licence click, not a retry)."""
+
+
 def _get(url: str, *, want_json: bool, missing_ok: bool = False):
     headers = {"User-Agent": "tinytitan-model-check"}
     token = os.environ.get("HF_TOKEN")
@@ -266,7 +272,7 @@ def _get(url: str, *, want_json: bool, missing_ok: bool = False):
         if missing_ok and exc.code == 404:
             return None
         if exc.code in (401, 403):
-            raise RuntimeError(f"{url}: HTTP {exc.code} (gated, private or does not exist)")
+            raise AccessError(f"{url}: HTTP {exc.code} (gated, private or does not exist)")
         raise RuntimeError(f"{url}: HTTP {exc.code}")
     except urllib.error.URLError as exc:
         raise RuntimeError(f"{url}: {exc.reason}")
@@ -346,9 +352,19 @@ def main(argv: list | None = None) -> int:
     try:
         repo, url_revision = parse_source(args.source)
         report = check(repo, args.revision or url_revision)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         if args.kv:
+            # input: the URL is not a model id; access: 401/403; network:
+            # anything else that stopped the metadata arriving (a timeout, a
+            # reply that was not JSON).
+            if isinstance(exc, AccessError):
+                kind = "access"
+            elif isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError):
+                kind = "input"
+            else:
+                kind = "network"
             print("verdict=error")
+            print(f"error_kind={kind}")
             print("reason=" + re.sub(r"[\r\n=]", " ", str(exc)))
         else:
             print(f"error: {exc}", file=sys.stderr)

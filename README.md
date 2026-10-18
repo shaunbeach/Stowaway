@@ -135,6 +135,10 @@ tools/add_model.sh https://huggingface.co/<org>/<name>            # or add --dry
 python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the check alone
 ```
 
+Unattended, every question is a flag (`--bits 4 --to internal --yes`, and
+`--progress json` for one JSON event per line). Every failure has a stable code
+explained, with its fix, in [docs/add-model-errors.md](docs/add-model-errors.md).
+
 The check reads only the repo's config, tensor index and chat template, and
 answers `ready`, `blocked` (the architecture is served but the repo is gated or
 incomplete) or `unsupported`, with the reason. Other sizes of the same family
@@ -299,7 +303,7 @@ swift build -c release
 swift test --no-parallel                  # never loads a model
 tools/lint.sh                             # the gates CI enforces beyond the compiler
 cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e \
-    test_model_check test_model_manager   # converter and tooling suites
+    test_model_check test_model_manager test_add_model   # converter and tooling suites
 ```
 
 With only the Command Line Tools installed (no Xcode), `swift test` fails with

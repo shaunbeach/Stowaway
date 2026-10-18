@@ -77,7 +77,7 @@ jobs:
           /tmp/tt-converter/bin/pip install --quiet --disable-pip-version-check \
             numpy safetensors ml_dtypes
           cd benchmark
-          /tmp/tt-converter/bin/python -m unittest test_prepare_qwen38 test_qwen38_resume_e2e test_model_check test_model_manager
+          /tmp/tt-converter/bin/python -m unittest test_prepare_qwen38 test_qwen38_resume_e2e test_model_check test_model_manager test_add_model
       - name: Run serial tests
         # `swift test` implicitly performs its own DEBUG build, which also
         # produces the `.build/debug/TinyTitanRepack` binary that RepackCLITests

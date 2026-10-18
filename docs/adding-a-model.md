@@ -27,8 +27,18 @@ the width and the disk, pins the commit sha, and runs this runbook's §3
 pipeline via `prepare_agentworld.py --repo <org>/<name> --revision <sha>` and
 `TinyTitanRepack --input-snapshot`, with staging on the chosen disk. It asks
 before creating the converter's virtualenv (`~/.tinytitan/converter-venv`)
-or building the repacker, and a rerun resumes the download.
+or building the repacker. A rerun keeps a finished conversion or install, but a
+download that failed part way starts over from the first shard (converted
+shards are deleted as it goes; see [add-model-errors.md](add-model-errors.md)).
 `--dry-run` stops before anything is fetched.
+
+Every question also has a flag, so a script or an app can run it without a
+terminal: `--bits 4|8|both --to <location|path> --yes`, plus `--name`,
+`--keep-staging` and `--progress json` (one JSON event per line).
+`--check-only` and `--list-locations` answer the first and third questions on
+their own. Each failure has a stable code (`ADD-DISK-SPACE`, `ADD-ACCESS`, …);
+[add-model-errors.md](add-model-errors.md) explains each one and its fix, and
+lists the JSON events.
 
 Installs then live wherever you put them, and `tools/model_manager.sh` keeps a
 small internal drive workable: `list` shows every model on every location with
