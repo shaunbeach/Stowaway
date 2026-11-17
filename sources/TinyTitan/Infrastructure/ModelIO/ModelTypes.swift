@@ -879,9 +879,7 @@ public struct ArchConfig: Sendable, Equatable {
         ropeNeoxSubdim: true,
         linearAttention: .none,
         hyperConnections: HyperConnectionConfig(count: 4, lowRank: 0, sinkhornIterations: 20),
-        sparseIndexer: SparseIndexerConfig(
-            numHeads: 4, numKVHeads: 1, headDim: 128,
-            budget: 2048, compressRatio: 1),
+        sparseIndexer: .none,
         ple: .none,
         routerNormTopK: true,
         quantGroupSize: 64,
