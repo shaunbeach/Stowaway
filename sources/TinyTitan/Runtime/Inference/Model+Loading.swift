@@ -362,11 +362,12 @@ extension Model {
         // `model.norm`, and not always `hiddenSize` wide. A hyper-connection
         // family collapses its streams through a mixer whose norm spans the
         // full residual.
+        let finalNormWidth = (config.hyperConnections.enabled && config.family != .maxwell)
+            ? config.hiddenSize * config.hyperConnections.count
+            : config.hiddenSize
         try checks.requireBF16(
             TensorSchema.schema(for: config.family).finalNorm,
-            count: config.hyperConnections.enabled
-                ? config.hiddenSize * config.hyperConnections.count
-                : config.hiddenSize)
+            count: finalNormWidth)
 
         try validateLayerSchema(checks: checks, layout: layout, config: config,
                                 quant: quant, overrides: manifest.quantOverrides)
@@ -738,7 +739,7 @@ extension Model {
         quant: ManifestQuant,
         overrides: [String: Int] = [:]
     ) throws {
-        guard config.hyperConnections.enabled else { return }
+        guard config.hyperConnections.enabled && config.family != .maxwell else { return }
         /// One suffix per kernel that reads through `SlotGEMV`. The
         /// hyper-connection one carries no leading dot: its stems are
         /// `attn_hyper_connection.…` and `mlp_hyper_connection.…`.
@@ -774,7 +775,7 @@ extension Model {
         // what the schema's shared-expert roles name, and the routed half of
         // the layer does not exist.
         let denseFFN = config.numExperts == 0
-        let blockNormWidth = config.hyperConnections.enabled
+        let blockNormWidth = (config.hyperConnections.enabled && config.family != .maxwell)
             ? config.hiddenSize * config.hyperConnections.count
             : config.hiddenSize
         for layer in 0..<config.numLayers {
