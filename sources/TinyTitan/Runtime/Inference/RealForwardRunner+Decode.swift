@@ -940,7 +940,8 @@ extension RealForwardRunner {
                                      numKVHeads: UInt32(numKVL),
                                      seqLen: seqLen,
                                      scale: Float(cfg.attentionScale),
-                                     kvFormat: keyView)
+                                     kvFormat: keyView,
+                                     softmaxOffset: layerSoftmaxOffsets[L])
             } else {
                 let ringCapacity = kv.ringCapacity(layer: L)
                 let activeRingCapacity = ringCapacity > 0 && Int(seqLen) > ringCapacity
@@ -958,7 +959,8 @@ extension RealForwardRunner {
                                     window: UInt32(cfg.slidingWindow),
                                     scale: Float(cfg.attentionScale),
                                     ringCapacity: activeRingCapacity,
-                                    kvFormat: keyView)
+                                    kvFormat: keyView,
+                                    softmaxOffset: layerSoftmaxOffsets[L])
             }
             // Same width-awareness as the projections above; `int4` here was the
             // last int4-only call on this branch.
@@ -972,10 +974,10 @@ extension RealForwardRunner {
         // and routed phase 1 (routedX doubles as moeX).
     }
 
-    /// Gemma 4 normalizes V (no-scale RMSNorm) in the ungated branch; LFM2,
-    /// the other family on that branch, uses V as projected.
+    /// Gemma 4 normalizes V (no-scale RMSNorm) in the ungated branch; LFM2 and
+    /// Flint, the other families on that branch, use V as projected.
     static func attentionLeavesVUnnormalized(_ config: ArchConfig) -> Bool {
-        config.family == .lfm2moe
+        config.family == .lfm2moe || config.family == .flint
     }
 
     /// One LFM2 short-convolution block for one token: `normed` in, `oOut`

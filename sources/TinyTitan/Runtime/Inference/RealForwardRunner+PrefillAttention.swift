@@ -277,7 +277,8 @@ extension RealForwardRunner {
                                        kvTokenStrideElements: UInt32(kvDim),
                                        theta: isFull ? Float(cfg.fullRopeTheta) : Float(cfg.ropeTheta),
                                        rotatedPairs: rotatedPairs,
-                                       eps: eps)
+                                       eps: eps,
+                                       normalizeV: !Self.attentionLeavesVUnnormalized(cfg))
         }
 
         if let kv {
@@ -339,7 +340,8 @@ extension RealForwardRunner {
                                                   ? prefillAttentionPath
                                                   // Only the tiled kernel
                                                   // honours a selection.
-                                                  : .causalTiled)
+                                                  : .causalTiled,
+                                              softmaxOffset: layerSoftmaxOffsets[L])
         } else {
             throw PrefillError.chunkedUnsupported(
                 "chunked prefill attention requires a KV cache")

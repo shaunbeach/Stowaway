@@ -314,7 +314,7 @@ CHECK_PY="$(command -v python3 || echo /usr/bin/python3)"
 say "Checking $SOURCE_ARG (metadata only, no weights) ..."
 check_out="$("$CHECK_PY" "$CHECK_SCRIPT" "$SOURCE_ARG" --kv 2>&1)"
 
-verdict="" repo="" revision="" model_id="" download_gb="" template="" error_kind=""
+verdict="" repo="" revision="" model_id="" download_gb="" template="" error_kind="" model_type=""
 reasons=()
 notes=()
 while IFS= read -r line; do
@@ -325,6 +325,7 @@ while IFS= read -r line; do
     error_kind)  error_kind="$value" ;;
     repo)        repo="$value" ;;
     revision)    revision="$value" ;;
+    model_type)  model_type="$value" ;;
     model_id)    model_id="$value" ;;
     download_gb) download_gb="$value" ;;
     template)    template="$value" ;;
@@ -403,7 +404,15 @@ fi
 
 # --- 2. the width ------------------------------------------------------------
 
-if [[ -z "$OPT_BITS" ]]; then
+if [[ "$model_type" == "gemma4" ]]; then
+  if [[ -n "$OPT_BITS" && "$OPT_BITS" != "4" ]]; then
+    fail ADD-USAGE "Gemma 4 is served at 4-bit (with 8-bit router) by Stowaway" \
+      "choose 4-bit for Gemma 4 models"
+  fi
+  OPT_BITS=4
+  widths=(4)
+  need=65
+elif [[ -z "$OPT_BITS" ]]; then
   echo
   say "Which build?"
   say "  1) 4-bit   ~20 GB installed   smaller, faster to stream  (peak disk ~${NEED_4} GB)"
@@ -419,7 +428,7 @@ if [[ -z "$OPT_BITS" ]]; then
   esac
 fi
 case "$OPT_BITS" in
-  4)    widths=(4); need=$NEED_4 ;;
+  4)    widths=(4); need=${need:-$NEED_4} ;;
   8)    widths=(8); need=$NEED_8 ;;
   both) widths=(4 8); need=$NEED_BOTH ;;
 esac
@@ -526,29 +535,54 @@ fi
 
 # --- 4. the tools ------------------------------------------------------------
 
-# The converter's Python: whatever tools/lib/python.sh finds, else this
-# script's own virtualenv, else offer to make one. Nothing is installed without
-# asking.
 PY=""
-if [[ -x "$VENV/bin/python" ]] && "$VENV/bin/python" -c "$TINYTITAN_PYTHON_DEPS" 2>/dev/null; then
-  PY="$VENV/bin/python"
-elif PY="$(tinytitan_resolve_python 2>/dev/null)"; then
-  :
-else
-  PY=""
-fi
 need_venv=0
-if [[ -z "$PY" ]]; then
-  base_py=""
-  for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
-    c="$(command -v "$candidate" 2>/dev/null)" || continue
-    "$c" -c 'import sys; assert sys.version_info >= (3, 10)' 2>/dev/null || continue
-    base_py="$c"
-    break
+if [[ "$model_type" == "gemma4" ]]; then
+  gemma_deps="import torch, safetensors, huggingface_hub"
+  for candidate in \
+    "${TINYTITAN_PYTHON:-}" \
+    "$(command -v python3.14 2>/dev/null)" \
+    "$(command -v python3.13 2>/dev/null)" \
+    "$(command -v python3.12 2>/dev/null)" \
+    "$(command -v python3.11 2>/dev/null)" \
+    "$(command -v python3.10 2>/dev/null)" \
+    "$(command -v python3 2>/dev/null)" \
+    "$(command -v python 2>/dev/null)" \
+    "$VENV/bin/python"
+  do
+    [[ -n "$candidate" && -x "$candidate" ]] || continue
+    if "$candidate" -c "$gemma_deps" 2>/dev/null; then
+      PY="$candidate"
+      break
+    fi
   done
-  [[ -n "$base_py" ]] || fail ADD-PYTHON "the converter needs Python 3.10 or newer and none was found" \
-    "install one (brew install python), then run this again"
-  need_venv=1
+  if [[ -z "$PY" ]]; then
+    fail ADD-PYTHON "the Gemma 4 converter needs Python with torch, safetensors and huggingface_hub" \
+      "install them with: python3 -m pip install torch safetensors huggingface_hub"
+  fi
+else
+  # The converter's Python: whatever tools/lib/python.sh finds, else this
+  # script's own virtualenv, else offer to make one. Nothing is installed without
+  # asking.
+  if [[ -x "$VENV/bin/python" ]] && "$VENV/bin/python" -c "$TINYTITAN_PYTHON_DEPS" 2>/dev/null; then
+    PY="$VENV/bin/python"
+  elif PY="$(tinytitan_resolve_python 2>/dev/null)"; then
+    :
+  else
+    PY=""
+  fi
+  if [[ -z "$PY" ]]; then
+    base_py=""
+    for candidate in python3.14 python3.13 python3.12 python3.11 python3.10 python3; do
+      c="$(command -v "$candidate" 2>/dev/null)" || continue
+      "$c" -c 'import sys; assert sys.version_info >= (3, 10)' 2>/dev/null || continue
+      base_py="$c"
+      break
+    done
+    [[ -n "$base_py" ]] || fail ADD-PYTHON "the converter needs Python 3.10 or newer and none was found" \
+      "install one (brew install python), then run this again"
+    need_venv=1
+  fi
 fi
 
 need_build=0
@@ -580,11 +614,15 @@ else
   echo
 fi
 if (( DRY_RUN )); then
-  (( ${#widths[@]} == 1 )) && out_arg="$(snapshot_for "${widths[0]}")" || out_arg="$staging/affine"
-  commands=("${PY:-<venv python>} tools/prepare_agentworld.py --repo $repo --revision $revision --bits ${widths[*]+"${widths[*]}"} --output $out_arg --work $staging/shards")
-  for w in ${widths[@]+"${widths[@]}"}; do
-    commands+=("$REPACK --input-snapshot $(snapshot_for "$w") --model-id $model_id --output $models_dir/${model_id}_${w}Bit")
-  done
+  if [[ "$model_type" == "gemma4" ]]; then
+    commands=("$PY tools/prepare_gemma.py --repo $repo ${revision:+--revision $revision} --staging $staging/shards --output $models_dir/${model_id}_4Bit")
+  else
+    (( ${#widths[@]} == 1 )) && out_arg="$(snapshot_for "${widths[0]}")" || out_arg="$staging/affine"
+    commands=("${PY:-<venv python>} tools/prepare_agentworld.py --repo $repo --revision $revision --bits ${widths[*]+"${widths[*]}"} --output $out_arg --work $staging/shards")
+    for w in ${widths[@]+"${widths[@]}"}; do
+      commands+=("$REPACK --input-snapshot $(snapshot_for "$w") --model-id $model_id --output $models_dir/${model_id}_${w}Bit")
+    done
+  fi
   if (( JSON )); then
     emit dry_run "$(jraw commands "$(json_arr ${commands[@]+"${commands[@]}"})")"
   else
@@ -633,65 +671,100 @@ if (( need_build )); then
   phase build done
 fi
 
-snapshots_complete=1
-for w in ${widths[@]+"${widths[@]}"}; do
-  [[ -f "$(snapshot_for "$w")/model.safetensors.index.json" ]] || snapshots_complete=0
-done
-if (( snapshots_complete )); then
-  phase download skip
-  say "Converted snapshot already present; skipping the download."
-else
-  # The converter never clears its output folder, so a run that died part way
-  # leaves orphan shards the next one would install beside the new ones. The
-  # in-flight source shards under shards/ are kept: those downloads resume.
-  for w in ${widths[@]+"${widths[@]}"}; do
-    snap="$(snapshot_for "$w")"
-    if [[ -d "$snap" ]]; then
-      say "A previous run left a partial snapshot at $snap."
-      confirm "Remove it and convert again?" y || exit 1
-      rm -rf "$snap"
-    fi
-  done
-  (( ${#widths[@]} == 1 )) && out_arg="$(snapshot_for "${widths[0]}")" || out_arg="$staging/affine"
-  phase download start
-  bold "Downloading and converting (about ${download_gb} GB) ..."
-  run_logged "$PY" "$CONVERTER" --repo "$repo" --revision "$revision" \
-      --bits ${widths[@]+"${widths[@]}"} --output "$out_arg" --work "$staging/shards" \
-    || fail ADD-CONVERT "downloading or converting the weights failed" \
-      "the log's last lines say what stopped it; run the same command again to retry (the conversion starts over from the first shard)"
-  phase download done
-fi
-
 installed=()
-for w in ${widths[@]+"${widths[@]}"}; do
-  dest="$models_dir/${model_id}_${w}Bit"
+if [[ "$model_type" == "gemma4" ]]; then
+  dest="$models_dir/${model_id}_4Bit"
   if [[ -f "$dest/manifest.json" && -f "$dest/verified-install.json" ]]; then
-    phase install skip "$w"
+    phase download skip
+    phase install skip 4
     say "$dest is already installed; leaving it."
+    installed=(4)
+  else
+    if [[ -e "$dest" ]]; then
+      say "$dest exists but is not a complete install."
+      confirm "Replace it?" y || exit 1
+      rm -rf "$dest"
+    fi
+    phase download start
+    bold "Downloading and converting (about ${download_gb} GB) ..."
+    run_logged "$PY" "$ROOT/tools/prepare_gemma.py" --repo "$repo" \
+        ${revision:+--revision "$revision"} \
+        --model-id "$model_id" \
+        --staging "$staging/shards" --output "$dest" \
+        --repack "$REPACK" \
+      || fail ADD-CONVERT "downloading or converting the Gemma 4 weights failed" \
+        "the log's last lines say what stopped it; run the same command again to retry"
+    phase download done
+    phase install start 4
+    if [[ ! -f "$dest/verified-install.json" ]]; then
+      say "Issuing the install receipt ..."
+      run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
+        || fail ADD-VERIFY "the 4-bit install at $dest did not verify" \
+          "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+    fi
+    phase install done 4
+    installed=(4)
+  fi
+else
+  snapshots_complete=1
+  for w in ${widths[@]+"${widths[@]}"}; do
+    [[ -f "$(snapshot_for "$w")/model.safetensors.index.json" ]] || snapshots_complete=0
+  done
+  if (( snapshots_complete )); then
+    phase download skip
+    say "Converted snapshot already present; skipping the download."
+  else
+    # The converter never clears its output folder, so a run that died part way
+    # leaves orphan shards the next one would install beside the new ones. The
+    # in-flight source shards under shards/ are kept: those downloads resume.
+    for w in ${widths[@]+"${widths[@]}"}; do
+      snap="$(snapshot_for "$w")"
+      if [[ -d "$snap" ]]; then
+        say "A previous run left a partial snapshot at $snap."
+        confirm "Remove it and convert again?" y || exit 1
+        rm -rf "$snap"
+      fi
+    done
+    (( ${#widths[@]} == 1 )) && out_arg="$(snapshot_for "${widths[0]}")" || out_arg="$staging/affine"
+    phase download start
+    bold "Downloading and converting (about ${download_gb} GB) ..."
+    run_logged "$PY" "$CONVERTER" --repo "$repo" --revision "$revision" \
+        --bits ${widths[@]+"${widths[@]}"} --output "$out_arg" --work "$staging/shards" \
+      || fail ADD-CONVERT "downloading or converting the weights failed" \
+        "the log's last lines say what stopped it; run the same command again to retry (the conversion starts over from the first shard)"
+    phase download done
+  fi
+
+  for w in ${widths[@]+"${widths[@]}"}; do
+    dest="$models_dir/${model_id}_${w}Bit"
+    if [[ -f "$dest/manifest.json" && -f "$dest/verified-install.json" ]]; then
+      phase install skip "$w"
+      say "$dest is already installed; leaving it."
+      installed+=("$w")
+      continue
+    fi
+    overwrite=()
+    if [[ -e "$dest" ]]; then
+      say "$dest exists but is not a complete install."
+      confirm "Replace it?" y || exit 1
+      overwrite=(--overwrite)
+    fi
+    phase install start "$w"
+    bold "Installing ${w}-bit -> $dest"
+    run_logged "$REPACK" --input-snapshot "$(snapshot_for "$w")" --model-id "$model_id" \
+        --output "$dest" ${overwrite[@]+"${overwrite[@]}"} \
+      || fail ADD-INSTALL "TinyTitanRepack could not install the ${w}-bit build into $dest" \
+        "the log's last lines name the problem; run this again to retry from the converted snapshot"
+    if [[ ! -f "$dest/verified-install.json" ]]; then
+      say "Issuing the install receipt ..."
+      run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
+        || fail ADD-VERIFY "the ${w}-bit install at $dest did not verify" \
+          "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+    fi
+    phase install done "$w"
     installed+=("$w")
-    continue
-  fi
-  overwrite=()
-  if [[ -e "$dest" ]]; then
-    say "$dest exists but is not a complete install."
-    confirm "Replace it?" y || exit 1
-    overwrite=(--overwrite)
-  fi
-  phase install start "$w"
-  bold "Installing ${w}-bit -> $dest"
-  run_logged "$REPACK" --input-snapshot "$(snapshot_for "$w")" --model-id "$model_id" \
-      --output "$dest" ${overwrite[@]+"${overwrite[@]}"} \
-    || fail ADD-INSTALL "TinyTitanRepack could not install the ${w}-bit build into $dest" \
-      "the log's last lines name the problem; run this again to retry from the converted snapshot"
-  if [[ ! -f "$dest/verified-install.json" ]]; then
-    say "Issuing the install receipt ..."
-    run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
-      || fail ADD-VERIFY "the ${w}-bit install at $dest did not verify" \
-        "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
-  fi
-  phase install done "$w"
-  installed+=("$w")
-done
+  done
+fi
 
 # --- 7. clean up and say how to run it ---------------------------------------
 
@@ -706,13 +779,21 @@ elif confirm "Delete the staging copy in $staging to free its space?" y; then
   phase cleanup done
 fi
 
-served="${model_id}_${installed[0]}-Bit"
-if [[ -n "$start_cmd" ]]; then
-  start_line="$start_cmd --model $served"
-elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
-  start_line="stowaway --model $served"
+if [[ "$model_type" == "gemma4" ]]; then
+  if command -v gemma >/dev/null 2>&1 && [[ "$model_id" == "gemma-4" ]]; then
+    start_line="gemma"
+  else
+    start_line="~/.tinytitan/bin/TinyTitanServer --model $models_dir/${model_id}_4Bit --port 8083"
+  fi
 else
-  start_line="TINYTITAN_MODELS_DIR=\"$models_dir\" stowaway --model $served"
+  served="${model_id}_${installed[0]}-Bit"
+  if [[ -n "$start_cmd" ]]; then
+    start_line="$start_cmd --model $served"
+  elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
+    start_line="stowaway --model $served"
+  else
+    start_line="TINYTITAN_MODELS_DIR=\"$models_dir\" stowaway --model $served"
+  fi
 fi
 if (( JSON )); then
   installs=""
@@ -730,7 +811,7 @@ done
 echo
 say "Start it:"
 say "  $start_line"
-if [[ -z "$start_cmd" && "$models_dir" != "$DEFAULT_MODELS" ]]; then
+if [[ "$model_type" != "gemma4" && -z "$start_cmd" && "$models_dir" != "$DEFAULT_MODELS" ]]; then
   say "(the launcher reads one models folder; put that export in ~/.zshrc to make it stick)"
 fi
 say "First check: ask it to complete \"The capital of France is\" and expect Paris."

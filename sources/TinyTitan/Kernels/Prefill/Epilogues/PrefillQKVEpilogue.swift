@@ -47,7 +47,7 @@ final class PrefillQKVEpilogue {
         precondition(headDim > 0 && headDim % 2 == 0, "headDim must be positive and even")
         precondition(numQHeads > 0, "numQHeads must be positive")
         precondition(numKVHeads > 0, "numKVHeads must be positive")
-        precondition(rotaryDim > 0 && rotaryDim % 2 == 0 && rotaryDim <= headDim,
+        precondition(rotaryDim >= 0 && rotaryDim % 2 == 0 && rotaryDim <= headDim,
                      "rotaryDim must be even and fit inside one head")
         precondition(qTokenStrideElements >= numQHeads * headDim,
                      "Q token stride is too small")
@@ -78,6 +78,7 @@ final class PrefillQKVEpilogue {
                                 numHeads: numKVHeads,
                                 tokenStrideElements: kvTokenStrideElements,
                                 eps: eps)
+        guard rotaryDim > 0 else { return }
         if let mrope {
             // Image rows carry three different positions; the whole chunk
             // takes them from the table, text rows included.
@@ -140,12 +141,12 @@ final class PrefillQKVEpilogue {
                        kvTokenStrideElements: UInt32,
                        theta: Float,
                        rotatedPairs: UInt32,
-                       eps: Float) throws {
+                       eps: Float,
+                       normalizeV: Bool = true) throws {
         precondition(queryCount > 0, "queryCount must be positive")
         precondition(headDim > 0 && headDim % 2 == 0, "headDim must be positive and even")
         precondition(numQHeads > 0, "numQHeads must be positive")
         precondition(numKVHeads > 0, "numKVHeads must be positive")
-        precondition(rotatedPairs > 0, "rotatedPairs must be positive")
         precondition(rotatedPairs * 2 <= headDim, "rotatedPairs must fit inside one head")
         precondition(qTokenStrideElements >= numQHeads * headDim,
                      "Q token stride is too small")
@@ -176,16 +177,20 @@ final class PrefillQKVEpilogue {
                                 numHeads: numKVHeads,
                                 tokenStrideElements: kvTokenStrideElements,
                                 eps: eps)
-        try perHeadNorm.encodeNoScale(commandBuffer: commandBuffer,
-                                  x: v,
-                                  xOffset: vOffset,
-                                  out: v,
-                                  outOffset: vOffset,
-                                  queryCount: queryCount,
-                                  headDim: headDim,
-                                  numHeads: numKVHeads,
-                                  tokenStrideElements: kvTokenStrideElements,
-                                  eps: eps)
+        if normalizeV {
+            try perHeadNorm.encodeNoScale(commandBuffer: commandBuffer,
+                                      x: v,
+                                      xOffset: vOffset,
+                                      out: v,
+                                      outOffset: vOffset,
+                                      queryCount: queryCount,
+                                      headDim: headDim,
+                                      numHeads: numKVHeads,
+                                      tokenStrideElements: kvTokenStrideElements,
+                                      eps: eps)
+        }
+
+        guard rotatedPairs > 0 else { return }
 
         if rotatedPairs * 2 == headDim {
             try rope.encodeDefaultNeox(commandBuffer: commandBuffer,

@@ -385,6 +385,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Nil at a layer that runs no shared-expert stage: LFM2's routed layers,
     /// which have no shared expert (`ArchConfig.layerRunsSharedStage`).
     let sharedExpertProjections: [LayerSharedExpertProjections?]
+    let layerSoftmaxOffsets: [MTLBuffer?]
 
     /// The shared-expert (or dense FFN) projections of a layer that has them.
     /// Throws rather than trapping when a path asks a layer that has none.
@@ -693,6 +694,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             || cfg.hasLinearAttentionLayers
             // LFM2's plain residual adds run through it too.
             || cfg.hasShortConvLayers
+            // Any architecture without hyper-connections routes its residual
+            // adds through elementwise.
+            || !cfg.hyperConnections.enabled
         self.elementwise = needsElementwise ? try Elementwise(context: context) : nil
         self.activationDumpDirectory = ProcessInfo.processInfo
             .environment["TINYTITAN_ACT_DUMP"].map { URL(fileURLWithPath: $0) }
@@ -783,7 +787,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
         let device = context.device
         let D = cfg.hiddenSize
-        let F = cfg.intermediateSize
+        let F = cfg.maxIntermediateSize
         let maxQ = cfg.numHeads * max(cfg.headDim, cfg.fullHeadDim)
 
         func buf(_ count: Int,
@@ -945,13 +949,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 sharedViews.append(nil)
                 continue
             }
+            let F_L = cfg.layerIntermediateSize(L)
             let gate = try model.sharedExpertGate(layer: L)
             let up = try model.sharedExpertUp(layer: L)
             let down = try model.sharedExpertDown(layer: L)
             sharedViews.append(LayerSharedExpertProjections(
-                gate: sharedProj(gate, rows: UInt32(F), cols: UInt32(D)),
-                up: sharedProj(up, rows: UInt32(F), cols: UInt32(D)),
-                down: sharedProj(down, rows: UInt32(D), cols: UInt32(F)),
+                gate: sharedProj(gate, rows: UInt32(F_L), cols: UInt32(D)),
+                up: sharedProj(up, rows: UInt32(F_L), cols: UInt32(D)),
+                down: sharedProj(down, rows: UInt32(D), cols: UInt32(F_L)),
                 scalarGate: cfg.sharedExpertGated
                     ? try model.sharedExpertScalarGate(layer: L) : nil))
         }
@@ -1009,6 +1014,25 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
         self.onesPerExpertScale = try bf16OnesBuffer(count: cfg.numExperts,
                                                      label: "per_expert_scale.ones")
+        var softmaxOffsets: [MTLBuffer?] = []
+        softmaxOffsets.reserveCapacity(cfg.numLayers)
+        for L in 0..<cfg.numLayers {
+            if cfg.family == .flint {
+                let view = try model.softmaxOffset(layer: L)
+                let byteCount = cfg.numHeads * MemoryLayout<UInt16>.size
+                guard let buf = device.makeBuffer(
+                    bytes: view.buffer.contents().advanced(by: Int(view.offset)),
+                    length: byteCount,
+                    options: .storageModeShared) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                buf.label = "flint.softmaxOffset.L\(L)"
+                softmaxOffsets.append(buf)
+            } else {
+                softmaxOffsets.append(nil)
+            }
+        }
+        self.layerSoftmaxOffsets = softmaxOffsets
         if profile.keepExpertCacheWired {
             model.setKeepExpertCacheWired(true)
             model.setExpertCachePinned(true)

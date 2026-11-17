@@ -141,11 +141,12 @@ final class PrefillAttention {
                              keepIndices: MTLBuffer? = nil,
                              keepIndexStride: Int = 0,
                              keepCounts: MTLBuffer? = nil,
-                             path: RuntimePrefillAttentionPath = .causalTiled) throws {
+                             path: RuntimePrefillAttentionPath = .causalTiled,
+                             softmaxOffset: MTLBuffer? = nil) throws {
         validate(params)
 
-        let requestsTensorOps = path == .fullTensorOps2DPreferred
-            || path == .fullTensorOps2DValidityV2
+        let requestsTensorOps = (path == .fullTensorOps2DPreferred
+            || path == .fullTensorOps2DValidityV2) && softmaxOffset == nil
         // The pinned model uses 512/16/2 only for full attention; its
         // sliding-window layers use 256/16/8. A future model that reuses this
         // shape for sliding attention must add a full-visibility check here.
@@ -185,7 +186,8 @@ final class PrefillAttention {
                 try encodeFlash(commandBuffer: commandBuffer, pipeline: flash,
                                 q: q, qOffset: qOffset, k: k, kOffset: kOffset,
                                 v: v, vOffset: vOffset, out: out, outOffset: outOffset,
-                                params: params)
+                                params: params,
+                                softmaxOffset: softmaxOffset)
                 return
             } else {
                 pipeline = causalTiledPipeline(kvRingCapacity: kvRingCapacity)
@@ -232,6 +234,9 @@ final class PrefillAttention {
         enc.setBuffer(keepIndices ?? emptyKeepMask, offset: 0, index: 8)
         enc.setBuffer(keepCounts ?? emptyKeepMask, offset: 0, index: 9)
         enc.setBytes(&indexStride, length: MemoryLayout<UInt32>.size, index: 10)
+        var useSink = UInt32(softmaxOffset != nil ? 1 : 0)
+        enc.setBuffer(softmaxOffset ?? emptyKeepMask, offset: 0, index: 11)
+        enc.setBytes(&useSink, length: MemoryLayout<UInt32>.size, index: 12)
         let groups = useTensorOps
             ? MTLSize(width: Int(params.queryCount),
                       height: Int(params.numQHeads) / 8,
@@ -314,7 +319,8 @@ final class PrefillAttention {
                              k: MTLBuffer, kOffset: Int,
                              v: MTLBuffer, vOffset: Int,
                              out: MTLBuffer, outOffset: Int,
-                             params: PrefillAttentionParams) throws {
+                             params: PrefillAttentionParams,
+                             softmaxOffset: MTLBuffer? = nil) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw PrefillAttentionError.commandEncoderFailed
         }
@@ -326,6 +332,9 @@ final class PrefillAttention {
         enc.setBuffer(out, offset: outOffset, index: 3)
         var p = params
         enc.setBytes(&p, length: MemoryLayout<PrefillAttentionParams>.stride, index: 4)
+        var useSink = UInt32(softmaxOffset != nil ? 1 : 0)
+        enc.setBuffer(softmaxOffset ?? emptyKeepMask, offset: 0, index: 5)
+        enc.setBytes(&useSink, length: MemoryLayout<UInt32>.size, index: 6)
         let qPerKV = Int(params.numQHeads / params.numKVHeads)
         enc.dispatchThreadgroups(
             MTLSize(width: (Int(params.queryCount) + 7) / 8,

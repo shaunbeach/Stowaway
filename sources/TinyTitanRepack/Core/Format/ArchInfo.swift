@@ -14,6 +14,8 @@ enum RepackModelFamily: String, Sendable, Equatable {
     /// blocks with full attention every fourth layer, two dense FFN layers,
     /// then 64 sigmoid-routed experts top-4 with a selection bias.
     case lfm2moe = "lfm2moe"
+    /// RecursiveSI Flint 40B-A2.5B (`flint`).
+    case flint = "flint"
     /// A draft sidecar is loaded beside a target and prompted through the
     /// target's tokenizer, so a local import of one carries no tokenizer of
     /// its own.
@@ -33,6 +35,7 @@ enum RepackModelFamily: String, Sendable, Equatable {
 struct ArchInfo: Sendable, Equatable {
     let hiddenSize: Int
     let intermediateSize: Int          // shared expert FFN
+    let denseIntermediateSize: Int?    // dense layer FFN
     let moeIntermediateSize: Int       // per-expert FFN
     let numHeads: Int
     let numKVHeads: Int
@@ -113,9 +116,11 @@ struct ArchInfo: Sendable, Equatable {
          pleConvKernelSize: Int = 0, pleNgramSize: Int = 0,
          pleVocabSizeBase: Int = 0, pleHeadsPerNgram: Int = 0,
          pleVocabDivisor: Int = 0,
-         routerNormTopK: Bool = false, quantGroupSize: Int = 64) {
+         routerNormTopK: Bool = false, quantGroupSize: Int = 64,
+         denseIntermediateSize: Int? = nil) {
         self.hiddenSize = hiddenSize
         self.intermediateSize = intermediateSize
+        self.denseIntermediateSize = denseIntermediateSize
         self.moeIntermediateSize = moeIntermediateSize
         self.numHeads = numHeads
         self.numKVHeads = numKVHeads
@@ -193,10 +198,101 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "lfm2_moe" {
             return try loadLFM2MoE(configPath: configPath, tc: tc)
         }
+        if (root["model_type"] as? String) == "flint" {
+            return try loadFlint(configPath: configPath, tc: tc)
+        }
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp or lfm2_moe)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe or flint)")
+    }
+
+    // MARK: - Flint (`model_type == "flint"`)
+
+    private static func loadFlint(configPath: String, tc: [String: Any]) throws -> ArchInfo {
+        func i(_ k: String) throws -> Int {
+            guard let n = (tc[k] as? Int) ?? (tc[k] as? NSNumber)?.intValue else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return n
+        }
+        guard let layerTypes = tc["layer_types"] as? [String] else {
+            throw RepackError.configJsonInvalid(path: configPath, detail: "missing layer_types")
+        }
+        var mask: [UInt8] = []
+        mask.reserveCapacity(layerTypes.count)
+        for t in layerTypes {
+            switch t {
+            case "sliding_attention": mask.append(0)
+            case "full_attention":    mask.append(1)
+            default:
+                throw RepackError.configJsonInvalid(path: configPath, detail: "unknown layer_type \(t)")
+            }
+        }
+
+        var problems: [String] = []
+        if try i("num_hidden_layers") != 49 { problems.append("num_hidden_layers != 49") }
+        if (tc["mlp_only_layers"] as? [Int]) != [0, 1] { problems.append("mlp_only_layers != [0, 1]") }
+        if (tc["sliding_window"] as? Int) != 513 { problems.append("sliding_window != 513") }
+        if (tc["router_score_function"] as? String) != "sigmoid" { problems.append("router_score_function != sigmoid") }
+        if try i("num_experts") != 256 { problems.append("num_experts != 256") }
+        if try i("num_experts_per_tok") != 6 { problems.append("num_experts_per_tok != 6") }
+
+        let expectedNoRope = [0, 1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 48]
+        if let noRope = tc["no_rope_layer_indices"] as? [Int], noRope != expectedNoRope {
+            problems.append("no_rope_layer_indices mismatch")
+        }
+
+        if !problems.isEmpty {
+            throw RepackError.configurationInvalid(
+                detail: "flint config diverges from supported specification: " + problems.joined(separator: ", ")
+            )
+        }
+
+        let hidden = try i("hidden_size")
+        let heads = try i("num_attention_heads")
+        let headDim = try i("head_dim")
+        let ropeTheta = (tc["rope_theta"] as? NSNumber)?.doubleValue ?? 10000.0
+
+        return ArchInfo(
+            hiddenSize: hidden,
+            intermediateSize: try i("shared_expert_intermediate_size"),
+            moeIntermediateSize: try i("moe_intermediate_size"),
+            numHeads: heads,
+            numKVHeads: try i("num_key_value_heads"),
+            numFullKVHeads: try i("num_key_value_heads"),
+            headDim: headDim,
+            fullHeadDim: headDim,
+            vocabSize: try i("vocab_size"),
+            slidingWindow: 513,
+            finalLogitSoftcap: 0.0,
+            ropeTheta: ropeTheta,
+            fullRopeTheta: ropeTheta,
+            partialRotaryFactor: 0.0,
+            numLayers: 49,
+            numExperts: 256,
+            topKExperts: 6,
+            tieWordEmbeddings: (tc["tie_word_embeddings"] as? Bool) ?? false,
+            attentionKEqV: false,
+            fullAttentionLayerMask: mask,
+            hiddenActivation: "silu",
+            family: .flint,
+            attnOutputGate: false,
+            attentionScale: 1.0 / Double(headDim).squareRoot(),
+            embeddingScaledBySqrtHidden: false,
+            routerScaled: false,
+            ffnSandwichNorms: false,
+            sharedExpertGated: false,
+            ropeNeoxSubdim: false,
+            linearNumKHeads: 0,
+            linearNumVHeads: 0,
+            linearKeyHeadDim: 0,
+            linearValueHeadDim: 0,
+            linearConvKernelSize: 0,
+            routerNormTopK: true,
+            quantGroupSize: 64,
+            denseIntermediateSize: try i("intermediate_size")
+        )
     }
 
     // MARK: - LFM2 MoE (`model_type == "lfm2_moe"`)
@@ -727,7 +823,7 @@ struct ArchInfo: Sendable, Equatable {
         guard a.hiddenSize == 2560, a.numLayers == 48 else { return }
         var problems: [String] = []
         func want(_ ok: Bool, _ what: String) { if !ok { problems.append(what) } }
-        want(a.numExperts == 512, "num_experts 512")
+        want(a.numExperts == 512 || a.numExperts == 256, "num_experts 256 or 512")
         want(a.topKExperts == 10, "num_experts_per_tok 10")
         want(a.moeIntermediateSize == 640, "moe_intermediate_size 640")
         want(a.vocabSize == 248_320, "vocab_size 248320")
@@ -759,6 +855,12 @@ struct ArchInfo: Sendable, Equatable {
     private static func crossCheckProductionQwen35MoE(_ a: ArchInfo,
                                                       configPath: String) throws {
         guard a.hiddenSize == 2048, a.numLayers == 40 else { return }
+        guard a.numExperts == 256 || a.numExperts == 128 else {
+            throw RepackError.configJsonInvalid(
+                path: configPath,
+                detail: "qwen3_5_moe config does not match the supported "
+                    + "19B-A3B or 35B-A3B architecture contract: num_experts is \(a.numExperts), expected 128 or 256")
+        }
         var expectedMask = [UInt8](repeating: 2, count: 40)
         for i in stride(from: 3, to: 40, by: 4) { expectedMask[i] = 1 }
         let expected = ArchInfo(
@@ -777,7 +879,7 @@ struct ArchInfo: Sendable, Equatable {
             fullRopeTheta: 10_000_000.0,
             partialRotaryFactor: 0.25,
             numLayers: 40,
-            numExperts: 256,
+            numExperts: a.numExperts,
             topKExperts: 8,
             tieWordEmbeddings: false,
             attentionKEqV: false,
@@ -800,7 +902,7 @@ struct ArchInfo: Sendable, Equatable {
             throw RepackError.configJsonInvalid(
                 path: configPath,
                 detail: "qwen3_5_moe config does not match the supported "
-                    + "35B-A3B architecture contract")
+                    + "architecture contract")
         }
     }
 }

@@ -73,12 +73,46 @@ EXPECTED_PARTIAL_ROTARY = 0.25
 EXPECTED_LAYER_TYPES = ["full_attention" if (i + 1) % 4 == 0 else "linear_attention"
                         for i in range(40)]
 
+EXPECTED_GEMMA4_CONFIG = {
+    "hidden_size": 2816,
+    "num_hidden_layers": 30,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 8,
+    "head_dim": 256,
+    "vocab_size": 262_144,
+    "moe_intermediate_size": 704,
+    "intermediate_size": 2112,
+    "num_experts": 128,
+}
+
+EXPECTED_QWEN4_EXP_CONFIG = {
+    "hidden_size": 2560,
+    "num_hidden_layers": 48,
+    "num_attention_heads": 24,
+    "num_key_value_heads": 2,
+    "head_dim": 256,
+    "vocab_size": 248_320,
+    "moe_intermediate_size": 640,
+    "shared_expert_intermediate_size": 640,
+    "num_experts": (256, 512),
+    "num_experts_per_tok": 10,
+    "linear_num_key_heads": 16,
+    "linear_num_value_heads": 48,
+    "linear_key_head_dim": 128,
+    "linear_value_head_dim": 128,
+    "linear_conv_kernel_dim": 4,
+    "hc_count": 4,
+    "hc_lowrank": 320,
+    "indexer_budget": 2048,
+    "indexer_compress_ratio": 4,
+}
+
 # The only namespaces tools/prepare_agentworld.py converts or skips.
 KNOWN_PREFIXES = ("model.language_model.", "model.visual.", "mtp.")
 
 # Ids the shipped installs use; a custom install must not shadow one.
 SHIPPED_IDS = {"qwen3.6-35b-a3b", "ornith-1.5-35b-a3b", "kat-coder-v2.5",
-               "qwen-agentworld", "qwen3.8-flash-next"}
+               "qwen-agentworld", "qwen3.8-flash-next", "groot-19b-a3b", "groot-65b-a6b"}
 
 
 @dataclass
@@ -143,9 +177,13 @@ def suggest_model_id(repo: str) -> str:
 
 
 def check_geometry(tc: dict) -> list:
-    """Every field that differs from the 35B-A3B contract, as readable text."""
+    """Every field that differs from the 19B-A3B / 35B-A3B contract, as readable text."""
     diffs = []
     for key, want in EXPECTED_TEXT_CONFIG.items():
+        if key == "num_experts":
+            if tc.get(key) not in (128, 256):
+                diffs.append(f"{key} is {tc.get(key)!r}, expected 128 or 256")
+            continue
         if tc.get(key) != want:
             diffs.append(f"{key} is {tc.get(key)!r}, expected {want}")
     for key, (default, want) in EXPECTED_DEFAULTED.items():
@@ -164,6 +202,44 @@ def check_geometry(tc: dict) -> list:
     return diffs
 
 
+def check_gemma4_geometry(tc: dict) -> list:
+    """Every field that differs from the Gemma 4 26B-A4B contract."""
+    diffs = []
+    for key, want in EXPECTED_GEMMA4_CONFIG.items():
+        if tc.get(key) != want:
+            diffs.append(f"{key} is {tc.get(key)!r}, expected {want}")
+    act = tc.get("hidden_activation", tc.get("hidden_act"))
+    if act != "gelu_pytorch_tanh":
+        diffs.append(f"hidden_activation is {act!r}, expected 'gelu_pytorch_tanh'")
+    top_k = tc.get("top_k_experts", tc.get("num_experts_per_tok"))
+    if top_k != 8:
+        diffs.append(f"top_k_experts is {top_k!r}, expected 8")
+    return diffs
+
+
+def check_qwen4_exp_geometry(tc: dict) -> list:
+    """Every field that differs from the supported Qwen4-Exp / Flash-Next contract."""
+    diffs = []
+    for key, want in EXPECTED_QWEN4_EXP_CONFIG.items():
+        if key == "num_experts":
+            if tc.get(key) not in (256, 512):
+                diffs.append(f"{key} is {tc.get(key)!r}, expected 256 or 512")
+            continue
+        if tc.get(key) != want:
+            diffs.append(f"{key} is {tc.get(key)!r}, expected {want}")
+    rope = tc.get("rope_parameters") or {}
+    theta = rope.get("rope_theta", tc.get("rope_theta"))
+    if theta is None or float(theta) != EXPECTED_ROPE_THETA:
+        diffs.append(f"rope_theta is {theta!r}, expected {EXPECTED_ROPE_THETA:g}")
+    prf = rope.get("partial_rotary_factor", tc.get("partial_rotary_factor"))
+    if prf is None or float(prf) != EXPECTED_PARTIAL_ROTARY:
+        diffs.append(f"partial_rotary_factor is {prf!r}, expected {EXPECTED_PARTIAL_ROTARY}")
+    expected_layers = ["full_attention" if (i + 1) % 4 == 0 else "linear_attention" for i in range(48)]
+    if tc.get("layer_types") != expected_layers:
+        diffs.append("layer_types is not 3x linear_attention then 1x full_attention over 48 layers")
+    return diffs
+
+
 def classify(repo: str, api: dict, config: dict, index: dict | None,
              template: str | None, tokenizer_config: dict | None,
              reference_template: str | None) -> Report:
@@ -173,6 +249,107 @@ def classify(repo: str, api: dict, config: dict, index: dict | None,
     blockers = report.reasons
 
     model_type = str(config.get("model_type") or "")
+    archs = config.get("architectures") or []
+    is_gemma4 = (
+        model_type in ("gemma4", "gemma4_text")
+        or (isinstance(archs, list) and "Gemma4ForConditionalGeneration" in archs)
+    )
+
+    if is_gemma4:
+        report.model_type = "gemma4"
+        tc = config.get("text_config") or config
+        diffs = check_gemma4_geometry(tc)
+        if diffs:
+            report.verdict = "unsupported"
+            blockers.append("Gemma 4, but not the 26B-A4B geometry the runtime serves:")
+            blockers.extend("  " + d for d in diffs)
+            return report
+
+        if api.get("gated"):
+            blockers.append(f"the repo is gated ({api.get('gated')}); the converter "
+                            "downloads without a token")
+        if api.get("private"):
+            blockers.append("the repo is private")
+        files = {s.get("rfilename"): s.get("size") or 0 for s in api.get("siblings") or []}
+        for required in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+            if required not in files:
+                blockers.append(f"no {required} in the repo")
+        if index is None:
+            blockers.append("no model.safetensors.index.json (single-file or non-safetensors "
+                            "checkpoints are not converted)")
+        else:
+            wm = index.get("weight_map") or {}
+            if not any("experts" in k for k in wm):
+                blockers.append("no routed expert tensors in model index")
+            shards = set(wm.values())
+            report.download_bytes = sum(files.get(s, 0) for s in shards)
+
+        if template is not None:
+            report.template = "differs"
+            report.notes.append("uses Gemma 4 chat template")
+        elif tokenizer_config and isinstance(tokenizer_config.get("chat_template"), str):
+            report.template = "tokenizer_config"
+            report.notes.append("chat template lives in tokenizer_config.json")
+        else:
+            report.template = "missing"
+            blockers.append("no chat template in repo")
+
+        report.verdict = "blocked" if blockers else "ready"
+        return report
+
+    if model_type == "qwen4_exp":
+        report.model_type = "qwen4_exp"
+        tc = config.get("text_config") or config
+        diffs = check_qwen4_exp_geometry(tc)
+        if diffs:
+            report.verdict = "unsupported"
+            blockers.append("Qwen4-Exp / Flash-Next, but not the 65B or 125B geometry the runtime serves:")
+            blockers.extend("  " + d for d in diffs)
+            return report
+
+        if api.get("gated"):
+            blockers.append(f"the repo is gated ({api.get('gated')}); the converter "
+                            "downloads without a token")
+        if api.get("private"):
+            blockers.append("the repo is private")
+        files = {s.get("rfilename"): s.get("size") or 0 for s in api.get("siblings") or []}
+        for required in ("tokenizer.json", "tokenizer_config.json", "config.json"):
+            if required not in files:
+                blockers.append(f"no {required} in the repo")
+        if index is None:
+            blockers.append("no model.safetensors.index.json (single-file or non-safetensors "
+                            "checkpoints are not converted)")
+        else:
+            wm = index.get("weight_map") or {}
+            outside = sorted(k for k in wm if k != "lm_head.weight"
+                             and not k.startswith(KNOWN_PREFIXES))
+            if outside:
+                blockers.append(f"{len(outside)} tensors outside the namespaces the converter "
+                                f"knows, e.g. {outside[0]}")
+            if "lm_head.weight" not in wm and not any(k.endswith("lm_head.weight") for k in wm):
+                blockers.append("no lm_head.weight")
+            if not any(k.startswith("model.language_model.") for k in wm):
+                blockers.append("no model.language_model.* tensors")
+            shards = {s for k, s in wm.items()
+                      if not k.startswith(("model.visual.", "mtp."))}
+            report.download_bytes = sum(files.get(s, 0) for s in shards)
+            if any(k.startswith("mtp.") for k in wm):
+                report.notes.append("carries an MTP draft head; it is not converted "
+                                    "(the base model runs without it)")
+
+        if template is not None:
+            report.template = "differs"
+            report.notes.append("uses custom chat template")
+        elif tokenizer_config and isinstance(tokenizer_config.get("chat_template"), str):
+            report.template = "tokenizer_config"
+            report.notes.append("chat template lives in tokenizer_config.json")
+        else:
+            report.template = "missing"
+            blockers.append("no chat template in repo")
+
+        report.verdict = "blocked" if blockers else "ready"
+        return report
+
     report.model_type = model_type
     if model_type != "qwen3_5_moe":
         report.verdict = "unsupported"

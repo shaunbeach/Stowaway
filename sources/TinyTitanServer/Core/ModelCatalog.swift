@@ -228,7 +228,7 @@ public struct ModelCatalog: Sendable {
             // listing it would offer a model that fails on first use.
             return .failure(ProbeFailure(
                 reason: "an MTP draft head (\(identity.family.rawValue)), served only beside its target"))
-        case .qwen36, .qwen38flash, .qwen35Dense, .gemma4, .lfm2moe:
+        case .qwen36, .qwen38flash, .qwen35Dense, .gemma4, .lfm2moe, .flint:
             break
         }
         guard GFTokenizer.tokenizerFolder(forModelDirectory: directory) != nil else {
@@ -332,6 +332,10 @@ public struct ModelCatalog: Sendable {
         "kat-coder-v2.5": "KAT-Coder-V2.5-Dev 35B-A3B",
         "qwen3.8-flash-next": "Qwen 3.8 Flash Next 125B-A6B",
         "lfm2.5-24b-a2b": "LFM2.5 24B-A2B",
+        "lfm2.5-8b-a1b": "LFM2.5 8B-A1B",
+        "flint-40b-a2.5b": "Flint 40B-A2.5B",
+        "groot-19b-a3b": "Groot 19B-A3B",
+        "groot-65b-a6b": "Groot 65B-A6B",
         // The dense CPU models. Their snapshots carried these names in
         // `config.json -> display_name`, which only the snapshot probe reads;
         // the install probe has a manifest, and a manifest carries an id, not

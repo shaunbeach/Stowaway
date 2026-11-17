@@ -824,7 +824,7 @@ static inline void moe_phase1_gate_up_act_u16load_body(
 
     const float2 gu = moe_int4_gate_up_rows_simd_dev_vec_u16load(
         gW, gS, gB, uW, uS, uB, x, f, D, lane);
-    if (lane == 0) acts[slot * F + f] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 static inline void moe_phase1_gate_up_act_subset_u16load_body(
@@ -860,7 +860,7 @@ static inline void moe_phase1_gate_up_act_subset_u16load_body(
 
     const float2 gu = moe_int4_gate_up_rows_simd_dev_vec_u16load(
         gW, gS, gB, uW, uS, uB, x, f, D, lane);
-    if (lane == 0) acts[slot * F + f] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_u16load(
@@ -903,7 +903,7 @@ kernel void moe_phase1_gate_up_act_u16load(
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off),
         f, DD, lane);
-    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_subset_u16load(
@@ -947,7 +947,7 @@ kernel void moe_phase1_gate_up_act_subset_u16load(
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off),
         f, DD, lane);
-    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_u16load_r16(
@@ -1029,7 +1029,7 @@ kernel void moe_phase2_down_reduce_k8(
         float acc = float(residual[d]);
         acc += partial[0]; acc += partial[1]; acc += partial[2]; acc += partial[3];
         acc += partial[4]; acc += partial[5]; acc += partial[6]; acc += partial[7];
-        y[d] = half(acc);
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }
 
@@ -1054,7 +1054,7 @@ kernel void moe_affine_phase1_gate_up_act(
         (device const bfloat*)(base + re.gate_b_off), base + re.up_W_off,
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off), x, row, DD, lane);
-    if (lane == 0) acts[slot * FF + row] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 kernel void moe_affine_phase1_gate_up_act_subset(
@@ -1081,7 +1081,7 @@ kernel void moe_affine_phase1_gate_up_act_subset(
         (device const bfloat*)(base + re.gate_b_off), base + re.up_W_off,
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off), x, row, DD, lane);
-    if (lane == 0) acts[slot * FF + row] = half(moe_hidden_activation(gu.x) * gu.y);
+    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
 }
 
 kernel void moe_affine_phase2_down_reduce_k8(
@@ -1111,7 +1111,7 @@ kernel void moe_affine_phase2_down_reduce_k8(
     if (sg == 0 && lane == 0) {
         float acc = float(residual[d]);
         for (uint i = 0; i < 8u; ++i) acc += partial[i];
-        y[d] = half(acc);
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }
 
@@ -1163,7 +1163,7 @@ kernel void moe_phase2_down_reduce_kn(
         // Summed in slot order so the result is bit-identical to the k8
         // kernel's unrolled chain when k == 8.
         for (uint i = 0; i < K; ++i) acc += partial[i];
-        y[d] = half(acc);
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }
 
@@ -1200,7 +1200,7 @@ kernel void moe_affine_phase2_down_reduce_kn(
         float acc = float(residual[d]);
         // K, not 8: this variant exists precisely because k differs.
         for (uint i = 0; i < K; ++i) acc += partial[i];
-        y[d] = half(acc);
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }
 
@@ -1349,8 +1349,8 @@ kernel void moe_phase1_gate_up_act_u16load_v2(
     const float g0 = simd_sum(g_acc0), u0 = simd_sum(u_acc0);
     const float g1 = simd_sum(g_acc1), u1 = simd_sum(u_acc1);
     if (lane == 0) {
-        acts[slot0 * FF + f0] = half(moe_hidden_activation(g0) * u0);
-        if (two) acts[slot1 * FF + f1] = half(moe_hidden_activation(g1) * u1);
+        acts[slot0 * FF + f0] = half(clamp(moe_hidden_activation(g0) * u0, -65504.0f, 65504.0f));
+        if (two) acts[slot1 * FF + f1] = half(clamp(moe_hidden_activation(g1) * u1, -65504.0f, 65504.0f));
     }
 }
 
@@ -1438,7 +1438,7 @@ kernel void moe_phase1_wide_gate_up_act(
     const float s = xsum[lane];
     const float g = simd_sum(fma(float(gS[lane]), gd, float(gB[lane]) * s));
     const float u = simd_sum(fma(float(uS[lane]), ud, float(uB[lane]) * s));
-    if (lane == 0) acts[slot * F + f] = half(moe_hidden_activation(g) * u);
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(g) * u, -65504.0f, 65504.0f));
 }
 
 // Phase 2 (down, weighted sum, residual): 32 / K rows per threadgroup, one
@@ -1501,6 +1501,6 @@ kernel void moe_phase2_wide_down_reduce(
     if (e == 0 && lane == 0 && d < D) {
         float acc = float(residual[d]);
         for (uint i = 0; i < K; ++i) acc += partial[r * K + i];
-        y[d] = half(acc);
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }

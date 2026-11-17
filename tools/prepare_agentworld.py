@@ -82,6 +82,11 @@ MODELS = {
     # (`VOCAB_ROWS`). Its tokenizer.json also carries the wrong pre-tokenizer
     # (`fix_pretokenizer`).
     "minicpmv47": ("openbmb/MiniCPM-V-4.7-35B-A3B", "f0e255279f110702b24e4cb67eddb137ee00ec30"),
+    # Groot-19B-A3B-261023: GrootTeam's 50%-pruned routed-expert reasoning model
+    # based on Qwen3.6-35B-A3B: 40 layers, 128 routed experts top-8 (fused
+    # gate_up_proj and down_proj), 1 shared expert, identical hidden 2048,
+    # GDN and attention dimensions, untied head, 1-layer MTP draft skipped.
+    "groot19":    ("GrootTeam/Groot-19B-A3B-261023", "d089dadfe280289b2f3cd2ae9ef9796c2495529a"),
 }
 REPO = MODELS["agentworld"][0]
 COMMIT = MODELS["agentworld"][1]

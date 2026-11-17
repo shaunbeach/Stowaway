@@ -941,7 +941,7 @@ extension RealForwardRunner {
                                             scratchAct: scratch.sharedActScratch,
                                             queryCount: t,
                                             d: D,
-                                            intermediate: cfg.intermediateSize,
+                                            intermediate: cfg.layerIntermediateSize(L),
                                             xStrideElements: D,
                                             yStrideElements: D)
         sharedCB.commit()
@@ -1407,6 +1407,12 @@ extension RealForwardRunner {
                     tailError = nil
                     throw error
                 }
+                if activationDumpActive(position: startPosition), L <= dumpLayerLimit {
+                    dumpActivationPrivate("L\(L)_shared_out", scratch.h1, count: t * D, position: startPosition)
+                    dumpActivationPrivate("L\(L)_routed_out", scratch.h2, count: t * D, position: startPosition)
+                    dumpActivationPrivate("L\(L)_route_partials", scratch.routePartials, count: t * cfg.topKExperts * D, position: startPosition)
+                    dumpActivationPrivate("L\(L)_gate_up_act", scratch.routedGateUpActScratch, count: scratch.layout.routedGateUpActElements, position: startPosition)
+                }
                 if L + 1 < cfg.numLayers {
                     guard let nextCB = ctx.queue.makeCommandBuffer() else {
                         throw ModelError.residentBufferWrapFailed
@@ -1566,6 +1572,18 @@ extension RealForwardRunner {
         try encodePostAttentionPrefill(cb: cb, layer: L, views: views,
                                        scratch: scratch, tokens: t,
                                        hiddenSize: D, eps: eps)
+        if activationDumpActive(position: startPosition), L <= dumpLayerLimit {
+            dumpActivationDeferred("L\(L)_attn_out", scratch.attentionOutput,
+                                   count: t * qDim, position: startPosition)
+            dumpActivationDeferred("L\(L)_after_o", scratch.h1,
+                                   count: t * D, position: startPosition)
+            dumpActivationDeferred("L\(L)_after_attn", scratch.hidden,
+                                   count: t * D, position: startPosition)
+        }
+        if activationDumpActive(position: startPosition), L <= dumpLayerLimit {
+            dumpActivationDeferred("L\(L)_routedX", scratch.routedX,
+                                   count: t * D, position: startPosition)
+        }
         if pairRoutedMoE, t == 2 {
             try await encodeRoutedMoEVerifyPair(
                 cb: &cb, layer: L, views: views, scratch: scratch,

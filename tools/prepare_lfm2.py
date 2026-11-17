@@ -173,9 +173,13 @@ def main() -> int:
             bits = width(dest, args.experts_bits, args.rest_bits)
             if bits is None:
                 # The router is stored bf16 (the runtime's bf16 router path);
-                # norms, the conv kernel and the selection bias keep the source
-                # dtype.
-                writer.add(dest, w.astype(mx.bfloat16) if dest.endswith(".mlp.gate.weight") else w)
+                # norms and the conv kernel keep bf16; the selection bias is fp32
+                # (the router kernels read float*).
+                if dest.endswith(".mlp.gate.weight"):
+                    w = w.astype(mx.bfloat16)
+                elif dest.endswith(".expert_bias"):
+                    w = w.astype(mx.float32)
+                writer.add(dest, w)
                 continue
             wq, scales, biases = mx.quantize(w.astype(mx.bfloat16), group_size=GROUP, bits=bits)
             stem = dest[: -len(".weight")]
@@ -194,9 +198,12 @@ def main() -> int:
                               **dict(sorted(overrides.items()))}
     config["quantization_config"] = config["quantization"]
     (out / "config.json").write_text(json.dumps(config, indent=2))
+    hardened_template = Path(__file__).parent / "lfm2_chat_template.jinja"
     for f in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja",
               "generation_config.json", "LICENSE"):
-        if (src / f).exists():
+        if f == "chat_template.jinja" and hardened_template.exists():
+            shutil.copy2(hardened_template, out / f)
+        elif (src / f).exists():
             shutil.copy2(src / f, out / f)
     print(f"wrote {len(writer.weight_map)} tensors in {len(writer.files)} shards to {out}")
     return 0

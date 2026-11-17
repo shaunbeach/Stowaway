@@ -133,12 +133,17 @@ final class Attention {
         // they declare `device const uint*`, which is what the prefill side's
         // comment explains at length.
         guard let empty = context.device.makeBuffer(
+                  length: MemoryLayout<UInt32>.size, options: .storageModeShared),
+              let emptySinkBuf = context.device.makeBuffer(
                   length: MemoryLayout<UInt32>.size, options: .storageModeShared) else {
             throw MetalError.bufferAllocationFailed("attention keep-mask placeholder")
         }
         empty.contents().bindMemory(to: UInt32.self, capacity: 1).pointee = 0
         empty.label = "attention.keepMask.unused"
+        emptySinkBuf.contents().bindMemory(to: UInt32.self, capacity: 1).pointee = 0
+        emptySinkBuf.label = "attention.sink.unused"
         self.emptyKeepMask = empty
+        self.emptySink = emptySinkBuf
         self.splitInFlight = false
     }
 
@@ -207,6 +212,7 @@ final class Attention {
     /// One byte, bound whenever no selection is in play: Metal requires the
     /// argument, and `use_keep` is what actually turns the mask off.
     private let emptyKeepMask: MTLBuffer
+    private let emptySink: MTLBuffer
     private var splitInFlight: Bool
 
     /// Number of K/V chunks for a range of `effLen` positions — the split
@@ -256,7 +262,8 @@ final class Attention {
                           window: UInt32,
                           scale: Float? = nil,
                           ringCapacity: UInt32 = 0,
-                          kvFormat: KVView? = nil) throws {
+                          kvFormat: KVView? = nil,
+                          softmaxOffset: MTLBuffer? = nil) throws {
         precondition(numQHeads % numKVHeads == 0,
                      "numQHeads must be a multiple of numKVHeads for GQA")
         precondition(headDim <= 512,
@@ -271,7 +278,8 @@ final class Attention {
                     seqLen: seqLen, kvStart: kvStart, scale: sc,
                     preferGQASWA: true,
                     ringCapacity: ringCapacity,
-                    kvFormat: kvFormat)
+                    kvFormat: kvFormat,
+                    softmaxOffset: softmaxOffset)
     }
 
     /// Full attention. Separate normalization and RoPE make the cache streams
@@ -287,7 +295,8 @@ final class Attention {
                            seqLen: UInt32,
                            scale: Float? = nil,
                            kvFormat: KVView? = nil,
-                           keepMask: MTLBuffer? = nil) throws {
+                           keepMask: MTLBuffer? = nil,
+                           softmaxOffset: MTLBuffer? = nil) throws {
         precondition(numQHeads % numKVHeads == 0,
                      "numQHeads must be a multiple of numKVHeads for GQA")
         precondition(headDim <= 512,
@@ -303,7 +312,8 @@ final class Attention {
                     seqLen: seqLen, kvStart: 0, scale: sc,
                     preferGQASWA: false,
                     kvFormat: kvFormat,
-                    keepMask: keepMask)
+                    keepMask: keepMask,
+                    softmaxOffset: softmaxOffset)
     }
 
 
@@ -326,7 +336,8 @@ final class Attention {
                              preferGQASWA: Bool,
                              ringCapacity: UInt32 = 0,
                              kvFormat: KVView? = nil,
-                             keepMask: MTLBuffer? = nil) throws {
+                             keepMask: MTLBuffer? = nil,
+                             softmaxOffset: MTLBuffer? = nil) throws {
         precondition(Int(numQHeads) <= Self.maxQHeads,
                      "numQHeads \(numQHeads) exceeds split-KV scratch (max \(Self.maxQHeads))")
         precondition(Int(headDim) <= Self.maxHeadDim,
@@ -442,6 +453,9 @@ final class Attention {
         var hd2 = headDim, nc2 = UInt32(nChunks)
         p2.setBytes(&hd2, length: MemoryLayout<UInt32>.size, index: 4)
         p2.setBytes(&nc2, length: MemoryLayout<UInt32>.size, index: 5)
+        var useSink = UInt32(softmaxOffset != nil ? 1 : 0)
+        p2.setBuffer(softmaxOffset ?? emptySink, offset: 0, index: 6)
+        p2.setBytes(&useSink, length: MemoryLayout<UInt32>.size, index: 7)
         let combineTGWidth = min(Self.threadsPerGroup,
                                  Int(combinePSO.maxTotalThreadsPerThreadgroup))
         p2.dispatchThreadgroups(MTLSize(width: Int(numQHeads), height: 1, depth: 1),

@@ -51,6 +51,8 @@ public struct TensorSchema: Sendable {
     public let shortConvOutProj: @Sendable (Int) -> String
     public let shortConvKernel: @Sendable (Int) -> String
     public let routerExpertBias: @Sendable (Int) -> String
+    /// Flint learned attention sink per-head softmax offset logits.
+    public let softmaxOffset: @Sendable (Int) -> String
 
     /// The tensors of a sandwich-norm layer (`ArchConfig.ffnSandwichNorms`):
     /// a norm on the attention output before the residual add, separate
@@ -97,12 +99,14 @@ public struct TensorSchema: Sendable {
                 shortConvInProj: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.in_proj" },
                 shortConvOutProj: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.out_proj" },
                 shortConvKernel: @escaping @Sendable (Int) -> String = { _ in "no_short_conv.conv1d" },
-                routerExpertBias: @escaping @Sendable (Int) -> String = { _ in "no_router.expert_bias" }) {
+                routerExpertBias: @escaping @Sendable (Int) -> String = { _ in "no_router.expert_bias" },
+                softmaxOffset: @escaping @Sendable (Int) -> String = { _ in "no_softmax_offset" }) {
         self.sandwich = sandwich
         self.shortConvInProj = shortConvInProj
         self.shortConvOutProj = shortConvOutProj
         self.shortConvKernel = shortConvKernel
         self.routerExpertBias = routerExpertBias
+        self.softmaxOffset = softmaxOffset
         self.embedding = embedding
         self.lmHead = lmHead
         self.finalNorm = finalNorm
@@ -139,6 +143,7 @@ public struct TensorSchema: Sendable {
         case .qwen35Dense: return .qwen35Dense
         case .gemma4: return .gemma4
         case .lfm2moe: return .lfm2moe
+        case .flint: return .flint
         }
     }
 }

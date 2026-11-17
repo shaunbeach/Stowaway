@@ -394,12 +394,14 @@ void attention_decode_gqa_swa_partial(
 
 [[kernel, max_total_threads_per_threadgroup(kAttnThreads)]]
 void attention_decode_combine(
-    device const float* m_in         [[buffer(0)]],    // [num_q_heads * num_chunks]
-    device const float* d_in         [[buffer(1)]],
-    device const float* o_in         [[buffer(2)]],    // [num_q_heads * num_chunks * head_dim]
-    device       half*  out          [[buffer(3)]],    // [num_q_heads * head_dim]
-    constant     uint&  head_dim     [[buffer(4)]],
-    constant     uint&  num_chunks   [[buffer(5)]],
+    device const float*  m_in           [[buffer(0)]],    // [num_q_heads * num_chunks]
+    device const float*  d_in           [[buffer(1)]],
+    device const float*  o_in           [[buffer(2)]],    // [num_q_heads * num_chunks * head_dim]
+    device       half*   out            [[buffer(3)]],    // [num_q_heads * head_dim]
+    constant     uint&   head_dim       [[buffer(4)]],
+    constant     uint&   num_chunks     [[buffer(5)]],
+    device const bfloat* softmax_offset [[buffer(6)]],
+    constant     uint&   use_sink       [[buffer(7)]],
     uint tg_id           [[threadgroup_position_in_grid]],
     uint lid             [[thread_position_in_threadgroup]],
     uint lsize           [[threads_per_threadgroup]]
@@ -415,6 +417,13 @@ void attention_decode_combine(
     // max and denominator rather than pay a threadgroup reduction + barriers.
     float m_glob = -INFINITY;
     for (uint c = 0; c < NC; ++c) { m_glob = max(m_glob, m_row[c]); }
+
+    float sink_val = -INFINITY;
+    if (use_sink != 0 && softmax_offset != nullptr) {
+        sink_val = float(softmax_offset[q_head]);
+        m_glob = max(m_glob, sink_val);
+    }
+
     if (m_glob == -INFINITY) {
         // All chunks empty (e.g. seq_len == kv_start): zero the row rather
         // than producing NaN from exp(-inf - -inf).
@@ -423,6 +432,9 @@ void attention_decode_combine(
         return;
     }
     float D = 0.0f;
+    if (use_sink != 0 && sink_val != -INFINITY) {
+        D = attn_softmax_exp(sink_val - m_glob);
+    }
     for (uint c = 0; c < NC; ++c) { D += d_row[c] * attn_softmax_exp(m_row[c] - m_glob); }
     const float inv_d = (D > 0.0f) ? (1.0f / D) : 0.0f;
 

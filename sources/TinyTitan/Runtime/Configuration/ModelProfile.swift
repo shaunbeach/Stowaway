@@ -171,6 +171,39 @@ public struct ModelProfile: Sendable, Equatable {
         Key("qwen3.8-flash-next", 8): (Int(9.5 * Double(1 << 30)), 1, 4_096,
                                        GenerationDefaults.qwen38Thinking,
                                        true, true, false, false, true),
+        // Flint 40B-A2.5B: standard 4-bit MoE row.
+        Key("flint-40b-a2.5b", 4): (9 << 30, 1, 4_096,
+                                    GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
+                                    true, true, false, false, true),
+        // Groot-19B-A3B: 128-expert pruned Qwen3.6 MoE reasoning model. Total
+        // packed routed expert storage is ~9.8 GB at 4-bit; budget 8 GiB
+        // caches most active experts. Sampling is from generation_config.json:
+        // temperature 1.0, top-k 20, top-p 0.95.
+        Key("groot-19b-a3b", 4): (8 << 30, 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 1.0, topK: 20, topP: 0.95),
+                                  true, true, false, false, true),
+        Key("groot-19b-a3b", 8): (9 << 30, 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 1.0, topK: 20, topP: 0.95),
+                                  true, true, false, false, true),
+        // Groot-65B-A6B: 256-expert pruned Qwen4-Exp MoE reasoning model.
+        // Takes the Qwen3.8-Flash-Next prefetch depth and wired cache settings.
+        // Sampling is from generation_config.json: temperature 1.0, top-k 20, top-p 0.95.
+        Key("groot-65b-a6b", 4): (10 << 30, 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 1.0, topK: 20, topP: 0.95),
+                                  true, true, false, false, true),
+        Key("groot-65b-a6b", 8): (Int(9.5 * Double(1 << 30)), 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 1.0, topK: 20, topP: 0.95),
+                                  true, true, false, false, true),
+        // LFM2.5-8B-A1B: 32-expert short-conv/attention hybrid MoE reasoning model.
+        // Total packed routed expert storage is ~3.9 GB at 4-bit; budget 2 GiB caches
+        // over half of active experts. Sampling is from generation_config.json:
+        // temperature 0.2, top-k 80, repetition penalty 1.05.
+        Key("lfm2.5-8b-a1b", 4): (2 << 30, 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 0.2, topK: 80, topP: 1.0, repetitionPenalty: 1.05),
+                                  true, true, false, false, true),
+        Key("lfm2.5-8b-a1b", 8): (4 << 30, 1, 4_096,
+                                  GenerationDefaults.Sampling(temperature: 0.2, topK: 80, topP: 1.0, repetitionPenalty: 1.05),
+                                  true, true, false, false, true),
     ]
 
     /// Environment switches applied last. Read once per process.

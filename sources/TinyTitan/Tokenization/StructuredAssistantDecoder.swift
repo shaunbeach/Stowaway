@@ -265,6 +265,12 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                     emittedCalls += calls.count
                     return calls.map { .toolCall($0) }
                 }
+                if tokenizer.dialect == .flint {
+                    let call = try FlintToolCallParser().parse(
+                        text, allowedTools: allowedTools, id: idGenerator())
+                    emittedCalls += 1
+                    return [.toolCall(call)]
+                }
                 let call = try QwenToolCallParser().parse(
                     text, allowedTools: allowedTools, id: idGenerator())
                 emittedCalls += 1
@@ -277,7 +283,8 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         guard var tokens = toolTokens else { return nil }
         tokens.append(tokenID)
         guard tokens.count * MemoryLayout<Int32>.size <= max(QwenToolCallParser.maximumBytes,
-                                                              LFMToolCallParser.maximumBytes) else {
+                                                              max(LFMToolCallParser.maximumBytes,
+                                                                  FlintToolCallParser.maximumBytes)) else {
             failed = true
             throw ToolCallParserError.oversized
         }

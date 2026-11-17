@@ -595,6 +595,10 @@ public struct Model {
     public func kNorm(layer L: Int) throws -> TensorView {
         try resident(name: schema.kNorm(L))
     }
+    /// Flint learned attention sink softmax offsets, `[numHeads]` BF16.
+    public func softmaxOffset(layer L: Int) throws -> TensorView {
+        try resident(name: schema.softmaxOffset(L))
+    }
 
     // MARK: - Gated-DeltaNet linear attention (Qwen 3.6)
     //

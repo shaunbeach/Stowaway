@@ -354,10 +354,37 @@ extension Model {
 
         let checks = RuntimeSchemaChecks(residentIndex: residentIndex, quant: quant)
 
+        if try validateFamilyRootTensors(checks: checks, layout: layout,
+                                         manifest: manifest, config: config, quant: quant) {
+            return
+        }
+        // Resolved through the family's schema: this norm is not always
+        // `model.norm`, and not always `hiddenSize` wide. A hyper-connection
+        // family collapses its streams through a mixer whose norm spans the
+        // full residual.
+        try checks.requireBF16(
+            TensorSchema.schema(for: config.family).finalNorm,
+            count: config.hyperConnections.enabled
+                ? config.hiddenSize * config.hyperConnections.count
+                : config.hiddenSize)
+
+        try validateLayerSchema(checks: checks, layout: layout, config: config,
+                                quant: quant, overrides: manifest.quantOverrides)
+
+    }
+
+    private static func validateFamilyRootTensors(
+        checks: RuntimeSchemaChecks,
+        layout: PackedExpertsLayout,
+        manifest: Manifest,
+        config: ArchConfig,
+        quant: ManifestQuant
+    ) throws -> Bool {
         switch config.family {
         case .lfm2moe:  // its own layer stack, validated in full, not by the walk below
-            return try Self.validateLFM2Schema(checks: checks, layout: layout, config: config,
-                                               quant: quant, overrides: manifest.quantOverrides)
+            try Self.validateLFM2Schema(checks: checks, layout: layout, config: config,
+                                        quant: quant, overrides: manifest.quantOverrides)
+            return true
         case .gemma4:
             // Tied head: the embedding is the only vocabulary matrix.
             try checks.requireAffine("language_model.model.embed_tokens.weight",
@@ -440,20 +467,19 @@ extension Model {
                                      slot: quant.attention)
             try checks.requireBF16("pre_fc_norm_embedding.weight", count: config.hiddenSize)
             try checks.requireBF16("pre_fc_norm_hidden.weight", count: config.hiddenSize)
+        case .flint:
+            try checks.requireAffine("model.embed_tokens.weight",
+                                     rows: config.vocabSize,
+                                     columns: config.hiddenSize,
+                                     slot: quant.embedding)
+            try checks.requireAffine("lm_head.weight",
+                                     rows: config.vocabSize,
+                                     columns: config.hiddenSize,
+                                     slot: quant.slot(forTensorNamed: "lm_head",
+                                                      overrides: manifest.quantOverrides,
+                                                      fallback: quant.embedding))
         }
-        // Resolved through the family's schema: this norm is not always
-        // `model.norm`, and not always `hiddenSize` wide. A hyper-connection
-        // family collapses its streams through a mixer whose norm spans the
-        // full residual.
-        try checks.requireBF16(
-            TensorSchema.schema(for: config.family).finalNorm,
-            count: config.hyperConnections.enabled
-                ? config.hiddenSize * config.hyperConnections.count
-                : config.hiddenSize)
-
-        try validateLayerSchema(checks: checks, layout: layout, config: config,
-                                quant: quant, overrides: manifest.quantOverrides)
-
+        return false
     }
 
     /// LFM2 MoE: tied embedding, final norm, then per layer the two norms,
@@ -699,7 +725,7 @@ extension Model {
         }
     }
 
-    /// Per-layer norms, router, shared expert, attention and GDN tensors.
+    /// lint:allow-long per-layer norms, router, shared expert, attention and GDN tensors.
     private static func validateLayerTensors(
         checks: RuntimeSchemaChecks,
         config: ArchConfig,
@@ -720,16 +746,24 @@ extension Model {
         for layer in 0..<config.numLayers {
             try checks.requireBF16(schema.inputNorm(layer), count: blockNormWidth)
             try checks.requireBF16(schema.postAttnNorm(layer), count: blockNormWidth)
-            if !denseFFN {
+            if !denseFFN && !config.layerHasDenseFFN(layer) {
                 try checks.requireAffineOrBF16(schema.router(layer),
                                          rows: config.numExperts, columns: config.hiddenSize,
                                          slot: quant.router)
                 // The shared-expert scalar gate is quantized at the ROUTER's bit
                 // width (8-bit on the target checkpoint, 4-bit on the MTP
                 // sidecar), independent of the sharedExpert slot.
-                try checks.requireAffineOrBF16(schema.sharedExpertScalarGate(layer),
-                                         rows: 1, columns: config.hiddenSize,
-                                         slot: quant.router)
+                if config.sharedExpertGated {
+                    try checks.requireAffineOrBF16(schema.sharedExpertScalarGate(layer),
+                                             rows: 1, columns: config.hiddenSize,
+                                             slot: quant.router)
+                }
+                if config.routerSigmoidBias {
+                    try checks.requireBF16OrFP32(schema.routerExpertBias(layer), count: config.numExperts)
+                }
+            }
+            if config.family == .flint {
+                try checks.requireBF16OrFP32(schema.softmaxOffset(layer), count: config.numHeads)
             }
             // Each projection resolves its own width: a dense install declares
             // `mlp.*` per tensor (4-bit) while the sharedExpert slot says 8, and
@@ -738,14 +772,15 @@ extension Model {
                 quant.slot(forTensorNamed: name, overrides: overrides,
                            fallback: quant.sharedExpert)
             }
+            let interSize = config.layerIntermediateSize(layer)
             try checks.requireAffine(schema.sharedExpertGate(layer),
-                                     rows: config.intermediateSize, columns: config.hiddenSize,
+                                     rows: interSize, columns: config.hiddenSize,
                                      slot: ffnSlot(schema.sharedExpertGate(layer)))
             try checks.requireAffine(schema.sharedExpertUp(layer),
-                                     rows: config.intermediateSize, columns: config.hiddenSize,
+                                     rows: interSize, columns: config.hiddenSize,
                                      slot: ffnSlot(schema.sharedExpertUp(layer)))
             try checks.requireAffine(schema.sharedExpertDown(layer),
-                                     rows: config.hiddenSize, columns: config.intermediateSize,
+                                     rows: config.hiddenSize, columns: interSize,
                                      slot: ffnSlot(schema.sharedExpertDown(layer)))
 
             // Each projection resolves its own width: a dense install keeps
@@ -756,9 +791,10 @@ extension Model {
                 quant.slot(forTensorNamed: name, overrides: overrides, fallback: fallback)
             }
             if config.layerIsFull(layer) {
-                // Gate-packed [query ; gate] q_proj: 2 * heads * headDim rows.
+                // Gate-packed [query ; gate] q_proj: 2 * heads * headDim rows when attnOutputGate is true.
+                let qMultiplier = config.attnOutputGate ? 2 : 1
                 let queryDimension = try checks.checkedIntMultiply(
-                    2 * config.numHeads, config.fullHeadDim,
+                    qMultiplier * config.numHeads, config.fullHeadDim,
                     field: "layer \(layer) query")
                 let kvDimension = try checks.checkedIntMultiply(
                     config.numFullKVHeads, config.fullHeadDim,
@@ -803,6 +839,31 @@ extension Model {
                 try checks.requireBF16OrFP32(schema.gdnDtBias(layer), count: la.numVHeads)
                 try checks.requireBF16OrFP32(schema.gdnNorm(layer),
                                        count: la.valueHeadDim)
+            } else {
+                let qMultiplier = config.attnOutputGate ? 2 : 1
+                let queryDimension = try checks.checkedIntMultiply(
+                    qMultiplier * config.numHeads, config.headDim,
+                    field: "layer \(layer) query")
+                let kvDimension = try checks.checkedIntMultiply(
+                    config.numKVHeads, config.headDim,
+                    field: "layer \(layer) key/value")
+                try checks.requireBF16(schema.qNorm(layer),
+                                       count: config.headDim)
+                try checks.requireBF16(schema.kNorm(layer),
+                                       count: config.headDim)
+                try checks.requireAffine(schema.qProj(layer),
+                                         rows: queryDimension, columns: config.hiddenSize,
+                                         slot: roleSlot(schema.qProj(layer), quant.attention))
+                try checks.requireAffine(schema.kProj(layer),
+                                         rows: kvDimension, columns: config.hiddenSize,
+                                         slot: roleSlot(schema.kProj(layer), quant.attention))
+                try checks.requireAffine(schema.vProj(layer),
+                                         rows: kvDimension, columns: config.hiddenSize,
+                                         slot: roleSlot(schema.vProj(layer), quant.attention))
+                try checks.requireAffine(schema.oProj(layer),
+                                         rows: config.hiddenSize,
+                                         columns: config.numHeads * config.headDim,
+                                         slot: roleSlot(schema.oProj(layer), quant.attention))
             }
         }
 

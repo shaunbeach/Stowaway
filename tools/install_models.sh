@@ -50,6 +50,10 @@ CATALOGUE=(
   "qwen38flash-mtp|qwen3.8-flash-next_125B_A6B_MTP_4Bit|4|convert_qwen38_mtp"
   "katcoder|kat-coder-v2.5_35B_A3B_4Bit|4|convert_qwen35moe|katcoder|katcoder-8bit"
   "katcoder-8bit|kat-coder-v2.5_35B_A3B_8Bit|8|convert_qwen35moe|katcoder|katcoder"
+  "groot19|groot-19B_A3B_4Bit|4|convert_qwen35moe|groot19|groot19-8bit"
+  "groot19-8bit|groot-19B_A3B_8Bit|8|convert_qwen35moe|groot19|groot19"
+  "groot65|groot-65B_A6B_4Bit|4|convert_groot65"
+  "groot65-8bit|groot-65B_A6B_8Bit|8|convert_groot65"
   "agentworld|qwen-agentworld_35B_A3B_4Bit|4|convert_qwen35moe|agentworld|agentworld-8bit"
   "agentworld-8bit|qwen-agentworld_35B_A3B_8Bit|8|convert_qwen35moe|agentworld|agentworld"
   # The dense Qwen 3.5 models. Small enough to run on the CPU, and the only
@@ -71,6 +75,8 @@ Coverage
   Qwen3.8-Flash-Next        4-bit, 8-bit, MTP draft
   Qwen-AgentWorld 35B-A3B   4-bit, 8-bit
   KAT-Coder-V2.5-Dev 35B-A3B 4-bit, 8-bit
+  Groot 19B-A3B             4-bit, 8-bit
+  Groot 65B-A6B             4-bit, 8-bit
   Qwen 3.5 2B / 4B / 9B     4-bit, 8-bit (CPU models)
 
 Sources
@@ -82,7 +88,7 @@ Sources
   shared-expert gate, the DeltaNet gating projections and every norm stay
   at bf16 in both widths.
 
-  convert_qwen35moe   tools/prepare_agentworld.py --model {ornith15,qwen36,agentworld,katcoder}
+  convert_qwen35moe   tools/prepare_agentworld.py --model {ornith15,qwen36,agentworld,katcoder,groot19}
                       One ~70 GB download yields both widths, so
                       `<name> both` installs 4-bit and 8-bit for the cost of
                       one fetch; one width alone already converts both and
@@ -233,6 +239,49 @@ install_one() {
         "$BIN" --input-snapshot ".build/qwen38-affine-${width}bit" \
             --model-id qwen3.8-flash-next ${share_arg:+"$share_arg"} --output "$MODELS/$dir"
         ;;
+      convert_groot65)
+        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        local endpoint_arg=""
+        if [[ -n "${HF_ENDPOINT:-}" ]]; then endpoint_arg="--endpoint=${HF_ENDPOINT}"; fi
+        local reuse_arg=""
+        local loc
+        for loc in "$MODELS/qwen3.8-flash-next_125B_A6B_4Bit" "$HOME/.tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit" "/Volumes/T7/tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit"; do
+          if [[ -f "$loc/ngram_table.bin" ]]; then
+            reuse_arg="--reuse-ngram-table=$loc"
+            break
+          fi
+        done
+        local staging_dir
+        if [[ -d "/Volumes/T7/tinytitan" ]]; then
+          staging_dir="/Volumes/T7/tinytitan/staging"
+        else
+          staging_dir=".build"
+        fi
+        mkdir -p "$staging_dir"
+        if [[ ! -f "$staging_dir/groot65-affine-${width}bit/model.safetensors.index.json" ]]; then
+          echo "converting $name -> $staging_dir/groot65-affine-${width}bit"
+          "$python" tools/prepare_qwen38.py --repo "GrootTeam/Groot-65B-A6B-261023" \
+              --bits "$width" \
+              --output "$staging_dir/groot65-affine-${width}bit" \
+              --work "$staging_dir/groot65-shards" \
+              ${reuse_arg:+"$reuse_arg"} \
+              ${endpoint_arg:+"$endpoint_arg"} || return 1
+        fi
+        local share_arg=""
+        mkdir -p "$MODELS" || return 1
+        local staging_device models_device
+        staging_device="$(stat -f '%d' "$staging_dir/groot65-affine-${width}bit" 2>/dev/null || echo)"
+        models_device="$(stat -f '%d' "$MODELS" 2>/dev/null || echo)"
+        if [[ -n "$staging_device" && "$staging_device" == "$models_device" ]]; then
+          share_arg="--share-ngram-table"
+        else
+          echo "note: staging and $MODELS are on different filesystems;"
+          echo "      ngram_table.bin will be copied rather than hardlinked"
+        fi
+        echo "installing $name -> $MODELS/$dir"
+        "$BIN" --input-snapshot "$staging_dir/groot65-affine-${width}bit" \
+            --model-id groot-65b-a6b ${share_arg:+"$share_arg"} --output "$MODELS/$dir"
+        ;;
       convert_qwen38_mtp)
         # The draft head's 31 tensors, range-fetched from Qwen's original by
         # tools/prepare_qwen38_mtp.py, then imported as a draft-head sidecar.
@@ -271,6 +320,7 @@ install_one() {
         case "$preset" in
           agentworld) model_id="qwen-agentworld" ;;
           katcoder)   model_id="kat-coder-v2.5" ;;
+          groot19)    model_id="groot-19b-a3b" ;;
           qwen36)     model_id="qwen3.6-35b-a3b" ;;
           ornith15)   model_id="ornith-1.5-35b-a3b" ;;
         esac

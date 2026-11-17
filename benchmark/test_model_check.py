@@ -115,6 +115,25 @@ class ClassifyTests(unittest.TestCase):
         # Vision and MTP shards are skipped by the converter, so not counted.
         self.assertEqual(report.download_bytes, 70_000_000_000)
 
+    def test_groot_128_experts_is_ready(self) -> None:
+        cfg = config()
+        cfg["text_config"]["num_experts"] = 128
+        report = classify(config=cfg)
+        self.assertEqual(report.verdict, "ready", report.reasons)
+
+    def test_qwen4_exp_geometry_is_supported(self) -> None:
+        cfg = {
+            "model_type": "qwen4_exp",
+            "text_config": {
+                **mc.EXPECTED_QWEN4_EXP_CONFIG,
+                "num_experts": 256,
+                "rope_parameters": {"rope_theta": 10000000.0, "partial_rotary_factor": 0.25},
+                "layer_types": ["full_attention" if (i + 1) % 4 == 0 else "linear_attention" for i in range(48)],
+            }
+        }
+        report = classify(config=cfg)
+        self.assertEqual(report.verdict, "ready", report.reasons)
+
     def test_rope_theta_at_the_root_is_read(self) -> None:
         cfg = config()
         tc = cfg["text_config"]

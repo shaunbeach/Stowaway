@@ -39,6 +39,12 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// two dense SwiGLU layers, then 64 experts top-4 routed by sigmoid scores
     /// with a selection-only bias. Tied head, text only.
     case lfm2moe = "lfm2moe"
+    /// RecursiveSI Flint 40B-A2.5B (`flint`): 49 layers, SWA window 513 with
+    /// 14 full-attention layers, 256 routed experts (top-6) plus an ungated
+    /// shared expert, learned attention sink softmax offsets, RoPE on SWA and
+    /// NoPE on full layers, two leading dense SwiGLU layers (intermediate 6144),
+    /// unshifted RMSNorms, and GLM-4.7 XML tool call syntax.
+    case flint = "flint"
 }
 
 /// Hyper-connection residual configuration (Qwen3.8-Flash-Next). The residual
@@ -178,6 +184,7 @@ public struct LinearAttentionConfig: Sendable, Equatable {
 public struct ArchConfig: Sendable, Equatable {
     public let hiddenSize: Int
     public let intermediateSize: Int          // shared expert FFN (== ffnIntermediate in manifest)
+    public let denseIntermediateSize: Int?    // leading dense FFN (6144 for Flint)
     public let moeIntermediateSize: Int       // per-expert FFN
     public let numHeads: Int
     public let numKVHeads: Int
@@ -287,12 +294,14 @@ public struct ArchConfig: Sendable, Equatable {
         routerNormTopK: Bool = false,
         quantGroupSize: Int = 64,
         numDenseLayers: Int = 0,
+        denseIntermediateSize: Int? = nil,
         routerSigmoidBias: Bool = false,
         shortConvKernelSize: Int = 0,
         rmsNormEps: Double = 1e-6
     ) {
         self.hiddenSize = hiddenSize
         self.intermediateSize = intermediateSize
+        self.denseIntermediateSize = denseIntermediateSize
         self.moeIntermediateSize = moeIntermediateSize
         self.numHeads = numHeads
         self.numKVHeads = numKVHeads
@@ -357,6 +366,46 @@ public struct ArchConfig: Sendable, Equatable {
         partialRotaryFactor: 0.25,
         numLayers: 40,
         numExperts: 256,
+        topKExperts: 8,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.qwen36LayerMask(),
+        hiddenActivation: "silu",
+        family: .qwen36,
+        attnOutputGate: true,
+        attentionScale: 0.0625,   // 256^-0.5
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: true,
+        ropeNeoxSubdim: true,
+        linearAttention: LinearAttentionConfig(
+            numKHeads: 16, numVHeads: 32,
+            keyHeadDim: 128, valueHeadDim: 128,
+            convKernelSize: 4)
+    )
+
+    /// Qwen3.6 19B-A3B (Groot-19B-A3B-261023): the 50%-pruned routed-expert
+    /// geometry: 40 layers (30 linear-attention, 10 full-attention), 128 routed
+    /// experts (top-8) plus a sigmoid-gated shared expert, SwiGLU activations,
+    /// untied lm_head, no logit softcap.
+    public static let qwen36_19B_A3B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 512,
+        moeIntermediateSize: 512,
+        numHeads: 16,
+        numKVHeads: 2,
+        numFullKVHeads: 2,
+        headDim: 256,
+        fullHeadDim: 256,
+        vocabSize: 248_320,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 10_000_000.0,
+        fullRopeTheta: 10_000_000.0,
+        partialRotaryFactor: 0.25,
+        numLayers: 40,
+        numExperts: 128,
         topKExperts: 8,
         tieWordEmbeddings: false,
         attentionKEqV: false,
@@ -522,6 +571,60 @@ public struct ArchConfig: Sendable, Equatable {
         // The design record had assumed 32 from the Vontra checkpoints.
         quantGroupSize: 64)
 
+    /// Groot-65B-A6B (Qwen4-Exp MoE geometry pruned to 256 experts), text-only.
+    /// Geometry matches Qwen3.8-Flash-Next 125B-A6B on every dimension, but carries
+    /// 256 routed experts instead of 512, activating top-10.
+    public static let qwen38_65B_A6B = ArchConfig(
+        hiddenSize: 2560,
+        intermediateSize: 640,
+        moeIntermediateSize: 640,
+        numHeads: 24,
+        numKVHeads: 2,
+        numFullKVHeads: 2,
+        headDim: 256,
+        fullHeadDim: 256,
+        vocabSize: 248_320,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 10_000_000.0,
+        fullRopeTheta: 10_000_000.0,
+        partialRotaryFactor: 0.25,
+        numLayers: 48,
+        numExperts: 256,
+        topKExperts: 10,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.qwen38LayerMask(),
+        hiddenActivation: "silu",
+        family: .qwen38flash,
+        attnOutputGate: true,
+        attentionScale: 0.0625,   // 256^-0.5
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: true,
+        ropeNeoxSubdim: true,
+        linearAttention: LinearAttentionConfig(
+            numKHeads: 16, numVHeads: 48,
+            keyHeadDim: 128, valueHeadDim: 128,
+            convKernelSize: 4,
+            outputGate: .sigmoid),
+        hyperConnections: HyperConnectionConfig(count: 4, lowRank: 320),
+        sparseIndexer: SparseIndexerConfig(
+            numHeads: 4, numKVHeads: 1, headDim: 128,
+            budget: 2048, compressRatio: 4),
+        ple: PLEConfig(
+            layerIndices: [1],          // config ple_layer_ids [2] is 1-based
+            embedDim: 2560,
+            convKernelSize: 4,
+            ngramSize: 3,
+            vocabSizeBase: 20_000_000,
+            headsPerNgram: 8,
+            vocabDivisor: 128,
+            seed: 1234),
+        routerNormTopK: true,
+        quantGroupSize: 64)
+
     /// The Qwen3.8-Flash-Next MTP draft. One full-attention layer, no
     /// DeltaNet, no n-gram block; everything else is the target's geometry
     /// because the draft has to speak the same residual.
@@ -623,6 +726,114 @@ public struct ArchConfig: Sendable, Equatable {
         return mask
     }
 
+    /// LiquidAI LFM2.5-8B-A1B (`lfm2_moe`), geometry from the checkpoint's
+    /// config.json: 24 layers, layers 2, 6, 10, 14, 18, 21 are GQA attention
+    /// (32 query heads, 8 KV, head dim 64, q/k RMSNorm per head, full NeoX
+    /// RoPE at theta 5e6, no output gate); the other 18 layers are short
+    /// convolutions (mask 3). Layers 0-1 carry a dense SwiGLU of 7,168; layers
+    /// 2-23 route over 32 experts of 1,792, top-4, with no shared expert.
+    /// The head is the tied embedding.
+    public static let lfm2_8B_A1B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 7168,
+        moeIntermediateSize: 1792,
+        numHeads: 32,
+        numKVHeads: 8,
+        numFullKVHeads: 8,
+        headDim: 64,
+        fullHeadDim: 64,
+        vocabSize: 128_000,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 5_000_000.0,
+        fullRopeTheta: 5_000_000.0,
+        partialRotaryFactor: 1.0,
+        numLayers: 24,
+        numExperts: 32,
+        topKExperts: 4,
+        tieWordEmbeddings: true,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.lfm2_8BLayerMask(),
+        hiddenActivation: "silu",
+        family: .lfm2moe,
+        attnOutputGate: false,
+        attentionScale: 0.125,    // 64^-0.5
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: true,
+        routerNormTopK: true,
+        quantGroupSize: 64,
+        numDenseLayers: 2,
+        routerSigmoidBias: true,
+        shortConvKernelSize: 3,
+        rmsNormEps: 1e-5)
+
+    private static func lfm2_8BLayerMask() -> [UInt8] {
+        // 3 = short convolution, 1 = full attention on layers 2, 6, 10, 14, 18, 21.
+        var mask = [UInt8](repeating: 3, count: 24)
+        for i in [2, 6, 10, 14, 18, 21] { mask[i] = 1 }
+        return mask
+    }
+
+    /// RecursiveSI Flint 40B-A2.5B (`flint`): 49 layers, SWA window 513 with
+    /// 14 full-attention layers, 256 routed experts (top-6) plus an ungated
+    /// shared expert, learned attention sink softmax offsets, RoPE on SWA and
+    /// NoPE on full layers, two leading dense SwiGLU layers (intermediate 6144),
+    /// unshifted RMSNorms, and GLM-4.7 XML tool call syntax.
+    public static let flint_40B_A2_5B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 1024,
+        moeIntermediateSize: 512,
+        numHeads: 32,
+        numKVHeads: 4,
+        numFullKVHeads: 4,
+        headDim: 128,
+        fullHeadDim: 128,
+        vocabSize: 150144,
+        slidingWindow: 513,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 10000.0,
+        fullRopeTheta: 10000.0,
+        partialRotaryFactor: 0.0,
+        numLayers: 49,
+        numExperts: 256,
+        topKExperts: 6,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: Self.flintLayerMask(),
+        hiddenActivation: "silu",
+        family: .flint,
+        attnOutputGate: false,
+        attentionScale: 0.08838834764831845,
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: false,
+        linearAttention: .none,
+        hyperConnections: .none,
+        sparseIndexer: .none,
+        ple: .none,
+        routerNormTopK: true,
+        quantGroupSize: 64,
+        numDenseLayers: 2,
+        denseIntermediateSize: 6144,
+        routerSigmoidBias: true,
+        shortConvKernelSize: 0,
+        rmsNormEps: 1e-6
+    )
+
+    private static func flintLayerMask() -> [UInt8] {
+        // 1 = full attention, 0 = sliding window attention (window 513).
+        // 14 full attention layers: 0, 1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 48.
+        var mask = [UInt8](repeating: 0, count: 49)
+        let fullLayers = [0, 1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 48]
+        for l in fullLayers { mask[l] = 1 }
+        return mask
+    }
+
     /// Registry keyed by `manifest.arch.family` for auto-detection at load.
     public static let knownArchitectures: [ModelFamily: ArchConfig] = [
         .qwen36: .qwen36_35B_A3B,
@@ -631,6 +842,7 @@ public struct ArchConfig: Sendable, Equatable {
         .qwen38flashMTP: .qwen38FlashNextMTP,
         .gemma4: .gemma4_26B_A4B,
         .lfm2moe: .lfm2_24B_A2B,
+        .flint: .flint_40B_A2_5B,
     ]
 
     /// Resident INT4 GEMV shapes this architecture issues during decode, for
@@ -653,6 +865,10 @@ public struct ArchConfig: Sendable, Equatable {
         }
         shapes.append((m: intermediateSize, n: hiddenSize))
         shapes.append((m: hiddenSize, n: intermediateSize))
+        if let denseInter = denseIntermediateSize, denseInter != intermediateSize {
+            shapes.append((m: denseInter, n: hiddenSize))
+            shapes.append((m: hiddenSize, n: denseInter))
+        }
         return shapes
     }
 
@@ -683,7 +899,19 @@ public struct ArchConfig: Sendable, Equatable {
     /// shared expert, or the dense FFN (which that stage executes). LFM2's
     /// routed layers have no shared expert at all.
     public func layerRunsSharedStage(_ layer: Int) -> Bool {
-        family != .lfm2moe || layerHasDenseFFN(layer)
+        if family == .flint { return true }
+        return family != .lfm2moe || layerHasDenseFFN(layer)
+    }
+
+    public func layerIntermediateSize(_ layer: Int) -> Int {
+        if layerHasDenseFFN(layer) {
+            return denseIntermediateSize ?? intermediateSize
+        }
+        return intermediateSize
+    }
+
+    public var maxIntermediateSize: Int {
+        max(denseIntermediateSize ?? intermediateSize, intermediateSize)
     }
 }
 

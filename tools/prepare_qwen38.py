@@ -44,6 +44,7 @@ import errno
 import json
 import math
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -64,6 +65,7 @@ except ImportError as exc:  # pragma: no cover - environment, not logic
              "    -m pip install safetensors numpy ml_dtypes\n"
              "  (or point TINYTITAN_PYTHON at another Python 3.10+)")
 REPO = "Qwen/Qwen3.8-Flash-Next"
+REVISION = None
 # `HF_ENDPOINT` (the Hub's own variable) and `--endpoint` point every fetch at a
 # mirror. The path below the host is the Hub's -- `/<repo>/resolve/main/<file>`
 # for weights and `/<repo>/raw/main/<file>` for the small JSON ones -- so a
@@ -75,12 +77,14 @@ BASE = f"{HF_ENDPOINT}/{REPO}/resolve/main"
 
 def raw_url(remote: str) -> str:
     """The mirror's URL for one of the repo's small text files."""
-    return f"{HF_ENDPOINT}/{REPO}/raw/main/{remote}"
+    rev = REVISION if REVISION else "main"
+    return f"{HF_ENDPOINT}/{REPO}/raw/{rev}/{remote}"
 
 
 def endpoint_base(endpoint: str) -> str:
     """The weights base URL for a Hub endpoint or mirror."""
-    return f"{endpoint.rstrip('/')}/{REPO}/resolve/main"
+    rev = REVISION if REVISION else "main"
+    return f"{endpoint.rstrip('/')}/{REPO}/resolve/{rev}"
 
 
 GROUP_SIZE = 64
@@ -394,12 +398,83 @@ def quant_bits(name: str, width: int = BITS_4) -> int | None:
     return width                           # attention / sharedExpert / routedExpert
 
 
+PER_EXPERT_RE = re.compile(
+    r"^(?P<stem>.*\.mlp\.experts)\.(?P<expert>\d+)\.(?P<role>gate_proj|up_proj|down_proj)\.weight$")
+
+
+def per_expert_routed(name: str) -> tuple[str, int, str] | None:
+    """(fused target name, expert index, role) for a per-expert routed weight."""
+    m = PER_EXPERT_RE.match(name)
+    if not m:
+        return None
+    stem = m.group("stem").replace(".mlp.experts", ".mlp.switch_mlp")
+    return (f"{stem}.{m.group('role')}.weight", int(m.group("expert")), m.group("role"))
+
+
+class LayerStacker:
+    """Stacks per-expert weights into the fused [experts, F, hidden] tensor."""
+
+    def __init__(self) -> None:
+        self._layers: dict[str, dict] = {}
+        self._seen: set[str] = set()
+
+    def add(self, name: str, value: np.ndarray, width: int) -> None:
+        if name in self._seen:
+            raise ValueError(f"duplicate source tensor {name}")
+        self._seen.add(name)
+        routed = per_expert_routed(name)
+        if routed is None:
+            return
+        out_name, expert, _ = routed
+        target = self._layers.get(out_name)
+        if target is None:
+            target = {"stack": None, "experts": set()}
+            self._layers[out_name] = target
+        piece = np.ascontiguousarray(value)
+        if expert in target["experts"]:
+            raise ValueError(f"duplicate expert {expert} for {out_name}")
+        stack = target["stack"]
+        if stack is None:
+            stack = np.empty((0, *piece.shape), dtype=piece.dtype)
+        if expert >= stack.shape[0]:
+            grown = np.empty((expert + 1, *piece.shape), dtype=piece.dtype)
+            grown[: stack.shape[0]] = stack
+            stack = grown
+            target["stack"] = stack
+        stack[expert] = piece
+        target["experts"].add(expert)
+
+    def release(self, experts_per_layer: int, writer: "OutputWriter", width: int) -> None:
+        done = [name for name, target in self._layers.items()
+                if len(target["experts"]) >= experts_per_layer]
+        for name in done:
+            fused = self._layers.pop(name)["stack"]
+            bits = quant_bits(name, width)
+            if bits is None:
+                writer.add(name, np.ascontiguousarray(fused))
+            else:
+                stem = name[: -len(".weight")]
+                packed, scales, biases = quantize_affine(fused, bits)
+                writer.add(stem + ".weight", packed)
+                writer.add(stem + ".scales", scales)
+                writer.add(stem + ".biases", biases)
+        if done:
+            writer.flush()
+
+    def pending(self) -> list[str]:
+        return [f"{out_name} ({len(target['experts'])} experts)"
+                for out_name, target in sorted(self._layers.items())]
+
+
 def output_names_for(name: str) -> list[str]:
     """The tensor names `convert_shard` writes for one checkpoint tensor.
 
     Shapes are `outputs_for`'s business; this is the name half, shared with the
     resume check so a shard is judged converted by the same rule that wrote it.
     """
+    routed = per_expert_routed(name)
+    if routed is not None:
+        return [routed[0]]
     new = rename(name)
     if new.endswith(".mlp.experts.gate_up_proj"):
         stem = new[: -len("experts.gate_up_proj")] + "switch_mlp."
@@ -418,6 +493,9 @@ def output_names_for(name: str) -> list[str]:
 
 def outputs_for(name: str, shape: list[int]) -> list[tuple[str, list[int]]]:
     names = output_names_for(name)
+    routed = per_expert_routed(name)
+    if routed is not None:
+        return [(names[0], list(shape))]
     new = rename(name)
     if new.endswith(".mlp.experts.gate_up_proj"):
         experts, fused, hidden = shape
@@ -721,6 +799,7 @@ class OutputWriter:
 
 
 def convert_shard(path: Path, writer: OutputWriter, ngram: "NgramTable",
+                  fused: "LayerStacker | None" = None,
                   width: int = BITS_4) -> None:
     with safe_open(path, framework="np") as src:
         for name in src.keys():
@@ -732,6 +811,11 @@ def convert_shard(path: Path, writer: OutputWriter, ngram: "NgramTable",
             if is_ple_buffer(name):
                 continue
             value = src.get_tensor(name)
+            routed = per_expert_routed(name)
+            if routed is not None:
+                if fused is not None:
+                    fused.add(name, value, width)
+                continue
             for out_name, _ in outputs_for(name, list(value.shape)):
                 if out_name.endswith("switch_mlp.gate_proj.weight"):
                     piece = value[:, : value.shape[1] // 2, :]
@@ -1005,6 +1089,7 @@ def reusable_table_path(reuse: Path, constants: dict) -> Path:
 
 
 def main() -> int:
+    global REPO, REVISION, HF_ENDPOINT, BASE
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", action="store_true")
     ap.add_argument("--bits", type=int, choices=(4, 8), default=4,
@@ -1019,6 +1104,10 @@ def main() -> int:
                          "table is fp16 in every quantization and is fully "
                          "determined by the checkpoint, so two builds of the "
                          "same model cannot differ in it.")
+    ap.add_argument("--repo", default=REPO,
+                    help=f"Hub repository (default: {REPO})")
+    ap.add_argument("--revision", default=None,
+                    help="Hub revision / commit SHA (default: main)")
     ap.add_argument("--index", type=Path)
     ap.add_argument("--config", type=Path)
     ap.add_argument("--endpoint",
@@ -1030,7 +1119,8 @@ def main() -> int:
                          "/<repo>/raw/main/<file> for the small JSON files")
     args = ap.parse_args()
 
-    global HF_ENDPOINT, BASE
+    REPO = args.repo
+    REVISION = args.revision
     HF_ENDPOINT = args.endpoint.rstrip("/")
     BASE = endpoint_base(HF_ENDPOINT)
 
@@ -1178,6 +1268,7 @@ def main() -> int:
                 return
         queue.put(None)
 
+    fused = LayerStacker()
     threading.Thread(target=fetcher, daemon=True).start()
     done = 0
     while True:
@@ -1188,8 +1279,14 @@ def main() -> int:
             raise item
         done += 1
         print(f"[{done}/{len(shards)}] {item.name}", flush=True)
-        convert_shard(item, writer, ngram, args.bits)
+        convert_shard(item, writer, ngram, fused, args.bits)
+        fused.release(text_config["num_experts"], writer, args.bits)
         item.unlink()
+
+    pending = fused.pending()
+    if pending:
+        raise SystemExit(
+            f"incomplete expert layers at end of conversion: {', '.join(pending)}")
 
     writer.finish()
     ngram.finish()

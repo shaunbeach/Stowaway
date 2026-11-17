@@ -38,13 +38,13 @@ extension ModelFamily {
     public var acceptsImages: Bool {
         switch self {
         case .qwen36, .qwen35Dense, .gemma4: return true
-        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe: return false
+        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint: return false
         }
     }
 
     public var reasoningControl: ModelReasoningControl {
         switch self {
-        case .qwen36, .qwen36MTP, .qwen35Dense, .gemma4:
+        case .qwen36, .qwen36MTP, .qwen35Dense, .gemma4, .flint:
             return .binaryThinking
         // LFM2.5's template always opens `<think>`; it defines no switch and
         // no effort levels, so the binary control is the closest truthful

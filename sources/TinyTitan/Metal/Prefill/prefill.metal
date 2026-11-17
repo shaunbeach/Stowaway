@@ -535,7 +535,7 @@ kernel void prefill_moe_reduce_token_major(
                   float(route_partials[partial_index]),
                   acc);
     }
-    h2[t * D + d] = half(acc);
+    h2[t * D + d] = half(clamp(acc, -65504.0f, 65504.0f));
 }
 
 kernel void prefill_grouped_routed_moe_batched_phase1(
@@ -573,12 +573,9 @@ kernel void prefill_grouped_routed_moe_batched_phase1(
     const float up = prefill_moe_affine_gemv_row_dev(up_W, up_s, up_b, x, f, p.D);
     const uint row_elements = p.pair_count * p.F;
     const uint index = pair_local * p.F + f;
-    // Only the activated third region is ever read: batched_down consumes
-    // `gate_up_act_scratch + 2 * pair_count * F`. The raw gate/up halves were
-    // dead traffic — skip those stores (the layout offset stays so the
-    // reader's math is unchanged).
+    const float act_val = prefill_hidden_activation(gate) * up;
     gate_up_act_scratch[2u * row_elements + index] =
-        half(prefill_hidden_activation(gate) * up);
+        half(clamp(act_val, -65504.0f, 65504.0f));
 }
 
 kernel void prefill_grouped_routed_moe_batched_down(
@@ -609,7 +606,8 @@ kernel void prefill_grouped_routed_moe_batched_down(
     device const bfloat* down_s = reinterpret_cast<device const bfloat*>(expert + p.down_s_off);
     device const bfloat* down_b = reinterpret_cast<device const bfloat*>(expert + p.down_b_off);
     device const half* act = gate_up_act_scratch + 2u * p.pair_count * p.F + pair_local * p.F;
-    const half value = half(prefill_moe_affine_gemv_row_dev(down_W, down_s, down_b, act, d, p.F));
+    const float val = prefill_moe_affine_gemv_row_dev(down_W, down_s, down_b, act, d, p.F);
+    const half value = half(clamp(val, -65504.0f, 65504.0f));
     down_scratch[pair_local * p.D + d] = value;
     route_partials[(pair.token * p.top_k + pair.rank) * p.D + d] = value;
 }
@@ -757,8 +755,9 @@ kernel void prefill_routed_moe_sgmm_phase1(
         const uint r = idx / kRoutedSgmmCols;
         const uint c = idx % kRoutedSgmmCols;
         if (r < e.rows) {
+            const float act_val = prefill_hidden_activation(out_g[idx]) * out_u[idx];
             act[(e.pair_offset + r) * p.F + f0 + c] =
-                half(prefill_hidden_activation(out_g[idx]) * out_u[idx]);
+                half(clamp(act_val, -65504.0f, 65504.0f));
         }
     }
 }
@@ -837,7 +836,7 @@ kernel void prefill_routed_moe_sgmm_down(
         const uint r = idx / kRoutedSgmmCols;
         const uint c = idx % kRoutedSgmmCols;
         if (dst_rows[r] != 0xFFFFFFFFu) {
-            route_partials[dst_rows[r] * p.D + d0 + c] = half(out_d[idx]);
+            route_partials[dst_rows[r] * p.D + d0 + c] = half(clamp(out_d[idx], -65504.0f, 65504.0f));
         }
     }
 }
@@ -1434,6 +1433,8 @@ kernel void attention_prefill_causal_tiled(
     device const uint* keepIdx [[buffer(8)]],
     device const uint* keepCount [[buffer(9)]],
     constant uint& keepIdxStride [[buffer(10)]],
+    device const bfloat* softmax_offset [[buffer(11)]],
+    constant uint& use_sink [[buffer(12)]],
     uint3 tg [[threadgroup_position_in_grid]],
     uint3 tid [[thread_position_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
@@ -1502,6 +1503,15 @@ kernel void attention_prefill_causal_tiled(
             acc = fma(new_scale, vv, acc * old_scale);
         }
         row_sum = row_sum * old_scale + new_scale;
+        row_max = new_max;
+    }
+
+    if (use_sink != 0 && softmax_offset != nullptr) {
+        const float sink = float(softmax_offset[qh]);
+        const float new_max = max(row_max, sink);
+        const float old_scale = row_sum > 0.0f ? fast::exp(row_max - new_max) : 0.0f;
+        row_sum = row_sum * old_scale + fast::exp(sink - new_max);
+        acc = acc * old_scale;
         row_max = new_max;
     }
 
@@ -1587,6 +1597,8 @@ kernel void attention_prefill_causal_flash_sgmm(
     device const uchar* V [[buffer(2)]],
     device half* O [[buffer(3)]],
     constant PrefillAttentionParams& p [[buffer(4)]],
+    device const bfloat* softmax_offset [[buffer(5)]],
+    constant uint& use_sink [[buffer(6)]],
     uint3 tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
@@ -1734,6 +1746,28 @@ kernel void attention_prefill_causal_flash_sgmm(
         }
     }
 
+    if (use_sink != 0 && softmax_offset != nullptr) {
+        const float sink = float(softmax_offset[qh]);
+        const float new_max = max(row_max, sink);
+        const float alpha = new_max == -INFINITY ? 1.0f : fast::exp(row_max - new_max);
+        row_sum = row_sum * alpha + fast::exp(sink - new_max);
+        row_max = new_max;
+        const bool rescale = !simd_all(alpha == 1.0f);
+        if (rescale && (lane % 4u) == 0u) {
+            d_mem[r * 8u + r] = alpha;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (rescale) {
+            simdgroup_float8x8 dm;
+            simdgroup_load(dm, d_mem, 8u);
+            for (uint c = 0u; c < NC; ++c) {
+                simdgroup_float8x8 scaled;
+                simdgroup_multiply(scaled, dm, om[c]);
+                om[c] = scaled;
+            }
+        }
+    }
+
     // Unstage the output SB chunks at a time; each lane divides its own row.
     const float inv_sum = row_sum > 0.0f ? 1.0f / row_sum : 0.0f;
     device half* o_row = O + qi * p.oTokenStrideElements + qh * HD;
@@ -1768,6 +1802,8 @@ kernel void attention_prefill_causal_flash_sgmm_split(
     device const uchar* V [[buffer(2)]],
     device half* O [[buffer(3)]],
     constant PrefillAttentionParams& p [[buffer(4)]],
+    device const bfloat* softmax_offset [[buffer(5)]],
+    constant uint& use_sink [[buffer(6)]],
     uint3 tg [[threadgroup_position_in_grid]],
     uint tid [[thread_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]],
@@ -1926,6 +1962,29 @@ kernel void attention_prefill_causal_flash_sgmm_split(
         }
         // P and the diagonal are rewritten only after the next block's two
         // barriers, by which point every simdgroup has loaded them.
+    }
+
+    if (use_sink != 0 && softmax_offset != nullptr) {
+        const uint h = sg / DS;
+        const float sink = float(softmax_offset[qh]);
+        const float new_max = max(row_max, sink);
+        const float alpha = new_max == -INFINITY ? 1.0f : fast::exp(row_max - new_max);
+        row_sum = row_sum * alpha + fast::exp(sink - new_max);
+        row_max = new_max;
+        const bool rescale = !simd_all(alpha == 1.0f);
+        if (rescale && (lane % 4u) == 0u) {
+            d_head[h][r * 8u + r] = alpha;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (rescale) {
+            simdgroup_float8x8 dm;
+            simdgroup_load(dm, d_head[h], 8u);
+            for (uint c = 0u; c < NC; ++c) {
+                simdgroup_float8x8 scaled;
+                simdgroup_multiply(scaled, dm, om[c]);
+                om[c] = scaled;
+            }
+        }
     }
 
     // Unstage this simdgroup's dims one 8-column chunk at a time.

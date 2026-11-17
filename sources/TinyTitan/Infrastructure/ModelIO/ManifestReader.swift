@@ -72,6 +72,7 @@ public struct ManifestArch: Decodable, Equatable, Sendable {
     public let linearKeyHeadDim: Int?
     public let linearValueHeadDim: Int?
     public let linearConvKernelSize: Int?
+    public let denseIntermediateSize: Int?
 }
 
 public struct ManifestQuantSlot: Decodable, Equatable, Sendable {
@@ -381,7 +382,7 @@ public enum ManifestReader {
         switch family {
         case .qwen36MTP:
             allowedRouterBits = [4, 8]
-        case .qwen36, .gemma4, .lfm2moe:
+        case .qwen36, .gemma4, .lfm2moe, .flint:
             allowedRouterBits = [8]
         case .qwen38flash, .qwen38flashMTP:
             // The community MLX checkpoints quantize the router at the model's
@@ -495,6 +496,9 @@ public enum ManifestReader {
                           e.ple.vocabDivisor)
         try checkOptional("routerNormTopK", a.routerNormTopK, e.routerNormTopK)
         try checkOptional("quantGroupSize", a.quantGroupSize, e.quantGroupSize)
+        if let expectedDense = e.denseIntermediateSize {
+            try checkOptional("denseIntermediateSize", a.denseIntermediateSize, expectedDense)
+        }
     }
 }
 
@@ -554,7 +558,8 @@ private extension ManifestArch {
                   linearNumVHeads: wire.linearNumVHeads,
                   linearKeyHeadDim: wire.linearKeyHeadDim,
                   linearValueHeadDim: wire.linearValueHeadDim,
-                  linearConvKernelSize: wire.linearConvKernelSize)
+                  linearConvKernelSize: wire.linearConvKernelSize,
+                  denseIntermediateSize: wire.denseIntermediateSize)
     }
 }
 

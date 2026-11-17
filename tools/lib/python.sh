@@ -46,6 +46,8 @@ tinytitan_resolve_python() {
   # Newest first. `python3` is tested last on purpose: it is the name most
   # likely to be an old system interpreter.
   for candidate in \
+    "$HOME/.tinytitan/converter-venv/bin/python3" \
+    "$HOME/.tinytitan/converter-venv/bin/python" \
     "$(command -v python3.14 2>/dev/null)" \
     "$(command -v python3.13 2>/dev/null)" \
     "$(command -v python3.12 2>/dev/null)" \

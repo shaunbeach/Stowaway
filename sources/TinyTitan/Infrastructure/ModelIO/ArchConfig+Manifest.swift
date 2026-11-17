@@ -38,6 +38,27 @@ extension ArchConfig {
     /// one, otherwise the manifest's own declaration.
     public static func resolved(forFamily family: ModelFamily,
                                 directoryURL: URL) throws -> ArchConfig {
+        if family == .qwen36 {
+            let manifest = try ManifestReader.read(directoryURL: directoryURL)
+            if manifest.arch.numExperts == 128 {
+                return .qwen36_19B_A3B
+            }
+            return knownArchitectures[.qwen36] ?? .qwen36_35B_A3B
+        }
+        if family == .qwen38flash {
+            let manifest = try ManifestReader.read(directoryURL: directoryURL)
+            if manifest.arch.numExperts == 256 {
+                return .qwen38_65B_A6B
+            }
+            return knownArchitectures[.qwen38flash] ?? .qwen38FlashNext
+        }
+        if family == .lfm2moe {
+            let manifest = try ManifestReader.read(directoryURL: directoryURL)
+            if manifest.arch.numExperts == 32 || manifest.arch.numLayers == 24 {
+                return .lfm2_8B_A1B
+            }
+            return knownArchitectures[.lfm2moe] ?? .lfm2_24B_A2B
+        }
         if let preset = knownArchitectures[family] { return preset }
         // Only the dense family is known to be readable this way. Anything else
         // keeps the previous behaviour: refused by name.
@@ -105,6 +126,7 @@ extension ArchConfig {
             ropeNeoxSubdim: try required(arch.ropeNeoxSubdim, "ropeNeoxSubdim"),
             linearAttention: linear,
             routerNormTopK: arch.routerNormTopK ?? false,
-            quantGroupSize: arch.quantGroupSize ?? 64)
+            quantGroupSize: arch.quantGroupSize ?? 64,
+            denseIntermediateSize: arch.denseIntermediateSize)
     }
 }

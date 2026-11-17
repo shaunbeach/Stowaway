@@ -96,13 +96,18 @@ public struct GFTokenizer: @unchecked Sendable {
         /// template that writes `<|startoftext|>` itself. Rendered through
         /// its own Jinja template only.
         case lfm
+        /// RecursiveSI Flint: ChatML-adjacent turns with `<|begin_of_text|>` (BOS,
+        /// never prepended in chat), `<|end_of_text|>` (EOS/turn-end), `<|system|>`,
+        /// `<|user|>`, `<|assistant|>`, `<|observation|>`, `<|developer|>`, `<think>`,
+        /// and GLM-4.7 XML `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`.
+        case flint
     }
 
     /// The literal text of the tool-call markers in this dialect.
     public var toolCallMarkers: (start: String, end: String) {
         switch dialect {
         case .lfm: return ("<|tool_call_start|>", "<|tool_call_end|>")
-        case .chatml: return ("<tool_call>", "</tool_call>")
+        case .chatml, .flint: return ("<tool_call>", "</tool_call>")
         case .gemma: return ("<|tool_call>", "<tool_call|>")
         }
     }
@@ -145,6 +150,13 @@ public struct GFTokenizer: @unchecked Sendable {
         if let thinkStartID { ids.insert(thinkStartID) }
         if let thinkEndID { ids.insert(thinkEndID) }
         ids.formUnion(stopTokenIDs)
+        if dialect == .flint {
+            for token in ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>", "<|system|>", "<|assistant|>"] {
+                if let tid = Self.specialTokenID(tokenizer, token) {
+                    ids.insert(Int32(tid))
+                }
+            }
+        }
         return ids
     }
     public let thinkingMode: ModelThinkingMode
@@ -298,6 +310,14 @@ public struct GFTokenizer: @unchecked Sendable {
                                               toolMarkers: (Self.lfmToolCallStart,
                                                             Self.lfmToolCallEnd),
                                               hasToolResponseMarkers: false)
+        } else if Self.specialTokenID(tokenizer, Self.flintBeginOfText) != nil {
+            self.dialect = .flint
+            resolved = try Self.resolveFlintTokens(tokenizer)
+            try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
+                                              tokenizer: tokenizer,
+                                              resolved: resolved,
+                                              toolMarkers: ("<tool_call>", "</tool_call>"),
+                                              hasToolResponseMarkers: true)
         } else {
             self.dialect = .chatml
             resolved = try Self.resolveChatMLTokens(tokenizer)
@@ -561,6 +581,50 @@ public struct GFTokenizer: @unchecked Sendable {
             vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 128_000))
     }
 
+    private static let flintBeginOfText = "<|begin_of_text|>"
+
+    /// RecursiveSI Flint's tokens: `<|end_of_text|>` as EOS, `<|begin_of_text|>`
+    /// as nominal BOS (never prepended in chat), `<tool_call>` / `</tool_call>`
+    /// with XML argument tags, and stop tokens on user/observation/developer roles.
+    private static func resolveFlintTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw GFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        let bos = try id("<|begin_of_text|>")
+        let eos = try id("<|end_of_text|>")
+        let user = try id("<|user|>")
+        let observation = try id("<|observation|>")
+        let developer = try id("<|developer|>")
+        _ = try id("<|assistant|>")
+        _ = try id("<|system|>")
+        let thinkStart = try id("<think>")
+        let thinkEnd = try id("</think>")
+        let toolCallStart = try id("<tool_call>")
+        let toolCallEnd = try id("</tool_call>")
+        let toolResponse = try id("<tool_response>")
+        let toolResponseEnd = try id("</tool_response>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            eosID: eos,
+            padID: eos,
+            endOfTurnID: eos,
+            toolCallStartID: toolCallStart,
+            toolCallEndID: toolCallEnd,
+            toolResponseID: toolResponse,
+            toolResponseEndID: toolResponseEnd,
+            channelStartID: thinkStart,
+            channelEndID: thinkEnd,
+            thinkStartID: thinkStart,
+            thinkEndID: thinkEnd,
+            stopTokenIDs: [eos, user, observation, developer],
+            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 150_144))
+    }
+
     /// Encode UTF-8 text to token IDs.
     ///
     /// ChatML has no BOS, so `addBOS` is a no-op there. Gemma expects `<bos>`
@@ -598,7 +662,7 @@ public struct GFTokenizer: @unchecked Sendable {
         switch dialect {
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
-        case .gemma, .lfm:
+        case .gemma, .lfm, .flint:
             return try encodeToolChat(messages: messages, tools: [])
         }
     }
@@ -867,8 +931,11 @@ public struct GFTokenizer: @unchecked Sendable {
             throw GFTokenizerError.missingToolTemplate
         }
         let upstreamMessages: [Tokenizers.Message] = try messages.map { message in
+            let roleStr = (dialect == .flint && message.role == .developer)
+                ? "developer"
+                : message.role.templateRole
             var value: Tokenizers.Message = [
-                "role": message.role.templateRole,
+                "role": roleStr,
                 "content": message.content,
             ]
             if !message.toolCalls.isEmpty {
@@ -916,6 +983,11 @@ public struct GFTokenizer: @unchecked Sendable {
             return [endOfTurnID] + encode(
                 "\n\(Self.gemmaTurnOpen)user\n\(content)\(Self.gemmaTurnClose)\n"
                     + generationSuffix,
+                addBOS: false)
+        }
+        if dialect == .flint {
+            return [endOfTurnID] + encode(
+                "<|user|>\n\(content)<|assistant|>\n",
                 addBOS: false)
         }
         return [endOfTurnID] + encode(

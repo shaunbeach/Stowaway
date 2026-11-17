@@ -70,4 +70,41 @@ import Testing
         let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(call.argumentsJSON.utf8))
         #expect(decoded == call.arguments)
     }
+
+    @Test func encodesToolCallsAndToolResultsInChatTemplate() async throws {
+        let modelDir = URL(fileURLWithPath: ("~/.tinytitan/models/lfm2.5_8B_A1B_4Bit" as NSString).expandingTildeInPath)
+        guard let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDir) else {
+            return
+        }
+        let tok = try await GFTokenizer.load(from: tokenizerFolder)
+        #expect(tok.dialect == .lfm)
+
+        let userMsg = GFTokenizer.Message(role: .user, content: "Please read the file /tmp/hello.txt")
+        let toolCall = GFTokenizer.HistoricalToolCall(
+            id: "call_123",
+            name: "read_file",
+            arguments: .object(["path": .string("/tmp/hello.txt")]))
+        let asstMsg = GFTokenizer.Message(role: .assistant, content: nil, toolCalls: [toolCall])
+        let toolMsg = GFTokenizer.Message(role: .tool, content: "file contents", toolCallID: "call_123")
+        let toolDef = GFTokenizer.FunctionDefinition(
+            name: "read_file",
+            description: "Read file",
+            parameters: .object(["type": .string("object")]))
+
+        let tokenIDs = try tok.encodeToolChat(
+            messages: [userMsg, asstMsg, toolMsg],
+            tools: [toolDef])
+        let decoded = tok.decode(tokenIDs, skipSpecialTokens: false)
+        #expect(decoded.contains("<|tool_call_start|>[read_file(path='/tmp/hello.txt')]<|tool_call_end|>"))
+        #expect(decoded.contains("<|im_start|>tool\nfile contents<|im_end|>"))
+
+        let continuation = try tok.encodeToolResultContinuation(
+            cachedMessages: [userMsg],
+            assistant: asstMsg,
+            incomingMessages: [userMsg, asstMsg, toolMsg],
+            tools: [toolDef])
+        #expect(!continuation.isEmpty)
+        let continuationText = tok.decode(continuation, skipSpecialTokens: false)
+        #expect(continuationText.contains("<|im_start|>tool\nfile contents<|im_end|>"))
+    }
 }

@@ -265,7 +265,8 @@ extension RealForwardRunner {
                              seqLen: seqLen,
                              scale: Float(cfg.attentionScale),
                              kvFormat: keyView,
-                             keepMask: keepMask)
+                             keepMask: keepMask,
+                             softmaxOffset: layerSoftmaxOffsets[L])
         try rotate(&cb, role: "qsa.attention")
         try elementwise.encodeSigmoidGateMul(commandBuffer: cb,
                                          out: attnOut,

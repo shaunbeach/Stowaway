@@ -78,6 +78,7 @@ package struct GTurboManifestArchV1: Codable, Equatable, Sendable {
     package let ffnSandwichNorms: Bool?
     package let sharedExpertGated: Bool?
     package let ropeNeoxSubdim: Bool?
+    package let denseIntermediateSize: Int?
 
     package init(hiddenSize: Int, ffnIntermediate: Int, moeIntermediateSize: Int,
                  numHeads: Int, numKVHeads: Int, numFullKVHeads: Int,
@@ -115,7 +116,8 @@ package struct GTurboManifestArchV1: Codable, Equatable, Sendable {
                  routerScaled: Bool? = nil,
                  ffnSandwichNorms: Bool? = nil,
                  sharedExpertGated: Bool? = nil,
-                 ropeNeoxSubdim: Bool? = nil) {
+                 ropeNeoxSubdim: Bool? = nil,
+                 denseIntermediateSize: Int? = nil) {
         self.hiddenSize = hiddenSize
         self.ffnIntermediate = ffnIntermediate
         self.moeIntermediateSize = moeIntermediateSize
@@ -166,6 +168,7 @@ package struct GTurboManifestArchV1: Codable, Equatable, Sendable {
         self.ffnSandwichNorms = ffnSandwichNorms
         self.sharedExpertGated = sharedExpertGated
         self.ropeNeoxSubdim = ropeNeoxSubdim
+        self.denseIntermediateSize = denseIntermediateSize
     }
 }
 

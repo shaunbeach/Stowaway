@@ -23,7 +23,32 @@ import TinyTitanRepackCore
         let minicpm = ModelProfile.resolve(modelID: "minicpm-v-4.7-35b-a3b-4bit", family: .qwen36,
                                            weightBits: 4, environment: [:])
         #expect(minicpm.isTabled && minicpm.key == ModelProfile.Key("minicpm-v-4.7-35b-a3b", 4))
-        #expect(ModelProfile.table.count == 11)
+        // Flint 40B-A2.5B is installed at 4-bit only, so it has one row.
+        let flint = ModelProfile.resolve(modelID: "flint-40b-a2.5b-4bit", family: .flint,
+                                         weightBits: 4, environment: [:])
+        #expect(flint.isTabled && flint.key == ModelProfile.Key("flint-40b-a2.5b", 4))
+        // Groot 19B-A3B is tabled for both 4-bit and 8-bit.
+        let groot4 = ModelProfile.resolve(modelID: "groot-19b-a3b-4bit", family: .qwen36,
+                                          weightBits: 4, environment: [:])
+        #expect(groot4.isTabled && groot4.key == ModelProfile.Key("groot-19b-a3b", 4))
+        let groot8 = ModelProfile.resolve(modelID: "groot-19b-a3b-8bit", family: .qwen36,
+                                          weightBits: 8, environment: [:])
+        #expect(groot8.isTabled && groot8.key == ModelProfile.Key("groot-19b-a3b", 8))
+        // Groot 65B-A6B is tabled for both 4-bit and 8-bit.
+        let groot65_4 = ModelProfile.resolve(modelID: "groot-65b-a6b-4bit", family: .qwen38flash,
+                                             weightBits: 4, environment: [:])
+        #expect(groot65_4.isTabled && groot65_4.key == ModelProfile.Key("groot-65b-a6b", 4))
+        let groot65_8 = ModelProfile.resolve(modelID: "groot-65b-a6b-8bit", family: .qwen38flash,
+                                             weightBits: 8, environment: [:])
+        #expect(groot65_8.isTabled && groot65_8.key == ModelProfile.Key("groot-65b-a6b", 8))
+        // LFM2.5 8B-A1B is tabled for both 4-bit and 8-bit.
+        let lfm4 = ModelProfile.resolve(modelID: "lfm2.5-8b-a1b-4bit", family: .lfm2moe,
+                                        weightBits: 4, environment: [:])
+        #expect(lfm4.isTabled && lfm4.key == ModelProfile.Key("lfm2.5-8b-a1b", 4))
+        let lfm8 = ModelProfile.resolve(modelID: "lfm2.5-8b-a1b-8bit", family: .lfm2moe,
+                                        weightBits: 8, environment: [:])
+        #expect(lfm8.isTabled && lfm8.key == ModelProfile.Key("lfm2.5-8b-a1b", 8))
+        #expect(ModelProfile.table.count == 18)
     }
 
     /// The ids installs really carry, not the table's bare names: the

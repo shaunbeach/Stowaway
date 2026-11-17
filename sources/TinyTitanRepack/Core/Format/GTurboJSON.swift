@@ -68,6 +68,9 @@ enum GTurboJSON {
         archDict["linearKeyHeadDim"] = arch.linearKeyHeadDim
         archDict["linearValueHeadDim"] = arch.linearValueHeadDim
         archDict["linearConvKernelSize"] = arch.linearConvKernelSize
+        if let denseInter = arch.denseIntermediateSize {
+            archDict["denseIntermediateSize"] = denseInter
+        }
         // Extension geometry is written only for the families that have it, so
         // manifests for the existing families stay byte-identical. The reader
         // validates these whenever present, which is what stops a checkpoint

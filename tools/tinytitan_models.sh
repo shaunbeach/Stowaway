@@ -64,6 +64,8 @@ TINYTITAN_MODEL_CHOICES=(
   "agentworld|Qwen-AgentWorld 35B-A3B|4|20.0|Agentic tool use at 4-bit."
   "katcoder-8bit|KAT-Coder-V2.5-Dev 35B-A3B|8|38.0|Coding-specialised Qwen 3.6 fine-tune."
   "katcoder|KAT-Coder-V2.5-Dev 35B-A3B|4|20.0|Coding-specialised, at 4-bit."
+  "groot19-8bit|Groot 19B-A3B|8|21.0|Groot 19B-A3B at 8-bit."
+  "groot19|Groot 19B-A3B|4|11.0|128-expert pruned Qwen 3.6 reasoning model."
   "qwen35-4b|Qwen 3.5 4B|4|3.7|Dense and small: the quickest way to see it work, and it runs on the CPU too."
   "qwen35-4b-8bit|Qwen 3.5 4B|8|5.3|Dense 4B at 8-bit."
   "qwen35-9b|Qwen 3.5 9B|4|7.5|Dense 9B: more capable, still light on disk."
@@ -72,6 +74,8 @@ TINYTITAN_MODEL_CHOICES=(
   "qwen35-2b-8bit|Qwen 3.5 2B|8|2.2|Dense 2B at 8-bit."
   "qwen38flash|Qwen3.8-Flash-Next 125B-A6B|4|162.0|The largest model, and the most disk."
   "qwen38flash-8bit|Qwen3.8-Flash-Next 125B-A6B|8|220.0|The largest model at 8-bit."
+  "groot65|Groot 65B-A6B|4|133.0|Groot 65B-A6B: 256-expert pruned Flash-Next reasoning model."
+  "groot65-8bit|Groot 65B-A6B|8|170.0|Groot 65B-A6B at 8-bit."
 )
 
 # tinytitan_client_ids -> one client id per line, in menu order.
@@ -160,6 +164,13 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_FAMILY=qwen36
       TINYTITAN_MODEL_ENGINES=gpu
       TINYTITAN_MODEL_THINKING="off,on" ;;
+    groot19|groot)
+      TINYTITAN_MODEL_KEY=groot19
+      TINYTITAN_MODEL_STEM="groot-19B_A3B"
+      TINYTITAN_MODEL_LABEL="Groot 19B-A3B"
+      TINYTITAN_MODEL_FAMILY=qwen36
+      TINYTITAN_MODEL_ENGINES=gpu
+      TINYTITAN_MODEL_THINKING="off,on" ;;
     qwen38|qwen3.8)
       TINYTITAN_MODEL_KEY=qwen38
       TINYTITAN_MODEL_STEM="qwen3.8-flash-next_125B_A6B"
@@ -167,6 +178,20 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_FAMILY=qwen38flash
       TINYTITAN_MODEL_ENGINES=gpu
       TINYTITAN_MODEL_THINKING="off,low,medium,xhigh" ;;
+    groot65)
+      TINYTITAN_MODEL_KEY=groot65
+      TINYTITAN_MODEL_STEM="groot-65B_A6B"
+      TINYTITAN_MODEL_LABEL="Groot 65B-A6B"
+      TINYTITAN_MODEL_FAMILY=qwen38flash
+      TINYTITAN_MODEL_ENGINES=gpu
+      TINYTITAN_MODEL_THINKING="off,low,medium,xhigh" ;;
+    flint)
+      TINYTITAN_MODEL_KEY=flint
+      TINYTITAN_MODEL_STEM="flint_40B_A2.5B"
+      TINYTITAN_MODEL_LABEL="Flint 40B-A2.5B"
+      TINYTITAN_MODEL_FAMILY=flint
+      TINYTITAN_MODEL_ENGINES=gpu
+      TINYTITAN_MODEL_THINKING="off,on" ;;
     # The dense models: the one shape both engines implement, GPU by default.
     qwen35-2b|qwen3.5-2b)
       TINYTITAN_MODEL_KEY=qwen35-2b
@@ -190,7 +215,7 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_ENGINES="gpu,cpu"
       TINYTITAN_MODEL_THINKING="off,on" ;;
     *)
-      echo "unknown AI model: ${1:-} (ornith|qwen36|agentworld|katcoder|qwen38|qwen35-2b|qwen35-4b|qwen35-9b)" >&2
+      echo "unknown AI model: ${1:-} (ornith|qwen36|agentworld|katcoder|groot19|groot65|qwen38|flint|qwen35-2b|qwen35-4b|qwen35-9b)" >&2
       return 2 ;;
   esac
 }
@@ -213,7 +238,7 @@ tinytitan_model_port() {
 # Every model this checkout knows about, for help text and for the fallback
 # list when the server cannot report its catalog. One list: the catalog is
 # still the source of what is installed.
-TINYTITAN_ALL_MODELS=(ornith qwen36 agentworld katcoder qwen38 qwen35-2b qwen35-4b qwen35-9b)
+TINYTITAN_ALL_MODELS=(ornith qwen36 agentworld katcoder groot19 groot65 qwen38 flint qwen35-2b qwen35-4b qwen35-9b)
 
 # --- Installed models, from the server's catalog -----------------------
 #
