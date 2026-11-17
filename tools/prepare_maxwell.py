@@ -326,6 +326,20 @@ def prepare_maxwell(
             except Exception as e:
                 print(f"Warning: could not fetch {mf}: {e}")
 
+    # Inject quantization metadata into config.json
+    cfg_file = output_dir / "config.json"
+    if cfg_file.exists():
+        try:
+            cfg_dict = json.loads(cfg_file.read_text())
+            cfg_dict["quantization"] = {
+                "bits": bits,
+                "group_size": GROUP_SIZE,
+                "mode": "affine",
+            }
+            cfg_file.write_text(json.dumps(cfg_dict, indent=2))
+        except Exception as e:
+            print(f"Warning: could not inject quantization slot into config.json: {e}")
+
     writer = ShardWriter(output_dir)
     expert_fuser = FusedMaxwellExperts(writer, bits)
     mhc_collector = HyperConnectionCollector(writer)
