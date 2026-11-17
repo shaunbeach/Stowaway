@@ -62,6 +62,41 @@ extension RealForwardRunner {
                                    sublayer: ResidualSublayer,
                                    layer: Int,
                                    eps: Float) throws {
+        if let mhc = mhcKernels, let hPre = mhcHPre, let hPost = mhcHPost, let hRes = mhcHRes, let agg = mhcAggregated {
+            let mapping = sublayer == .attention
+                ? try model.mhcAttnMapping(layer: layer)
+                : try model.mhcMlpMapping(layer: layer)
+            let alpha = sublayer == .attention
+                ? try model.mhcAttnAlpha(layer: layer)
+                : try model.mhcMlpAlpha(layer: layer)
+            let bias = sublayer == .attention
+                ? try model.mhcAttnBias(layer: layer)
+                : try model.mhcMlpBias(layer: layer)
+            try mhc.encodeComputeMappings(
+                commandBuffer: commandBuffer,
+                x: hidden,
+                mappingProj: mapping.buffer, mappingProjOffset: Int(mapping.offset),
+                isBF16: mapping.dtype == 1,
+                alpha: alpha.buffer, alphaOffset: Int(alpha.offset),
+                bias: bias.buffer, biasOffset: Int(bias.offset),
+                outHPre: hPre, outHPost: hPost, outHRes: hRes,
+                tokens: 1,
+                sinkhornIterations: cfg.hyperConnections.sinkhornIterations,
+                eps: eps)
+            try mhc.encodeAggregate(
+                commandBuffer: commandBuffer,
+                x: hidden,
+                hPre: hPre,
+                out: agg,
+                tokens: 1)
+            try rms.encodeBF16W(
+                commandBuffer: commandBuffer,
+                x: agg,
+                weight: norm.buffer, weightOffset: Int(norm.offset),
+                out: out,
+                d: UInt32(cfg.hiddenSize), eps: eps)
+            return
+        }
         if let hc = hyperConnection {
             let down = sublayer == .attention
                 ? try model.hcAttnMixDown(layer: layer)
@@ -108,6 +143,17 @@ extension RealForwardRunner {
                                   delta: MTLBuffer,
                                   sublayer: ResidualSublayer,
                                   layer: Int) throws {
+        if let mhc = mhcKernels, let hPost = mhcHPost, let hRes = mhcHRes {
+            try mhc.encodeExpandAndMix(
+                commandBuffer: commandBuffer,
+                layerOut: delta,
+                residualIn: hidden,
+                hPost: hPost,
+                hRes: hRes,
+                residualOut: hidden,
+                tokens: 1)
+            return
+        }
         if let hc = hyperConnection {
             let inject = sublayer == .attention
                 ? try model.hcAttnInject(layer: layer)
@@ -174,6 +220,42 @@ extension RealForwardRunner {
                                     layer: Int,
                                     tokens: Int,
                                     eps: Float) throws {
+        if let mhc = mhcKernels, let hPre = mhcPrefillHPre, let hPost = mhcPrefillHPost, let hRes = mhcPrefillHRes, let agg = mhcPrefillAggregated {
+            let mapping = sublayer == .attention
+                ? try model.mhcAttnMapping(layer: layer)
+                : try model.mhcMlpMapping(layer: layer)
+            let alpha = sublayer == .attention
+                ? try model.mhcAttnAlpha(layer: layer)
+                : try model.mhcMlpAlpha(layer: layer)
+            let bias = sublayer == .attention
+                ? try model.mhcAttnBias(layer: layer)
+                : try model.mhcMlpBias(layer: layer)
+            try mhc.encodeComputeMappings(
+                commandBuffer: commandBuffer,
+                x: hidden,
+                mappingProj: mapping.buffer, mappingProjOffset: Int(mapping.offset),
+                isBF16: mapping.dtype == 1,
+                alpha: alpha.buffer, alphaOffset: Int(alpha.offset),
+                bias: bias.buffer, biasOffset: Int(bias.offset),
+                outHPre: hPre, outHPost: hPost, outHRes: hRes,
+                tokens: tokens,
+                sinkhornIterations: cfg.hyperConnections.sinkhornIterations,
+                eps: eps)
+            try mhc.encodeAggregate(
+                commandBuffer: commandBuffer,
+                x: hidden,
+                hPre: hPre,
+                out: agg,
+                tokens: tokens)
+            try prefillRMS.encodeBF16W(
+                commandBuffer: commandBuffer,
+                x: agg,
+                weight: norm.buffer, weightOffset: Int(norm.offset),
+                out: out,
+                t: UInt32(tokens),
+                d: UInt32(cfg.hiddenSize), eps: eps)
+            return
+        }
         if let hc = hyperConnection {
             let down = sublayer == .attention
                 ? try model.hcAttnMixDown(layer: layer)
@@ -209,6 +291,17 @@ extension RealForwardRunner {
                                    sublayer: ResidualSublayer,
                                    layer: Int,
                                    tokens: Int) throws {
+        if let mhc = mhcKernels, let hPost = mhcPrefillHPost, let hRes = mhcPrefillHRes {
+            try mhc.encodeExpandAndMix(
+                commandBuffer: commandBuffer,
+                layerOut: delta,
+                residualIn: hidden,
+                hPost: hPost,
+                hRes: hRes,
+                residualOut: hidden,
+                tokens: tokens)
+            return
+        }
         if let hc = hyperConnection {
             let inject = sublayer == .attention
                 ? try model.hcAttnInject(layer: layer)

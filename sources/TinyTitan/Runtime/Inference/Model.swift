@@ -377,6 +377,46 @@ public struct Model {
         try resident(name: Qwen38FlashTensors.mixerUp)
     }
 
+    // MARK: Maxwell Manifold Hyper-Connections (mHC)
+    public func mhcAttnMapping(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.attnMapping(L))
+    }
+    public func mhcAttnAlpha(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.attnAlpha(L))
+    }
+    public func mhcAttnBias(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.attnBias(L))
+    }
+    public func mhcMlpMapping(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.mlpMapping(L))
+    }
+    public func mhcMlpAlpha(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.mlpAlpha(L))
+    }
+    public func mhcMlpBias(layer L: Int) throws -> TensorView {
+        try resident(name: MaxwellTensors.mlpBias(L))
+    }
+    public func mhcHeadFn() throws -> TensorView {
+        try resident(name: MaxwellTensors.hcHeadFn)
+    }
+    public func mhcHeadBase() throws -> TensorView {
+        try resident(name: MaxwellTensors.hcHeadBase)
+    }
+    public func mhcHeadScale() throws -> Float {
+        let view = try resident(name: MaxwellTensors.hcHeadScale)
+        let ptr = view.buffer.contents().advanced(by: Int(view.offset))
+        if view.dtype == 3 {
+            return ptr.assumingMemoryBound(to: Float.self).pointee
+        } else if view.dtype == 2 {
+            return Float(ptr.assumingMemoryBound(to: Float16.self).pointee)
+        } else if view.dtype == 1 {
+            let u16 = ptr.assumingMemoryBound(to: UInt16.self).pointee
+            let u32 = UInt32(u16) << 16
+            return Float(bitPattern: u32)
+        }
+        return 1.0
+    }
+
     public func router(layer L: Int) throws -> TensorView {
         try resident(name: schema.router(L))
     }

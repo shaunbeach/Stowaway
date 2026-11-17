@@ -467,7 +467,7 @@ extension Model {
                                      slot: quant.attention)
             try checks.requireBF16("pre_fc_norm_embedding.weight", count: config.hiddenSize)
             try checks.requireBF16("pre_fc_norm_hidden.weight", count: config.hiddenSize)
-        case .flint, .maxwell:
+        case .flint:
             try checks.requireAffine("model.embed_tokens.weight",
                                      rows: config.vocabSize,
                                      columns: config.hiddenSize,
@@ -478,8 +478,42 @@ extension Model {
                                      slot: quant.slot(forTensorNamed: "lm_head",
                                                       overrides: manifest.quantOverrides,
                                                       fallback: quant.embedding))
+        case .maxwell:
+            try Self.validateMaxwellSchema(checks: checks, manifest: manifest, config: config, quant: quant)
         }
         return false
+    }
+
+    private static func validateMaxwellSchema(
+        checks: RuntimeSchemaChecks,
+        manifest: Manifest,
+        config: ArchConfig,
+        quant: ManifestQuant
+    ) throws {
+        try checks.requireAffine("model.embed_tokens.weight",
+                                 rows: config.vocabSize,
+                                 columns: config.hiddenSize,
+                                 slot: quant.embedding)
+        try checks.requireAffine("lm_head.weight",
+                                 rows: config.vocabSize,
+                                 columns: config.hiddenSize,
+                                 slot: quant.slot(forTensorNamed: "lm_head",
+                                                  overrides: manifest.quantOverrides,
+                                                  fallback: quant.embedding))
+        let hcDim = config.hiddenSize * config.hyperConnections.count
+        try checks.requireBF16("model.hc_head.hc_head_fn", count: config.hyperConnections.count * hcDim)
+        try checks.requireFP32("model.hc_head.hc_head_base", count: config.hyperConnections.count)
+        try checks.requireFP32("model.hc_head.hc_head_scale", count: 1)
+        for layer in 0..<config.numLayers {
+            try checks.requireBF16("model.layers.\(layer).self_attn_hyper_connection.mapping_proj.weight",
+                                   count: 24 * hcDim)
+            try checks.requireFP32("model.layers.\(layer).self_attn_hyper_connection.alpha", count: 24)
+            try checks.requireFP32("model.layers.\(layer).self_attn_hyper_connection.bias", count: 24)
+            try checks.requireBF16("model.layers.\(layer).mlp_hyper_connection.mapping_proj.weight",
+                                   count: 24 * hcDim)
+            try checks.requireFP32("model.layers.\(layer).mlp_hyper_connection.alpha", count: 24)
+            try checks.requireFP32("model.layers.\(layer).mlp_hyper_connection.bias", count: 24)
+        }
     }
 
     /// LFM2 MoE: tied embedding, final norm, then per layer the two norms,

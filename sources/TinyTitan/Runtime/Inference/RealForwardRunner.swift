@@ -193,6 +193,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// only ever touched from the encoding task.
     var pendingDumps: [PendingActivationDump] = []
     let hyperConnection: HyperConnection?
+    let mhcKernels: MHCKernels?
+    let mhcHPre: MTLBuffer?
+    let mhcHPost: MTLBuffer?
+    let mhcHRes: MTLBuffer?
+    let mhcAggregated: MTLBuffer?
+    let mhcPrefillHPre: MTLBuffer?
+    let mhcPrefillHPost: MTLBuffer?
+    let mhcPrefillHRes: MTLBuffer?
+    let mhcPrefillAggregated: MTLBuffer?
     /// The n-gram (PLE) block, its row addressing, and the table it reads.
     /// All three or none: a family without PLE layers leaves them nil.
     /// The sparse-attention indexer, for families that have one. Nil leaves
@@ -704,13 +713,16 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // gate consumes what its matching read produced, and the block runs
         // in between, so the rows cannot be streamed one at a time.
         let gateRows = max(1, runtimeConfiguration.prefillChunkTokens)
-        self.hyperConnection = cfg.hyperConnections.enabled
+        self.hyperConnection = (cfg.hyperConnections.enabled && cfg.family != .maxwell)
             ? try HyperConnection(context: context,
                                   dim: cfg.hiddenSize,
                                   streams: cfg.hyperConnections.count,
                                   lowRank: cfg.hyperConnections.lowRank,
                                   maxRows: gateRows,
                                   weightBits: model.hyperConnectionWeightBits)
+            : nil
+        self.mhcKernels = (cfg.family == .maxwell)
+            ? try MHCKernels(context: context)
             : nil
         self.qsaIndexer = cfg.sparseIndexer.enabled
             ? try QSAIndexer(context: context,
@@ -900,6 +912,26 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.sharedScalarGateBuf = cfg.sharedExpertGated ? try buf(1, label: "decode.sharedScalarGate") : nil
         self.shortConvBCX = cfg.hasShortConvLayers ? try buf(3 * D, label: "decode.shortConvBCX") : nil
         self.shortConvY = cfg.hasShortConvLayers ? try buf(D, label: "decode.shortConvY") : nil
+        if cfg.family == .maxwell {
+            self.mhcHPre = try buf(4, label: "decode.mhcHPre")
+            self.mhcHPost = try buf(4, label: "decode.mhcHPost")
+            self.mhcHRes = try buf(16, label: "decode.mhcHRes")
+            self.mhcAggregated = try buf(D, label: "decode.mhcAggregated")
+            let chunk = max(1, runtimeConfiguration.prefillChunkTokens)
+            self.mhcPrefillHPre = try buf(chunk * 4, label: "prefill.mhcHPre")
+            self.mhcPrefillHPost = try buf(chunk * 4, label: "prefill.mhcHPost")
+            self.mhcPrefillHRes = try buf(chunk * 16, label: "prefill.mhcHRes")
+            self.mhcPrefillAggregated = try buf(chunk * D, label: "prefill.mhcAggregated")
+        } else {
+            self.mhcHPre = nil
+            self.mhcHPost = nil
+            self.mhcHRes = nil
+            self.mhcAggregated = nil
+            self.mhcPrefillHPre = nil
+            self.mhcPrefillHPost = nil
+            self.mhcPrefillHRes = nil
+            self.mhcPrefillAggregated = nil
+        }
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
                 length: Self.mtpChunkCapacity * MemoryLayout<UInt32>.stride,

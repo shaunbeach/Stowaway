@@ -55,3 +55,35 @@ extension TensorSchema {
         softmaxOffset: { _ in "maxwell.has_no_softmax_offset" }
     )
 }
+
+/// Roles Maxwell-V1-Flash has for Manifold Hyper-Connections (mHC).
+public enum MaxwellTensors {
+    private static func layer(_ l: Int, _ suffix: String) -> String {
+        "model.layers.\(l).\(suffix)"
+    }
+
+    public static func attnMapping(_ l: Int) -> String {
+        layer(l, "self_attn_hyper_connection.mapping_proj.weight")
+    }
+    public static func attnAlpha(_ l: Int) -> String {
+        layer(l, "self_attn_hyper_connection.alpha")
+    }
+    public static func attnBias(_ l: Int) -> String {
+        layer(l, "self_attn_hyper_connection.bias")
+    }
+
+    public static func mlpMapping(_ l: Int) -> String {
+        layer(l, "mlp_hyper_connection.mapping_proj.weight")
+    }
+    public static func mlpAlpha(_ l: Int) -> String {
+        layer(l, "mlp_hyper_connection.alpha")
+    }
+    public static func mlpBias(_ l: Int) -> String {
+        layer(l, "mlp_hyper_connection.bias")
+    }
+
+    public static let hcHeadFn = "model.hc_head.hc_head_fn"
+    public static let hcHeadBase = "model.hc_head.hc_head_base"
+    public static let hcHeadScale = "model.hc_head.hc_head_scale"
+}
+

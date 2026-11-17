@@ -540,7 +540,32 @@ extension RealForwardRunner {
         let fNorm = try model.finalNorm()
         let lm    = try model.lmHead()
         let gFinalNorm: (MTLCommandBuffer) throws -> Void = { cb in
-            if let hc = self.hyperConnection {
+            if self.cfg.family == .maxwell, let mhc = self.mhcKernels, let hPre = self.mhcHPre, let agg = self.mhcAggregated {
+                let headFn = try self.model.mhcHeadFn()
+                let headBase = try self.model.mhcHeadBase()
+                let headScale = try self.model.mhcHeadScale()
+                try mhc.encodeHCHeadWeights(
+                    commandBuffer: cb,
+                    x: self.hidden,
+                    headFn: headFn.buffer, headFnOffset: Int(headFn.offset),
+                    isBF16: headFn.dtype == 1,
+                    headBase: headBase.buffer, headBaseOffset: Int(headBase.offset),
+                    headScale: headScale,
+                    outWeights: hPre,
+                    tokens: 1,
+                    eps: eps)
+                try mhc.encodeAggregate(
+                    commandBuffer: cb,
+                    x: self.hidden,
+                    hPre: hPre,
+                    out: agg,
+                    tokens: 1)
+                try self.rms.encodeBF16W(
+                    commandBuffer: cb,
+                    x: agg,
+                    weight: fNorm.buffer, weightOffset: Int(fNorm.offset),
+                    out: self.normed, d: D, eps: eps)
+            } else if let hc = self.hyperConnection {
                 // The stack ends by collapsing the streams through the
                 // model-level mixer: the same gated read a sublayer uses, with
                 // no inject, and its hc_norm serving as the final norm.

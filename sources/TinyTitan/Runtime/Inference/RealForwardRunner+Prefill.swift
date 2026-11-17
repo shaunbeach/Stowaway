@@ -824,6 +824,13 @@ extension RealForwardRunner {
         guard let finalCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
+        if cfg.family == .maxwell, let mhc = mhcKernels, let hPre = mhcHPre, let agg = mhcAggregated {
+            try encodeMaxwellPrefillHead(
+                finalCB: finalCB, logits: logits, scratch: scratch,
+                t: t, D: D, eps: eps, finalNorm: finalNorm, lm: lm,
+                mhc: mhc, hPre: hPre, agg: agg)
+            return
+        }
         if let hc = hyperConnection {
             // The stack ends by collapsing the streams through the
             // model-level mixer, and only the last row feeds the head, so the
@@ -900,6 +907,59 @@ extension RealForwardRunner {
         }
         if outputMode == .greedyIfAvailable, useFusedGreedyHead {
             lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
+        }
+    }
+
+    private func encodeMaxwellPrefillHead(
+        finalCB: MTLCommandBuffer,
+        logits: MTLBuffer,
+        scratch: PrefillChunkScratchBuffers,
+        t: Int,
+        D: Int,
+        eps: Float,
+        finalNorm: TensorView,
+        lm: TensorView,
+        mhc: MHCKernels,
+        hPre: MTLBuffer,
+        agg: MTLBuffer
+    ) throws {
+        let rowBytes = D * residualStreamCount * MemoryLayout<Float16>.stride
+        let headFn = try model.mhcHeadFn()
+        let headBase = try model.mhcHeadBase()
+        let headScale = try model.mhcHeadScale()
+        try mhc.encodeHCHeadWeights(
+            commandBuffer: finalCB,
+            x: scratch.hidden, xOffset: (t - 1) * rowBytes,
+            headFn: headFn.buffer, headFnOffset: Int(headFn.offset),
+            isBF16: headFn.dtype == 1,
+            headBase: headBase.buffer, headBaseOffset: Int(headBase.offset),
+            headScale: headScale,
+            outWeights: hPre,
+            tokens: 1,
+            eps: eps)
+        try mhc.encodeAggregate(
+            commandBuffer: finalCB,
+            x: scratch.hidden, xOffset: (t - 1) * rowBytes,
+            hPre: hPre,
+            out: agg,
+            tokens: 1)
+        try rms.encodeBF16W(
+            commandBuffer: finalCB,
+            x: agg,
+            weight: finalNorm.buffer, weightOffset: Int(finalNorm.offset),
+            out: scratch.normed, d: UInt32(D), eps: eps)
+        try encodeHeadGEMV(
+            commandBuffer: finalCB,
+            weights: lm.buffer, weightsOffset: Int(lm.offset),
+            scales: lm.buffer, scalesOffset: Int(lm.scaleOffset),
+            biases: lm.buffer, biasesOffset: Int(lm.biasOffset),
+            x: scratch.normed, y: logits,
+            m: UInt32(cfg.vocabSize), n: UInt32(D))
+        finalCB.commit()
+        try waitForCompletion(finalCB)
+        recordKernelGPU(role: "prefill_head", finalCB)
+        if activationDumpDirectory != nil {
+            dumpActivation("prefill_logits", logits, count: cfg.vocabSize, position: 0)
         }
     }
 
