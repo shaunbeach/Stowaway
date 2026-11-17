@@ -390,7 +390,7 @@ def prepare_maxwell(
                 writer.add(f"{stem}.scales", scales)
                 writer.add(f"{stem}.biases", biases)
 
-        if is_temporary_shard:
+        if source_dir is None and shard_path.exists():
             print(f"  Cleaning up downloaded shard {shard_name}...")
             shard_path.unlink()
 
