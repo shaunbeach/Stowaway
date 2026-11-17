@@ -101,13 +101,16 @@ public struct GFTokenizer: @unchecked Sendable {
         /// `<|user|>`, `<|assistant|>`, `<|observation|>`, `<|developer|>`, `<think>`,
         /// and GLM-4.7 XML `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>`.
         case flint
+        /// Maxwell V1: Turns with `<|maxwell_start|>` and `<|maxwell_end|>`, `<s>` (BOS),
+        /// `</s>` (EOS), `<pad>`, `<think>`, `<tool_call>`, `<tool_response>`.
+        case maxwell
     }
 
     /// The literal text of the tool-call markers in this dialect.
     public var toolCallMarkers: (start: String, end: String) {
         switch dialect {
         case .lfm: return ("<|tool_call_start|>", "<|tool_call_end|>")
-        case .chatml, .flint: return ("<tool_call>", "</tool_call>")
+        case .chatml, .flint, .maxwell: return ("<tool_call>", "</tool_call>")
         case .gemma: return ("<|tool_call>", "<tool_call|>")
         }
     }
@@ -152,6 +155,13 @@ public struct GFTokenizer: @unchecked Sendable {
         ids.formUnion(stopTokenIDs)
         if dialect == .flint {
             for token in ["<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>", "<|system|>", "<|assistant|>"] {
+                if let tid = Self.specialTokenID(tokenizer, token) {
+                    ids.insert(Int32(tid))
+                }
+            }
+        }
+        if dialect == .maxwell {
+            for token in ["<|maxwell_start|>", "<|maxwell_end|>"] {
                 if let tid = Self.specialTokenID(tokenizer, token) {
                     ids.insert(Int32(tid))
                 }
@@ -313,6 +323,14 @@ public struct GFTokenizer: @unchecked Sendable {
         } else if Self.specialTokenID(tokenizer, Self.flintBeginOfText) != nil {
             self.dialect = .flint
             resolved = try Self.resolveFlintTokens(tokenizer)
+            try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
+                                              tokenizer: tokenizer,
+                                              resolved: resolved,
+                                              toolMarkers: ("<tool_call>", "</tool_call>"),
+                                              hasToolResponseMarkers: true)
+        } else if Self.specialTokenID(tokenizer, Self.maxwellStart) != nil {
+            self.dialect = .maxwell
+            resolved = try Self.resolveMaxwellTokens(tokenizer)
             try Self.validateStreamingDecoder(byteLevelDecoderConfiguration,
                                               tokenizer: tokenizer,
                                               resolved: resolved,
@@ -625,6 +643,49 @@ public struct GFTokenizer: @unchecked Sendable {
             vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 150_144))
     }
 
+    private static let maxwellStart = "<|maxwell_start|>"
+    private static let maxwellEnd = "<|maxwell_end|>"
+
+    /// Maxwell V1's tokens: `<s>` as BOS, `</s>` as EOS, `<|maxwell_start|>` and
+    /// `<|maxwell_end|>` as turn delimiters, `<think>` / `</think>` reasoning tags,
+    /// and `<tool_call>` / `<tool_response>` function tags.
+    private static func resolveMaxwellTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw GFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        _ = try id(Self.maxwellStart)
+        let maxwellEnd = try id(Self.maxwellEnd)
+        let bos = try id("<s>")
+        let eos = try id("</s>")
+        let pad = try id("<pad>")
+        let thinkStart = try id("<think>")
+        let thinkEnd = try id("</think>")
+        let toolCallStart = try id("<tool_call>")
+        let toolCallEnd = try id("</tool_call>")
+        let toolResponse = try id("<tool_response>")
+        let toolResponseEnd = try id("</tool_response>")
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            eosID: eos,
+            padID: pad,
+            endOfTurnID: maxwellEnd,
+            toolCallStartID: toolCallStart,
+            toolCallEndID: toolCallEnd,
+            toolResponseID: toolResponse,
+            toolResponseEndID: toolResponseEnd,
+            channelStartID: thinkStart,
+            channelEndID: thinkEnd,
+            thinkStartID: thinkStart,
+            thinkEndID: thinkEnd,
+            stopTokenIDs: [eos, maxwellEnd, toolResponse],
+            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 200_704))
+    }
+
     /// Encode UTF-8 text to token IDs.
     ///
     /// ChatML has no BOS, so `addBOS` is a no-op there. Gemma expects `<bos>`
@@ -632,9 +693,9 @@ public struct GFTokenizer: @unchecked Sendable {
     /// prompt gets one when asked.
     public func encode(_ text: String, addBOS: Bool = true) -> [Int32] {
         let ids = tokenizer.encode(text: text, addSpecialTokens: false).map(Int32.init)
-        // Gemma and LFM2 both start a sequence with their BOS (each template
+        // Gemma, LFM2, and Maxwell start a sequence with their BOS (each template
         // writes it), so a raw prompt gets one when asked.
-        return (dialect == .gemma || dialect == .lfm) && addBOS ? [bosID] + ids : ids
+        return (dialect == .gemma || dialect == .lfm || dialect == .maxwell) && addBOS ? [bosID] + ids : ids
     }
 
     /// Decode token IDs to text. `skipSpecialTokens` strips BOS/EOS/turn markers from the output.
@@ -662,7 +723,7 @@ public struct GFTokenizer: @unchecked Sendable {
         switch dialect {
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
-        case .gemma, .lfm, .flint:
+        case .gemma, .lfm, .flint, .maxwell:
             return try encodeToolChat(messages: messages, tools: [])
         }
     }
@@ -988,6 +1049,12 @@ public struct GFTokenizer: @unchecked Sendable {
         if dialect == .flint {
             return [endOfTurnID] + encode(
                 "<|user|>\n\(content)<|assistant|>\n",
+                addBOS: false)
+        }
+        if dialect == .maxwell {
+            return [endOfTurnID] + encode(
+                "<|maxwell_start|>user\n\(content)<|maxwell_end|>\n"
+                    + generationSuffix,
                 addBOS: false)
         }
         return [endOfTurnID] + encode(
