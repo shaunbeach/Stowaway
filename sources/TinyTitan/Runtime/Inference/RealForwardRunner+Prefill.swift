@@ -1011,10 +1011,18 @@ extension RealForwardRunner {
         guard let tailCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
-        try elementwise!.encodeResidualAdd(commandBuffer: tailCB,
-                                           hidden: scratch.hidden,
-                                           delta: scratch.h1,
-                                           count: t * D)
+        if hyperConnection != nil || mhcKernels != nil {
+            try encodeResidualExitPrefill(commandBuffer: tailCB,
+                                          hidden: scratch.hidden,
+                                          delta: scratch.h1,
+                                          sublayer: .mlp, layer: L,
+                                          tokens: t)
+        } else {
+            try elementwise!.encodeResidualAdd(commandBuffer: tailCB,
+                                               hidden: scratch.hidden,
+                                               delta: scratch.h1,
+                                               count: t * D)
+        }
         tailCB.commit()
         try waitForCompletion(tailCB)
         recordKernelGPU(role: "prefill_dense_ffn_tail", tailCB)

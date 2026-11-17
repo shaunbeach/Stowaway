@@ -696,17 +696,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             maxD: cfg.hiddenSize,
             weightBits: model.lmHeadWeightBits)
 
-        // Qwen 3.6 kernels, keyed off the data flags so architectures that
-        // never dispatch them pay no PSO compile cost.
-        let needsElementwise = cfg.attnOutputGate
-            || cfg.sharedExpertGated
-            || cfg.hasLinearAttentionLayers
-            // LFM2's plain residual adds run through it too.
-            || cfg.hasShortConvLayers
-            // Any architecture without hyper-connections routes its residual
-            // adds through elementwise.
-            || !cfg.hyperConnections.enabled
-        self.elementwise = needsElementwise ? try Elementwise(context: context) : nil
+        // Elementwise kernels: residual adds, HC stream broadcast/expand, gate multiplications.
+        self.elementwise = try Elementwise(context: context)
         self.activationDumpDirectory = ProcessInfo.processInfo
             .environment["TINYTITAN_ACT_DUMP"].map { URL(fileURLWithPath: $0) }
         // Both gated blocks keep a whole prefill chunk resident: the write
