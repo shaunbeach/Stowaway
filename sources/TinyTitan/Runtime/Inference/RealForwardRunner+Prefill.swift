@@ -344,7 +344,7 @@ extension RealForwardRunner {
                 // hidden. A hyper-connection stack starts every stream from that
                 // same vector, so it lands in the narrow staging buffer and is
                 // widened exactly the way an embedding would be.
-                let target = hyperConnection == nil ? scratch.hidden : scratch.normed
+                let target = !cfg.hyperConnections.enabled ? scratch.hidden : scratch.normed
                 guard let blit = cb.makeBlitCommandEncoder() else {
                     throw ModelError.residentBufferWrapFailed
                 }
@@ -354,7 +354,7 @@ extension RealForwardRunner {
                           destinationOffset: 0,
                           size: t * D * MemoryLayout<Float16>.stride)
                 blit.endEncoding()
-                if hyperConnection != nil {
+                if cfg.hyperConnections.enabled {
                     try elementwise!.encodeHCExpand(
                         commandBuffer: cb,
                         source: scratch.normed, destination: scratch.hidden,
@@ -365,7 +365,7 @@ extension RealForwardRunner {
                 // embedding, so the lookup lands in a one-stream staging buffer
                 // and is widened from there. `normed` is free until the first
                 // layer's read gate writes it.
-                let embedTarget = hyperConnection == nil ? scratch.hidden : scratch.normed
+                let embedTarget = !cfg.hyperConnections.enabled ? scratch.hidden : scratch.normed
                 try prefillEmbed.encode(commandBuffer: cb,
                                     table: emb.buffer,
                                     tableOffset: Int(emb.offset),
@@ -383,7 +383,7 @@ extension RealForwardRunner {
                                            target: embedTarget,
                                            startPosition: startPosition,
                                            tokenCount: t)
-                if hyperConnection != nil {
+                if cfg.hyperConnections.enabled {
                     try elementwise!.encodeHCExpand(
                         commandBuffer: cb,
                         source: scratch.normed, destination: scratch.hidden,
@@ -1429,7 +1429,7 @@ extension RealForwardRunner {
                         h2StrideElements: d32, h1StrideElements: d32,
                         hiddenStrideElements: d32, eps: 1e-6,
                         layerScalar: sandwichLayerScalars[L])
-                } else if hyperConnection != nil {
+                } else if cfg.hyperConnections.enabled {
                     // The gated write injects one block output per stream, so
                     // the two MLP branches are summed first and written once.
                     // Adding them separately would apply the inject gate
