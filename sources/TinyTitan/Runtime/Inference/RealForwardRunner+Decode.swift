@@ -999,10 +999,10 @@ extension RealForwardRunner {
         // and routed phase 1 (routedX doubles as moeX).
     }
 
-    /// Gemma 4 normalizes V (no-scale RMSNorm) in the ungated branch; LFM2 and
-    /// Flint, the other families on that branch, use V as projected.
+    /// Gemma 4 normalizes V (no-scale RMSNorm) in the ungated branch; LFM2,
+    /// Flint, and Maxwell use V as projected.
     static func attentionLeavesVUnnormalized(_ config: ArchConfig) -> Bool {
-        config.family == .lfm2moe || config.family == .flint
+        config.family == .lfm2moe || config.family == .flint || config.family == .maxwell
     }
 
     /// One LFM2 short-convolution block for one token: `normed` in, `oOut`
