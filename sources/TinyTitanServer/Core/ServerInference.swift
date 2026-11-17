@@ -42,7 +42,7 @@ func defaultPrefillChunkTokens(family: ModelFamily, fallback: Int) -> Int {
     // LFM2 at the 128 fallback read a 1,774-token prompt at 44 tok/s: each
     // chunk routes ~52 of a layer's 64 experts and re-streams them.
     case .lfm2moe: return RuntimeConfiguration.qwenLongPrefillChunkTokens
-    case .flint: return RuntimeConfiguration.qwenLongPrefillChunkTokens
+    case .flint, .maxwell: return RuntimeConfiguration.qwenLongPrefillChunkTokens
     default: return fallback
     }
 }

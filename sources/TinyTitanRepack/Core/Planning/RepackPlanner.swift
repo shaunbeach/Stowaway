@@ -125,7 +125,7 @@ extension RepackPlanner {
         family: RepackModelFamily
     ) -> [(name: String, required: Bool, capBytes: UInt64)] {
         switch family {
-        case .qwen36, .qwen36MTP, .qwen38flashMTP, .flint:
+        case .qwen36, .qwen36MTP, .qwen38flashMTP, .flint, .maxwell:
             // The draft needs no sidecar files of its own: it has no n-gram
             // block, and its embedding and head are the target's.
             return []
@@ -219,7 +219,7 @@ enum RepackPlanner {
             }
             return .unknown
         }
-        if family == .flint {
+        if family == .flint || family == .maxwell {
             if isMultimodalTensorName(name) { return .excludedMultimodal }
             if name.hasPrefix("model.layers.") {
                 if let role = routedExpertRole(in: name),

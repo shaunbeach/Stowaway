@@ -48,7 +48,14 @@ import TinyTitanRepackCore
         let lfm8 = ModelProfile.resolve(modelID: "lfm2.5-8b-a1b-8bit", family: .lfm2moe,
                                         weightBits: 8, environment: [:])
         #expect(lfm8.isTabled && lfm8.key == ModelProfile.Key("lfm2.5-8b-a1b", 8))
-        #expect(ModelProfile.table.count == 18)
+        // Maxwell-V1-Flash is tabled for both 4-bit and 8-bit.
+        let maxwell4 = ModelProfile.resolve(modelID: "maxwell-v1-flash-4bit", family: .maxwell,
+                                            weightBits: 4, environment: [:])
+        #expect(maxwell4.isTabled && maxwell4.key == ModelProfile.Key("maxwell-v1-flash", 4))
+        let maxwell8 = ModelProfile.resolve(modelID: "maxwell-v1-flash-8bit", family: .maxwell,
+                                            weightBits: 8, environment: [:])
+        #expect(maxwell8.isTabled && maxwell8.key == ModelProfile.Key("maxwell-v1-flash", 8))
+        #expect(ModelProfile.table.count == 20)
     }
 
     /// The ids installs really carry, not the table's bare names: the

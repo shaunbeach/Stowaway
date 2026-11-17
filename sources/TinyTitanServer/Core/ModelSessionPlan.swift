@@ -69,6 +69,7 @@ enum ServerModelIdentity {
         case .gemma4: return "gemma-4-26b-a4b-it"
         case .lfm2moe: return "lfm2.5-24b-a2b"
         case .flint: return "flint-40b-a2.5b"
+        case .maxwell: return "maxwell-v1-flash"
         }
     }
 }

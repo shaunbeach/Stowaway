@@ -94,6 +94,10 @@ enum GTurboJSON {
             archDict["routerNormTopK"] = arch.routerNormTopK
             archDict["quantGroupSize"] = arch.quantGroupSize
         }
+        if arch.family == .maxwell {
+            archDict["hcCount"] = arch.hcCount
+            archDict["quantGroupSize"] = arch.quantGroupSize
+        }
         let quantDict = quantObject(plan: plan, bitWidths: bitWidths)
 
         var filesDict: [String: Any] = [:]

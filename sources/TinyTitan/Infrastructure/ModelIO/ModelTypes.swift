@@ -45,24 +45,33 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// NoPE on full layers, two leading dense SwiGLU layers (intermediate 6144),
     /// unshifted RMSNorms, and GLM-4.7 XML tool call syntax.
     case flint = "flint"
+    /// Maxwell-V1-Flash (`maxwell`): 45 layers, 3 leading dense SwiGLU layers
+    /// (intermediate 6144), 42 MoE layers with 256 routed experts (top-12) plus
+    /// an ungated shared expert (intermediate 1024), Manifold Hyper-Connections
+    /// (mHC, 4 streams, 20 Sinkhorn iterations) and learned HCHead.
+    case maxwell = "maxwell"
 }
 
-/// Hyper-connection residual configuration (Qwen3.8-Flash-Next). The residual
-/// stream is `count` parallel 2560-wide streams; each sublayer mixes them to
-/// one block input through a low-rank gate and injects its output back into
-/// every stream with learned per-stream weights. Zeroed for plain-residual
-/// architectures.
+/// Hyper-connection residual configuration (Qwen3.8-Flash-Next, Maxwell). The
+/// residual stream is `count` parallel streams; each sublayer mixes them to
+/// one block input through a gate and injects its output back into
+/// every stream with learned per-stream weights. For Maxwell, `sinkhornIterations`
+/// specifies the number of Sinkhorn-Knopp iterations applied to the mixing matrix.
+/// Zeroed for plain-residual architectures.
 public struct HyperConnectionConfig: Sendable, Equatable {
     public let count: Int
     public let lowRank: Int
+    public let sinkhornIterations: Int
 
-    public init(count: Int, lowRank: Int) {
+    public init(count: Int, lowRank: Int, sinkhornIterations: Int = 0) {
         self.count = count
         self.lowRank = lowRank
+        self.sinkhornIterations = sinkhornIterations
     }
 
-    public static let none = HyperConnectionConfig(count: 0, lowRank: 0)
+    public static let none = HyperConnectionConfig(count: 0, lowRank: 0, sinkhornIterations: 0)
     public var enabled: Bool { count > 0 }
+    public var isManifold: Bool { sinkhornIterations > 0 }
 }
 
 /// Qwen Sparse Attention indexer configuration. Each full-attention layer
@@ -834,6 +843,55 @@ public struct ArchConfig: Sendable, Equatable {
         return mask
     }
 
+    /// Maxwell-V1-Flash (`maxwell`): 45 layers, 3 leading dense SwiGLU layers
+    /// (intermediate 6144), 42 MoE layers with 256 routed experts (top-12, ffn 512)
+    /// plus an ungated shared expert (intermediate 1024), Manifold Hyper-Connections
+    /// (mHC, 4 streams, 20 Sinkhorn iterations) and learned HCHead.
+    public static let maxwell_37B_A3_7B = ArchConfig(
+        hiddenSize: 2048,
+        intermediateSize: 1024,
+        moeIntermediateSize: 512,
+        numHeads: 32,
+        numKVHeads: 4,
+        numFullKVHeads: 4,
+        headDim: 128,
+        fullHeadDim: 128,
+        vocabSize: 200704,
+        slidingWindow: 0,
+        finalLogitSoftcap: 0.0,
+        ropeTheta: 20_000_000.0,
+        fullRopeTheta: 20_000_000.0,
+        partialRotaryFactor: 1.0,
+        numLayers: 45,
+        numExperts: 256,
+        topKExperts: 12,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: [UInt8](repeating: 1, count: 45),
+        hiddenActivation: "silu",
+        family: .maxwell,
+        attnOutputGate: false,
+        attentionScale: 0.08838834764831845,
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: true,
+        linearAttention: .none,
+        hyperConnections: HyperConnectionConfig(count: 4, lowRank: 0, sinkhornIterations: 20),
+        sparseIndexer: SparseIndexerConfig(
+            numHeads: 4, numKVHeads: 1, headDim: 128,
+            budget: 2048, compressRatio: 1),
+        ple: .none,
+        routerNormTopK: true,
+        quantGroupSize: 64,
+        numDenseLayers: 3,
+        denseIntermediateSize: 6144,
+        routerSigmoidBias: true,
+        shortConvKernelSize: 0,
+        rmsNormEps: 1e-6
+    )
+
     /// Registry keyed by `manifest.arch.family` for auto-detection at load.
     public static let knownArchitectures: [ModelFamily: ArchConfig] = [
         .qwen36: .qwen36_35B_A3B,
@@ -843,6 +901,7 @@ public struct ArchConfig: Sendable, Equatable {
         .gemma4: .gemma4_26B_A4B,
         .lfm2moe: .lfm2_24B_A2B,
         .flint: .flint_40B_A2_5B,
+        .maxwell: .maxwell_37B_A3_7B,
     ]
 
     /// Resident INT4 GEMV shapes this architecture issues during decode, for
@@ -899,7 +958,7 @@ public struct ArchConfig: Sendable, Equatable {
     /// shared expert, or the dense FFN (which that stage executes). LFM2's
     /// routed layers have no shared expert at all.
     public func layerRunsSharedStage(_ layer: Int) -> Bool {
-        if family == .flint { return true }
+        if family == .flint || family == .maxwell { return true }
         return family != .lfm2moe || layerHasDenseFFN(layer)
     }
 

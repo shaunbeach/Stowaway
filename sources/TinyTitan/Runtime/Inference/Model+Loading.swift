@@ -467,7 +467,7 @@ extension Model {
                                      slot: quant.attention)
             try checks.requireBF16("pre_fc_norm_embedding.weight", count: config.hiddenSize)
             try checks.requireBF16("pre_fc_norm_hidden.weight", count: config.hiddenSize)
-        case .flint:
+        case .flint, .maxwell:
             try checks.requireAffine("model.embed_tokens.weight",
                                      rows: config.vocabSize,
                                      columns: config.hiddenSize,

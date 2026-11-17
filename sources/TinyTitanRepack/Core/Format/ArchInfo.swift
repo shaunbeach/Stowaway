@@ -16,6 +16,8 @@ enum RepackModelFamily: String, Sendable, Equatable {
     case lfm2moe = "lfm2moe"
     /// RecursiveSI Flint 40B-A2.5B (`flint`).
     case flint = "flint"
+    /// Maxwell-V1-Flash (`maxwell`).
+    case maxwell = "maxwell"
     /// A draft sidecar is loaded beside a target and prompted through the
     /// target's tokenizer, so a local import of one carries no tokenizer of
     /// its own.
@@ -201,10 +203,99 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "flint" {
             return try loadFlint(configPath: configPath, tc: tc)
         }
+        if (root["model_type"] as? String) == "maxwell_moe" || (root["model_type"] as? String) == "maxwell" {
+            return try loadMaxwell(configPath: configPath, tc: tc)
+        }
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe or flint)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint or maxwell_moe)")
+    }
+
+    // MARK: - Maxwell (`model_type == "maxwell_moe"`)
+
+    private static func loadMaxwell(configPath: String, tc: [String: Any]) throws -> ArchInfo {
+        func i(_ k: String) throws -> Int {
+            guard let n = (tc[k] as? Int) ?? (tc[k] as? NSNumber)?.intValue else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return n
+        }
+        var problems: [String] = []
+        if try i("num_hidden_layers") != 45 { problems.append("num_hidden_layers != 45") }
+        if (tc["mlp_only_layers"] as? [Int]) != [0, 1, 2] { problems.append("mlp_only_layers != [0, 1, 2]") }
+        if (tc["router_score_function"] as? String) != "sigmoid" { problems.append("router_score_function != sigmoid") }
+        if try i("num_experts") != 256 { problems.append("num_experts != 256") }
+        if try i("num_experts_per_tok") != 12 { problems.append("num_experts_per_tok != 12") }
+        if (tc["enable_hyper_connections"] as? Bool) != true { problems.append("enable_hyper_connections != true") }
+        if (tc["num_residual_streams"] as? Int) != 4 { problems.append("num_residual_streams != 4") }
+
+        if !problems.isEmpty {
+            throw RepackError.configurationInvalid(
+                detail: "maxwell config diverges from supported specification: " + problems.joined(separator: ", ")
+            )
+        }
+
+        let hidden = try i("hidden_size")
+        let heads = try i("num_attention_heads")
+        let headDim = (tc["attention_head_size"] as? Int) ?? (tc["head_dim"] as? Int) ?? 128
+        let ropeTheta = (tc["rope_theta"] as? NSNumber)?.doubleValue ?? 20000000.0
+
+        let mask = [UInt8](repeating: 1, count: 45)
+
+        return ArchInfo(
+            hiddenSize: hidden,
+            intermediateSize: try i("shared_expert_intermediate_size"),
+            moeIntermediateSize: try i("moe_intermediate_size"),
+            numHeads: heads,
+            numKVHeads: try i("num_key_value_heads"),
+            numFullKVHeads: try i("num_key_value_heads"),
+            headDim: headDim,
+            fullHeadDim: headDim,
+            vocabSize: try i("vocab_size"),
+            slidingWindow: 0,
+            finalLogitSoftcap: 0.0,
+            ropeTheta: ropeTheta,
+            fullRopeTheta: ropeTheta,
+            partialRotaryFactor: 1.0,
+            numLayers: 45,
+            numExperts: 256,
+            topKExperts: 12,
+            tieWordEmbeddings: (tc["tie_word_embeddings"] as? Bool) ?? false,
+            attentionKEqV: false,
+            fullAttentionLayerMask: mask,
+            hiddenActivation: "silu",
+            family: .maxwell,
+            attnOutputGate: false,
+            attentionScale: 0.08838834764831845,
+            embeddingScaledBySqrtHidden: false,
+            routerScaled: false,
+            ffnSandwichNorms: false,
+            sharedExpertGated: false,
+            ropeNeoxSubdim: true,
+            linearNumKHeads: 0,
+            linearNumVHeads: 0,
+            linearKeyHeadDim: 0,
+            linearValueHeadDim: 0,
+            linearConvKernelSize: 0,
+            hcCount: 4,
+            hcLowRank: 0,
+            indexerNumHeads: 4,
+            indexerNumKVHeads: 1,
+            indexerHeadDim: 128,
+            indexerBudget: 2048,
+            indexerCompressRatio: 1,
+            pleLayerIndices: [],
+            pleEmbedDim: 0,
+            pleConvKernelSize: 0,
+            pleNgramSize: 0,
+            pleVocabSizeBase: 0,
+            pleHeadsPerNgram: 0,
+            pleVocabDivisor: 0,
+            routerNormTopK: true,
+            quantGroupSize: 64,
+            denseIntermediateSize: try i("intermediate_size")
+        )
     }
 
     // MARK: - Flint (`model_type == "flint"`)

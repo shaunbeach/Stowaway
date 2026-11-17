@@ -144,6 +144,7 @@ public struct TensorSchema: Sendable {
         case .gemma4: return .gemma4
         case .lfm2moe: return .lfm2moe
         case .flint: return .flint
+        case .maxwell: return .maxwell
         }
     }
 }
