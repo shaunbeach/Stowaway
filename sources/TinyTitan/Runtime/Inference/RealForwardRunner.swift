@@ -418,6 +418,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let expertIOSynchronization: RuntimeExpertIOSynchronization
     let expertIOSubmission: RuntimeExpertIOSubmission
     let expertIOBackend: ExpertIOBackend
+    let hotrodMode: Bool
+    let hotrodMinRank: Int
+    let hotrodBudget: Float
+    var totalHotRodSubstitutions: UInt64 = 0
     let predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
@@ -472,6 +476,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOSynchronization = runtimeConfiguration.expertIOSynchronization
         self.expertIOSubmission = runtimeConfiguration.expertIOSubmission
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
+        self.hotrodMode = runtimeConfiguration.hotrodMode
+        self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
+        self.hotrodBudget = runtimeConfiguration.hotrodBudget
+        if hotrodMode {
+            FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
+        }
         if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
             || ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
             FileHandle.standardError.write(Data(("Stowaway \(profile.summary)\n").utf8))

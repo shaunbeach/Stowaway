@@ -79,7 +79,7 @@ final class MoE {
     private let routerSelectKNSimdPSO: MTLComputePipelineState?
     private let routerTopKSimd: Bool
     private let residencyClassifyPSO: MTLComputePipelineState
-    private let routerLogits: MTLBuffer
+    let routerLogits: MTLBuffer
     private let phase1U16PSO: MTLComputePipelineState
     private let phase1U16SpecializedPSO: MTLComputePipelineState
     private let phase1SubsetU16PSO: MTLComputePipelineState

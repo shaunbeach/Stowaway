@@ -230,4 +230,19 @@ import TinyTitan
             ])
         }
     }
+
+    @Test func hotrodFlagsParseAndDefaultOff() throws {
+        let baseline = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"])
+        #expect(!baseline.hotrod)
+        #expect(baseline.hotrodMinRank == nil)
+        #expect(baseline.hotrodBudget == nil)
+
+        let hotrod = try Args.parse([
+            "--model", "m.gturbo", "--prompt", "hi",
+            "--hotrod", "--hotrod-min-rank", "2", "--hotrod-budget", "1.5",
+        ])
+        #expect(hotrod.hotrod)
+        #expect(hotrod.hotrodMinRank == 2)
+        #expect(hotrod.hotrodBudget == 1.5)
+    }
 }

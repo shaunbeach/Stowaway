@@ -40,6 +40,9 @@ public struct Args: Equatable, Sendable {
     public var prefillChunk: PrefillChunkChoice?
     public var kvCachePrecision: KVCachePrecision
     public var ropeScalingMode: RuntimeRoPEScalingMode
+    public var hotrod: Bool
+    public var hotrodMinRank: Int?
+    public var hotrodBudget: Float?
     /// `--kld-base`: score against this llama.cpp logits file instead of
     /// generating; `--kld-chunks` caps how many of its chunks are scored.
     public var kldBase: String?
@@ -70,6 +73,9 @@ public struct Args: Equatable, Sendable {
                 prefillChunk: PrefillChunkChoice? = nil,
                 kvCachePrecision: KVCachePrecision = .int8,
                 ropeScalingMode: RuntimeRoPEScalingMode = .none,
+                hotrod: Bool = false,
+                hotrodMinRank: Int? = nil,
+                hotrodBudget: Float? = nil,
                 kldBase: String? = nil,
                 kldChunks: Int? = nil) {
         self.model = model
@@ -93,6 +99,9 @@ public struct Args: Equatable, Sendable {
         self.ropeScalingMode = ropeScalingMode
         self.kldBase = kldBase
         self.kldChunks = kldChunks
+        self.hotrod = hotrod
+        self.hotrodMinRank = hotrodMinRank
+        self.hotrodBudget = hotrodBudget
         self.seed = seed
         self.stops = stops
         self.quiet = quiet
@@ -231,6 +240,9 @@ extension Args {
         var prefillChunk: PrefillChunkChoice?
         var kvCachePrecision: KVCachePrecision = .int8
         var ropeScalingMode: RuntimeRoPEScalingMode = .none
+        var hotrod = false
+        var hotrodMinRank: Int?
+        var hotrodBudget: Float?
         var kldBase: String?
         var kldChunks: Int?
 
@@ -243,6 +255,21 @@ extension Args {
             case "--quiet":
                 quiet = true
                 index += 1
+            case "--hotrod":
+                hotrod = true
+                index += 1
+            case "--hotrod-min-rank":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let parsed = Int(value), parsed >= 0 else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                hotrodMinRank = parsed
+            case "--hotrod-budget":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let parsed = Float(value), parsed >= 0 else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                hotrodBudget = parsed
             case "--concise":
                 concise = true
                 index += 1
@@ -431,6 +458,9 @@ extension Args {
                     prefillChunk: prefillChunk,
                     kvCachePrecision: kvCachePrecision,
                     ropeScalingMode: ropeScalingMode,
+                    hotrod: hotrod,
+                    hotrodMinRank: hotrodMinRank,
+                    hotrodBudget: hotrodBudget,
                     kldBase: kldBase,
                     kldChunks: kldChunks)
     }

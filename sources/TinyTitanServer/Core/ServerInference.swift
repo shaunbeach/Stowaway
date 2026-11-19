@@ -491,6 +491,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             mtpMemoryMiB: Int = StreamingMTPMemoryPlan.defaultBudgetMiB,
                             chatTemplate: String? = nil,
                             vision visionOptions: ServerVisionOptions? = nil,
+                            hotrod: Bool = false,
+                            hotrodMinRank: Int? = nil,
+                            hotrodBudget: Float? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
         guard let tokenizerFolder else {
@@ -522,7 +525,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             forceLogitsHead: true,
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
             expertIOSynchronization: try RuntimeExpertIOSynchronization.environmentValue(),
-            expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue())
+            expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
+            hotrodMode: hotrod,
+            hotrodMinRank: hotrodMinRank,
+            hotrodBudget: hotrodBudget)
         let slotOverride = ProcessInfo.processInfo.environment["TINYTITAN_EXPERT_CACHE_SLOTS"]
             .flatMap(Int.init)
         // Precedence: --expert-cache-slots flag, then the env override, then a
@@ -641,7 +647,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             kvCachePrecision: kvCachePrecision,
             ropeScalingMode: ropeScalingMode,
             yarnContextTokens: ropeScalingMode == .yarn
-                ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens)
+                ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
+            hotrodMode: hotrod,
+            hotrodMinRank: hotrodMinRank,
+            hotrodBudget: hotrodBudget)
         // MTP owns the target's runner and is single-sequence, so it cannot
         // batch. Otherwise the requested width is capped by what the worst-case
         // per-slot stores can hold beside the wired expert cache: the whole

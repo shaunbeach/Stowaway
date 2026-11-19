@@ -454,6 +454,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     public let kvCachePrecision: KVCachePrecision
     public let ropeScalingMode: RuntimeRoPEScalingMode
     public let yarnContextTokens: Int
+    public let hotrodMode: Bool
+    public let hotrodMinRank: Int
+    public let hotrodBudget: Float
 
     public init(expertCacheSlots: Int = 64,
                 expertCachePolicy: RuntimeExpertCachePolicy = .lfu,
@@ -467,7 +470,10 @@ public struct RuntimeConfiguration: Sendable, Equatable {
                 expertIOSubmission: RuntimeExpertIOSubmission = .deferred,
                 kvCachePrecision: KVCachePrecision = .int8,
                 ropeScalingMode: RuntimeRoPEScalingMode = .none,
-                yarnContextTokens: Int = RuntimeConfiguration.defaultYaRNContextTokens) throws {
+                yarnContextTokens: Int = RuntimeConfiguration.defaultYaRNContextTokens,
+                hotrodMode: Bool? = nil,
+                hotrodMinRank: Int? = nil,
+                hotrodBudget: Float? = nil) throws {
         guard Self.allowedExpertCacheSlots.contains(expertCacheSlots) else {
             throw RuntimeConfigurationError.invalidExpertCacheSlots(expertCacheSlots)
         }
@@ -490,6 +496,16 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         self.kvCachePrecision = kvCachePrecision
         self.ropeScalingMode = ropeScalingMode
         self.yarnContextTokens = yarnContextTokens
+
+        let env = ProcessInfo.processInfo.environment
+        let envHotrod = env["TINYTITAN_HOTROD"] == "1" || env["TINYTITAN_HOTROD"] == "true"
+        self.hotrodMode = hotrodMode ?? envHotrod
+
+        let envMinRank = env["TINYTITAN_HOTROD_MIN_RANK"].flatMap(Int.init)
+        self.hotrodMinRank = hotrodMinRank ?? envMinRank ?? 1
+
+        let envBudget = env["TINYTITAN_HOTROD_BUDGET"].flatMap(Float.init)
+        self.hotrodBudget = hotrodBudget ?? envBudget ?? 1e30
     }
 
     public func validate(maxContext: Int) throws {

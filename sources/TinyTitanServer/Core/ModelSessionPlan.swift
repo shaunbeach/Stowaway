@@ -108,6 +108,9 @@ public struct ModelSessionPlan: Sendable {
     public let chatTemplate: String?
     /// The vision tower (`--mmproj`); nil serves text only.
     public let vision: ServerVisionOptions?
+    public let hotrod: Bool
+    public let hotrodMinRank: Int?
+    public let hotrodBudget: Float?
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -127,7 +130,10 @@ public struct ModelSessionPlan: Sendable {
                 mtpModelDirectory: URL?,
                 mtpMemoryMiB: Int,
                 chatTemplate: String? = nil,
-                vision: ServerVisionOptions? = nil) {
+                vision: ServerVisionOptions? = nil,
+                hotrod: Bool = false,
+                hotrodMinRank: Int? = nil,
+                hotrodBudget: Float? = nil) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -147,6 +153,9 @@ public struct ModelSessionPlan: Sendable {
         self.mtpMemoryMiB = mtpMemoryMiB
         self.chatTemplate = chatTemplate
         self.vision = vision
+        self.hotrod = hotrod
+        self.hotrodMinRank = hotrodMinRank
+        self.hotrodBudget = hotrodBudget
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -189,7 +198,10 @@ public struct ModelSessionPlan: Sendable {
                                     maxImageTokens: arguments.imageMaxTokens,
                                     minImageTokens: arguments.imageMinTokens,
                                     maxImageTokensWasSet: arguments.imageMaxTokensWasSet)
-            })
+            },
+            hotrod: arguments.hotrod,
+            hotrodMinRank: arguments.hotrodMinRank,
+            hotrodBudget: arguments.hotrodBudget)
     }
 
     public func makeSession(
@@ -215,6 +227,9 @@ public struct ModelSessionPlan: Sendable {
             mtpMemoryMiB: mtpMemoryMiB,
             chatTemplate: chatTemplate,
             vision: vision,
+            hotrod: hotrod,
+            hotrodMinRank: hotrodMinRank,
+            hotrodBudget: hotrodBudget,
             reusingContext: reusingContext)
     }
 

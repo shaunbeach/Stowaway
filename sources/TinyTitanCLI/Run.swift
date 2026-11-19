@@ -171,7 +171,10 @@ public func run(args: Args,
             forceLogitsHead: !config.isPureGreedy,
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
             expertIOSynchronization: try RuntimeExpertIOSynchronization.environmentValue(),
-            expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue())
+            expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
+            hotrodMode: args.hotrod,
+            hotrodMinRank: args.hotrodMinRank,
+            hotrodBudget: args.hotrodBudget)
 
         guard MTLCreateSystemDefaultDevice() != nil else {
             return errored(stderr, "no Metal device", 1)
@@ -253,7 +256,10 @@ public func run(args: Args,
             kvCachePrecision: args.kvCachePrecision,
             ropeScalingMode: args.ropeScalingMode,
             yarnContextTokens: args.ropeScalingMode == .yarn
-                ? args.maxContext : RuntimeConfiguration.defaultYaRNContextTokens)
+                ? args.maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
+            hotrodMode: args.hotrod,
+            hotrodMinRank: args.hotrodMinRank,
+            hotrodBudget: args.hotrodBudget)
         let runner = try RealForwardRunner(
             model: model,
             context: context,

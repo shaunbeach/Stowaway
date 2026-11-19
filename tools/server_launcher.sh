@@ -242,6 +242,8 @@ while [[ $# -gt 0 ]]; do
     # How many generations one server serves at once. The server's own default
     # is one, so this only ever raises it, and raising it is warned about.
     --concurrency) CONCURRENCY_ARG="${2:?--concurrency needs a power of two}"; shift 2 ;;
+    --hotrod)   HOTROD=1; shift ;;
+    --hotrod-min-rank) HOTROD=1; HOTROD_MIN_RANK="${2:?--hotrod-min-rank needs a number}"; shift 2 ;;
     --memory)   MEMORY=1; shift ;;
     --web)      WEB=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
@@ -1128,6 +1130,16 @@ else
     runtime_note="$runtime_note | RAM target ${ram_gb} GB (yours)"
   else
     runtime_note="$runtime_note | expert cache, prefetch, sampling from the model profile"
+  fi
+fi
+
+if (( HOTROD )); then
+  server_cmd+=(--hotrod)
+  if [[ -n "${HOTROD_MIN_RANK:-}" ]]; then
+    server_cmd+=(--hotrod-min-rank "$HOTROD_MIN_RANK")
+    runtime_note="$runtime_note | HotRod mode (min-rank $HOTROD_MIN_RANK)"
+  else
+    runtime_note="$runtime_note | HotRod mode"
   fi
 fi
 

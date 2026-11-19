@@ -85,6 +85,9 @@ public struct ServerArguments: Equatable, Sendable {
     public let modelsDirectory: String?
     /// Print the catalog of `modelsDirectory` as JSON and exit.
     public let catalogOnly: Bool
+    public let hotrod: Bool
+    public let hotrodMinRank: Int?
+    public let hotrodBudget: Float?
     /// The explicit `--reasoning` level; nil when the older flags were used.
     public let reasoningLevel: ReasoningLevel?
 
@@ -312,6 +315,9 @@ public struct ServerArguments: Equatable, Sendable {
         var idleUnloadSeconds = 0
         var modelsDirectory: String?
         var catalogOnly = false
+        var hotrod = false
+        var hotrodMinRank: Int?
+        var hotrodBudget: Float?
         var reasoningLevel: ReasoningLevel?
         // Tracked apart from the values, which the environment can also set:
         // only flags typed next to --reasoning conflict with it.
@@ -323,6 +329,11 @@ public struct ServerArguments: Equatable, Sendable {
             if flag == "--help" || flag == "-h" { throw ServerArgumentError.help }
             if flag == "--catalog" {
                 catalogOnly = true
+                index += 1
+                continue
+            }
+            if flag == "--hotrod" {
+                hotrod = true
                 index += 1
                 continue
             }
@@ -530,6 +541,16 @@ public struct ServerArguments: Equatable, Sendable {
                         "--idle-unload-seconds must be between 0 and 86400")
                 }
                 idleUnloadSeconds = parsed
+            case "--hotrod-min-rank":
+                guard let parsed = Int(value), parsed >= 0 else {
+                    throw ServerArgumentError.invalid("--hotrod-min-rank must be non-negative")
+                }
+                hotrodMinRank = parsed
+            case "--hotrod-budget":
+                guard let parsed = Float(value), parsed >= 0 else {
+                    throw ServerArgumentError.invalid("--hotrod-budget must be non-negative")
+                }
+                hotrodBudget = parsed
             default:
                 throw ServerArgumentError.invalid("unknown flag: \(flag)")
             }
@@ -629,6 +650,9 @@ public struct ServerArguments: Equatable, Sendable {
                                idleUnloadSeconds: idleUnloadSeconds,
                                modelsDirectory: modelsDirectory,
                                catalogOnly: catalogOnly,
+                               hotrod: hotrod,
+                               hotrodMinRank: hotrodMinRank,
+                               hotrodBudget: hotrodBudget,
                                reasoningLevel: reasoningLevel)
     }
 }

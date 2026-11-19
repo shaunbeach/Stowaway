@@ -1154,6 +1154,71 @@ extension RealForwardRunner {
         return sharedCB
     }
 
+    /// Replaces non-resident expert picks with the closest resident stand-in
+    /// in the same layer when HotRod mode is enabled, avoiding SSD stalls.
+    private func applyHotRodStandIns(
+        layer: Int,
+        experts: inout [Int],
+        readyPrefetches: [Int: MTLBuffer]
+    ) throws {
+        guard hotrodMode else { return }
+        let residentIDs = Set(try model.routedExpertResidentIDs(layer: layer))
+        let availableResidents = residentIDs.union(readyPrefetches.keys)
+        guard !availableResidents.isEmpty else { return }
+
+        var usedResidents = Set<Int>()
+        for exp in experts where availableResidents.contains(exp) {
+            usedResidents.insert(exp)
+        }
+
+        let numExp = Int(cfg.numExperts)
+        let logitsPtr = moe.routerLogits.contents().bindMemory(to: Float.self, capacity: numExp)
+        let weightsPtr: UnsafePointer<Float>?
+        let weightsPtr16: UnsafePointer<Float16>?
+        if outWeights.length >= cfg.topKExperts * MemoryLayout<Float>.stride {
+            weightsPtr = UnsafePointer(outWeights.contents().bindMemory(to: Float.self, capacity: cfg.topKExperts))
+            weightsPtr16 = nil
+        } else {
+            weightsPtr = nil
+            weightsPtr16 = UnsafePointer(outWeights.contents().bindMemory(to: Float16.self, capacity: cfg.topKExperts))
+        }
+
+        for i in 0..<cfg.topKExperts {
+            let exp = experts[i]
+            if availableResidents.contains(exp) {
+                continue
+            }
+            if i >= hotrodMinRank {
+                let origLogit = logitsPtr[exp]
+                var bestCandidate: Int? = nil
+                var bestLogit: Float = -Float.greatestFiniteMagnitude
+                for cand in availableResidents where !usedResidents.contains(cand) {
+                    let candLogit = logitsPtr[cand]
+                    if candLogit > bestLogit {
+                        bestLogit = candLogit
+                        bestCandidate = cand
+                    }
+                }
+                if let standIn = bestCandidate {
+                    let weight: Float
+                    if let wp = weightsPtr {
+                        weight = wp[i]
+                    } else if let wp16 = weightsPtr16 {
+                        weight = Float(wp16[i])
+                    } else {
+                        weight = 1.0
+                    }
+                    let gap = max(0, origLogit - bestLogit)
+                    if weight * gap <= hotrodBudget {
+                        experts[i] = standIn
+                        usedResidents.insert(standIn)
+                        totalHotRodSubstitutions &+= 1
+                    }
+                }
+            }
+        }
+    }
+
     /// Routed-expert stage of one decode layer: top-k readback, expert fetch,
     /// phase-1/phase-2 encode, and the deferred completion hand-off.
     ///
@@ -1188,7 +1253,7 @@ extension RealForwardRunner {
             decodeExpertsScratch.append(min(Int(idxPtr[i]), cfg.numExperts - 1))
         }
         totalRouterReadbackNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - readbackStarted
-        let experts = decodeExpertsScratch
+        var experts = decodeExpertsScratch
         recordRouteTrace(layer: L, position: position, experts: experts)
 
         let routedOffsets = try model.routedExpertOffsets(layer: L)
@@ -1197,6 +1262,8 @@ extension RealForwardRunner {
         let residentBeforePlan = prefetchTraceFD >= 0
             ? try model.routedExpertResidentIDs(layer: L) : []
         let readyPrefetches = predictivePrefetch?.readyBuffers(layer: L, experts: experts) ?? [:]
+        try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+        decodeExpertsScratch = experts
         let cachePlanStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let plannedFetch = canUsePlannedFetch
             ? try model.planRoutedExperts(
