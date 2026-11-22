@@ -182,6 +182,7 @@ if [[ "${TINYTITAN_LAUNCHER_ASSUME_TTY:-0}" == "1" ]]; then INTERACTIVE=1; fi
 CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
 CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
+HOTROD=0; HOTROD_MIN_RANK=""
 # --web: after the server is up, hand the terminal over to TinyTitan's own
 # DeepSeek Harness, which opens a prompt box in the default browser. It is a
 # mode rather than a `--client` entry on purpose: the client list in
