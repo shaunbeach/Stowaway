@@ -3,9 +3,11 @@ import TinyTitanFormat
 
 final class Inkling2AttnRes: Sendable {
     private let pipeline: MTLComputePipelineState
+    private let pipelinePrefill: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.pipeline = try context.pipeline("inkling2_attn_res_decode")
+        self.pipelinePrefill = try context.pipeline("inkling2_attn_res_prefill")
     }
 
     func encode(commandBuffer: MTLCommandBuffer,
@@ -32,16 +34,52 @@ final class Inkling2AttnRes: Sendable {
                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc.endEncoding()
     }
+
+    func encodePrefill(commandBuffer: MTLCommandBuffer,
+                       cur: MTLBuffer, curOffset: Int = 0,
+                       blocks: MTLBuffer, blocksOffset: Int = 0,
+                       queries: MTLBuffer, queriesOffset: Int = 0,
+                       out: MTLBuffer, outOffset: Int = 0,
+                       numBlocks: UInt32,
+                       numQueries: UInt32,
+                       d: UInt32,
+                       t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(pipelinePrefill)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(blocks, offset: blocksOffset, index: 1)
+        enc.setBuffer(queries, offset: queriesOffset, index: 2)
+        enc.setBuffer(out, offset: outOffset, index: 3)
+        var nb = numBlocks
+        var dim = d
+        var tVar = t
+        enc.setBytes(&nb, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 5)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 6)
+        enc.dispatchThreadgroups(MTLSize(width: Int(numQueries * t), height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
+    }
 }
 
 final class Inkling2Controller: Sendable {
     private let psoPrep: MTLComputePipelineState
     private let psoBlend: MTLComputePipelineState
+    private let psoPrepPrefill: MTLComputePipelineState
+    private let psoDownPrefill: MTLComputePipelineState
+    private let psoGainForgetPrefill: MTLComputePipelineState
+    private let psoBlendPrefill: MTLComputePipelineState
     private let bf16GEMV: BF16GEMV
 
     init(context: MetalContext) throws {
         self.psoPrep = try context.pipeline("inkling2_controller_prep")
         self.psoBlend = try context.pipeline("inkling2_controller_blend")
+        self.psoPrepPrefill = try context.pipeline("inkling2_controller_prep_prefill")
+        self.psoDownPrefill = try context.pipeline("inkling2_controller_down_prefill")
+        self.psoGainForgetPrefill = try context.pipeline("inkling2_controller_gain_forget_prefill")
+        self.psoBlendPrefill = try context.pipeline("inkling2_controller_blend_prefill")
         self.bf16GEMV = try BF16GEMV(context: context)
     }
 
@@ -65,6 +103,29 @@ final class Inkling2Controller: Sendable {
         enc.endEncoding()
     }
 
+    /// Prepares `gateIn` [T, 2 * D] for batched prefill across T tokens.
+    func encodePrepPrefill(commandBuffer: MTLCommandBuffer,
+                           cur: MTLBuffer, curOffset: Int = 0,
+                           message: MTLBuffer, messageOffset: Int = 0,
+                           gateIn: MTLBuffer, gateInOffset: Int = 0,
+                           d: UInt32,
+                           t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoPrepPrefill)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(message, offset: messageOffset, index: 1)
+        enc.setBuffer(gateIn, offset: gateInOffset, index: 2)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.dispatchThreadgroups(MTLSize(width: Int(t), height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
     /// Executes controller down projection: gate [64] = downWeight [64, 2*D] @ gateIn [2*D].
     func encodeDown(commandBuffer: MTLCommandBuffer,
                     downWeight: MTLBuffer, downWeightOffset: Int = 0,
@@ -76,6 +137,29 @@ final class Inkling2Controller: Sendable {
                             x: gateIn, xOffset: gateInOffset,
                             y: gateOut, yOffset: gateOutOffset,
                             m: 64, n: 2 * d)
+    }
+
+    /// Executes controller down projection for T tokens: gateOut [T, 64] = downWeight @ gateIn [T, 2*D].
+    func encodeDownPrefill(commandBuffer: MTLCommandBuffer,
+                           downWeight: MTLBuffer, downWeightOffset: Int = 0,
+                           gateIn: MTLBuffer, gateInOffset: Int = 0,
+                           gateOut: MTLBuffer, gateOutOffset: Int = 0,
+                           d: UInt32,
+                           t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoDownPrefill)
+        enc.setBuffer(gateIn, offset: gateInOffset, index: 0)
+        enc.setBuffer(downWeight, offset: downWeightOffset, index: 1)
+        enc.setBuffer(gateOut, offset: gateOutOffset, index: 2)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.dispatchThreadgroups(MTLSize(width: 64 * Int(t), height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
     }
 
     /// Executes controller gain projection: gainRaw [D] = gainWeight [D, 64] @ gateOut [64].
@@ -91,6 +175,32 @@ final class Inkling2Controller: Sendable {
                             m: d, n: 64)
     }
 
+    /// Executes controller gain projection for T tokens: gainRaw [T, D] = gainWeight @ gateOut [T, 64].
+    func encodeGainPrefill(commandBuffer: MTLCommandBuffer,
+                           gainWeight: MTLBuffer, gainWeightOffset: Int = 0,
+                           gateOut: MTLBuffer, gateOutOffset: Int = 0,
+                           gainRaw: MTLBuffer, gainRawOffset: Int = 0,
+                           d: UInt32,
+                           t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoGainForgetPrefill)
+        enc.setBuffer(gateOut, offset: gateOutOffset, index: 0)
+        enc.setBuffer(gainWeight, offset: gainWeightOffset, index: 1)
+        enc.setBuffer(gainRaw, offset: gainRawOffset, index: 2)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
+        let total = Int(t * d)
+        let threads = 256
+        let groups = (total + threads - 1) / threads
+        enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
     /// Executes controller forget projection: forgetRaw [D] = forgetWeight [D, 64] @ gateOut [64].
     func encodeForget(commandBuffer: MTLCommandBuffer,
                       forgetWeight: MTLBuffer, forgetWeightOffset: Int = 0,
@@ -102,6 +212,32 @@ final class Inkling2Controller: Sendable {
                             x: gateOut, xOffset: gateOutOffset,
                             y: forgetRaw, yOffset: forgetRawOffset,
                             m: d, n: 64)
+    }
+
+    /// Executes controller forget projection for T tokens: forgetRaw [T, D] = forgetWeight @ gateOut [T, 64].
+    func encodeForgetPrefill(commandBuffer: MTLCommandBuffer,
+                             forgetWeight: MTLBuffer, forgetWeightOffset: Int = 0,
+                             gateOut: MTLBuffer, gateOutOffset: Int = 0,
+                             forgetRaw: MTLBuffer, forgetRawOffset: Int = 0,
+                             d: UInt32,
+                             t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoGainForgetPrefill)
+        enc.setBuffer(gateOut, offset: gateOutOffset, index: 0)
+        enc.setBuffer(forgetWeight, offset: forgetWeightOffset, index: 1)
+        enc.setBuffer(forgetRaw, offset: forgetRawOffset, index: 2)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
+        let total = Int(t * d)
+        let threads = 256
+        let groups = (total + threads - 1) / threads
+        enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
     }
 
     /// Blends in place: cur = (1 - tanh(forgetRaw)) * cur + tanh(gainRaw) * message.
@@ -127,6 +263,34 @@ final class Inkling2Controller: Sendable {
                                 threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
         enc.endEncoding()
     }
+
+    /// Blends in place for T tokens: cur = (1 - tanh(forgetRaw)) * cur + tanh(gainRaw) * message.
+    func encodeBlendPrefill(commandBuffer: MTLCommandBuffer,
+                            cur: MTLBuffer, curOffset: Int = 0,
+                            message: MTLBuffer, messageOffset: Int = 0,
+                            gainRaw: MTLBuffer, gainRawOffset: Int = 0,
+                            forgetRaw: MTLBuffer, forgetRawOffset: Int = 0,
+                            d: UInt32,
+                            t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoBlendPrefill)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(message, offset: messageOffset, index: 1)
+        enc.setBuffer(gainRaw, offset: gainRawOffset, index: 2)
+        enc.setBuffer(forgetRaw, offset: forgetRawOffset, index: 3)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 5)
+        let total = Int(t * d)
+        let threads = 256
+        let groups = (total + threads - 1) / threads
+        enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
+    }
 }
 
 final class Inkling2AttentionDecode: Sendable {
@@ -136,12 +300,24 @@ final class Inkling2AttentionDecode: Sendable {
     private let psoSinkProj: MTLComputePipelineState
     private let psoAttnRel: MTLComputePipelineState
 
+    private let psoQClipPrefill: MTLComputePipelineState
+    private let psoRClipPrefill: MTLComputePipelineState
+    private let psoKVPrepPrefill: MTLComputePipelineState
+    private let psoSinkProjPrefill: MTLComputePipelineState
+    private let psoAttnRelPrefill: MTLComputePipelineState
+
     init(context: MetalContext) throws {
         self.psoQClip = try context.pipeline("inkling2_q_clip")
         self.psoRClip = try context.pipeline("inkling2_r_clip")
         self.psoKVPrep = try context.pipeline("inkling2_kv_prep")
         self.psoSinkProj = try context.pipeline("inkling2_sink_proj")
         self.psoAttnRel = try context.pipeline("inkling2_attn_rel_decode")
+
+        self.psoQClipPrefill = try context.pipeline("inkling2_q_clip_prefill")
+        self.psoRClipPrefill = try context.pipeline("inkling2_r_clip_prefill")
+        self.psoKVPrepPrefill = try context.pipeline("inkling2_kv_prep_prefill")
+        self.psoSinkProjPrefill = try context.pipeline("inkling2_sink_proj_prefill")
+        self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill")
     }
 
     func encodeQClip(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0) throws {
@@ -150,6 +326,17 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBuffer(q, offset: 0, index: 0)
         enc.setBuffer(scale, offset: scaleOffset, index: 1)
         enc.dispatchThreads(MTLSize(width: 24, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    func encodeQClipPrefill(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoQClipPrefill)
+        enc.setBuffer(q, offset: 0, index: 0)
+        enc.setBuffer(scale, offset: scaleOffset, index: 1)
+        var tVar = t
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -162,12 +349,34 @@ final class Inkling2AttentionDecode: Sendable {
         enc.endEncoding()
     }
 
+    func encodeRClipPrefill(commandBuffer: MTLCommandBuffer, r: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoRClipPrefill)
+        enc.setBuffer(r, offset: 0, index: 0)
+        enc.setBuffer(scale, offset: scaleOffset, index: 1)
+        var tVar = t
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
     func encodeKVPrep(commandBuffer: MTLCommandBuffer, k: MTLBuffer, kOffset: Int = 0, v: MTLBuffer, vOffset: Int = 0) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoKVPrep)
         enc.setBuffer(k, offset: kOffset, index: 0)
         enc.setBuffer(v, offset: vOffset, index: 1)
         enc.dispatchThreads(MTLSize(width: 8, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 8, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    func encodeKVPrepPrefill(commandBuffer: MTLCommandBuffer, k: MTLBuffer, kOffset: Int = 0, v: MTLBuffer, vOffset: Int = 0, t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoKVPrepPrefill)
+        enc.setBuffer(k, offset: kOffset, index: 0)
+        enc.setBuffer(v, offset: vOffset, index: 1)
+        var tVar = t
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.dispatchThreadgroups(MTLSize(width: 8 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -178,6 +387,18 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBuffer(weights, offset: weightsOffset, index: 1)
         enc.setBuffer(sinks, offset: 0, index: 2)
         enc.dispatchThreads(MTLSize(width: 24, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    func encodeSinkProjPrefill(commandBuffer: MTLCommandBuffer, x: MTLBuffer, weights: MTLBuffer, weightsOffset: Int = 0, sinks: MTLBuffer, t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoSinkProjPrefill)
+        enc.setBuffer(x, offset: 0, index: 0)
+        enc.setBuffer(weights, offset: weightsOffset, index: 1)
+        enc.setBuffer(sinks, offset: 0, index: 2)
+        var tVar = t
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -210,15 +431,52 @@ final class Inkling2AttentionDecode: Sendable {
                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.endEncoding()
     }
+
+    func encodeAttnPrefill(commandBuffer: MTLCommandBuffer,
+                           q: MTLBuffer,
+                           kCache: MTLBuffer, kOffset: Int = 0,
+                           vCache: MTLBuffer, vOffset: Int = 0,
+                           r: MTLBuffer,
+                           relProj: MTLBuffer, relProjOffset: Int = 0,
+                           sinks: MTLBuffer,
+                           gate: MTLBuffer,
+                           out: MTLBuffer,
+                           startPosition: UInt32,
+                           window: UInt32,
+                           t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoAttnRelPrefill)
+        enc.setBuffer(q, offset: 0, index: 0)
+        enc.setBuffer(kCache, offset: kOffset, index: 1)
+        enc.setBuffer(vCache, offset: vOffset, index: 2)
+        enc.setBuffer(r, offset: 0, index: 3)
+        enc.setBuffer(relProj, offset: relProjOffset, index: 4)
+        enc.setBuffer(sinks, offset: 0, index: 5)
+        enc.setBuffer(gate, offset: 0, index: 6)
+        enc.setBuffer(out, offset: 0, index: 7)
+        var pos = startPosition
+        var win = window
+        var tVar = t
+        enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 8)
+        enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 9)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 10)
+        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        enc.endEncoding()
+    }
 }
 
 final class Inkling2SConv: Sendable {
     private let psoStatic: MTLComputePipelineState
     private let psoDynamic: MTLComputePipelineState
+    private let psoStaticPrefill: MTLComputePipelineState
+    private let psoDynamicPrefill: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.psoStatic = try context.pipeline("inkling2_sconv_static")
         self.psoDynamic = try context.pipeline("inkling2_sconv_dynamic")
+        self.psoStaticPrefill = try context.pipeline("inkling2_sconv_static_prefill")
+        self.psoDynamicPrefill = try context.pipeline("inkling2_sconv_dynamic_prefill")
     }
 
     func encode(commandBuffer: MTLCommandBuffer,
@@ -240,6 +498,28 @@ final class Inkling2SConv: Sendable {
         enc.endEncoding()
     }
 
+    func encodePrefill(commandBuffer: MTLCommandBuffer,
+                       x: MTLBuffer, xOffset: Int = 0,
+                       weight: MTLBuffer, weightOffset: Int = 0,
+                       state: MTLBuffer, stateOffset: Int = 0,
+                       channels: UInt32,
+                       t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoStaticPrefill)
+        enc.setBuffer(x, offset: xOffset, index: 0)
+        enc.setBuffer(weight, offset: weightOffset, index: 1)
+        enc.setBuffer(state, offset: stateOffset, index: 2)
+        var c = channels
+        var tVar = t
+        enc.setBytes(&c, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
+        let threads = 256
+        let groups = (Int(channels) + threads - 1) / threads
+        enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
     func encodeDynamic(commandBuffer: MTLCommandBuffer,
                        x: MTLBuffer, xOffset: Int = 0,
                        staticWeight: MTLBuffer, staticWeightOffset: Int = 0,
@@ -254,6 +534,30 @@ final class Inkling2SConv: Sendable {
         enc.setBuffer(state, offset: stateOffset, index: 3)
         var c = channels
         enc.setBytes(&c, length: MemoryLayout<UInt32>.size, index: 4)
+        let threads = 256
+        let groups = (Int(channels) + threads - 1) / threads
+        enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    func encodeDynamicPrefill(commandBuffer: MTLCommandBuffer,
+                              x: MTLBuffer, xOffset: Int = 0,
+                              staticWeight: MTLBuffer, staticWeightOffset: Int = 0,
+                              dynamicTaps: MTLBuffer, dynamicTapsOffset: Int = 0,
+                              state: MTLBuffer, stateOffset: Int = 0,
+                              channels: UInt32 = 1024,
+                              t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoDynamicPrefill)
+        enc.setBuffer(x, offset: xOffset, index: 0)
+        enc.setBuffer(staticWeight, offset: staticWeightOffset, index: 1)
+        enc.setBuffer(dynamicTaps, offset: dynamicTapsOffset, index: 2)
+        enc.setBuffer(state, offset: stateOffset, index: 3)
+        var c = channels
+        var tVar = t
+        enc.setBytes(&c, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 5)
         let threads = 256
         let groups = (Int(channels) + threads - 1) / threads
         enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),

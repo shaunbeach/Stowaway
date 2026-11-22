@@ -167,8 +167,7 @@ extension RealForwardRunner {
         // one-token-at-a-time oracle (LFM2's batched path is checked
         // against it).
         if (cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill)
-            || Self.sequentialPrefill
-            || cfg.family == .inkling2 {
+            || Self.sequentialPrefill {
             return try await prefillSequentialHyperConnection(
                 tokens: tokens, startPosition: startPosition, slot: slot,
                 outputMode: outputMode, into: logits, onProgress: onProgress)
@@ -272,6 +271,22 @@ extension RealForwardRunner {
         // KV grows on demand rather than reserving maxContext, so make room for
         // this chunk before anything writes into it.
         try kv?.reserve(tokens: startPosition + tokens.count, slot: slot)
+        if cfg.family == .inkling2 {
+            try await executePrefillChunkInkling2(
+                tokens: tokens,
+                startPosition: startPosition,
+                slot: slot,
+                outputMode: outputMode,
+                logits: logits,
+                scratch: scratch,
+                config: config,
+                writeFinalHead: writeFinalHead)
+            if runEpilogue {
+                kv?.advance(slot: slot, by: tokens.count)
+                prefillChunkState.markCommitted()
+            }
+            return
+        }
         guard startPosition >= 0, startPosition + tokens.count <= maxContext else {
             throw PrefillError.chunkedUnsupported(
                 "chunked prefill range [\(startPosition), \(startPosition + tokens.count)) exceeds maxContext \(maxContext)")
@@ -1104,7 +1119,8 @@ extension RealForwardRunner {
                     topK: UInt32(cfg.topKExperts),
                     hiddenStrideElements: UInt32(D),
                     selectionBias: cfg.routerSigmoidBias
-                        ? try model.routerExpertBias(layer: L).asBufferOffset : nil)
+                        ? try model.routerExpertBias(layer: L).asBufferOffset : nil,
+                    routeScale: cfg.family == .inkling2 ? 8.0 : 1.0)
 
                 cb.commit()
                 // The SSD is idle while attention runs; start the layer's
@@ -1447,6 +1463,9 @@ extension RealForwardRunner {
                                                   delta: scratch.h2,
                                                   sublayer: .mlp, layer: L,
                                                   tokens: t)
+                } else if cfg.family == .inkling2 {
+                    // Inkling 2 MoE output in scratch.h2 is passed through mlpSConv
+                    // and added to hidden by runInkling2LayerPrefill.
                 } else {
                     // Plain pre-norm tail: hidden += gated shared branch
                     // + routed branch.
@@ -1485,7 +1504,7 @@ extension RealForwardRunner {
                     dumpActivationPrivate("L\(L)_route_partials", scratch.routePartials, count: t * cfg.topKExperts * D, position: startPosition)
                     dumpActivationPrivate("L\(L)_gate_up_act", scratch.routedGateUpActScratch, count: scratch.layout.routedGateUpActElements, position: startPosition)
                 }
-                if L + 1 < cfg.numLayers {
+                if L + 1 < cfg.numLayers || cfg.family == .inkling2 {
                     guard let nextCB = ctx.queue.makeCommandBuffer() else {
                         throw ModelError.residentBufferWrapFailed
                     }

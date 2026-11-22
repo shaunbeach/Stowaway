@@ -616,4 +616,527 @@ extension RealForwardRunner {
 
         kv?.advance(slot: slot, by: 1)
     }
+
+    struct Inkling2PrefillTiming {
+        var routeNanos: UInt64 = 0
+        var tileNanos: UInt64 = 0
+        var tailNanos: UInt64 = 0
+        var activeExperts: UInt64 = 0
+    }
+
+    func ensureInkling2PrefillBuffers(chunkTokens: Int) throws {
+        if inklingPrefillChunkCapacity >= chunkTokens, inklingPrefillBlocks != nil {
+            return
+        }
+        let D = cfg.hiddenSize
+        let cap = max(chunkTokens, 128)
+        func makeBuf(_ elements: Int, label: String) throws -> MTLBuffer {
+            guard let b = ctx.device.makeBuffer(length: elements * MemoryLayout<Float16>.stride,
+                                                options: .storageModeShared) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            b.label = label
+            return b
+        }
+        self.inklingPrefillBlocks = try makeBuf(4 * cap * D, label: "inkling.prefill.blocks")
+        self.inklingPrefillPrelude = try makeBuf(cap * D, label: "inkling.prefill.prelude")
+        self.inklingPrefillBank = try makeBuf(cap * D, label: "inkling.prefill.bank")
+        self.inklingPrefillBankOut = try makeBuf(cap * D, label: "inkling.prefill.bankOut")
+        self.inklingPrefillMessages = try makeBuf(4 * cap * D, label: "inkling.prefill.messages")
+        self.inklingPrefillMixOut = try makeBuf(4 * cap * D, label: "inkling.prefill.mixOut")
+        self.inklingPrefillQIn = try makeBuf(cap * D, label: "inkling.prefill.qIn")
+        self.inklingPrefillKIn = try makeBuf(cap * D, label: "inkling.prefill.kIn")
+        self.inklingPrefillVIn = try makeBuf(cap * D, label: "inkling.prefill.vIn")
+        self.inklingPrefillCtrlGateIn = try makeBuf(cap * 2 * D, label: "inkling.prefill.ctrlGateIn")
+        self.inklingPrefillCtrlGateOut = try makeBuf(cap * 64, label: "inkling.prefill.ctrlGateOut")
+        self.inklingPrefillCtrlGainOut = try makeBuf(cap * D, label: "inkling.prefill.ctrlGainOut")
+        self.inklingPrefillCtrlForgetOut = try makeBuf(cap * D, label: "inkling.prefill.ctrlForgetOut")
+        self.inklingPrefillR = try makeBuf(cap * 384, label: "inkling.prefill.r")
+        self.inklingPrefillGate = try makeBuf(cap * 3072, label: "inkling.prefill.gate")
+        self.inklingPrefillSinks = try makeBuf(cap * 24, label: "inkling.prefill.sinks")
+        self.inklingPrefillDynTaps = try makeBuf(cap * 32, label: "inkling.prefill.dynTaps")
+        self.inklingPrefillChunkCapacity = cap
+    }
+
+    /// Single layer execution for Inkling 2 Mini chunked prefill.
+    ///
+    /// lint:allow-long inkling2 prefill physical layer with attention, AttnRes depth routing, and MoE
+    private func runInkling2LayerPrefill(
+        cb: inout MTLCommandBuffer,
+        layer L: Int,
+        kvLayer: Int,
+        step: Int,
+        views: LayerPrefillQKVViews,
+        messagesBuf: MTLBuffer?,
+        startPosition: Int,
+        tokenCount t: Int,
+        slot: Int,
+        eps: Float,
+        numBlocks: inout UInt32,
+        scratch: PrefillChunkScratchBuffers,
+        timing: inout Inkling2PrefillTiming
+    ) async throws {
+        let D = UInt32(cfg.hiddenSize)
+        let isFull = cfg.layerIsFull(kvLayer)
+        let inNorm = views.inputNorm
+        let postAttn = views.postAttention
+        let dBytes = Int(D) * MemoryLayout<Float16>.stride
+        let tDBytes = t * dBytes
+
+        guard let attnRes = inklingAttnRes,
+              let controller = inklingController,
+              let inklingAttn,
+              let inklingSConv,
+              let inklingPrefillBlocks,
+              let inklingPrefillMixOut,
+              let inklingPrefillQIn,
+              let inklingPrefillKIn,
+              let inklingPrefillVIn,
+              let inklingPrefillCtrlGateIn,
+              let inklingPrefillCtrlGateOut,
+              let inklingPrefillCtrlGainOut,
+              let inklingPrefillCtrlForgetOut,
+              let inklingPrefillR,
+              let inklingPrefillGate,
+              let inklingPrefillSinks,
+              let inklingSConvState,
+              let elementwise,
+              let kv else {
+            throw ModelError.residentBufferWrapFailed
+        }
+
+        let layerStateOffset = kvLayer * 19968 * MemoryLayout<Float>.stride
+        let kStateOffset = layerStateOffset
+        let vStateOffset = layerStateOffset + 3 * 1024 * 4
+        let attnStateOffset = layerStateOffset + 6 * 1024 * 4
+        let mlpStateOffset = layerStateOffset + (6 * 1024 + 3 * 2304) * 4
+
+        // 1. Layer input norm / AttnRes
+        if L == 0 {
+            try prefillRMS.encodeBF16W(commandBuffer: cb, x: scratch.hidden,
+                                       weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
+                                       out: scratch.normed, t: UInt32(t), d: D, eps: eps)
+        } else if isFull {
+            let qry = try model.attnResAttnQuery(layer: L)
+            try attnRes.encodePrefill(commandBuffer: cb, cur: scratch.hidden, blocks: inklingPrefillBlocks,
+                                      queries: qry.buffer, queriesOffset: Int(qry.offset),
+                                      out: inklingPrefillMixOut, numBlocks: numBlocks, numQueries: 3, d: D, t: UInt32(t))
+            if let msg = messagesBuf {
+                let roles = [(0, "attn"), (1, "k"), (2, "v")]
+                for (idx, role) in roles {
+                    let off = idx * tDBytes
+                    let down = try model.controllerDown(layer: L, role: role)
+                    let gain = try model.controllerGain(layer: L, role: role)
+                    let forget = try model.controllerForget(layer: L, role: role)
+                    try controller.encodePrepPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: off,
+                                                     message: msg, messageOffset: off, gateIn: inklingPrefillCtrlGateIn, d: D, t: UInt32(t))
+                    try controller.encodeDownPrefill(commandBuffer: cb, downWeight: down.buffer,
+                                                     downWeightOffset: Int(down.offset), gateIn: inklingPrefillCtrlGateIn,
+                                                     gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
+                    try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gain.buffer,
+                                                     gainWeightOffset: Int(gain.offset), gateOut: inklingPrefillCtrlGateOut,
+                                                     gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
+                    try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forget.buffer,
+                                                       forgetWeightOffset: Int(forget.offset), gateOut: inklingPrefillCtrlGateOut,
+                                                       forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                    try controller.encodeBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: off,
+                                                      message: msg, messageOffset: off,
+                                                      gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                }
+            }
+            let kNormW = try model.kInputNorm(layer: L)
+            let vNormW = try model.vInputNorm(layer: L)
+            try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut, xOffset: 0,
+                                       weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
+                                       out: inklingPrefillQIn, t: UInt32(t), d: D, eps: eps)
+            try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut, xOffset: tDBytes,
+                                       weight: kNormW.buffer, weightOffset: Int(kNormW.offset),
+                                       out: inklingPrefillKIn, t: UInt32(t), d: D, eps: eps)
+            try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut, xOffset: 2 * tDBytes,
+                                       weight: vNormW.buffer, weightOffset: Int(vNormW.offset),
+                                       out: inklingPrefillVIn, t: UInt32(t), d: D, eps: eps)
+        } else {
+            let qry = try model.attnResAttnQuery(layer: L)
+            try attnRes.encodePrefill(commandBuffer: cb, cur: scratch.hidden, blocks: inklingPrefillBlocks,
+                                      queries: qry.buffer, queriesOffset: Int(qry.offset),
+                                      out: inklingPrefillMixOut, numBlocks: numBlocks, numQueries: 1, d: D, t: UInt32(t))
+            if let msg = messagesBuf {
+                let targets = [(0, "attn", inklingPrefillQIn), (1, "k", inklingPrefillKIn), (2, "v", inklingPrefillVIn)]
+                for (idx, role, targetBuf) in targets {
+                    let off = idx * tDBytes
+                    let down = try model.controllerDown(layer: L, role: role)
+                    let gain = try model.controllerGain(layer: L, role: role)
+                    let forget = try model.controllerForget(layer: L, role: role)
+                    blitCopy(commandBuffer: cb, from: inklingPrefillMixOut, fromOffset: 0, to: targetBuf, toOffset: 0, byteCount: tDBytes)
+                    try controller.encodePrepPrefill(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                     message: msg, messageOffset: off, gateIn: inklingPrefillCtrlGateIn, d: D, t: UInt32(t))
+                    try controller.encodeDownPrefill(commandBuffer: cb, downWeight: down.buffer,
+                                                     downWeightOffset: Int(down.offset), gateIn: inklingPrefillCtrlGateIn,
+                                                     gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
+                    try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gain.buffer,
+                                                     gainWeightOffset: Int(gain.offset), gateOut: inklingPrefillCtrlGateOut,
+                                                     gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
+                    try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forget.buffer,
+                                                       forgetWeightOffset: Int(forget.offset), gateOut: inklingPrefillCtrlGateOut,
+                                                       forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                    try controller.encodeBlendPrefill(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                      message: msg, messageOffset: off,
+                                                      gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                    try prefillRMS.encodeBF16W(commandBuffer: cb, x: targetBuf,
+                                               weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
+                                               out: targetBuf, t: UInt32(t), d: D, eps: eps)
+                }
+            } else {
+                try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut,
+                                           weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
+                                           out: scratch.normed, t: UInt32(t), d: D, eps: eps)
+            }
+        }
+
+        let qInBuf = (isFull || messagesBuf != nil) ? inklingPrefillQIn : scratch.normed
+        let kInBuf = (isFull || messagesBuf != nil) ? inklingPrefillKIn : scratch.normed
+        let vInBuf = (isFull || messagesBuf != nil) ? inklingPrefillVIn : scratch.normed
+
+        // 2. Projections, SConv & Clipping
+        let q = try model.qProj(layer: L)
+        let r = try model.rProj(layer: L)
+        let gateAttn = try model.attnGate(layer: L)
+        let sinkW = try model.attnSinkProj(layer: L)
+        let k = try model.kProj(layer: L)
+        let v = try model.vProj(layer: L)
+        let qClipW = try model.qL2Clip(layer: L)
+        let rClipW = try model.relL2Clip(layer: L)
+        let kSConvW = try model.kSConv(layer: L)
+        let vSConvW = try model.vSConv(layer: L)
+
+        try encodeAffineProjection(commandBuffer: cb, family: .q, weightBits: model.qoProjectionWeightBits,
+                                   weights: q, x: qInBuf, y: scratch.q, rows: 3072, columns: Int(D),
+                                   tokenCount: t, xStrideElements: Int(D), yStrideElements: 3072, useTwoRowProjection: false)
+        try encodeAffineProjection(commandBuffer: cb, family: .q, weightBits: model.qoProjectionWeightBits,
+                                   weights: r, x: qInBuf, y: inklingPrefillR, rows: 384, columns: Int(D),
+                                   tokenCount: t, xStrideElements: Int(D), yStrideElements: 384, useTwoRowProjection: false)
+        try encodeAffineProjection(commandBuffer: cb, family: .q, weightBits: model.qoProjectionWeightBits,
+                                   weights: gateAttn, x: qInBuf, y: inklingPrefillGate, rows: 3072, columns: Int(D),
+                                   tokenCount: t, xStrideElements: Int(D), yStrideElements: 3072, useTwoRowProjection: false)
+
+        try inklingAttn.encodeSinkProjPrefill(commandBuffer: cb, x: qInBuf,
+                                              weights: sinkW.buffer, weightsOffset: Int(sinkW.offset),
+                                              sinks: inklingPrefillSinks, t: UInt32(t))
+        try inklingAttn.encodeQClipPrefill(commandBuffer: cb, q: scratch.q,
+                                           scale: qClipW.buffer, scaleOffset: Int(qClipW.offset), t: UInt32(t))
+        try inklingAttn.encodeRClipPrefill(commandBuffer: cb, r: inklingPrefillR,
+                                           scale: rClipW.buffer, scaleOffset: Int(rClipW.offset), t: UInt32(t))
+
+        try encodeAffineProjection(commandBuffer: cb, family: .kv, weightBits: model.kvProjectionWeightBits,
+                                   weights: k, x: kInBuf, y: scratch.kStage, rows: 1024, columns: Int(D),
+                                   tokenCount: t, xStrideElements: Int(D), yStrideElements: 1024, useTwoRowProjection: false)
+        try encodeAffineProjection(commandBuffer: cb, family: .kv, weightBits: model.kvProjectionWeightBits,
+                                   weights: v, x: vInBuf, y: scratch.vStage, rows: 1024, columns: Int(D),
+                                   tokenCount: t, xStrideElements: Int(D), yStrideElements: 1024, useTwoRowProjection: false)
+
+        if isFull, let dynTaps = inklingPrefillDynTaps {
+            let kDynW = try model.kSConvWeightProj(layer: L)
+            let vDynW = try model.vSConvWeightProj(layer: L)
+            for row in 0..<t {
+                try bf16Projection.encode(commandBuffer: cb, weights: kDynW.buffer, weightsOffset: Int(kDynW.offset),
+                                          x: kInBuf, xOffset: row * Int(D) * 2,
+                                          y: dynTaps, yOffset: row * 32 * 2,
+                                          m: 32, n: D)
+            }
+            try inklingSConv.encodeDynamicPrefill(commandBuffer: cb, x: scratch.kStage,
+                                                 staticWeight: kSConvW.buffer, staticWeightOffset: Int(kSConvW.offset),
+                                                 dynamicTaps: dynTaps,
+                                                 state: inklingSConvState, stateOffset: kStateOffset, channels: 1024, t: UInt32(t))
+            for row in 0..<t {
+                try bf16Projection.encode(commandBuffer: cb, weights: vDynW.buffer, weightsOffset: Int(vDynW.offset),
+                                          x: vInBuf, xOffset: row * Int(D) * 2,
+                                          y: dynTaps, yOffset: row * 32 * 2,
+                                          m: 32, n: D)
+            }
+            try inklingSConv.encodeDynamicPrefill(commandBuffer: cb, x: scratch.vStage,
+                                                 staticWeight: vSConvW.buffer, staticWeightOffset: Int(vSConvW.offset),
+                                                 dynamicTaps: dynTaps,
+                                                 state: inklingSConvState, stateOffset: vStateOffset, channels: 1024, t: UInt32(t))
+        } else {
+            try inklingSConv.encodePrefill(commandBuffer: cb, x: scratch.kStage,
+                                          weight: kSConvW.buffer, weightOffset: Int(kSConvW.offset),
+                                          state: inklingSConvState, stateOffset: kStateOffset, channels: 1024, t: UInt32(t))
+            try inklingSConv.encodePrefill(commandBuffer: cb, x: scratch.vStage,
+                                          weight: vSConvW.buffer, weightOffset: Int(vSConvW.offset),
+                                          state: inklingSConvState, stateOffset: vStateOffset, channels: 1024, t: UInt32(t))
+        }
+        try inklingAttn.encodeKVPrepPrefill(commandBuffer: cb, k: scratch.kStage, v: scratch.vStage, t: UInt32(t))
+
+        let kTarget = kv.kRange(layer: kvLayer, start: startPosition, count: t, slot: slot)
+        let vTarget = kv.vRange(layer: kvLayer, start: startPosition, count: t, slot: slot)
+        blitCopy(commandBuffer: cb, from: scratch.kStage, to: kTarget.buffer, toOffset: kTarget.offset, byteCount: t * 1024 * 2)
+        blitCopy(commandBuffer: cb, from: scratch.vStage, to: vTarget.buffer, toOffset: vTarget.offset, byteCount: t * 1024 * 2)
+
+        // 3. Attention Execution
+        let keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
+        let valueView = kv.valueView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
+        let relProjW = try model.relLogitsProj(layer: L)
+        let window: UInt32 = isFull ? UInt32(startPosition + t) : 1024
+        try inklingAttn.encodeAttnPrefill(commandBuffer: cb, q: scratch.q,
+                                          kCache: keyView.buffer, kOffset: keyView.offset,
+                                          vCache: valueView.buffer, vOffset: valueView.offset,
+                                          r: inklingPrefillR,
+                                          relProj: relProjW.buffer, relProjOffset: Int(relProjW.offset),
+                                          sinks: inklingPrefillSinks,
+                                          gate: inklingPrefillGate,
+                                          out: scratch.attentionOutput,
+                                          startPosition: UInt32(startPosition),
+                                          window: window,
+                                          t: UInt32(t))
+
+        // 4. Output projection & Attn SConv
+        let o = try model.oProj(layer: L)
+        try encodeAffineProjection(commandBuffer: cb, family: .o, weightBits: model.qoProjectionWeightBits,
+                                   weights: o, x: scratch.attentionOutput, y: scratch.denseX,
+                                   rows: Int(D), columns: 3072, tokenCount: t,
+                                   xStrideElements: 3072, yStrideElements: Int(D), useTwoRowProjection: false)
+
+        let attnSConvW = try model.attnSConv(layer: L)
+        try inklingSConv.encodePrefill(commandBuffer: cb, x: scratch.denseX,
+                                      weight: attnSConvW.buffer, weightOffset: Int(attnSConvW.offset),
+                                      state: inklingSConvState, stateOffset: attnStateOffset, channels: D, t: UInt32(t))
+
+        // 5. Attention Exit
+        if L % 6 == 0 {
+            let blockIdx = L / 6
+            blitCopy(commandBuffer: cb, from: scratch.hidden, fromOffset: 0,
+                     to: inklingPrefillBlocks, toOffset: blockIdx * tDBytes, byteCount: tDBytes)
+            numBlocks = UInt32(blockIdx + 1)
+            blitCopy(commandBuffer: cb, from: scratch.denseX, fromOffset: 0,
+                     to: scratch.hidden, toOffset: 0, byteCount: tDBytes)
+        } else {
+            try elementwise.encodeResidualAdd(commandBuffer: cb, hidden: scratch.hidden,
+                                              delta: scratch.denseX, count: t * Int(D))
+        }
+
+        // 6. MLP AttnRes + PostAttn Norm
+        let mlpQry = try model.attnResMlpQuery(layer: L)
+        try attnRes.encodePrefill(commandBuffer: cb, cur: scratch.hidden, blocks: inklingPrefillBlocks,
+                                  queries: mlpQry.buffer, queriesOffset: Int(mlpQry.offset),
+                                  out: inklingPrefillMixOut, numBlocks: numBlocks, numQueries: 1, d: D, t: UInt32(t))
+        if let msg = messagesBuf {
+            let downFFN = try model.controllerDown(layer: L, role: "mlp")
+            let gainFFN = try model.controllerGain(layer: L, role: "mlp")
+            let forgetFFN = try model.controllerForget(layer: L, role: "mlp")
+            try controller.encodePrepPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: 0,
+                                             message: msg, messageOffset: 3 * tDBytes, gateIn: inklingPrefillCtrlGateIn, d: D, t: UInt32(t))
+            try controller.encodeDownPrefill(commandBuffer: cb, downWeight: downFFN.buffer,
+                                             downWeightOffset: Int(downFFN.offset), gateIn: inklingPrefillCtrlGateIn,
+                                             gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
+            try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gainFFN.buffer,
+                                             gainWeightOffset: Int(gainFFN.offset), gateOut: inklingPrefillCtrlGateOut,
+                                             gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
+            try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
+                                               forgetWeightOffset: Int(forgetFFN.offset), gateOut: inklingPrefillCtrlGateOut,
+                                               forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+            try controller.encodeBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: 0,
+                                              message: msg, messageOffset: 3 * tDBytes,
+                                              gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+        }
+        try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut,
+                                   weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
+                                   out: scratch.routedX, t: UInt32(t), d: D, eps: eps)
+
+        // 7. Prefill MoE
+        let tMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        try await encodeRoutedMoEPrefill(
+            cb: &cb,
+            layer: L,
+            views: views,
+            scratch: scratch,
+            tokenCount: t,
+            startPosition: startPosition,
+            hiddenSize: Int(D),
+            layerStart: tMark,
+            routeNanos: &timing.routeNanos,
+            tileNanos: &timing.tileNanos,
+            tailNanos: &timing.tailNanos,
+            activeExperts: &timing.activeExperts)
+
+        // 8. MLP Short Conv & Add MoE output to hidden
+        let mlpSConvW = try model.mlpSConv(layer: L)
+        try inklingSConv.encodePrefill(commandBuffer: cb, x: scratch.h2,
+                                      weight: mlpSConvW.buffer, weightOffset: Int(mlpSConvW.offset),
+                                      state: inklingSConvState, stateOffset: mlpStateOffset, channels: D, t: UInt32(t))
+        try elementwise.encodeResidualAdd(commandBuffer: cb, hidden: scratch.hidden,
+                                          delta: scratch.h2, count: t * Int(D))
+    }
+
+    /// Complete chunked prefill pass for Inkling 2 Mini.
+    ///
+    /// lint:allow-long inkling2 prefill chunk orchestrator for prelude, looped core, and coda
+    func executePrefillChunkInkling2(
+        tokens: ArraySlice<Int32>,
+        startPosition: Int,
+        slot: Int = 0,
+        outputMode: PrefillOutputMode,
+        logits: MTLBuffer,
+        scratch: PrefillChunkScratchBuffers,
+        config: PrefillRuntimeConfig,
+        writeFinalHead: Bool
+    ) async throws {
+        let t = tokens.count
+        guard t > 0 else { return }
+        let D = UInt32(cfg.hiddenSize)
+        let eps = Float(cfg.rmsNormEps)
+        let dBytes = Int(D) * MemoryLayout<Float16>.stride
+        let tDBytes = t * dBytes
+
+        try ensureInkling2PrefillBuffers(chunkTokens: t)
+        guard let blocksBuf = inklingPrefillBlocks,
+              let preludeBuf = inklingPrefillPrelude,
+              let bankBuf = inklingPrefillBank,
+              let bankOutBuf = inklingPrefillBankOut,
+              let messagesBuf = inklingPrefillMessages,
+              let attnRes = inklingAttnRes else {
+            throw ModelError.residentBufferWrapFailed
+        }
+
+        if startPosition == 0, let sconvState = inklingSConvState {
+            memset(sconvState.contents(), 0, 48 * 19968 * MemoryLayout<Float>.stride)
+        }
+        prefillChunkState.markDirty(startPosition: startPosition, tokenCount: t)
+
+        // Reused UInt32 token-ID buffer
+        let tokenBytes = t * MemoryLayout<UInt32>.stride
+        let tokenBuffer: MTLBuffer
+        if let existing = prefillTokenBuffer, existing.length >= tokenBytes {
+            tokenBuffer = existing
+        } else {
+            guard let made = ctx.device.makeBuffer(length: tokenBytes, options: .storageModeShared) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            made.label = "prefill.tokenIDs"
+            prefillTokenBuffer = made
+            tokenBuffer = made
+        }
+        let tokenPtr = tokenBuffer.contents().assumingMemoryBound(to: UInt32.self)
+        for (i, token) in tokens.enumerated() {
+            tokenPtr[i] = UInt32(bitPattern: token)
+        }
+
+        let emb = try model.embedding()
+        let embNorm = try model.embedNorm()
+
+        guard var cb = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+
+        try prefillEmbed.encode(commandBuffer: cb,
+                                table: emb.buffer, tableOffset: Int(emb.offset),
+                                scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
+                                biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
+                                tokens: tokenBuffer, out: scratch.hidden,
+                                t: UInt32(t), d: D, outScale: 1.0, vocab: UInt32(cfg.vocabSize))
+        try prefillRMS.encodeBF16W(commandBuffer: cb, x: scratch.hidden,
+                                   weight: embNorm.buffer, weightOffset: Int(embNorm.offset),
+                                   out: scratch.hidden, t: UInt32(t), d: D, eps: eps)
+
+        let layerViews = try makeLayerPrefillViews()
+        var timing = Inkling2PrefillTiming()
+        var numBlocks: UInt32 = 0
+        var step = 0
+
+        // Prelude: layers 0..<6
+        for L in 0..<6 {
+            try await runInkling2LayerPrefill(
+                cb: &cb, layer: L, kvLayer: L, step: step, views: layerViews[L],
+                messagesBuf: nil, startPosition: startPosition, tokenCount: t,
+                slot: slot, eps: eps, numBlocks: &numBlocks, scratch: scratch, timing: &timing)
+            step += 1
+        }
+
+        // Save prelude state: copy hidden -> preludeBuf
+        blitCopy(commandBuffer: cb, from: scratch.hidden, to: preludeBuf, byteCount: tDBytes)
+
+        // Looped Core: 3 passes over layers 6..<18
+        for pass in 0..<3 {
+            if pass > 0 {
+                blitCopy(commandBuffer: cb, from: blocksBuf, fromOffset: 2 * tDBytes,
+                         to: bankBuf, toOffset: 0, byteCount: tDBytes)
+                blitCopy(commandBuffer: cb, from: scratch.hidden, to: bankOutBuf, byteCount: tDBytes)
+                blitCopy(commandBuffer: cb, from: preludeBuf, to: scratch.hidden, byteCount: tDBytes)
+                numBlocks = 1
+            }
+
+            for ip in 6..<18 {
+                let loopI = ip - 6
+                let slotLayer = pass == 0 ? ip : 24 + (pass - 1) * 12 + loopI
+                var msgBuf: MTLBuffer? = nil
+                if pass > 0 {
+                    try attnRes.encodePrefill(commandBuffer: cb, cur: bankOutBuf, blocks: bankBuf,
+                                              queries: self.inklingMsgQueries[loopI],
+                                              out: messagesBuf, numBlocks: 1, numQueries: 4, d: D, t: UInt32(t))
+                    msgBuf = messagesBuf
+                }
+                try await runInkling2LayerPrefill(
+                    cb: &cb, layer: ip, kvLayer: slotLayer, step: step, views: layerViews[ip],
+                    messagesBuf: msgBuf, startPosition: startPosition, tokenCount: t,
+                    slot: slot, eps: eps, numBlocks: &numBlocks, scratch: scratch, timing: &timing)
+                step += 1
+            }
+        }
+
+        // Coda: layers 18..<24
+        for ip in 18..<24 {
+            try await runInkling2LayerPrefill(
+                cb: &cb, layer: ip, kvLayer: ip, step: step, views: layerViews[ip],
+                messagesBuf: nil, startPosition: startPosition, tokenCount: t,
+                slot: slot, eps: eps, numBlocks: &numBlocks, scratch: scratch, timing: &timing)
+            step += 1
+        }
+
+        // Output AttnRes mix (4 blocks + hidden with output_query)
+        let outQry = try model.attnResOutputQuery()
+        try attnRes.encodePrefill(commandBuffer: cb, cur: scratch.hidden, blocks: blocksBuf,
+                                  queries: outQry.buffer, queriesOffset: Int(outQry.offset),
+                                  out: scratch.hidden, numBlocks: 4, numQueries: 1, d: D, t: UInt32(t))
+
+        // Final RMSNorm + LM Head Projection (only if writeFinalHead)
+        if writeFinalHead {
+            let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
+            let fNorm = try model.finalNorm()
+            let lm = try model.lmHead()
+            let vocabUnpadded: UInt32 = 200_058
+            let lastTokenOffset = (t - 1) * Int(D) * MemoryLayout<Float16>.stride
+
+            if useFusedHeadForThisToken {
+                try self.fusionHead.encodeGreedyDecode(
+                    commandBuffer: cb,
+                    hidden: scratch.hidden,
+                    hiddenOffset: lastTokenOffset,
+                    normWeight: fNorm.buffer, normOffset: Int(fNorm.offset),
+                    weights: lm.buffer, weightsOffset: Int(lm.offset),
+                    scales: lm.buffer, scalesOffset: Int(lm.scaleOffset),
+                    biases: lm.buffer, biasesOffset: Int(lm.biasOffset),
+                    outToken: self.greedyTokenBuf,
+                    d: D, vocab: vocabUnpadded,
+                    rmsEps: eps)
+                cb.commit()
+                try waitForCompletion(cb)
+                self.lastGreedyToken = self.greedyTokenBuf.contents().load(as: UInt32.self)
+            } else {
+                try self.rms.encodeBF16W(commandBuffer: cb, x: scratch.hidden, xOffset: lastTokenOffset,
+                                         weight: fNorm.buffer, weightOffset: Int(fNorm.offset),
+                                         out: self.normed, d: D, eps: eps)
+                try self.encodeHeadGEMV(commandBuffer: cb,
+                                        weights: lm.buffer, weightsOffset: Int(lm.offset),
+                                        scales: lm.buffer, scalesOffset: Int(lm.scaleOffset),
+                                        biases: lm.buffer, biasesOffset: Int(lm.biasOffset),
+                                        x: self.normed, y: logits,
+                                        m: vocabUnpadded, n: D)
+                cb.commit()
+                try waitForCompletion(cb)
+            }
+            recordKernelGPU(role: "head_fused", cb)
+        } else {
+            cb.commit()
+            try waitForCompletion(cb)
+        }
+    }
 }

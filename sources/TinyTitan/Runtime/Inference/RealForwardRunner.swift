@@ -339,6 +339,25 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingGate: MTLBuffer?
     let inklingDynamicTaps: MTLBuffer?
     let inklingSConvState: MTLBuffer?
+    // Inkling 2 Prefill Buffers
+    var inklingPrefillChunkCapacity: Int = 0
+    var inklingPrefillBlocks: MTLBuffer?
+    var inklingPrefillPrelude: MTLBuffer?
+    var inklingPrefillBank: MTLBuffer?
+    var inklingPrefillBankOut: MTLBuffer?
+    var inklingPrefillMessages: MTLBuffer?
+    var inklingPrefillMixOut: MTLBuffer?
+    var inklingPrefillQIn: MTLBuffer?
+    var inklingPrefillKIn: MTLBuffer?
+    var inklingPrefillVIn: MTLBuffer?
+    var inklingPrefillCtrlGateIn: MTLBuffer?
+    var inklingPrefillCtrlGateOut: MTLBuffer?
+    var inklingPrefillCtrlGainOut: MTLBuffer?
+    var inklingPrefillCtrlForgetOut: MTLBuffer?
+    var inklingPrefillR: MTLBuffer?
+    var inklingPrefillGate: MTLBuffer?
+    var inklingPrefillSinks: MTLBuffer?
+    var inklingPrefillDynTaps: MTLBuffer?
     /// BF16 ones over [numExperts]; neutral per_expert_scale when the router
     /// has no auxiliary scale tensors.
     let onesPerExpertScale: MTLBuffer?
@@ -726,6 +745,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.prefillGroupedMoE = try PrefillGroupedRoutedMoE(
             context: context,
             siluActivation: silu,
+            situActivation: situ,
             weightBits: model.routedExpertWeightBits)
         self.prefillMoE = try PrefillMoE(context: context)
         self.prefillFinalRowHead = try PrefillFinalRowHeadInt4(

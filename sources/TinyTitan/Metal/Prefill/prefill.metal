@@ -26,6 +26,8 @@ constant bool FC_PREFILL_ACT_SILU [[function_constant(77)]];
 // experts. Leaving it unset preserves the original INT4 specialization.
 constant uint FC_PREFILL_AFFINE_BITS [[function_constant(78)]];
 constant uint FC_PREFILL_ROUTER_BITS [[function_constant(79)]];
+// Softcapped SwiGLU for Inkling 2 (situ)
+constant bool FC_PREFILL_ACT_SITU [[function_constant(120)]];
 
 static inline uint prefill_affine_bits() {
     return is_function_constant_defined(FC_PREFILL_AFFINE_BITS)
@@ -60,6 +62,16 @@ static inline float prefill_hidden_activation(float x) {
         return x / (1.0f + exp(-x));
     }
     return prefill_gelu_pytorch_tanh(x);
+}
+
+static inline float prefill_moe_activation(float gate, float up) {
+    if (is_function_constant_defined(FC_PREFILL_ACT_SITU) && FC_PREFILL_ACT_SITU) {
+        float g_cap = 4.0f * tanh(gate * 0.25f);
+        float g_act = g_cap * (1.0f / (1.0f + exp(-gate)));
+        float u_cap = 25.0f * tanh(up * 0.04f);
+        return g_act * u_cap;
+    }
+    return prefill_hidden_activation(gate) * up;
 }
 kernel void prefill_embed_lookup_affine_block(
     device const uint8_t* table     [[buffer(0)]],
@@ -362,6 +374,7 @@ kernel void prefill_router_block(
     // plus 1e-6 (the decode path's router_topk_select_sigmoid_bias).
     device const float*   selection_bias   [[buffer(15)]],
     constant uint&        sigmoid_select   [[buffer(16)]],
+    constant float&       route_scale      [[buffer(17)]],
     uint                  row              [[threadgroup_position_in_grid]],
     uint                  tid              [[thread_position_in_threadgroup]],
     uint                  tg_size          [[threads_per_threadgroup]]
@@ -457,7 +470,7 @@ kernel void prefill_router_block(
             sig[i] = 1.0f / (1.0f + exp(-scores[top_idx[i]]));
             sum += sig[i];
         }
-        const float inv = 1.0f / (sum + 1e-6f);
+        const float inv = route_scale / (sum + 1e-6f);
         for (uint i = 0; i < KK; ++i) {
             out_indices[row * top_k + i] = top_idx[i];
             out_weights[row * top_k + i] = half(sig[i] * inv);
@@ -573,7 +586,7 @@ kernel void prefill_grouped_routed_moe_batched_phase1(
     const float up = prefill_moe_affine_gemv_row_dev(up_W, up_s, up_b, x, f, p.D);
     const uint row_elements = p.pair_count * p.F;
     const uint index = pair_local * p.F + f;
-    const float act_val = prefill_hidden_activation(gate) * up;
+    const float act_val = prefill_moe_activation(gate, up);
     gate_up_act_scratch[2u * row_elements + index] =
         half(clamp(act_val, -65504.0f, 65504.0f));
 }
@@ -755,7 +768,7 @@ kernel void prefill_routed_moe_sgmm_phase1(
         const uint r = idx / kRoutedSgmmCols;
         const uint c = idx % kRoutedSgmmCols;
         if (r < e.rows) {
-            const float act_val = prefill_hidden_activation(out_g[idx]) * out_u[idx];
+            const float act_val = prefill_moe_activation(out_g[idx], out_u[idx]);
             act[(e.pair_offset + r) * p.F + f0 + c] =
                 half(clamp(act_val, -65504.0f, 65504.0f));
         }

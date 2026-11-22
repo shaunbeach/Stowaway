@@ -511,6 +511,7 @@ final class PrefillGroupedRoutedMoE {
 
     init(context: MetalContext,
          siluActivation: Bool = false,
+         situActivation: Bool = false,
          weightBits: Int = 4) throws {
         precondition([4, 8].contains(weightBits))
         var activationConstants: [MetalFunctionConstant] = [
@@ -520,6 +521,10 @@ final class PrefillGroupedRoutedMoE {
         if siluActivation {
             activationConstants.append(
                 MetalFunctionConstant(index: 77, value: .bool(true)))
+        }
+        if situActivation {
+            activationConstants.append(
+                MetalFunctionConstant(index: 120, value: .bool(true)))
         }
         self.batchedPhase1PSO = try context.pipeline(
             "prefill_grouped_routed_moe_batched_phase1",
