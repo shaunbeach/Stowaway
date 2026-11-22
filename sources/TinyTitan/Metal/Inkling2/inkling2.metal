@@ -345,7 +345,7 @@ kernel void inkling2_sink_proj(
     sinks[h] = half(sum);
 }
 
-// Complete fused relative attention decode with relative bias table, attention sinks, and sigmoid gating
+// Complete fused relative attention decode with relative bias table, attention sinks, online softmax, and sigmoid gating
 kernel void inkling2_attn_rel_decode(
     device const half*   q         [[buffer(0)]], // [24, 128]
     device const half*   k_cache   [[buffer(1)]], // [N, 8, 128]
@@ -367,7 +367,6 @@ kernel void inkling2_attn_rel_decode(
 
     threadgroup float shared_r[16];
     threadgroup float shared_rel_bias[1024];
-    threadgroup float shared_scores[1024];
     threadgroup float shared_dot[4];
 
     float q_val = float(q[h * 128u + tid]);
@@ -376,20 +375,22 @@ kernel void inkling2_attn_rel_decode(
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Compute relative logit biases for all active relative distances
-    for (uint delta = tid; delta < cnt; delta += 128u) {
-        if (delta < 1024u) {
-            float b = 0.0f;
-            for (uint m = 0; m < 16u; ++m) {
-                b += shared_r[m] * float(rel_proj[m * 1024u + delta]);
-            }
-            shared_rel_bias[delta] = b;
+    // Compute relative logit biases for all active relative distances (up to 1024)
+    const uint rel_limit = min(cnt, 1024u);
+    for (uint delta = tid; delta < rel_limit; delta += 128u) {
+        float b = 0.0f;
+        for (uint m = 0; m < 16u; ++m) {
+            b += shared_r[m] * float(rel_proj[m * 1024u + delta]);
         }
+        shared_rel_bias[delta] = b;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Loop 1: compute attention scores
-    float local_max = float(sinks[h]);
+    // Single-pass online softmax and V accumulation with learned attention sinks
+    float m_run = float(sinks[h]);
+    float d_run = 1.0f;
+    float acc = 0.0f;
+
     for (uint j = j_start; j < N; ++j) {
         device const half* kj = k_cache + j * 1024u + kv_head * 128u;
         float elem = q_val * float(kj[tid]);
@@ -403,27 +404,19 @@ kernel void inkling2_attn_rel_decode(
         uint delta = (N - 1u) - j;
         float rel_b = delta < 1024u ? shared_rel_bias[delta] : 0.0f;
         float score = dot * 0.08838834764831845f + rel_b;
-        if (tid == 0) {
-            shared_scores[j - j_start] = score;
-        }
-        local_max = max(local_max, score);
+
+        device const half* vj = v_cache + j * 1024u + kv_head * 128u;
+        float new_m = max(m_run, score);
+        float factor_old = exp(m_run - new_m);
+        float factor_new = exp(score - new_m);
+        d_run = fma(d_run, factor_old, factor_new);
+        acc = fma(acc, factor_old, factor_new * float(vj[tid]));
+        m_run = new_m;
+
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // Loop 2: compute softmax denominator
-    float denom = exp(float(sinks[h]) - local_max);
-    for (uint j = j_start; j < N; ++j) {
-        denom += exp(shared_scores[j - j_start] - local_max);
-    }
-    float inv_denom = 1.0f / denom;
-
-    // Loop 3: weighted sum of V values
-    float acc = 0.0f;
-    for (uint j = j_start; j < N; ++j) {
-        float w = exp(shared_scores[j - j_start] - local_max) * inv_denom;
-        device const half* vj = v_cache + j * 1024u + kv_head * 128u;
-        acc = fma(w, float(vj[tid]), acc);
-    }
+    acc = acc / d_run;
 
     // Apply sigmoid gate
     float g = float(gate[h * 128u + tid]);

@@ -452,6 +452,7 @@ extension RealForwardRunner {
         if position == 0, let sconvState = inklingSConvState {
             memset(sconvState.contents(), 0, 48 * 19968 * MemoryLayout<Float>.stride)
         }
+        try kv?.reserve(tokens: position + 1, slot: slot)
         predictivePrefetch?.beginToken()
 
         // 1. Embedding lookup + embedNorm (asynchronous)
