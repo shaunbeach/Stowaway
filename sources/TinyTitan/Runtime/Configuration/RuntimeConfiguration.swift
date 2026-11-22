@@ -250,6 +250,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         case (.qwen36, 8), (.qwen36MTP, 8):
             return DecodeTuning(expertCacheBudgetBytes: defaultExpertCacheBudgetBytes,
                                 prefetchDepth: 1)
+        case (.inkling2, _):
+            return DecodeTuning(expertCacheBudgetBytes: defaultExpertCacheBudgetBytes,
+                                prefetchDepth: 1)
         default:
             return DecodeTuning(expertCacheBudgetBytes: defaultExpertCacheBudgetBytes,
                                 prefetchDepth: 0)

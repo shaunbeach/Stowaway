@@ -13,6 +13,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
     private struct Slot {
         let buffer: MTLBuffer
         var layer = -1
+        var targetStep = -1
         var expert = -1
         var operation: ExpertLoadOperation?
     }
@@ -59,10 +60,11 @@ final class ExpertPrefetchRing: @unchecked Sendable {
     private(set) var reclaimedQueueNanos: UInt64 = 0
     private(set) var reclaimedLoadNanos: UInt64 = 0
 
-    func begin(model: Model, layer: Int, experts: [Int], resident: Set<Int>,
-               currentLayer: Int) throws {
+    func begin(model: Model, layer: Int, targetStep: Int = -1,
+               experts: [Int], resident: Set<Int>,
+               currentLayer: Int, currentStep: Int = -1) throws {
         lock.lock()
-        reclaimTerminalSlotsUnlocked(through: currentLayer)
+        reclaimTerminalSlotsUnlocked(through: currentStep >= 0 ? currentStep : currentLayer)
         begins &+= 1
         for slot in slots {
             if slot.expert < 0 { observedFree &+= 1; continue }
@@ -92,6 +94,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
         }
         for item in staged {
             slots[item.slot].layer = layer
+            slots[item.slot].targetStep = targetStep >= 0 ? targetStep : layer
             slots[item.slot].expert = item.expert
             slots[item.slot].operation = nil
         }
@@ -108,6 +111,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
             lock.lock()
             for item in staged {
                 slots[item.slot].layer = -1
+                slots[item.slot].targetStep = -1
                 slots[item.slot].expert = -1
                 slots[item.slot].operation = nil
             }
@@ -140,14 +144,25 @@ final class ExpertPrefetchRing: @unchecked Sendable {
                       reclaimedOps, Double(reclaimedQueueNanos) / n / 1e6, Double(reclaimedLoadNanos) / n / 1e6)
     }
 
+    public private(set) var matchedCompleted = 0
+    public private(set) var matchedInFlight = 0
+    public private(set) var matchedWrong = 0
+
     func readyBuffers(layer: Int, experts: [Int]) -> [Int: MTLBuffer] {
         let requested = Set(experts)
         lock.lock()
         defer { lock.unlock() }
         var result: [Int: MTLBuffer] = [:]
-        for slot in slots where slot.layer == layer && requested.contains(slot.expert) {
-            if slot.operation?.state == .completed {
-                result[slot.expert] = slot.buffer
+        for slot in slots where slot.layer == layer && slot.expert >= 0 {
+            if requested.contains(slot.expert) {
+                if slot.operation?.state == .completed {
+                    matchedCompleted += 1
+                    result[slot.expert] = slot.buffer
+                } else {
+                    matchedInFlight += 1
+                }
+            } else {
+                matchedWrong += 1
             }
         }
         return result
@@ -164,13 +179,15 @@ final class ExpertPrefetchRing: @unchecked Sendable {
                 reclaimedLoadNanos &+= op.loadNanos
             }
             slots[index].layer = -1
+            slots[index].targetStep = -1
             slots[index].expert = -1
             slots[index].operation = nil
         }
     }
 
-    private func reclaimTerminalSlotsUnlocked(through passedLayer: Int) {
-        for index in slots.indices where slots[index].layer <= passedLayer {
+    private func reclaimTerminalSlotsUnlocked(through passedStep: Int) {
+        let reclaimAll = passedStep == Int.max
+        for index in slots.indices where (reclaimAll || slots[index].targetStep <= passedStep) {
             switch slots[index].operation?.state {
             case .completed, .failed, .none:
                 if let op = slots[index].operation {
@@ -179,6 +196,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
                     reclaimedLoadNanos &+= op.loadNanos
                 }
                 slots[index].layer = -1
+                slots[index].targetStep = -1
                 slots[index].expert = -1
                 slots[index].operation = nil
             case .submitted, .inFlight:

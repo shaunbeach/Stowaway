@@ -1271,7 +1271,10 @@ extension RealForwardRunner {
         waitNanos: UInt64,
         previousRoutedMicros prevRoutedUs: Double,
         predictedNextLayer: [Int],
-        predictedNextLayerWeights: [Float] = []
+        predictedNextLayerWeights: [Float] = [],
+        targetLayer: Int? = nil,
+        step: Int? = nil,
+        targetStep: Int? = nil
     ) async throws {
         let D    = UInt32(cfg.hiddenSize)
         let FmoE = UInt32(cfg.moeIntermediateSize)
@@ -1571,33 +1574,16 @@ extension RealForwardRunner {
                 }
             }
         }
-        if let predictivePrefetch, L + 1 < cfg.numLayers {
-            // The ring is one read a layer, aimed at the next layer, from the
-            // profile's depth. Every alternative allocation measured here lost:
-            // a second rank of the same layer (per-expert operations, -3.3%),
-            // the same read aimed two layers ahead (-2.8%), a second horizon
-            // beside it (-1.4%), the probe-weight margin gate (-4.2%) and a
-            // lower disk tier (-0.6%). Each is recorded in
-            // docs/qwen38-prefetch-predictor-study.md and Lever 5/8 of
-            // benchmark/internal-speeds/v2-qwen38-4bit-telemetry.txt.
-            let target = L + 1
+        let target = targetLayer ?? (L + 1)
+        let tStep = targetStep ?? target
+        let cStep = step ?? L
+        if let predictivePrefetch, target < cfg.numLayers, !predictedNextLayer.isEmpty {
             let prediction = predictedNextLayer
             let resident = Set(try model.routedExpertResidentIDs(layer: target))
-            // The whole ranked prediction goes in; `begin` drops the experts
-            // that are already resident or already in flight and then fills
-            // whatever ring slots are free, in rank order.
-            //
-            // Truncating to top-M here first (v4.3) spent the budget before
-            // the residency filter ran. About 85% of the top-M predictions are
-            // already cached, so the filter starved the ring instead of aiming
-            // it: on a 191-position qwen38 trace, top-4 issued 0.94 reads per
-            // layer and covered 23% of the demand misses, where filtering
-            // first issues 2.59 and covers 46%. The ring size stays the cap on
-            // reads in flight; only the order of cap and filter changed.
             try predictivePrefetch.begin(
-                model: model, layer: target,
+                model: model, layer: target, targetStep: tStep,
                 experts: prediction,
-                resident: resident, currentLayer: L)
+                resident: resident, currentLayer: L, currentStep: cStep)
         }
         decodeRoutedBufsScratch.removeAll(keepingCapacity: true)
         decodeRoutedOffsetsScratch.removeAll(keepingCapacity: true)

@@ -361,6 +361,11 @@ public func run(args: Args,
             report += String(format: "     - RAM Cache Hits:        %8.1f / token (%5.1f%%)\n", hits / n, totalLookups > 0 ? (hits / totalLookups) * 100.0 : 0)
             report += String(format: "     - HotRod Stand-ins:      %8.1f / token (%5.1f%%)\n", hotrod / n, totalLookups > 0 ? (hotrod / totalLookups) * 100.0 : 0)
             report += String(format: "     - SSD Misses:            %8.1f / token (%5.1f%%)\n", misses / n, totalLookups > 0 ? (misses / totalLookups) * 100.0 : 0)
+            report += String(format: "     - Prefetches Issued:     %8.1f / token\n", Double(runner.totalPrefetchIssued) / n)
+            report += String(format: "     - Prefetches Adopted:    %8.1f / token\n", Double(runner.totalPrefetchAdopted) / n)
+            report += String(format: "     - Prefetch Matched(Done):%8.1f / token\n", Double(runner.totalPrefetchMatchedCompleted) / n)
+            report += String(format: "     - Prefetch Matched(Busy):%8.1f / token\n", Double(runner.totalPrefetchMatchedInFlight) / n)
+            report += String(format: "     - Prefetch Mismatched:   %8.1f / token\n", Double(runner.totalPrefetchMatchedWrong) / n)
             report += String(format: "  3. MoE GPU GEMV Compute:    %8.2f ms/token\n", ms(runner.totalInklingMoEGPUNanos))
             report += String(format: "  4. LM Head + Sampling:      %8.2f ms/token (Head: %.2f ms, Sample: %.2f ms)\n",
                              ms(runner.totalInklingHeadWaitNanos) + ms(runner.totalLoopSampleNanos),

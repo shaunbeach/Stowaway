@@ -1485,6 +1485,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Prefetch accounting (TINYTITAN_RUNNER_STATS): ring reads issued, and
     /// prefetched experts the cache plan adopted (each one a miss avoided).
     public var totalPrefetchIssued: UInt64 { UInt64(predictivePrefetch?.issuedReads ?? 0) }
+    public var totalPrefetchMatchedCompleted: UInt64 { UInt64(predictivePrefetch?.matchedCompleted ?? 0) }
+    public var totalPrefetchMatchedInFlight: UInt64 { UInt64(predictivePrefetch?.matchedInFlight ?? 0) }
+    public var totalPrefetchMatchedWrong: UInt64 { UInt64(predictivePrefetch?.matchedWrong ?? 0) }
     public var prefetchRingSummary: String? { predictivePrefetch?.summary }
     public internal(set) var totalPrefetchAdopted: UInt64 = 0
     public internal(set) var totalPreambleNanos: UInt64 = 0

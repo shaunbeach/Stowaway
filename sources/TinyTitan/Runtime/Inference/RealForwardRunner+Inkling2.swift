@@ -26,6 +26,9 @@ extension RealForwardRunner {
     private func runInkling2Layer(
         layer L: Int,
         kvLayer: Int,
+        step: Int,
+        nextLayer: Int?,
+        nextStep: Int?,
         messagesBuf: MTLBuffer?,
         position: Int,
         slot: Int,
@@ -340,6 +343,24 @@ extension RealForwardRunner {
             selectionBias: (selectionBias.buffer, Int(selectionBias.offset)),
             routeScale: 8.0)
 
+        if let nextL = nextLayer, nextLayerPredictionEnabled {
+            let nextRouterW = try model.router(layer: nextL)
+            let nextSelectionBias = try model.routerExpertBias(layer: nextL)
+            try moe.encodeRouter(
+                commandBuffer: cb,
+                weights: nextRouterW.buffer, weightsOffset: Int(nextRouterW.offset),
+                scales: nextRouterW.buffer, scalesOffset: Int(nextRouterW.scaleOffset),
+                biases: nextRouterW.buffer, biasesOffset: Int(nextRouterW.biasOffset),
+                hidden: routedX,
+                effectiveScale: effectiveScaleBuffers[nextL],
+                perExpertScale: onesPerExpertScale!, perExpertScaleOffset: 0,
+                outIndices: prefetchPredictionIndices,
+                outWeights: prefetchPredictionWeights,
+                numExperts: UInt32(cfg.numExperts), d: D, topK: UInt32(cfg.topKExperts),
+                selectionBias: (nextSelectionBias.buffer, Int(nextSelectionBias.offset)),
+                routeScale: 8.0)
+        }
+
         cb.commit()
         let tWait0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         try waitForCompletion(cb)
@@ -353,6 +374,17 @@ extension RealForwardRunner {
             recordKernelGPU(role: "inkling_router", cb)
         } else {
             recordKernelGPU(role: "inkling_attn_router", cb)
+        }
+
+        let predictedNextLayer: [Int]
+        if nextLayer != nil, nextLayerPredictionEnabled {
+            let ptr = prefetchPredictionIndices.contents().bindMemory(
+                to: UInt32.self, capacity: cfg.topKExperts)
+            predictedNextLayer = (0..<cfg.topKExperts).map {
+                min(Int(ptr[$0]), cfg.numExperts - 1)
+            }
+        } else {
+            predictedNextLayer = []
         }
 
         // Drain any pending MoE from the previous layer now that this layer's attention is complete
@@ -374,8 +406,11 @@ extension RealForwardRunner {
             bodyStart: tMark, cb1Start: tMark,
             waitMark: tMark, waitNanos: 0,
             previousRoutedMicros: 0,
-            predictedNextLayer: [],
-            predictedNextLayerWeights: [])
+            predictedNextLayer: predictedNextLayer,
+            predictedNextLayerWeights: [],
+            targetLayer: nextLayer,
+            step: step,
+            targetStep: nextStep)
 
         // 9. MLP Short Conv & Add MoE output to hidden (committed asynchronously)
         let mlpSConvW = try model.mlpSConv(layer: L)
@@ -417,6 +452,7 @@ extension RealForwardRunner {
         if position == 0, let sconvState = inklingSConvState {
             memset(sconvState.contents(), 0, 48 * 19968 * MemoryLayout<Float>.stride)
         }
+        predictivePrefetch?.beginToken()
 
         // 1. Embedding lookup + embedNorm (asynchronous)
         let emb = try model.embedding()
@@ -437,12 +473,16 @@ extension RealForwardRunner {
 
         var pending: PendingRoutedCommand?
         var numBlocks: UInt32 = 0
+        var step = 0
 
         // 2. Prelude: layers 0..<6
         for L in 0..<6 {
-            try await runInkling2Layer(layer: L, kvLayer: L, messagesBuf: nil,
+            let nextL = (L < 5) ? (L + 1) : 6
+            let nextS = step + 1
+            try await runInkling2Layer(layer: L, kvLayer: L, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: nil,
                                        position: position, slot: slot, eps: eps,
                                        numBlocks: &numBlocks, pending: &pending)
+            step += 1
         }
 
         // Save prelude state: copy hidden -> preludeBuf (asynchronous)
@@ -482,17 +522,33 @@ extension RealForwardRunner {
                     msgCB.commit()
                     msgBuf = messagesBuf
                 }
-                try await runInkling2Layer(layer: ip, kvLayer: slotLayer, messagesBuf: msgBuf,
+                let nextL: Int?
+                let nextS: Int?
+                if ip < 17 {
+                    nextL = ip + 1
+                    nextS = step + 1
+                } else if pass < 2 {
+                    nextL = 6
+                    nextS = step + 1
+                } else {
+                    nextL = 18
+                    nextS = step + 1
+                }
+                try await runInkling2Layer(layer: ip, kvLayer: slotLayer, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: msgBuf,
                                            position: position, slot: slot, eps: eps,
                                            numBlocks: &numBlocks, pending: &pending)
+                step += 1
             }
         }
 
         // 4. Coda: layers 18..<24
         for ip in 18..<24 {
-            try await runInkling2Layer(layer: ip, kvLayer: ip, messagesBuf: nil,
+            let nextL: Int? = (ip < 23) ? (ip + 1) : nil
+            let nextS: Int? = (ip < 23) ? (step + 1) : nil
+            try await runInkling2Layer(layer: ip, kvLayer: ip, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: nil,
                                        position: position, slot: slot, eps: eps,
                                        numBlocks: &numBlocks, pending: &pending)
+            step += 1
         }
 
         // Final drain of any in-flight routed MoE before output AttnRes
