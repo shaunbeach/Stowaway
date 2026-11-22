@@ -146,23 +146,60 @@ final class ExpertPrefetchRing: @unchecked Sendable {
 
     public private(set) var matchedCompleted = 0
     public private(set) var matchedInFlight = 0
+    public private(set) var matchedInFlightSkipped = 0
     public private(set) var matchedWrong = 0
 
-    func readyBuffers(layer: Int, experts: [Int]) -> [Int: MTLBuffer] {
-        let requested = Set(experts)
-        lock.lock()
-        defer { lock.unlock() }
-        var result: [Int: MTLBuffer] = [:]
-        for slot in slots where slot.layer == layer && slot.expert >= 0 {
-            if requested.contains(slot.expert) {
-                if slot.operation?.state == .completed {
-                    matchedCompleted += 1
-                    result[slot.expert] = slot.buffer
+    private func collectReadyAndPending(
+        layer: Int,
+        experts: [Int],
+        awaitMinRank: Int
+    ) -> (
+        ready: [Int: MTLBuffer],
+        pending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)]
+    ) {
+        lock.withLock {
+            var ready: [Int: MTLBuffer] = [:]
+            var pending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)] = []
+            var rankOf: [Int: Int] = [:]
+            for (rank, exp) in experts.enumerated() {
+                if rankOf[exp] == nil { rankOf[exp] = rank }
+            }
+
+            for slot in slots where slot.layer == layer && slot.expert >= 0 {
+                if let rank = rankOf[slot.expert] {
+                    if slot.operation?.state == .completed {
+                        matchedCompleted += 1
+                        ready[slot.expert] = slot.buffer
+                    } else if let op = slot.operation {
+                        if rank < awaitMinRank {
+                            matchedInFlight += 1
+                            pending.append((expert: slot.expert, buffer: slot.buffer, op: op))
+                        } else {
+                            matchedInFlightSkipped += 1
+                        }
+                    }
                 } else {
-                    matchedInFlight += 1
+                    matchedWrong += 1
                 }
-            } else {
-                matchedWrong += 1
+            }
+            return (ready, pending)
+        }
+    }
+
+    func readyBuffers(
+        layer: Int,
+        experts: [Int],
+        awaitMinRank: Int = Int.max
+    ) async throws -> [Int: MTLBuffer] {
+        let (ready, pending) = collectReadyAndPending(
+            layer: layer, experts: experts, awaitMinRank: awaitMinRank)
+        var result = ready
+        for item in pending {
+            do {
+                try await item.op.completion()
+                result[item.expert] = item.buffer
+            } catch {
+                // If the speculative prefetch threw, fall back to demand fetch.
             }
         }
         return result

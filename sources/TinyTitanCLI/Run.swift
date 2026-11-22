@@ -364,7 +364,9 @@ public func run(args: Args,
             report += String(format: "     - Prefetches Issued:     %8.1f / token\n", Double(runner.totalPrefetchIssued) / n)
             report += String(format: "     - Prefetches Adopted:    %8.1f / token\n", Double(runner.totalPrefetchAdopted) / n)
             report += String(format: "     - Prefetch Matched(Done):%8.1f / token\n", Double(runner.totalPrefetchMatchedCompleted) / n)
-            report += String(format: "     - Prefetch Matched(Busy):%8.1f / token\n", Double(runner.totalPrefetchMatchedInFlight) / n)
+            report += String(format: "     - Prefetch Matched(Busy):%8.1f / token (skipped: %.1f)\n",
+                             Double(runner.totalPrefetchMatchedInFlight) / n,
+                             Double(runner.totalPrefetchMatchedInFlightSkipped) / n)
             report += String(format: "     - Prefetch Mismatched:   %8.1f / token\n", Double(runner.totalPrefetchMatchedWrong) / n)
             report += String(format: "  3. MoE GPU GEMV Compute:    %8.2f ms/token\n", ms(runner.totalInklingMoEGPUNanos))
             report += String(format: "  4. LM Head + Sampling:      %8.2f ms/token (Head: %.2f ms, Sample: %.2f ms)\n",

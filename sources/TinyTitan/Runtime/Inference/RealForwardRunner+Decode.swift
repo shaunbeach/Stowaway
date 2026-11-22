@@ -1295,7 +1295,14 @@ extension RealForwardRunner {
         let canUsePlannedFetch = cfg.topKExperts <= moe.maxStreamedExperts
         let residentBeforePlan = prefetchTraceFD >= 0
             ? try model.routedExpertResidentIDs(layer: L) : []
-        let readyPrefetches = predictivePrefetch?.readyBuffers(layer: L, experts: experts) ?? [:]
+        let readyPrefetches: [Int: MTLBuffer]
+        if let predictivePrefetch {
+            let awaitMinRank = hotrodMode ? hotrodMinRank : Int.max
+            readyPrefetches = try await predictivePrefetch.readyBuffers(
+                layer: L, experts: experts, awaitMinRank: awaitMinRank)
+        } else {
+            readyPrefetches = [:]
+        }
         try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
         decodeExpertsScratch = experts
         let cachePlanStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
