@@ -25,6 +25,11 @@ constant uint FC_INT4_QKV_MQ [[function_constant(23)]];
 constant uint FC_INT4_QKV_MKV [[function_constant(24)]];
 constant uint FC_INT4_QKV_N [[function_constant(25)]];
 constant bool FC_INT4_QKV_USE_FC [[function_constant(26)]];
+constant uint FC_INT4_QRG_MQ [[function_constant(32)]];
+constant uint FC_INT4_QRG_MR [[function_constant(33)]];
+constant uint FC_INT4_QRG_MG [[function_constant(34)]];
+constant uint FC_INT4_QRG_N [[function_constant(35)]];
+constant bool FC_INT4_QRG_USE_FC [[function_constant(36)]];
 
 static inline uint int4_fc_m(constant uint& M) {
     return (is_function_constant_defined(FC_INT4_USE_FC) &&
@@ -54,6 +59,30 @@ static inline uint int4_qkv_fc_n(constant uint& N) {
     return (is_function_constant_defined(FC_INT4_QKV_USE_FC) &&
             FC_INT4_QKV_USE_FC &&
             is_function_constant_defined(FC_INT4_QKV_N)) ? FC_INT4_QKV_N : N;
+}
+
+static inline uint int4_qrg_fc_mq(constant uint& Mq) {
+    return (is_function_constant_defined(FC_INT4_QRG_USE_FC) &&
+            FC_INT4_QRG_USE_FC &&
+            is_function_constant_defined(FC_INT4_QRG_MQ)) ? FC_INT4_QRG_MQ : Mq;
+}
+
+static inline uint int4_qrg_fc_mr(constant uint& Mr) {
+    return (is_function_constant_defined(FC_INT4_QRG_USE_FC) &&
+            FC_INT4_QRG_USE_FC &&
+            is_function_constant_defined(FC_INT4_QRG_MR)) ? FC_INT4_QRG_MR : Mr;
+}
+
+static inline uint int4_qrg_fc_mg(constant uint& Mg) {
+    return (is_function_constant_defined(FC_INT4_QRG_USE_FC) &&
+            FC_INT4_QRG_USE_FC &&
+            is_function_constant_defined(FC_INT4_QRG_MG)) ? FC_INT4_QRG_MG : Mg;
+}
+
+static inline uint int4_qrg_fc_n(constant uint& N) {
+    return (is_function_constant_defined(FC_INT4_QRG_USE_FC) &&
+            FC_INT4_QRG_USE_FC &&
+            is_function_constant_defined(FC_INT4_QRG_N)) ? FC_INT4_QRG_N : N;
 }
 
 inline uint nib_lo(uint8_t b) { return uint(b & 0x0F); }
@@ -323,6 +352,60 @@ kernel void dequant_int4_qkv_gemv_simd(
         W = vW; scales = vScales; biases = vBiases; y = vY;
         local_row = global_row - QQ - KK;
         M = KK;
+    }
+    dequant_int4_gemv_simd_body(W, scales, biases, x, y, M, NN,
+                                1u, local_row, 0u, lane);
+}
+
+kernel void dequant_int4_qrg_gemv_simd(
+    device const uint8_t* qW      [[buffer(0)]],
+    device const bfloat*  qScales [[buffer(1)]],
+    device const bfloat*  qBiases [[buffer(2)]],
+    device const uint8_t* rW      [[buffer(3)]],
+    device const bfloat*  rScales [[buffer(4)]],
+    device const bfloat*  rBiases [[buffer(5)]],
+    device const uint8_t* gW      [[buffer(6)]],
+    device const bfloat*  gScales [[buffer(7)]],
+    device const bfloat*  gBiases [[buffer(8)]],
+    device const half*    x       [[buffer(9)]],
+    device half*          qY      [[buffer(10)]],
+    device half*          rY      [[buffer(11)]],
+    device half*          gY      [[buffer(12)]],
+    constant uint&        Mq      [[buffer(13)]],
+    constant uint&        Mr      [[buffer(14)]],
+    constant uint&        Mg      [[buffer(15)]],
+    constant uint&        N       [[buffer(16)]],
+    uint                  tg_idx  [[threadgroup_position_in_grid]],
+    uint                  sg_idx  [[simdgroup_index_in_threadgroup]],
+    uint                  lane    [[thread_index_in_simdgroup]]
+) {
+    constexpr uint rows_per_tg = 8;
+    const uint QQ = int4_qrg_fc_mq(Mq);
+    const uint RR = int4_qrg_fc_mr(Mr);
+    const uint GG = int4_qrg_fc_mg(Mg);
+    const uint NN = int4_qrg_fc_n(N);
+    const uint global_row = tg_idx * rows_per_tg + sg_idx;
+    const uint total_rows = QQ + RR + GG;
+    if (global_row >= total_rows) { return; }
+
+    device const uint8_t* W;
+    device const bfloat* scales;
+    device const bfloat* biases;
+    device half* y;
+    uint local_row;
+    uint M;
+    if (global_row < QQ) {
+        W = qW; scales = qScales; biases = qBiases; y = qY;
+        local_row = global_row;
+        M = QQ;
+    } else if (global_row < QQ + RR) {
+        W = rW; scales = rScales; biases = rBiases; y = rY;
+        local_row = global_row - QQ;
+        M = RR;
+    } else {
+        W = gW; scales = gScales; biases = gBiases; y = gY;
+        local_row = global_row - QQ - RR;
+        M = GG;
     }
     dequant_int4_gemv_simd_body(W, scales, biases, x, y, M, NN,
                                 1u, local_row, 0u, lane);

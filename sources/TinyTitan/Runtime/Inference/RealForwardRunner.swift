@@ -173,6 +173,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let moe: MoE
     let fusionHead: LMHeadChainInt4
     let fusedQKVGEMV: FusedQKVGEMV
+    let fusedQRGGEMV: FusedQRGGEMV?
     let fusedQKVEpilogue: FusedQKVEpilogue
     /// Gemma 4 sandwich-norm fusions; nil for every other family.
     let fusedPostAttentionSetup: FusedPostAttentionSetup?
@@ -683,6 +684,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                               maxD: cfg.hiddenSize,
                                               maxVocab: cfg.vocabSize)
         self.fusedQKVGEMV = try FusedQKVGEMV(context: context)
+        self.fusedQRGGEMV = (cfg.family == .inkling2) ? try FusedQRGGEMV(context: context) : nil
         self.fusedQKVEpilogue = try FusedQKVEpilogue(context: context)
         if cfg.ffnSandwichNorms {
             self.fusedPostAttentionSetup = try FusedPostAttentionSetup(context: context)

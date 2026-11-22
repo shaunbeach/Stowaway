@@ -960,6 +960,13 @@ public struct ArchConfig: Sendable, Equatable {
     /// raises achieved bandwidth on the narrower projections.
     public var decodeInt4GEMVShapes: [(m: Int, n: Int)] {
         var shapes: [(m: Int, n: Int)] = []
+        if family == .inkling2 {
+            shapes.append((m: 3072, n: 2304))
+            shapes.append((m: 384, n: 2304))
+            shapes.append((m: 1024, n: 2304))
+            shapes.append((m: 2304, n: 3072))
+            return shapes
+        }
         if attnOutputGate {
             shapes.append((m: 2 * numHeads * fullHeadDim, n: hiddenSize))
         } else {

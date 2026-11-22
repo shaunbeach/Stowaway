@@ -170,15 +170,39 @@ extension RealForwardRunner {
         let kSConvW = try model.kSConv(layer: L)
         let vSConvW = try model.vSConv(layer: L)
 
-        try encodeRoleGEMV(commandBuffer: cb, projection: q,
-                           weightBits: model.qoProjectionWeightBits,
-                           x: qInBuf, y: qScratch, m: 3072, n: D)
-        try encodeRoleGEMV(commandBuffer: cb, projection: r,
-                           weightBits: model.qoProjectionWeightBits,
-                           x: qInBuf, y: inklingR, m: 384, n: D)
-        try encodeRoleGEMV(commandBuffer: cb, projection: gateAttn,
-                           weightBits: model.qoProjectionWeightBits,
-                           x: qInBuf, y: inklingGate, m: 3072, n: D)
+        if model.qoProjectionWeightBits == 4,
+           q.dtype != 1, r.dtype != 1, gateAttn.dtype != 1,
+           ProcessInfo.processInfo.environment["TINYTITAN_FUSED_QRG"] != "0",
+           let fusedQRG = fusedQRGGEMV {
+            try fusedQRG.encode(commandBuffer: cb,
+                                qWeights: q.buffer, qWeightsOffset: Int(q.offset),
+                                qScales: q.buffer, qScalesOffset: Int(q.scaleOffset),
+                                qBiases: q.buffer, qBiasesOffset: Int(q.biasOffset),
+                                rWeights: r.buffer, rWeightsOffset: Int(r.offset),
+                                rScales: r.buffer, rScalesOffset: Int(r.scaleOffset),
+                                rBiases: r.buffer, rBiasesOffset: Int(r.biasOffset),
+                                gWeights: gateAttn.buffer, gWeightsOffset: Int(gateAttn.offset),
+                                gScales: gateAttn.buffer, gScalesOffset: Int(gateAttn.scaleOffset),
+                                gBiases: gateAttn.buffer, gBiasesOffset: Int(gateAttn.biasOffset),
+                                x: qInBuf,
+                                qOut: qScratch,
+                                rOut: inklingR,
+                                gOut: inklingGate,
+                                qRows: 3072,
+                                rRows: 384,
+                                gRows: 3072,
+                                n: UInt32(D))
+        } else {
+            try encodeRoleGEMV(commandBuffer: cb, projection: q,
+                               weightBits: model.qoProjectionWeightBits,
+                               x: qInBuf, y: qScratch, m: 3072, n: D)
+            try encodeRoleGEMV(commandBuffer: cb, projection: r,
+                               weightBits: model.qoProjectionWeightBits,
+                               x: qInBuf, y: inklingR, m: 384, n: D)
+            try encodeRoleGEMV(commandBuffer: cb, projection: gateAttn,
+                               weightBits: model.qoProjectionWeightBits,
+                               x: qInBuf, y: inklingGate, m: 3072, n: D)
+        }
         try inklingAttn.encodeSinkProj(commandBuffer: cb, x: qInBuf,
                                        weights: sinkW.buffer, weightsOffset: Int(sinkW.offset),
                                        sinks: inklingSinks)
