@@ -275,11 +275,58 @@ public struct GFTokenizer: @unchecked Sendable {
         let decoder = try GFByteLevelDecoderConfiguration.load(
             from: folder.appendingPathComponent("tokenizer.json"),
             tokenizer: underlying)
+        var template = chatTemplate
+        if template == nil {
+            let jinjaURL = folder.appendingPathComponent("chat_template.jinja")
+            if let raw = try? String(contentsOf: jinjaURL, encoding: .utf8) {
+                template = raw
+            } else {
+                let configURL = folder.appendingPathComponent("tokenizer_config.json")
+                if let data = try? Data(contentsOf: configURL),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let raw = json["chat_template"] as? String {
+                    template = raw
+                }
+            }
+        }
         return try GFTokenizer(tokenizer: underlying,
                                byteLevelDecoderConfiguration: decoder,
                                thinkingMode: thinkingMode,
                                reasoningEffort: reasoningEffort,
-                               chatTemplate: chatTemplate)
+                               chatTemplate: template.map(Self.sanitizeChatTemplate))
+    }
+
+    /// Sanitizes Jinja chat templates for `swift-jinja` compatibility.
+    /// In Python/transformers, templates often use `tojson(sort_keys=true, separators=(",", ":"))`
+    /// or `tojson(separators=(",", ":"))`. `swift-jinja` strictly checks parameter names and rejects
+    /// any unexpected kwargs with a runtime error. `swift-jinja`'s `tojson` already outputs sorted keys
+    /// and compact separators by default.
+    public static func sanitizeChatTemplate(_ template: String) -> String {
+        var result = template
+        // 1. Remove separators=(...) inside tojson
+        if let regex = try? NSRegularExpression(pattern: #",\s*separators\s*=\s*\([^)]*\)"#) {
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        if let regex = try? NSRegularExpression(pattern: #"separators\s*=\s*\([^)]*\)\s*,?"#) {
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        // 2. Remove sort_keys=... inside tojson
+        if let regex = try? NSRegularExpression(pattern: #",\s*sort_keys\s*=\s*[^,)\s]+"#) {
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        if let regex = try? NSRegularExpression(pattern: #"sort_keys\s*=\s*[^,)\s]+\s*,?"#) {
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "")
+        }
+        // 3. Clean up empty parens: tojson() -> tojson
+        if let regex = try? NSRegularExpression(pattern: #"tojson\(\s*\)"#) {
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "tojson")
+        }
+        return result
     }
 
     private static func hasTokenizerJSON(in folder: URL, fileManager: FileManager) -> Bool {
@@ -307,7 +354,7 @@ public struct GFTokenizer: @unchecked Sendable {
          chatTemplate: String? = nil) throws {
         self.tokenizer = tokenizer
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
-        self.chatTemplateOverride = chatTemplate
+        self.chatTemplateOverride = chatTemplate.map(Self.sanitizeChatTemplate)
 
         let resolved: ResolvedSpecialTokens
         if byteLevelDecoderConfiguration.kind == .metaspaceByteFallback,

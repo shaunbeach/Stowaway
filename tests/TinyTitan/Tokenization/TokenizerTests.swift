@@ -323,4 +323,23 @@ struct TokenizerFolderResolutionTests {
         try fileManager.createDirectory(at: empty, withIntermediateDirectories: true)
         #expect(GFTokenizer.resolvedTokenizerFolder(forModelDirectory: empty) == nil)
     }
+
+    @Test("Sanitizes unsupported Jinja tojson filter kwargs")
+    func sanitizeChatTemplateTojson() {
+        let input = """
+        {{- tool_state.specs | tojson(sort_keys=true, separators=(",", ":")) -}}
+        {{- '{"name":' ~ (fn.name | tojson(sort_keys=true, separators=(",", ":"))) ~ ',"args":' -}}
+        {{- (key | tojson) ~ ":" ~ (value | tojson(separators=(",", ":"))) -}}
+        {{- other | tojson(indent=2, separators=(",", ":")) -}}
+        {{- clean | tojson -}}
+        """
+        let sanitized = GFTokenizer.sanitizeChatTemplate(input)
+        #expect(!sanitized.contains("separators"))
+        #expect(!sanitized.contains("sort_keys"))
+        #expect(sanitized.contains("tool_state.specs | tojson -}}"))
+        #expect(sanitized.contains("fn.name | tojson)"))
+        #expect(sanitized.contains("value | tojson)"))
+        #expect(sanitized.contains("other | tojson(indent=2)"))
+        #expect(sanitized.contains("clean | tojson -}}"))
+    }
 }

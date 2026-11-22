@@ -275,14 +275,18 @@ def prepare_inkling2(
 
     # Copy metadata files from source_file's parent directory
     source_dir = source_file.parent
+    hardened_template = Path(__file__).parent / "inkling2_chat_template.jinja"
     meta_files = [
         "config.json", "generation_config.json", "tokenizer.json",
         "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja"
     ]
     for mf in meta_files:
-        src = source_dir / mf
-        if src.exists():
-            shutil.copy2(src, output_dir / mf)
+        if mf == "chat_template.jinja" and hardened_template.exists():
+            shutil.copy2(hardened_template, output_dir / mf)
+        else:
+            src = source_dir / mf
+            if src.exists():
+                shutil.copy2(src, output_dir / mf)
 
     # Inject quantization info into config.json
     cfg_file = output_dir / "config.json"
