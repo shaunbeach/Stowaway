@@ -68,7 +68,7 @@ extension RealForwardRunner {
         let mlpStateOffset = layerStateOffset + (6 * 1024 + 3 * 2304) * 4
 
         // 1. Attention + Router pipeline in a single command buffer
-        guard let cb = ctx.queue.makeCommandBuffer() else {
+        guard var cb = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
 
@@ -152,6 +152,7 @@ extension RealForwardRunner {
                                     out: normed, d: D, eps: eps)
             }
         }
+        try rotate(&cb, role: "inkling_ctrl_attn")
 
         let qInBuf = (isFull || messagesBuf != nil) ? qIn : normed
         let kInBuf = (isFull || messagesBuf != nil) ? kIn : normed
@@ -185,6 +186,7 @@ extension RealForwardRunner {
                                     scale: qClipW.buffer, scaleOffset: Int(qClipW.offset))
         try inklingAttn.encodeRClip(commandBuffer: cb, r: inklingR,
                                     scale: rClipW.buffer, scaleOffset: Int(rClipW.offset))
+        try rotate(&cb, role: "inkling_proj_q_r_gate")
 
         try encodeRoleGEMV(commandBuffer: cb, projection: k,
                            weightBits: model.kvProjectionWeightBits,
@@ -192,6 +194,8 @@ extension RealForwardRunner {
         try encodeRoleGEMV(commandBuffer: cb, projection: v,
                            weightBits: model.kvProjectionWeightBits,
                            x: vInBuf, y: vStage, m: 1024, n: D)
+        try rotate(&cb, role: "inkling_proj_k_v")
+
         if isFull, let dynTaps = inklingDynamicTaps {
             let kDynW = try model.kSConvWeightProj(layer: L)
             let vDynW = try model.vSConvWeightProj(layer: L)
@@ -223,6 +227,7 @@ extension RealForwardRunner {
         let vSlot = kv.vSlot(layer: kvLayer, position: position, slot: slot)
         blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
         blitCopy(commandBuffer: cb, from: vStage, to: vSlot.buffer, toOffset: vSlot.offset, byteCount: 1024 * 2)
+        try rotate(&cb, role: "inkling_sconv_kv")
 
         // 3. Attention Execution
         let keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: position + 1)
@@ -239,12 +244,15 @@ extension RealForwardRunner {
                                    out: attnOut,
                                    position: UInt32(position),
                                    window: window)
+        try rotate(&cb, role: "inkling_attn_rel_decode")
 
         // 4. Output projection & Attn SConv
         let o = try model.oProj(layer: L)
         try encodeRoleGEMV(commandBuffer: cb, projection: o,
                            weightBits: model.qoProjectionWeightBits,
                            x: attnOut, y: oOut, m: D, n: 3072)
+        try rotate(&cb, role: "inkling_proj_o")
+
         let attnSConvW = try model.attnSConv(layer: L)
         try inklingSConv.encode(commandBuffer: cb, x: oOut,
                                 weight: attnSConvW.buffer, weightOffset: Int(attnSConvW.offset),
@@ -290,6 +298,7 @@ extension RealForwardRunner {
         try rms.encodeBF16W(commandBuffer: cb, x: mixOut,
                             weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
                             out: routedX, d: D, eps: eps)
+        try rotate(&cb, role: "inkling_sconv_attn_res_ctrl_mlp")
 
         // 7. Router
         let routerW = try model.router(layer: L)
@@ -314,7 +323,13 @@ extension RealForwardRunner {
         if cb.gpuEndTime > cb.gpuStartTime {
             totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
         }
-        recordKernelGPU(role: "inkling_attn_router", cb)
+        if splitKernelTiming {
+            for (role, b) in splitTimedBuffers { recordKernelGPU(role: role, b) }
+            splitTimedBuffers.removeAll(keepingCapacity: true)
+            recordKernelGPU(role: "inkling_router", cb)
+        } else {
+            recordKernelGPU(role: "inkling_attn_router", cb)
+        }
 
         // Drain any pending MoE from the previous layer now that this layer's attention is complete
         if let p = pending {

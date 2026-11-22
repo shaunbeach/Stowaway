@@ -675,10 +675,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                  specializedF: UInt32(cfg.moeIntermediateSize),
                                  specializedNumExperts: UInt32(cfg.numExperts),
                                  topKExperts: cfg.topKExperts,
-                                 // LFM2's routed expert (2048 x 1536, top-4):
-                                 // the wide kernels. Every other family keeps the
-                                 // golden-pinned ones. TINYTITAN_WIDE_MOE=0 for A/B.
-                                 wideExpertKernels: cfg.family == .lfm2moe
+                                 // Routed expert wide kernels (2048/2304 x F, top-K, uint4 vector loads):
+                                 // LFM2 and Inkling 2. TINYTITAN_WIDE_MOE=0 for A/B.
+                                 wideExpertKernels: (cfg.family == .lfm2moe || cfg.family == .inkling2)
                                      && ProcessInfo.processInfo.environment["TINYTITAN_WIDE_MOE"] != "0")
         self.fusionHead = try LMHeadChainInt4(context: context,
                                               maxD: cfg.hiddenSize,

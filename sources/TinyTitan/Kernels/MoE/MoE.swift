@@ -203,13 +203,12 @@ final class MoE {
         self.phase2ReduceK8SpecializedPSO = try context.pipeline(
             phase2Name,
             constants: moeConstants)
-        // LFM2's shape only (see `useWideKernels`): built when asked for, so no
-        // other family compiles or dispatches them.
+        // Wide routed-expert kernels (uint4 128-bit loads): built when asked for.
         if wideExpertKernels, routedWeightBits == 4 {
             self.phase1WidePSO = try context.pipeline(
-                "moe_phase1_wide_gate_up_act", constants: activationConstants + ioConstants)
+                "moe_phase1_wide_gate_up_act", constants: moeConstants)
             self.phase2WidePSO = try context.pipeline(
-                "moe_phase2_wide_down_reduce", constants: ioConstants)
+                "moe_phase2_wide_down_reduce", constants: moeConstants)
             var identity = (0..<UInt32(16)).map { $0 }
             self.identitySlots = context.device.makeBuffer(
                 bytes: &identity, length: 16 * MemoryLayout<UInt32>.stride,
@@ -448,7 +447,7 @@ final class MoE {
             try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
                                  routedBlobs: routedBlobs, routedOffsets: routedOffsets,
                                  x: x, xOffset: xOffset, acts: acts, actsOffset: actsOffset,
-                                 activeSlots: identitySlots, activeCount: topK, f: f,
+                                 activeSlots: identitySlots, activeCount: topK, d: d, f: f,
                                  ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
             return
         }
@@ -506,7 +505,7 @@ final class MoE {
                                  routedBlobs: activeSlotIndices.map { routedBlobs[Int($0)] },
                                  routedOffsets: routedOffsets, x: x, xOffset: 0,
                                  acts: acts, actsOffset: 0, activeSlots: activeSlots,
-                                 activeCount: activeCount, f: f,
+                                 activeCount: activeCount, d: d, f: f,
                                  ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
             return
         }
@@ -569,7 +568,7 @@ final class MoE {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        if useWideKernels(d: d, f: f, offsets: routedOffsets), let phase2WidePSO {
+        if maxStreamedExperts != 8 && useWideKernels(d: d, f: f, offsets: routedOffsets), let phase2WidePSO {
             encoder.setComputePipelineState(phase2WidePSO)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
             for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
@@ -644,21 +643,22 @@ final class MoE {
         }
     }
 
-    /// The wide kernels' preconditions: built for this runner, hidden 2048
-    /// (one group per lane), a whole number of groups per expert row that a
-    /// simdgroup covers, K dividing 32, the K activations fitting the staged
-    /// tile, and 16-byte-aligned weight tensors.
+    /// The wide kernels' preconditions: built for this runner, hidden D
+    /// (quantization groups of 64), a whole number of groups per expert row,
+    /// K dividing 32, the K activations fitting the staged tile, and
+    /// 16-byte-aligned weight tensors.
     private func useWideKernels(d: UInt32, f: UInt32, offsets: MoEExpertOffsets) -> Bool {
-        guard phase1WidePSO != nil, phase2WidePSO != nil, d == 2048,
+        guard phase1WidePSO != nil, phase2WidePSO != nil,
+              d % 64 == 0, d <= 2816,
               f % 64 == 0, f / 64 <= 32, f % 32 == 0,
-              32 % maxStreamedExperts == 0, maxStreamedExperts * Int(f) <= 8192 else { return false }
+              32 % maxStreamedExperts == 0, maxStreamedExperts * Int(f) <= 12288 else { return false }
         return [offsets.gateWOff, offsets.upWOff, offsets.downWOff].allSatisfy { $0 % 16 == 0 }
     }
 
     private func encodeWidePhase1(commandBuffer: MTLCommandBuffer, routedArgBuffer: MTLBuffer,
                                   routedBlobs: [MTLBuffer], routedOffsets: MoEExpertOffsets,
                                   x: MTLBuffer, xOffset: Int, acts: MTLBuffer, actsOffset: Int,
-                                  activeSlots: MTLBuffer, activeCount: UInt32, f: UInt32,
+                                  activeSlots: MTLBuffer, activeCount: UInt32, d: UInt32, f: UInt32,
                                   ioStatus: MTLBuffer?, ioStatusOffset: Int) throws {
         guard let phase1WidePSO,
               let encoder = commandBuffer.makeComputeCommandEncoder() else {
@@ -673,11 +673,13 @@ final class MoE {
         encoder.setBuffer(acts, offset: actsOffset, index: 3)
         var intermediate = f
         var count = activeCount
+        var dimension = d
         encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 4)
         encoder.setBuffer(activeSlots, offset: 0, index: 5)
         encoder.setBytes(&count, length: MemoryLayout<UInt32>.stride, index: 6)
         encoder.setBuffer(ioStatus ?? alwaysReadyIOStatus,
                           offset: ioStatus == nil ? 0 : ioStatusOffset, index: 7)
+        encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 8)
         encoder.dispatchThreadgroups(
             MTLSize(width: (Int(activeCount * f) + 15) / 16, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))

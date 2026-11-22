@@ -1116,6 +1116,10 @@ extension RealForwardRunner {
         if let phase1HitCB = pending.phase1HitCB {
             recordKernelGPU(role: "moe_phase1_hit", phase1HitCB)
         }
+        if splitKernelTiming {
+            for (role, cb) in splitTimedBuffers { recordKernelGPU(role: role, cb) }
+            splitTimedBuffers.removeAll(keepingCapacity: true)
+        }
         recordKernelGPU(role: pending.kernelRole, pending.cb)
         totalCb2Nanos &+= pending.encodeAndCommitNanos
     }
@@ -1624,7 +1628,7 @@ extension RealForwardRunner {
                                          hidden: hidden, delta: h2Buf,
                                          sublayer: .mlp, layer: L)
         }
-        guard let routedCB = ctx.queue.makeCommandBuffer() else {
+        guard var routedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
         let ioToken = eventLoad?.storage.completionToken
@@ -1663,6 +1667,9 @@ extension RealForwardRunner {
                                        routedBufs: routedBufs,
                                        ioStatus: ioStatus?.0,
                                        ioStatusOffset: ioStatus?.1 ?? 0)
+        }
+        if splitKernelTiming {
+            try rotate(&routedCB, role: "moe_phase1")
         }
         try moe.encodeRoutedPersistentPhase2Reduce(commandBuffer: routedCB,
                                                routedArgBuffer: argBuf,
@@ -1703,9 +1710,9 @@ extension RealForwardRunner {
             storageOperation: eventLoad,
             overlapCompletionClock: eventLoad == nil ? nil : overlapCompletionClock,
             expectedOverlapCompletions: expectedOverlapCompletions,
-            kernelRole: splitArgBuf == nil
-                ? "moe_phase1_2_routed"
-                : "moe_phase1_miss_fixup_phase2",
+            kernelRole: splitKernelTiming
+                ? "moe_phase2"
+                : (splitArgBuf == nil ? "moe_phase1_2_routed" : "moe_phase1_miss_fixup_phase2"),
             encodeAndCommitNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb2Start)
         transferredExpertLease = true
         totalBodyNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tBodyStart
