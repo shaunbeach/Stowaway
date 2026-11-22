@@ -341,6 +341,32 @@ public func run(args: Args,
             }
             stderr.write(Data((line + "\n").utf8))
         }
+        if model.config.family == .inkling2 && stats.newTokens > 0 {
+            let n = Double(stats.newTokens)
+            let ms = { (nanos: UInt64) -> Double in Double(nanos) / (1e6 * n) }
+            let totalMsPerToken = (stats.decodeSeconds * 1000.0) / n
+
+            let io = runner.decodeExpertIO()
+            let totalLookups = Double(stats.newTokens * 48 * 8)
+            let hits = Double(io?.hits ?? 0)
+            let misses = Double(io?.misses ?? 0)
+            let hotrod = Double(runner.totalHotRodSubstitutions)
+            let bytes = Double(io?.bytes ?? 0)
+
+            var report = "\n[Inkling 2 Profile over \(stats.newTokens) decode tokens]\n"
+            report += String(format: "  Average Decode Time:        %8.2f ms/token (%6.2f tok/s)\n", totalMsPerToken, Double(stats.newTokens) / stats.decodeSeconds)
+            report += String(format: "  1. Attn+Router (48 layers): %8.2f ms/token (GPU exec: %.2f ms/token)\n", ms(runner.totalInklingAttnWaitNanos), ms(runner.totalInklingAttnGPUNanos))
+            report += String(format: "  2. MoE Expert SSD I/O:      %8.2f ms/token (%.2f MiB/token)\n", ms(runner.totalIoNanos), bytes / (1048576.0 * n))
+            report += String(format: "     - Cache Lookups:         %8.1f / token (out of 384)\n", totalLookups / n)
+            report += String(format: "     - RAM Cache Hits:        %8.1f / token (%5.1f%%)\n", hits / n, totalLookups > 0 ? (hits / totalLookups) * 100.0 : 0)
+            report += String(format: "     - HotRod Stand-ins:      %8.1f / token (%5.1f%%)\n", hotrod / n, totalLookups > 0 ? (hotrod / totalLookups) * 100.0 : 0)
+            report += String(format: "     - SSD Misses:            %8.1f / token (%5.1f%%)\n", misses / n, totalLookups > 0 ? (misses / totalLookups) * 100.0 : 0)
+            report += String(format: "  3. MoE GPU GEMV Compute:    %8.2f ms/token\n", ms(runner.totalInklingMoEGPUNanos))
+            report += String(format: "  4. LM Head + Sampling:      %8.2f ms/token (Head: %.2f ms, Sample: %.2f ms)\n",
+                             ms(runner.totalInklingHeadWaitNanos) + ms(runner.totalLoopSampleNanos),
+                             ms(runner.totalInklingHeadWaitNanos), ms(runner.totalLoopSampleNanos))
+            stderr.write(Data(report.utf8))
+        }
         if !args.quiet {
             let tokensPerSecond = stats.decodeSeconds > 0
                 ? Double(stats.newTokens) / stats.decodeSeconds

@@ -122,6 +122,9 @@ extension RealForwardRunner {
                 "produce position \(position) exceeds maxContext \(maxContext)")
         }
         if cfg.family == .inkling2 {
+            if decodeIOBaseline == nil {
+                decodeIOBaseline = model.routedExpertStatistics()
+            }
             try await produceTokenInkling2(token: token, position: position, slot: slot, into: logits, emitHead: emitHead, outputMode: outputMode)
             return
         }

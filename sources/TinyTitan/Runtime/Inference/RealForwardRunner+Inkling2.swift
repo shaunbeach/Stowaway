@@ -308,10 +308,19 @@ extension RealForwardRunner {
             routeScale: 8.0)
 
         cb.commit()
+        let tWait0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         try waitForCompletion(cb)
+        totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
+        if cb.gpuEndTime > cb.gpuStartTime {
+            totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+        }
+        recordKernelGPU(role: "inkling_attn_router", cb)
 
         // Drain any pending MoE from the previous layer now that this layer's attention is complete
         if let p = pending {
+            if p.cb.gpuEndTime > p.cb.gpuStartTime {
+                totalInklingMoEGPUNanos &+= UInt64((p.cb.gpuEndTime - p.cb.gpuStartTime) * 1e9)
+            }
             try finishPendingRoutedCommand(p, waitIfNeeded: false)
             pending = nil
         }
@@ -449,7 +458,12 @@ extension RealForwardRunner {
 
         // Final drain of any in-flight routed MoE before output AttnRes
         if let p = pending {
+            let tMoEWait0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             try finishPendingRoutedCommand(p, waitIfNeeded: true)
+            totalInklingMoEWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tMoEWait0
+            if p.cb.gpuEndTime > p.cb.gpuStartTime {
+                totalInklingMoEGPUNanos &+= UInt64((p.cb.gpuEndTime - p.cb.gpuStartTime) * 1e9)
+            }
             pending = nil
         }
 
@@ -472,6 +486,7 @@ extension RealForwardRunner {
             guard let headCB = ctx.queue.makeCommandBuffer() else {
                 throw ModelError.residentBufferWrapFailed
             }
+            let tHead0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if useFusedHeadForThisToken {
                 try self.fusionHead.encodeGreedyDecode(
                     commandBuffer: headCB,
@@ -499,6 +514,8 @@ extension RealForwardRunner {
                 headCB.commit()
                 try waitForCompletion(headCB)
             }
+            totalInklingHeadWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead0
+            recordKernelGPU(role: "head_fused", headCB)
         }
 
         kv?.advance(slot: slot, by: 1)

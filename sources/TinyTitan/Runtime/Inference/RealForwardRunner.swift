@@ -445,7 +445,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let hotrodMode: Bool
     let hotrodMinRank: Int
     let hotrodBudget: Float
-    var totalHotRodSubstitutions: UInt64 = 0
+    public internal(set) var totalHotRodSubstitutions: UInt64 = 0
     let predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
@@ -1464,6 +1464,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public internal(set) var totalCb2Nanos: UInt64 = 0
     public internal(set) var totalHeadNanos: UInt64 = 0
     public internal(set) var totalHeadFusedNanos: UInt64 = 0
+    public internal(set) var totalInklingAttnWaitNanos: UInt64 = 0
+    public internal(set) var totalInklingAttnGPUNanos: UInt64 = 0
+    public internal(set) var totalInklingMoEGPUNanos: UInt64 = 0
+    public internal(set) var totalInklingMoEWaitNanos: UInt64 = 0
+    public internal(set) var totalInklingHeadWaitNanos: UInt64 = 0
     // Overlap-analysis counters (TINYTITAN_RUNNER_STATS): the per-layer wall spent
     // waiting on the attention+router command buffer (covers the previous
     // layer's routed CB plus this layer's cb1 on the GPU) and the per-layer
