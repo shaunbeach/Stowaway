@@ -104,6 +104,8 @@ public struct GFTokenizer: @unchecked Sendable {
         /// Maxwell V1: Turns with `<|maxwell_start|>` and `<|maxwell_end|>`, `<s>` (BOS),
         /// `</s>` (EOS), `<pad>`, `<think>`, `<tool_call>`, `<tool_response>`.
         case maxwell
+        /// ThinkingMachines Inkling 2: Turns with `<|message_user|>`, `<|message_model|>`, `<|end_message|>`.
+        case inkling
     }
 
     /// The literal text of the tool-call markers in this dialect.
@@ -112,6 +114,7 @@ public struct GFTokenizer: @unchecked Sendable {
         case .lfm: return ("<|tool_call_start|>", "<|tool_call_end|>")
         case .chatml, .flint, .maxwell: return ("<tool_call>", "</tool_call>")
         case .gemma: return ("<|tool_call>", "<tool_call|>")
+        case .inkling: return ("<|content_invoke_tool_json|>", "<|end_message|>")
         }
     }
 
@@ -320,6 +323,9 @@ public struct GFTokenizer: @unchecked Sendable {
                                               toolMarkers: (Self.lfmToolCallStart,
                                                             Self.lfmToolCallEnd),
                                               hasToolResponseMarkers: false)
+        } else if Self.specialTokenID(tokenizer, "<|message_user|>") != nil {
+            self.dialect = .inkling
+            resolved = try Self.resolveInklingTokens(tokenizer)
         } else if Self.specialTokenID(tokenizer, Self.flintBeginOfText) != nil {
             self.dialect = .flint
             resolved = try Self.resolveFlintTokens(tokenizer)
@@ -686,6 +692,39 @@ public struct GFTokenizer: @unchecked Sendable {
             vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 200_704))
     }
 
+    private static func resolveInklingTokens(
+        _ tokenizer: any Tokenizer
+    ) throws -> ResolvedSpecialTokens {
+        func id(_ token: String) throws -> Int32 {
+            guard let value = specialTokenID(tokenizer, token) else {
+                throw GFTokenizerError.missingSpecialToken(token)
+            }
+            return Int32(value)
+        }
+        let bos = (specialTokenID(tokenizer, "<|begin_of_text|>") ?? specialTokenID(tokenizer, "<|endoftext|>")).map(Int32.init) ?? 0
+        let eos = try id("<|content_model_end_sampling|>")
+        let pad = (specialTokenID(tokenizer, "<|endoftext|>")).map(Int32.init) ?? eos
+        let endMessage = try id("<|end_message|>")
+        let thinkStart = try id("<|content_thinking|>")
+        let toolCallStart = try id("<|content_invoke_tool_json|>")
+        let toolResponse = (specialTokenID(tokenizer, "<|message_tool|>")).map(Int32.init) ?? 0
+        return ResolvedSpecialTokens(
+            bosID: bos,
+            eosID: eos,
+            padID: pad,
+            endOfTurnID: eos,
+            toolCallStartID: toolCallStart,
+            toolCallEndID: endMessage,
+            toolResponseID: toolResponse,
+            toolResponseEndID: endMessage,
+            channelStartID: thinkStart,
+            channelEndID: endMessage,
+            thinkStartID: thinkStart,
+            thinkEndID: endMessage,
+            stopTokenIDs: [eos, pad],
+            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 201_024))
+    }
+
     /// Encode UTF-8 text to token IDs.
     ///
     /// ChatML has no BOS, so `addBOS` is a no-op there. Gemma expects `<bos>`
@@ -723,7 +762,7 @@ public struct GFTokenizer: @unchecked Sendable {
         switch dialect {
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
-        case .gemma, .lfm, .flint, .maxwell:
+        case .gemma, .lfm, .flint, .maxwell, .inkling:
             return try encodeToolChat(messages: messages, tools: [])
         }
     }
@@ -1055,6 +1094,12 @@ public struct GFTokenizer: @unchecked Sendable {
             return [endOfTurnID] + encode(
                 "<|maxwell_start|>user\n\(content)<|maxwell_end|>\n"
                     + generationSuffix,
+                addBOS: false)
+        }
+        if dialect == .inkling {
+            return [endOfTurnID] + encode(
+                "<|message_user|><|content_text|>\(content)<|end_message|>\n"
+                    + "<|message_model|>",
                 addBOS: false)
         }
         return [endOfTurnID] + encode(

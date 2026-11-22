@@ -192,6 +192,13 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_FAMILY=flint
       TINYTITAN_MODEL_ENGINES=gpu
       TINYTITAN_MODEL_THINKING="off,on" ;;
+    inkling|inkling2|inkling-2-mini)
+      TINYTITAN_MODEL_KEY=inkling2
+      TINYTITAN_MODEL_STEM="inkling-2-mini"
+      TINYTITAN_MODEL_LABEL="Inkling 2 Mini"
+      TINYTITAN_MODEL_FAMILY=inkling2_loop
+      TINYTITAN_MODEL_ENGINES=gpu
+      TINYTITAN_MODEL_THINKING="off,minimal,low,medium,high,xhigh,max" ;;
     # The dense models: the one shape both engines implement, GPU by default.
     qwen35-2b|qwen3.5-2b)
       TINYTITAN_MODEL_KEY=qwen35-2b
@@ -215,7 +222,7 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_ENGINES="gpu,cpu"
       TINYTITAN_MODEL_THINKING="off,on" ;;
     *)
-      echo "unknown AI model: ${1:-} (ornith|qwen36|agentworld|katcoder|groot19|groot65|qwen38|flint|qwen35-2b|qwen35-4b|qwen35-9b)" >&2
+      echo "unknown AI model: ${1:-} (ornith|qwen36|agentworld|katcoder|groot19|groot65|qwen38|flint|inkling2|qwen35-2b|qwen35-4b|qwen35-9b)" >&2
       return 2 ;;
   esac
 }
@@ -238,7 +245,7 @@ tinytitan_model_port() {
 # Every model this checkout knows about, for help text and for the fallback
 # list when the server cannot report its catalog. One list: the catalog is
 # still the source of what is installed.
-TINYTITAN_ALL_MODELS=(ornith qwen36 agentworld katcoder groot19 groot65 qwen38 flint qwen35-2b qwen35-4b qwen35-9b)
+TINYTITAN_ALL_MODELS=(ornith qwen36 agentworld katcoder groot19 groot65 qwen38 flint inkling2 qwen35-2b qwen35-4b qwen35-9b)
 
 # --- Installed models, from the server's catalog -----------------------
 #

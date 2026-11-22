@@ -381,7 +381,10 @@ package enum GTurboManifestCodec {
         let arch = manifest.arch
         // `moeIntermediateSize` is 0 for a dense model, which has no
         // per-expert FFN; its FFN width is `ffnIntermediate`.
-        guard arch.hiddenSize > 0, arch.ffnIntermediate > 0,
+        // A pure MoE model (like Inkling 2) has no shared FFN, so its
+        // `ffnIntermediate` is 0 while its `moeIntermediateSize` is positive.
+        let isPureMoE = manifest.arch.family == "inkling2_loop" || manifest.arch.family == "inkling2"
+        guard arch.hiddenSize > 0, (arch.ffnIntermediate > 0 || isPureMoE),
               isDense || arch.moeIntermediateSize > 0, arch.numHeads > 0,
               arch.numKVHeads > 0, arch.numFullKVHeads > 0,
               arch.headDim > 0, arch.fullHeadDim > 0,

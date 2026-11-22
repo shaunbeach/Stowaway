@@ -104,6 +104,7 @@ final class MoE {
     init(context: MetalContext,
          routerTopKSimd: Bool = true,
          siluActivation: Bool = false,
+         situActivation: Bool = false,
          routedWeightBits: Int = 4,
          routerWeightBits: Int = 8,
          eventGatedIO: Bool = false,
@@ -136,9 +137,12 @@ final class MoE {
         precondition([4, 8].contains(routedWeightBits))
         // 16 means the router is unquantized bf16; the shader branches on it.
         precondition([4, 8, 16].contains(routerWeightBits))
-        let activationConstants: [MetalFunctionConstant] = siluActivation
-            ? [MetalFunctionConstant(index: 4, value: .bool(true))]
-            : []
+        var activationConstants: [MetalFunctionConstant] = []
+        if situActivation {
+            activationConstants.append(MetalFunctionConstant(index: 7, value: .bool(true)))
+        } else if siluActivation {
+            activationConstants.append(MetalFunctionConstant(index: 4, value: .bool(true)))
+        }
         let weightConstants = routedWeightBits == 4 ? [] : [
             MetalFunctionConstant(index: 5, value: .uint32(UInt32(routedWeightBits)))
         ]
@@ -249,7 +253,8 @@ final class MoE {
                                    numExperts: UInt32,
                                    d: UInt32,
                                    topK: UInt32,
-                                   selectionBias: (buffer: MTLBuffer, offset: Int)? = nil) throws {
+                                   selectionBias: (buffer: MTLBuffer, offset: Int)? = nil,
+                                   routeScale: Float = 1.0) throws {
         precondition(d.isMultiple(of: UInt32(Quantization.groupSize)))
         // Expert ids are UInt32 end to end (ExpertResidencyTable) and the
         // kernels read num_experts dynamically, so the guard is a real width
@@ -310,6 +315,8 @@ final class MoE {
             selector.setBytes(&expertCount, length: MemoryLayout<UInt32>.stride, index: 4)
             var k = UInt32(maxStreamedExperts)
             selector.setBytes(&k, length: MemoryLayout<UInt32>.stride, index: 5)
+            var scale = routeScale
+            selector.setBytes(&scale, length: MemoryLayout<Float>.stride, index: 6)
             selector.dispatchThreadgroups(
                 MTLSize(width: 1, height: 1, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))

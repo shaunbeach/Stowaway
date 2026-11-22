@@ -197,6 +197,7 @@ public struct Model {
     let directoryURL: URL
     let modelDirectory: GTurboModelDirectory
     let sharedTargetWeights: SharedTargetWeights?
+    let onesHeadDimBuffer: MTLBuffer?
 
     /// Lazy state. Held inside a reference box so `Model` can stay a struct
     /// while still letting accessors mutate layer state via a serial queue.
@@ -270,6 +271,15 @@ public struct Model {
         self.modelDirectory = modelDirectory
         self.promotedBF16 = promotedBF16
         self.sharedTargetWeights = sharedTargetWeights
+        if config.family == .inkling2 {
+            let u16Ones = [UInt16](repeating: 0x3F80, count: config.headDim)
+            self.onesHeadDimBuffer = device.makeBuffer(
+                bytes: u16Ones,
+                length: config.headDim * MemoryLayout<UInt16>.size,
+                options: .storageModeShared)
+        } else {
+            self.onesHeadDimBuffer = nil
+        }
         self.streamersBox = StreamersBox(numLayers: packedExpertsLayout.numLayers)
         self.streamersQueue = DispatchQueue(label: "TinyTitan.expert-streamers")
         self.expertIOEventCoordinator = ExpertIOEventCoordinator(device: device)
@@ -415,6 +425,84 @@ public struct Model {
             return Float(bitPattern: u32)
         }
         return 1.0
+    }
+
+    // MARK: Inkling 2 AttnRes, Gates & Controllers
+    public func embedNorm() throws -> TensorView {
+        try resident(name: "model.embed_norm.weight")
+    }
+    public func attnGate(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.gateAttn(L))
+    }
+    public func kInputNorm(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).k_input_norm.weight")
+    }
+    public func vInputNorm(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).v_input_norm.weight")
+    }
+    public func attnResAttnQuery(layer L: Int) throws -> TensorView {
+        precondition(L >= 1, "Layer 0 has no attention query in Inkling 2")
+        return try resident(name: Inkling2Tensors.attnResAttnQuery(L - 1))
+    }
+    public func attnResMlpQuery(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.attnResMlpQuery(L))
+    }
+    public func attnResOutputQuery() throws -> TensorView {
+        try resident(name: Inkling2Tensors.attnResOutputQuery)
+    }
+    public func loopCrossPassQueries() throws -> TensorView {
+        try resident(name: Inkling2Tensors.middleCycleCrossPassQueries)
+    }
+    public func loopCrossPassKVQueries() throws -> TensorView {
+        try resident(name: Inkling2Tensors.middleCycleCrossPassKVQueries)
+    }
+    public func controllerDown(layer L: Int, role: String) throws -> TensorView {
+        try resident(name: Inkling2Tensors.controllerDown(L, role))
+    }
+    public func controllerGain(layer L: Int, role: String) throws -> TensorView {
+        try resident(name: Inkling2Tensors.controllerGain(L, role))
+    }
+    public func controllerForget(layer L: Int, role: String) throws -> TensorView {
+        try resident(name: Inkling2Tensors.controllerForget(L, role))
+    }
+    public func rProj(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.rProj(L))
+    }
+    public func qL2Clip(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.qL2Clip(L))
+    }
+    public func relL2Clip(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.relL2Clip(L))
+    }
+    public func relLogitsProj(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.relLogitsProj(L))
+    }
+    public func attnSinkProj(layer L: Int) throws -> TensorView {
+        try resident(name: Inkling2Tensors.attnSinkProj(L))
+    }
+    public func kSConv(layer L: Int) throws -> TensorView {
+        let name = (L % 6 == 5)
+            ? "model.layers.\(L).self_attn.k_sconv.static_w"
+            : "model.layers.\(L).self_attn.k_sconv.weight"
+        return try resident(name: name)
+    }
+    public func kSConvWeightProj(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).self_attn.k_sconv.weight_proj")
+    }
+    public func vSConv(layer L: Int) throws -> TensorView {
+        let name = (L % 6 == 5)
+            ? "model.layers.\(L).self_attn.v_sconv.static_w"
+            : "model.layers.\(L).self_attn.v_sconv.weight"
+        return try resident(name: name)
+    }
+    public func vSConvWeightProj(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).self_attn.v_sconv.weight_proj")
+    }
+    public func attnSConv(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).attn_sconv.weight")
+    }
+    public func mlpSConv(layer L: Int) throws -> TensorView {
+        try resident(name: "model.layers.\(L).mlp_sconv.weight")
     }
 
     public func router(layer L: Int) throws -> TensorView {
@@ -630,10 +718,26 @@ public struct Model {
     // explicit no-scale variant rather than consuming a unit-weight buffer.
 
     public func qNorm(layer L: Int) throws -> TensorView {
-        try resident(name: schema.qNorm(L))
+        if config.family == .inkling2, let onesHeadDimBuffer {
+            return TensorView(buffer: onesHeadDimBuffer, offset: 0,
+                              length: UInt64(config.headDim * MemoryLayout<UInt16>.size),
+                              scaleOffset: 0, scaleLength: 0,
+                              biasOffset: 0, biasLength: 0,
+                              shape: (UInt32(config.headDim), 1, 1, 1),
+                              dtype: 1)
+        }
+        return try resident(name: schema.qNorm(L))
     }
     public func kNorm(layer L: Int) throws -> TensorView {
-        try resident(name: schema.kNorm(L))
+        if config.family == .inkling2, let onesHeadDimBuffer {
+            return TensorView(buffer: onesHeadDimBuffer, offset: 0,
+                              length: UInt64(config.headDim * MemoryLayout<UInt16>.size),
+                              scaleOffset: 0, scaleLength: 0,
+                              biasOffset: 0, biasLength: 0,
+                              shape: (UInt32(config.headDim), 1, 1, 1),
+                              dtype: 1)
+        }
+        return try resident(name: schema.kNorm(L))
     }
     /// Flint learned attention sink softmax offsets, `[numHeads]` BF16.
     public func softmaxOffset(layer L: Int) throws -> TensorView {

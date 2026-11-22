@@ -228,7 +228,7 @@ public struct ModelCatalog: Sendable {
             // listing it would offer a model that fails on first use.
             return .failure(ProbeFailure(
                 reason: "an MTP draft head (\(identity.family.rawValue)), served only beside its target"))
-        case .qwen36, .qwen38flash, .qwen35Dense, .gemma4, .lfm2moe, .flint, .maxwell:
+        case .qwen36, .qwen38flash, .qwen35Dense, .gemma4, .lfm2moe, .flint, .maxwell, .inkling2:
             break
         }
         guard GFTokenizer.tokenizerFolder(forModelDirectory: directory) != nil else {
@@ -335,6 +335,7 @@ public struct ModelCatalog: Sendable {
         "lfm2.5-8b-a1b": "LFM2.5 8B-A1B",
         "flint-40b-a2.5b": "Flint 40B-A2.5B",
         "maxwell-v1-flash": "Maxwell-V1-Flash",
+        "inkling-2-mini": "Inkling 2 Mini",
         "groot-19b-a3b": "Groot 19B-A3B",
         "groot-65b-a6b": "Groot 65B-A6B",
         // The dense CPU models. Their snapshots carried these names in

@@ -382,7 +382,7 @@ public enum ManifestReader {
         switch family {
         case .qwen36MTP:
             allowedRouterBits = [4, 8]
-        case .qwen36, .gemma4, .lfm2moe, .flint, .maxwell:
+        case .qwen36, .gemma4, .lfm2moe, .flint, .maxwell, .inkling2:
             allowedRouterBits = [8]
         case .qwen38flash, .qwen38flashMTP:
             // The community MLX checkpoints quantize the router at the model's

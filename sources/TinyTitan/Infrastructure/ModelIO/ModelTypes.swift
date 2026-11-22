@@ -50,6 +50,10 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// an ungated shared expert (intermediate 1024), Manifold Hyper-Connections
     /// (mHC, 4 streams, 20 Sinkhorn iterations) and learned HCHead.
     case maxwell = "maxwell"
+    /// ThinkingMachines Inkling 2 Mini (`inkling2_loop`): 24 layers (prelude 0-5,
+    /// looped core 6-17 executed 3 passes, coda 18-23), 128 routed experts (top-8),
+    /// short convolutions, recurrent controllers and attention residuals.
+    case inkling2 = "inkling2_loop"
 }
 
 /// Hyper-connection residual configuration (Qwen3.8-Flash-Next, Maxwell). The
@@ -890,6 +894,54 @@ public struct ArchConfig: Sendable, Equatable {
         rmsNormEps: 1e-6
     )
 
+    public static let inkling2_mini = ArchConfig(
+        hiddenSize: 2304,
+        intermediateSize: 0,
+        moeIntermediateSize: 1152,
+        numHeads: 24,
+        numKVHeads: 8,
+        numFullKVHeads: 8,
+        headDim: 128,
+        fullHeadDim: 128,
+        vocabSize: 201_024,
+        slidingWindow: 1024,
+        finalLogitSoftcap: 30.0,
+        ropeTheta: 10000.0,
+        fullRopeTheta: 10000.0,
+        partialRotaryFactor: 1.0,
+        numLayers: 24,
+        numExperts: 128,
+        topKExperts: 8,
+        tieWordEmbeddings: false,
+        attentionKEqV: false,
+        fullAttentionLayerMask: [
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1,
+            0, 0, 0, 0, 0, 1
+        ],
+        hiddenActivation: "silu",
+        family: .inkling2,
+        attnOutputGate: false,
+        attentionScale: 0.08838834764831845,
+        embeddingScaledBySqrtHidden: false,
+        routerScaled: false,
+        ffnSandwichNorms: false,
+        sharedExpertGated: false,
+        ropeNeoxSubdim: false,
+        linearAttention: .none,
+        hyperConnections: .none,
+        sparseIndexer: .none,
+        ple: .none,
+        routerNormTopK: false,
+        quantGroupSize: 64,
+        numDenseLayers: 0,
+        denseIntermediateSize: nil,
+        routerSigmoidBias: true,
+        shortConvKernelSize: 4,
+        rmsNormEps: 1e-6
+    )
+
     /// Registry keyed by `manifest.arch.family` for auto-detection at load.
     public static let knownArchitectures: [ModelFamily: ArchConfig] = [
         .qwen36: .qwen36_35B_A3B,
@@ -900,6 +952,7 @@ public struct ArchConfig: Sendable, Equatable {
         .lfm2moe: .lfm2_24B_A2B,
         .flint: .flint_40B_A2_5B,
         .maxwell: .maxwell_37B_A3_7B,
+        .inkling2: .inkling2_mini,
     ]
 
     /// Resident INT4 GEMV shapes this architecture issues during decode, for
@@ -937,8 +990,19 @@ public struct ArchConfig: Sendable, Equatable {
         return shapes
     }
 
+    public var kvLayersCount: Int {
+        if family == .inkling2 { return 48 }
+        return numLayers
+    }
+
+    public func maskForKVLayer(_ layer: Int) -> UInt8 {
+        if layer < numLayers { return fullAttentionLayerMask[layer] }
+        let phys = 6 + (layer - 24) % 12
+        return fullAttentionLayerMask[phys]
+    }
+
     /// Layer kind helpers over the mask encoding.
-    public func layerIsFull(_ layer: Int) -> Bool { fullAttentionLayerMask[layer] == 1 }
+    public func layerIsFull(_ layer: Int) -> Bool { maskForKVLayer(layer) == 1 }
     public func layerIsLinear(_ layer: Int) -> Bool { fullAttentionLayerMask[layer] == 2 }
     public var hasLinearAttentionLayers: Bool { fullAttentionLayerMask.contains(2) }
     /// Mask 3: an LFM2 double-gated short convolution. Keeps no K/V rows, only
@@ -956,6 +1020,7 @@ public struct ArchConfig: Sendable, Equatable {
     /// shared expert, or the dense FFN (which that stage executes). LFM2's
     /// routed layers have no shared expert at all.
     public func layerRunsSharedStage(_ layer: Int) -> Bool {
+        if family == .inkling2 { return false }
         if family == .flint || family == .maxwell { return true }
         return family != .lfm2moe || layerHasDenseFFN(layer)
     }
@@ -969,6 +1034,22 @@ public struct ArchConfig: Sendable, Equatable {
 
     public var maxIntermediateSize: Int {
         max(denseIntermediateSize ?? intermediateSize, intermediateSize)
+    }
+
+    /// Sequence of layers visited during inference.
+    /// Inkling 2 runs 48 logical layer passes: prelude (0..<6), 3 passes over the core loop (6..<18),
+    /// and coda (18..<24).
+    public var executionLayerSequence: [Int] {
+        if family == .inkling2 {
+            var seq: [Int] = []
+            seq.append(contentsOf: 0..<6)
+            for _ in 0..<3 {
+                seq.append(contentsOf: 6..<18)
+            }
+            seq.append(contentsOf: 18..<numLayers)
+            return seq
+        }
+        return Array(0..<numLayers)
     }
 }
 

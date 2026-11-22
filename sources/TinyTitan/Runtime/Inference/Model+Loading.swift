@@ -479,6 +479,10 @@ extension Model {
                                      slot: quant.slot(forTensorNamed: "lm_head",
                                                       overrides: manifest.quantOverrides,
                                                       fallback: quant.embedding))
+        case .inkling2:
+            try Self.validateInkling2Schema(checks: checks, layout: layout, config: config,
+                                            quant: quant, overrides: manifest.quantOverrides)
+            return true
         case .maxwell:
             try Self.validateMaxwellSchema(checks: checks, manifest: manifest, config: config, quant: quant)
         }
@@ -578,6 +582,54 @@ extension Model {
                                                columns: D, slot: quant.router)
                 try checks.requireFP32(schema.routerExpertBias(L), count: config.numExperts)
             }
+        }
+        try validateRoutedExpertLayout(checks: checks, layout: layout,
+                                       config: config, quant: quant)
+    }
+
+    private static func validateInkling2Schema(
+        checks: RuntimeSchemaChecks,
+        layout: PackedExpertsLayout,
+        config: ArchConfig,
+        quant: ManifestQuant,
+        overrides: [String: Int]
+    ) throws {
+        let schema = TensorSchema.schema(for: config.family)
+        let D = config.hiddenSize
+        func slot(_ name: String, _ fallback: ManifestQuantSlot) -> ManifestQuantSlot {
+            quant.slot(forTensorNamed: name, overrides: overrides, fallback: fallback)
+        }
+        try checks.requireAffine(schema.embedding, rows: config.vocabSize, columns: D,
+                                 slot: slot(schema.embedding, quant.embedding))
+        try checks.requireAffine(schema.lmHead, rows: config.vocabSize, columns: D,
+                                 slot: slot(schema.lmHead, quant.embedding))
+        try checks.requireBF16("model.embed_norm.weight", count: D)
+        try checks.requireBF16(schema.finalNorm, count: D)
+        try checks.requireBF16(Inkling2Tensors.attnResOutputQuery, count: D)
+        try validateRoleUniformity(overrides: overrides, family: config.family,
+                                   attentionBits: quant.attention.weightBits)
+        let qDim = config.numHeads * config.headDim
+        let kvDim = config.numKVHeads * config.headDim
+        for L in 0..<config.numLayers {
+            try checks.requireBF16(schema.inputNorm(L), count: D)
+            if config.layerIsFull(L) {
+                try checks.requireBF16("model.layers.\(L).k_input_norm.weight", count: D)
+                try checks.requireBF16("model.layers.\(L).v_input_norm.weight", count: D)
+            }
+            try checks.requireBF16(schema.postAttnNorm(L), count: D)
+            try checks.requireAffine(schema.qProj(L), rows: qDim, columns: D,
+                                     slot: slot(schema.qProj(L), quant.attention))
+            try checks.requireAffine(schema.kProj(L), rows: kvDim, columns: D,
+                                     slot: slot(schema.kProj(L), quant.attention))
+            try checks.requireAffine(schema.vProj(L), rows: kvDim, columns: D,
+                                     slot: slot(schema.vProj(L), quant.attention))
+            try checks.requireAffine(schema.oProj(L), rows: D, columns: qDim,
+                                     slot: slot(schema.oProj(L), quant.attention))
+            try checks.requireAffine(Inkling2Tensors.gateAttn(L), rows: qDim, columns: D,
+                                     slot: slot(Inkling2Tensors.gateAttn(L), quant.attention))
+            try checks.requireAffineOrBF16(schema.router(L), rows: config.numExperts,
+                                           columns: D, slot: quant.router)
+            try checks.requireFP32(schema.routerExpertBias(L), count: config.numExperts)
         }
         try validateRoutedExpertLayout(checks: checks, layout: layout,
                                        config: config, quant: quant)
@@ -807,16 +859,18 @@ extension Model {
                 quant.slot(forTensorNamed: name, overrides: overrides,
                            fallback: quant.sharedExpert)
             }
-            let interSize = config.layerIntermediateSize(layer)
-            try checks.requireAffine(schema.sharedExpertGate(layer),
-                                     rows: interSize, columns: config.hiddenSize,
-                                     slot: ffnSlot(schema.sharedExpertGate(layer)))
-            try checks.requireAffine(schema.sharedExpertUp(layer),
-                                     rows: interSize, columns: config.hiddenSize,
-                                     slot: ffnSlot(schema.sharedExpertUp(layer)))
-            try checks.requireAffine(schema.sharedExpertDown(layer),
-                                     rows: config.hiddenSize, columns: interSize,
-                                     slot: ffnSlot(schema.sharedExpertDown(layer)))
+            if config.layerRunsSharedStage(layer) {
+                let interSize = config.layerIntermediateSize(layer)
+                try checks.requireAffine(schema.sharedExpertGate(layer),
+                                         rows: interSize, columns: config.hiddenSize,
+                                         slot: ffnSlot(schema.sharedExpertGate(layer)))
+                try checks.requireAffine(schema.sharedExpertUp(layer),
+                                         rows: interSize, columns: config.hiddenSize,
+                                         slot: ffnSlot(schema.sharedExpertUp(layer)))
+                try checks.requireAffine(schema.sharedExpertDown(layer),
+                                         rows: config.hiddenSize, columns: interSize,
+                                         slot: ffnSlot(schema.sharedExpertDown(layer)))
+            }
 
             // Each projection resolves its own width: a dense install keeps
             // k/v at 8 bits while the attention slot says 4, and validating

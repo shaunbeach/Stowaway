@@ -257,9 +257,9 @@ extension RealForwardRunner {
                 eps: eps,
                 mrope: prefillMRoPEChunk)
         } else {
-            let rotatedPairs = isFull
+            let rotatedPairs = cfg.family == .inkling2 ? 0 : (isFull
                 ? UInt32(Double(cfg.fullHeadDim) * cfg.partialRotaryFactor / 2.0)
-                : UInt32(headDim / 2)
+                : UInt32(headDim / 2))
             try prefillQKVEpilogue.encode(commandBuffer: cb,
                                        q: attnQ,
                                        k: scratch.kStage,

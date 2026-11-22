@@ -47,7 +47,10 @@ extension RealForwardRunner {
             position += 1
             onProgress(offset + 1)
         }
-        return PrefillResult(newPosition: position, seed: .logitsWritten)
+        let seed: PrefillSeed = (outputMode == .greedyIfAvailable && useFusedGreedyHead)
+            ? .greedyToken(lastGreedyToken)
+            : .logitsWritten
+        return PrefillResult(newPosition: position, seed: seed)
     }
 
     /// Intended to release the slot-cache wiring for prefill, which streams
@@ -164,7 +167,8 @@ extension RealForwardRunner {
         // one-token-at-a-time oracle (LFM2's batched path is checked
         // against it).
         if (cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill)
-            || Self.sequentialPrefill {
+            || Self.sequentialPrefill
+            || cfg.family == .inkling2 {
             return try await prefillSequentialHyperConnection(
                 tokens: tokens, startPosition: startPosition, slot: slot,
                 outputMode: outputMode, into: logits, onProgress: onProgress)
@@ -423,7 +427,7 @@ extension RealForwardRunner {
         var prefillTailNanos: UInt64 = 0
         var prefillActiveExperts: UInt64 = 0
 
-        for L in 0..<cfg.numLayers {
+        for L in cfg.executionLayerSequence {
             try await runPrefillLayer(
                 L, cb: &cb, scratch: scratch, layerViews: layerViews,
                 tokens: tokens, startPosition: startPosition, t: t, D: D,

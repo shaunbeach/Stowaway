@@ -38,7 +38,7 @@ extension ModelFamily {
     public var acceptsImages: Bool {
         switch self {
         case .qwen36, .qwen35Dense, .gemma4: return true
-        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint, .maxwell: return false
+        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint, .maxwell, .inkling2: return false
         }
     }
 
@@ -52,6 +52,8 @@ extension ModelFamily {
         case .lfm2moe:
             return .binaryThinking
         case .qwen38flash, .qwen38flashMTP:
+            return .thinkingWithEffortLevels(defaultEffort: .xhigh)
+        case .inkling2:
             return .thinkingWithEffortLevels(defaultEffort: .xhigh)
         }
     }

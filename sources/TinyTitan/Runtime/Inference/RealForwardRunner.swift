@@ -314,6 +314,30 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let gdnY: MTLBuffer?             // [valueDim] delta-rule output
     let gdnOut: MTLBuffer?           // [valueDim] gated-norm output
     let sharedScalarGateBuf: MTLBuffer? // [1] shared-expert gate logit
+    // Inkling 2 AttnRes, Gates & Looped Core
+    let inklingAttnRes: Inkling2AttnRes?
+    let inklingController: Inkling2Controller?
+    let inklingBlocksBuffer: MTLBuffer? // [4 * D] FP16
+    let inklingPrelude: MTLBuffer?      // [D] FP16
+    let inklingBank: MTLBuffer?         // [D] FP16
+    let inklingBankOut: MTLBuffer?      // [D] FP16
+    let inklingMessages: MTLBuffer?     // [4 * D] FP16
+    let inklingMixOut: MTLBuffer?       // [4 * D] FP16
+    let inklingQIn: MTLBuffer?          // [D] FP16
+    let inklingKIn: MTLBuffer?          // [D] FP16
+    let inklingVIn: MTLBuffer?          // [D] FP16
+    let inklingCtrlGateIn: MTLBuffer?   // [2 * D] FP16
+    let inklingCtrlGateOut: MTLBuffer?  // [64] FP16
+    let inklingCtrlGainOut: MTLBuffer?  // [D] FP16
+    let inklingCtrlForgetOut: MTLBuffer? // [D] FP16
+    let inklingMsgQueries: [MTLBuffer]  // 12 buffers of [4 * D] BF16
+    let inklingAttn: Inkling2AttentionDecode?
+    let inklingSConv: Inkling2SConv?
+    let inklingR: MTLBuffer?
+    let inklingSinks: MTLBuffer?
+    let inklingGate: MTLBuffer?
+    let inklingDynamicTaps: MTLBuffer?
+    let inklingSConvState: MTLBuffer?
     /// BF16 ones over [numExperts]; neutral per_expert_scale when the router
     /// has no auxiliary scale tensors.
     let onesPerExpertScale: MTLBuffer?
@@ -582,11 +606,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      maxContext: maxContext,
                                      slots: slots,
                                      fp16RingEnabled: useFP16Ring,
-                                     precision: runtimeConfiguration.kvCachePrecision,
+                                     precision: cfg.family == .inkling2 ? .fp16 : runtimeConfiguration.kvCachePrecision,
                                      slidingWindow: cfg.slidingWindow,
                                      maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens)
 
-        let silu = cfg.hiddenActivation == "silu"
+        let silu = cfg.hiddenActivation == "silu" && cfg.family != .inkling2
+        let situ = cfg.family == .inkling2
         self.embedInt4 = try EmbedLookupInt4(context: context)
         self.affineEmbed = model.embeddingWeightBits == 4 ? nil
             : try AffineQuantEmbeddingLookup(context: context,
@@ -642,6 +667,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.moe       = try MoE(context: context,
                                  routerTopKSimd: profile.routerTopKSimd,
                                  siluActivation: silu,
+                                 situActivation: situ,
                                  routedWeightBits: model.routedExpertWeightBits,
                                  routerWeightBits: model.effectiveRouterWeightBits,
                                  eventGatedIO: expertIOSynchronization == .event,
@@ -884,9 +910,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                           label: "decode.verificationHidden")
         self.verificationLogits = try buf(2 * cfg.vocabSize, label: "decode.verificationLogits")
 
-        // Qwen 3.6 decode scratch — allocated once here, never in the hot path.
-        if cfg.attnOutputGate {
-            self.qPackedScratch = try buf(2 * maxQ, label: "decode.qPackedScratch")
+        // Qwen 3.6 & Inkling 2 decode scratch — allocated once here, never in the hot path.
+        if cfg.attnOutputGate || cfg.family == .inkling2 {
+            self.qPackedScratch = cfg.attnOutputGate ? (try buf(2 * maxQ, label: "decode.qPackedScratch")) : nil
             self.attnGateScratch = try buf(maxQ, label: "decode.attnGateScratch")
         } else {
             self.qPackedScratch = nil
@@ -932,6 +958,80 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.mhcPrefillHPost = nil
             self.mhcPrefillHRes = nil
             self.mhcPrefillAggregated = nil
+        }
+        if cfg.family == .inkling2 {
+            self.inklingAttnRes = try Inkling2AttnRes(context: ctx)
+            self.inklingController = try Inkling2Controller(context: ctx)
+            self.inklingBlocksBuffer = try buf(4 * D, label: "inkling.blocks")
+            self.inklingPrelude = try buf(D, label: "inkling.prelude")
+            self.inklingBank = try buf(D, label: "inkling.bank")
+            self.inklingBankOut = try buf(D, label: "inkling.bankOut")
+            self.inklingMessages = try buf(4 * D, label: "inkling.messages")
+            self.inklingMixOut = try buf(4 * D, label: "inkling.mixOut")
+            self.inklingQIn = try buf(D, label: "inkling.qIn")
+            self.inklingKIn = try buf(D, label: "inkling.kIn")
+            self.inklingVIn = try buf(D, label: "inkling.vIn")
+            self.inklingCtrlGateIn = try buf(2 * D, label: "inkling.ctrlGateIn")
+            self.inklingCtrlGateOut = try buf(64, label: "inkling.ctrlGateOut")
+            self.inklingCtrlGainOut = try buf(D, label: "inkling.ctrlGainOut")
+            self.inklingCtrlForgetOut = try buf(D, label: "inkling.ctrlForgetOut")
+
+            let qView = try model.loopCrossPassQueries()
+            let kvView = try model.loopCrossPassKVQueries()
+            let qPtr = qView.buffer.contents().advanced(by: Int(qView.offset))
+            let kvPtr = kvView.buffer.contents().advanced(by: Int(kvView.offset))
+            let rowBytes = D * 2 // BF16
+            var msgQueries: [MTLBuffer] = []
+            for i in 0..<12 {
+                guard let b = ctx.device.makeBuffer(length: 4 * rowBytes, options: .storageModeShared) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                b.label = "inkling.loopMsgQueries.\(i)"
+                let dst = b.contents()
+                memcpy(dst, qPtr.advanced(by: (2 * i) * rowBytes), rowBytes)
+                memcpy(dst.advanced(by: rowBytes), kvPtr.advanced(by: (2 * i) * rowBytes), rowBytes)
+                memcpy(dst.advanced(by: 2 * rowBytes), kvPtr.advanced(by: (2 * i + 1) * rowBytes), rowBytes)
+                memcpy(dst.advanced(by: 3 * rowBytes), qPtr.advanced(by: (2 * i + 1) * rowBytes), rowBytes)
+                msgQueries.append(b)
+            }
+            self.inklingMsgQueries = msgQueries
+            self.inklingAttn = try Inkling2AttentionDecode(context: ctx)
+            self.inklingSConv = try Inkling2SConv(context: ctx)
+            self.inklingR = try buf(384, label: "inkling.r")
+            self.inklingSinks = try buf(24, label: "inkling.sinks")
+            self.inklingGate = try buf(3072, label: "inkling.gate")
+            self.inklingDynamicTaps = try buf(32, label: "inkling.dynamicTaps")
+            let sconvBytes = 48 * 19968 * MemoryLayout<Float>.stride
+            guard let sconvBuf = ctx.device.makeBuffer(length: sconvBytes, options: .storageModeShared) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            sconvBuf.label = "inkling.sconvState"
+            memset(sconvBuf.contents(), 0, sconvBytes)
+            self.inklingSConvState = sconvBuf
+        } else {
+            self.inklingAttnRes = nil
+            self.inklingController = nil
+            self.inklingBlocksBuffer = nil
+            self.inklingPrelude = nil
+            self.inklingBank = nil
+            self.inklingBankOut = nil
+            self.inklingMessages = nil
+            self.inklingMixOut = nil
+            self.inklingQIn = nil
+            self.inklingKIn = nil
+            self.inklingVIn = nil
+            self.inklingCtrlGateIn = nil
+            self.inklingCtrlGateOut = nil
+            self.inklingCtrlGainOut = nil
+            self.inklingCtrlForgetOut = nil
+            self.inklingMsgQueries = []
+            self.inklingAttn = nil
+            self.inklingSConv = nil
+            self.inklingR = nil
+            self.inklingSinks = nil
+            self.inklingGate = nil
+            self.inklingDynamicTaps = nil
+            self.inklingSConvState = nil
         }
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(

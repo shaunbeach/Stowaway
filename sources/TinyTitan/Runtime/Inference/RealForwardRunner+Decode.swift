@@ -121,6 +121,10 @@ extension RealForwardRunner {
             throw PrefillError.prefillCursorMismatch(
                 "produce position \(position) exceeds maxContext \(maxContext)")
         }
+        if cfg.family == .inkling2 {
+            try await produceTokenInkling2(token: token, position: position, slot: slot, into: logits, emitHead: emitHead, outputMode: outputMode)
+            return
+        }
         // A decode step at `position` makes position + 1 keys visible.
         try requireQSAExact(visibleKeys: position + 1)
         let D    = UInt32(cfg.hiddenSize)
@@ -194,7 +198,7 @@ extension RealForwardRunner {
             }
         }
 
-        for L in 0..<cfg.numLayers {
+        for L in cfg.executionLayerSequence {
             // Dumping drains the previous layer's routed command first. The
             // residual is only settled once that has landed, and a dump taken
             // at encode time would read whatever the buffer held before the
@@ -829,14 +833,19 @@ extension RealForwardRunner {
         tailCB: MTLCommandBuffer,
         softmaxCB: inout MTLCommandBuffer?,
         layer L: Int,
+        kvLayer: Int? = nil,
         position: Int,
         slot: Int = 0,
         isLinear: Bool,
         rmsEps eps: Float,
-        keepMask: MTLBuffer? = nil
+        keepMask: MTLBuffer? = nil,
+        qIn: MTLBuffer? = nil,
+        kIn: MTLBuffer? = nil,
+        vIn: MTLBuffer? = nil
     ) throws {
         let D = UInt32(cfg.hiddenSize)
-        let isFull = cfg.fullAttentionLayerMask[L] == 1
+        let kLayer = kvLayer ?? L
+        let isFull = cfg.layerIsFull(kLayer)
         let headDimL = isFull ? cfg.fullHeadDim : cfg.headDim
         let numKVL   = isFull ? cfg.numFullKVHeads : cfg.numKVHeads
         let qDim     = UInt32(cfg.numHeads * headDimL)
@@ -859,9 +868,9 @@ extension RealForwardRunner {
                                                seqLen: seqLen,
                                                keepMask: keepMask)
         } else {
-            let kSlot = kv?.kSlot(layer: L, position: position, slot: slot)
+            let kSlot = kv?.kSlot(layer: kLayer, position: position, slot: slot)
                 ?? (buffer: kStage, offset: 0)
-            let vSlot = kv?.vSlot(layer: L, position: position, slot: slot)
+            let vSlot = kv?.vSlot(layer: kLayer, position: position, slot: slot)
                 ?? (buffer: vStage, offset: 0)
             let quantizedKV = kv?.precision.isQuantized == true
             let kWrite = quantizedKV ? (buffer: kStage, offset: 0) : kSlot
@@ -875,13 +884,18 @@ extension RealForwardRunner {
             let qNorm = try model.qNorm(layer: L)
             let kNorm = try model.kNorm(layer: L)
 
+            let qInBuf = qIn ?? normed
+            let kInBuf = kIn ?? normed
+            let vInBuf = vIn ?? normed
+
             // Width-aware, like the gated branch above: the fused kernel is
             // int4-only, so an 8-bit attention install would have had its q/k/v
             // read as packed nibbles. It is also all-or-nothing -- one dispatch
             // reads q, k and v at one width -- so it is usable only while both
             // roles are 4-bit; `encodeRoleGEMV` below routes each projection at
             // its own width, including 8-bit and a promoted bf16.
-            if model.qoProjectionWeightBits == 4 && model.kvProjectionWeightBits == 4 {
+            if model.qoProjectionWeightBits == 4 && model.kvProjectionWeightBits == 4
+                && qInBuf === normed && kInBuf === normed && vInBuf === normed {
                 try fusedQKVGEMV.encode(commandBuffer: attnCB,
                                     qWeights: q.buffer, qWeightsOffset: Int(q.offset),
                                     qScales: q.buffer, qScalesOffset: Int(q.scaleOffset),
@@ -906,20 +920,20 @@ extension RealForwardRunner {
                 // an error.
                 try encodeRoleGEMV(commandBuffer: attnCB, projection: q,
                                    weightBits: model.qoProjectionWeightBits,
-                                   x: normed, y: qScratch, m: qDim, n: D)
+                                   x: qInBuf, y: qScratch, m: qDim, n: D)
                 try encodeRoleGEMV(commandBuffer: attnCB, projection: k,
                                    weightBits: model.kvProjectionWeightBits,
-                                   x: normed, y: kWrite.buffer,
+                                   x: kInBuf, y: kWrite.buffer,
                                    yOffset: kWrite.offset, m: kvDim, n: D)
                 try encodeRoleGEMV(commandBuffer: attnCB, projection: vProj,
                                    weightBits: model.kvProjectionWeightBits,
-                                   x: normed, y: vWrite.buffer,
+                                   x: vInBuf, y: vWrite.buffer,
                                    yOffset: vWrite.offset, m: kvDim, n: D)
             }
 
-            let rotated = isFull
+            let rotated = cfg.family == .inkling2 ? 0 : (isFull
                 ? UInt32(Double(cfg.fullHeadDim) * cfg.partialRotaryFactor / 2.0)
-                : UInt32(headDimL / 2)
+                : UInt32(headDimL / 2))
             try fusedQKVEpilogue.encode(commandBuffer: attnCB,
                                     q: qScratch,
                                     k: kWrite.buffer,
@@ -944,12 +958,12 @@ extension RealForwardRunner {
                     detail: "attention requires a KV cache")
             }
             if quantizedKV {
-                try encodeQuantizedKV(commandBuffer: attnCB, kv: kv, layer: L,
+                try encodeQuantizedKV(commandBuffer: attnCB, kv: kv, layer: kLayer,
                                       position: position, slot: slot, keySource: kStage,
                                       valueSource: vStage, elementCount: Int(kvDim))
             }
-            let keyView = kv.keyView(layer: L, slot: slot, validTokenCount: Int(seqLen))
-            let valueView = kv.valueView(layer: L, slot: slot, validTokenCount: Int(seqLen))
+            let keyView = kv.keyView(layer: kLayer, slot: slot, validTokenCount: Int(seqLen))
+            let valueView = kv.valueView(layer: kLayer, slot: slot, validTokenCount: Int(seqLen))
             guard let attentionCB = ctx.queue.makeCommandBuffer() else {
                 throw ModelError.residentBufferWrapFailed
             }
@@ -968,7 +982,7 @@ extension RealForwardRunner {
                                      kvFormat: keyView,
                                      softmaxOffset: layerSoftmaxOffsets[L])
             } else {
-                let ringCapacity = kv.ringCapacity(layer: L)
+                let ringCapacity = kv.ringCapacity(layer: kLayer)
                 let activeRingCapacity = ringCapacity > 0 && Int(seqLen) > ringCapacity
                     ? UInt32(ringCapacity)
                     : 0
@@ -986,6 +1000,16 @@ extension RealForwardRunner {
                                     ringCapacity: activeRingCapacity,
                                     kvFormat: keyView,
                                     softmaxOffset: layerSoftmaxOffsets[L])
+            }
+            if cfg.family == .inkling2, let attnGateScratch, let elementwise {
+                let gateAttn = try model.attnGate(layer: L)
+                try encodeRoleGEMV(commandBuffer: tailCB, projection: gateAttn,
+                                   weightBits: model.qoProjectionWeightBits,
+                                   x: qInBuf, y: attnGateScratch, m: qDim, n: D)
+                try elementwise.encodeSigmoidGateMul(commandBuffer: tailCB,
+                                                    out: attnOut,
+                                                    gate: attnGateScratch,
+                                                    count: Int(qDim))
             }
             // Same width-awareness as the projections above; `int4` here was the
             // last int4-only call on this branch.
@@ -1582,6 +1606,7 @@ extension RealForwardRunner {
         // and the fused tail combines them.
         let sandwich = cfg.ffnSandwichNorms
         let gTail: (MTLCommandBuffer) throws -> Void = { [self] cb in
+            if cfg.family == .inkling2 { return }
             if sandwich, let fusedLayerTail {
                 let postFFN2 = try model.postFFN2(layer: L)
                 let postFFN = try model.postFFN(layer: L)

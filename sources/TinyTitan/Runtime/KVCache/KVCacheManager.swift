@@ -131,19 +131,19 @@ public final class KVCacheManager {
         var kd: [LayerKind] = []
         var caps: [Int] = []
         var valueByteCounts: [Int] = []
-        ks.reserveCapacity(config.numLayers)
-        vs.reserveCapacity(config.numLayers)
-        st.reserveCapacity(config.numLayers)
-        kd.reserveCapacity(config.numLayers)
-        caps.reserveCapacity(config.numLayers)
-        valueByteCounts.reserveCapacity(config.numLayers)
+        ks.reserveCapacity(config.kvLayersCount)
+        vs.reserveCapacity(config.kvLayersCount)
+        st.reserveCapacity(config.kvLayersCount)
+        kd.reserveCapacity(config.kvLayersCount)
+        caps.reserveCapacity(config.kvLayersCount)
+        valueByteCounts.reserveCapacity(config.kvLayersCount)
 
         // Linear-attention layers keep no per-token K/V rows; they share one
         // page-sized placeholder so the parallel arrays stay non-optional.
         var linearPlaceholder: MTLBuffer? = nil
 
-        for layer in 0..<config.numLayers {
-            let maskValue = config.fullAttentionLayerMask[layer]
+        for layer in 0..<config.kvLayersCount {
+            let maskValue = config.maskForKVLayer(layer)
             // Gated-DeltaNet (2) and short-convolution (3) layers carry their
             // own recurrent state and keep no per-token K/V rows.
             if ArchConfig.maskKeepsNoKV(maskValue) {
@@ -235,8 +235,8 @@ public final class KVCacheManager {
         precondition(maxContext > 0, "maxContext must be positive")
         precondition(slots > 0, "slots must be positive")
         var total = 0
-        for layer in 0..<config.numLayers {
-            let maskValue = config.fullAttentionLayerMask[layer]
+        for layer in 0..<config.kvLayersCount {
+            let maskValue = config.maskForKVLayer(layer)
             if ArchConfig.maskKeepsNoKV(maskValue) { continue }
             let isFull = maskValue != 0
             let elements = isFull
@@ -476,7 +476,7 @@ public final class KVCacheManager {
         for slot in 0..<slots { positions[slot] = 0 }
         let pageSize = Int(getpagesize())
         var advised = Set<ObjectIdentifier>()
-        for layer in 0..<config.numLayers {
+        for layer in 0..<config.kvLayersCount {
             advise(kBuffers[layer], pageSize: pageSize, seen: &advised)
             advise(vBuffers[layer], pageSize: pageSize, seen: &advised)
         }
@@ -498,11 +498,11 @@ public final class KVCacheManager {
             throw InferenceStateSnapshotError.invalidPosition(snapshotPosition)
         }
         var lengths: [Int] = []
-        lengths.reserveCapacity(config.numLayers * 2)
+        lengths.reserveCapacity(config.kvLayersCount * 2)
         // One sequence's worth: the snapshot is a prefix of a single slot and is
         // captured/restored at slot 0's region base (offset 0), which is what the
         // prompt cache keys on. A batched slot's payload is a later phase.
-        for layer in 0..<config.numLayers where kinds[layer] != .linear {
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let storedTokens = min(snapshotPosition, capacityTokens[layer])
             let (length, overflow) = storedTokens.multipliedReportingOverflow(
                 by: strides[layer])
@@ -520,7 +520,7 @@ public final class KVCacheManager {
             throw InferenceStateSnapshotError.invalidLayout
         }
         var segment = 0
-        for layer in 0..<config.numLayers where kinds[layer] != .linear {
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let kLength = segmentLengths[segment]
             payload.append(kBuffers[layer].contents().assumingMemoryBound(to: UInt8.self),
                            count: kLength)
@@ -552,7 +552,7 @@ public final class KVCacheManager {
         }
         reset()
         var segment = 0
-        for layer in 0..<config.numLayers where kinds[layer] != .linear {
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let kLength = segmentLengths[segment]
             try copySnapshotSegment(bytes: bytes,
                                     offset: &offset,

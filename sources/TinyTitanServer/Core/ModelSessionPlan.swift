@@ -70,6 +70,7 @@ enum ServerModelIdentity {
         case .lfm2moe: return "lfm2.5-24b-a2b"
         case .flint: return "flint-40b-a2.5b"
         case .maxwell: return "maxwell-v1-flash"
+        case .inkling2: return "inkling-2-mini"
         }
     }
 }

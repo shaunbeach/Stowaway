@@ -182,6 +182,13 @@ public struct ModelProfile: Sendable, Equatable {
         Key("maxwell-v1-flash", 8): (Int(9.5 * Double(1 << 30)), 1, 4_096,
                                      GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                      true, true, false, false, true),
+        // Inkling 2 Mini: 128-expert, top-8 looped MoE.
+        Key("inkling-2-mini", 4): (9 << 30, 1, 4_096,
+                                   GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
+                                   true, true, false, false, true),
+        Key("inkling-2-mini", 8): (Int(9.5 * Double(1 << 30)), 1, 4_096,
+                                   GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
+                                   true, true, false, false, true),
         // Groot-19B-A3B: 128-expert pruned Qwen3.6 MoE reasoning model. Total
         // packed routed expert storage is ~9.8 GB at 4-bit; budget 8 GiB
         // caches most active experts. Sampling is from generation_config.json:

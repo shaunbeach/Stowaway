@@ -97,6 +97,8 @@ public func run(args: Args,
             return errored(stderr, "one of --prompt or --messages-file is required", 2)
         }
         guard !promptIds.isEmpty else { return errored(stderr, "empty prompt", 2) }
+        print("[DEBUG] promptIds: \(promptIds)")
+        print("[DEBUG] decoded: \(tokenizer.decode(promptIds, skipSpecialTokens: false))")
         guard promptIds.count < args.maxContext else {
             return errored(
                 stderr,
@@ -235,7 +237,7 @@ public func run(args: Args,
                 // measured at 167.5 -> 111.0 GiB of expert reads and
                 // 506.4 -> 450.5 s of prefill (-11%), identical output.
                 prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
-            case .gemma4, .lfm2moe, .flint, .maxwell:
+            case .gemma4, .lfm2moe, .flint, .maxwell, .inkling2:
                 // Same reason as the server's default: at the 128 fallback a
                 // Gemma or LFM2 prompt re-streams every layer's experts per chunk.
                 prefillChunkTokens = RuntimeConfiguration.qwenLongPrefillChunkTokens
@@ -279,8 +281,9 @@ public func run(args: Args,
                 switch progress {
                 case .prefill:
                     break
-                case .token(_, _, let delta):
-                    if !delta.isEmpty { stdout.write(Data(delta.utf8)) }
+                case .token(let index, let id, let delta):
+                    let str = "[\(index): id=\(id) '\(delta)']"
+                    stdout.write(Data(str.utf8))
                 case .tail(let tail):
                     stdout.write(Data(tail.utf8))
                 }

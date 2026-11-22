@@ -18,6 +18,8 @@ enum RepackModelFamily: String, Sendable, Equatable {
     case flint = "flint"
     /// Maxwell-V1-Flash (`maxwell`).
     case maxwell = "maxwell"
+    /// ThinkingMachines Inkling 2 Mini (`inkling2_loop`).
+    case inkling2Loop = "inkling2_loop"
     /// A draft sidecar is loaded beside a target and prompted through the
     /// target's tokenizer, so a local import of one carries no tokenizer of
     /// its own.
@@ -206,10 +208,80 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "maxwell_moe" || (root["model_type"] as? String) == "maxwell" {
             return try loadMaxwell(configPath: configPath, tc: tc)
         }
+        if (root["model_type"] as? String) == "inkling2_loop" || (root["model_type"] as? String) == "inkling2" {
+            return try loadInkling2Loop(configPath: configPath, tc: tc)
+        }
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint or maxwell_moe)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint, maxwell_moe or inkling2_loop)")
+    }
+
+    // MARK: - Inkling 2 Loop (`model_type == "inkling2_loop"`)
+
+    private static func loadInkling2Loop(configPath: String, tc: [String: Any]) throws -> ArchInfo {
+        func i(_ k: String) throws -> Int {
+            guard let n = (tc[k] as? Int) ?? (tc[k] as? NSNumber)?.intValue else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return n
+        }
+        let hidden = try i("hidden_size")
+        let intermediate = try i("intermediate_size")
+        let heads = try i("num_attention_heads")
+        let kvHeads = try i("num_key_value_heads")
+        let headDim = try i("head_dim")
+        let vocab = try i("vocab_size")
+        let layers = try i("num_hidden_layers")
+        let numExperts = (tc["n_routed_experts"] as? Int) ?? 128
+        let topK = (tc["num_experts_per_tok"] as? Int) ?? 8
+        let sliding = (tc["sliding_window_size"] as? Int) ?? 1024
+        let softcap = (tc["final_logit_softcapping"] as? NSNumber)?.doubleValue ?? 30.0
+
+        let localLayers = Set(tc["local_layer_ids"] as? [Int] ?? [])
+        var mask = [UInt8](repeating: 1, count: layers)
+        for l in 0..<layers {
+            if localLayers.contains(l) {
+                mask[l] = 0
+            }
+        }
+
+        return ArchInfo(
+            hiddenSize: hidden,
+            intermediateSize: 0,
+            moeIntermediateSize: intermediate,
+            numHeads: heads,
+            numKVHeads: kvHeads,
+            numFullKVHeads: kvHeads,
+            headDim: headDim,
+            fullHeadDim: headDim,
+            vocabSize: vocab,
+            slidingWindow: sliding,
+            finalLogitSoftcap: softcap,
+            ropeTheta: 10000.0,
+            fullRopeTheta: 10000.0,
+            partialRotaryFactor: 1.0,
+            numLayers: layers,
+            numExperts: numExperts,
+            topKExperts: topK,
+            tieWordEmbeddings: false,
+            attentionKEqV: false,
+            fullAttentionLayerMask: mask,
+            hiddenActivation: "silu",
+            family: .inkling2Loop,
+            attnOutputGate: false,
+            attentionScale: 1.0 / sqrt(Double(headDim)),
+            embeddingScaledBySqrtHidden: false,
+            routerScaled: false,
+            ffnSandwichNorms: false,
+            sharedExpertGated: false,
+            ropeNeoxSubdim: false,
+            linearNumKHeads: 0,
+            linearNumVHeads: 0,
+            linearKeyHeadDim: 0,
+            linearValueHeadDim: 0,
+            linearConvKernelSize: 0
+        )
     }
 
     // MARK: - Maxwell (`model_type == "maxwell_moe"`)

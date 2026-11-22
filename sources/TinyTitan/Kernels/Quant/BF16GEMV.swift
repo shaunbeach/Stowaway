@@ -10,7 +10,8 @@ import Metal
 ///
 /// Shares the affine kernels' launch geometry so `SlotGEMV` can pick between
 /// them per tensor without the caller knowing which it got.
-final class BF16GEMV {
+/// unchecked-invariant: immutable MTLComputePipelineState is thread-safe across command buffers
+final class BF16GEMV: @unchecked Sendable {
     private let pipeline: MTLComputePipelineState
 
     init(context: MetalContext) throws {

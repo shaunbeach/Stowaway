@@ -30,6 +30,7 @@ constant bool FC_MOE_USE_FC [[function_constant(3)]];
 constant bool FC_MOE_ACT_SILU [[function_constant(4)]];
 constant uint FC_MOE_WEIGHT_BITS [[function_constant(5)]];
 constant bool FC_MOE_EVENT_GATED [[function_constant(6)]];
+constant bool FC_MOE_ACT_SITU [[function_constant(7)]];
 
 /// Whether an event-gated dispatch may dereference its expert slots.
 ///
@@ -155,6 +156,20 @@ static inline float moe_hidden_activation(float x) {
         return x / (1.0f + exp(-x));
     }
     return gelu_pytorch_tanh(x);
+}
+
+static inline float moe_gate_up_activation(float gate, float up) {
+    if (is_function_constant_defined(FC_MOE_ACT_SITU) && FC_MOE_ACT_SITU) {
+        constexpr float beta = 4.0f;
+        constexpr float lb = 25.0f;
+        float act = beta * metal::tanh(gate / beta) * (1.0f / (1.0f + metal::exp(-gate)));
+        float up_capped = lb * metal::tanh(up / lb);
+        return act * up_capped;
+    }
+    if (is_function_constant_defined(FC_MOE_ACT_SILU) && FC_MOE_ACT_SILU) {
+        return (gate / (1.0f + metal::exp(-gate))) * up;
+    }
+    return gelu_pytorch_tanh(gate) * up;
 }
 
 struct ExpertOffsets {
@@ -465,6 +480,7 @@ kernel void router_topk_select_sigmoid_bias(
     device half* out_weights [[buffer(3)]],
     constant uint& num_experts [[buffer(4)]],
     constant uint& top_k [[buffer(5)]],
+    constant float& route_scale [[buffer(6)]],
     uint tid [[thread_position_in_threadgroup]]
 ) {
     if (tid != 0) return;
@@ -501,7 +517,7 @@ kernel void router_topk_select_sigmoid_bias(
         scores[i] = 1.0f / (1.0f + exp(-logits[top_idx[i]]));
         sum += scores[i];
     }
-    const float inv = 1.0f / (sum + 1e-6f);
+    const float inv = route_scale / (sum + 1e-6f);
     for (uint i = 0; i < K; ++i) {
         out_indices[i] = top_idx[i];
         out_weights[i] = half(scores[i] * inv);
@@ -824,7 +840,7 @@ static inline void moe_phase1_gate_up_act_u16load_body(
 
     const float2 gu = moe_int4_gate_up_rows_simd_dev_vec_u16load(
         gW, gS, gB, uW, uS, uB, x, f, D, lane);
-    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 static inline void moe_phase1_gate_up_act_subset_u16load_body(
@@ -860,7 +876,7 @@ static inline void moe_phase1_gate_up_act_subset_u16load_body(
 
     const float2 gu = moe_int4_gate_up_rows_simd_dev_vec_u16load(
         gW, gS, gB, uW, uS, uB, x, f, D, lane);
-    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_u16load(
@@ -903,7 +919,7 @@ kernel void moe_phase1_gate_up_act_u16load(
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off),
         f, DD, lane);
-    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_subset_u16load(
@@ -947,7 +963,7 @@ kernel void moe_phase1_gate_up_act_subset_u16load(
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off),
         f, DD, lane);
-    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * moe_fc_f(F) + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 kernel void moe_phase1_gate_up_act_u16load_r16(
@@ -1054,7 +1070,7 @@ kernel void moe_affine_phase1_gate_up_act(
         (device const bfloat*)(base + re.gate_b_off), base + re.up_W_off,
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off), x, row, DD, lane);
-    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 kernel void moe_affine_phase1_gate_up_act_subset(
@@ -1081,7 +1097,7 @@ kernel void moe_affine_phase1_gate_up_act_subset(
         (device const bfloat*)(base + re.gate_b_off), base + re.up_W_off,
         (device const bfloat*)(base + re.up_s_off),
         (device const bfloat*)(base + re.up_b_off), x, row, DD, lane);
-    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_hidden_activation(gu.x) * gu.y, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * FF + row] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
 kernel void moe_affine_phase2_down_reduce_k8(
@@ -1349,8 +1365,8 @@ kernel void moe_phase1_gate_up_act_u16load_v2(
     const float g0 = simd_sum(g_acc0), u0 = simd_sum(u_acc0);
     const float g1 = simd_sum(g_acc1), u1 = simd_sum(u_acc1);
     if (lane == 0) {
-        acts[slot0 * FF + f0] = half(clamp(moe_hidden_activation(g0) * u0, -65504.0f, 65504.0f));
-        if (two) acts[slot1 * FF + f1] = half(clamp(moe_hidden_activation(g1) * u1, -65504.0f, 65504.0f));
+        acts[slot0 * FF + f0] = half(clamp(moe_gate_up_activation(g0, u0), -65504.0f, 65504.0f));
+        if (two) acts[slot1 * FF + f1] = half(clamp(moe_gate_up_activation(g1, u1), -65504.0f, 65504.0f));
     }
 }
 
@@ -1438,7 +1454,7 @@ kernel void moe_phase1_wide_gate_up_act(
     const float s = xsum[lane];
     const float g = simd_sum(fma(float(gS[lane]), gd, float(gB[lane]) * s));
     const float u = simd_sum(fma(float(uS[lane]), ud, float(uB[lane]) * s));
-    if (lane == 0) acts[slot * F + f] = half(clamp(moe_hidden_activation(g) * u, -65504.0f, 65504.0f));
+    if (lane == 0) acts[slot * F + f] = half(clamp(moe_gate_up_activation(g, u), -65504.0f, 65504.0f));
 }
 
 // Phase 2 (down, weighted sum, residual): 32 / K rows per threadgroup, one
