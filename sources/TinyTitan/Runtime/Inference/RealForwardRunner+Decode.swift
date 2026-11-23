@@ -451,10 +451,9 @@ extension RealForwardRunner {
                                count: residualWidth, position: position)
             }
             recordKernelGPU(role: "attn_norm_qkv", attnCB)
-            // Split-mode kernels were committed ahead of attnCB on the same
+            // Staged pieces were committed ahead of attnCB on the same
             // queue, so they completed before the tail wait above.
-            for (role, cb) in splitTimedBuffers { recordKernelGPU(role: role, cb) }
-            splitTimedBuffers.removeAll(keepingCapacity: true)
+            try settleSplitTimedBuffers()
             if let attentionCB = softmaxCB {
                 recordKernelGPU(role: "attn_softmax", attentionCB)
             }
@@ -681,8 +680,28 @@ extension RealForwardRunner {
     static let splitKernelTimingFlag = ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_SPLIT"] == "1"
     var splitKernelTiming: Bool { Self.splitKernelTimingFlag }
 
+    /// `TINYTITAN_DECODE_STAGED_COMMITS=0` keeps each decode stage group in
+    /// one command buffer, as before.
+    static let decodeStagedCommitsFlag =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGED_COMMITS"] != "0"
+
+    /// Whether `rotate` commits at its stage boundaries. Committed in pieces,
+    /// the GPU starts while the rest of the layer is still being encoded:
+    /// Ornith 1.5 4-bit decodes +18-43% faster with HotRod off (cold cache)
+    /// and +26-30% over 512 tokens, output identical. With HotRod on, where
+    /// decode is GPU-bound rather than waiting on the SSD, it measured -1 to
+    /// -4%, so it stays off there. The timed split always commits.
+    var stagedCommitsActive: Bool {
+        splitKernelTiming || (Self.decodeStagedCommitsFlag && !hotrodMode)
+    }
+
+    /// Commits the buffer at a stage boundary and continues in a new one when
+    /// `stagedCommitsActive`; the committed piece is kept in
+    /// `splitTimedBuffers`, whose error state is checked (and, under
+    /// KERNEL_STATS, its time recorded) after the layer's wait
+    /// (`settleSplitTimedBuffers`).
     func rotate(_ cb: inout MTLCommandBuffer, role: String) throws {
-        guard splitKernelTiming else { return }
+        guard stagedCommitsActive else { return }
         cb.commit()
         splitTimedBuffers.append((role, cb))
         guard let next = ctx.queue.makeCommandBuffer() else {
@@ -691,6 +710,21 @@ extension RealForwardRunner {
         cb = next
     }
 
+
+    /// Checks the error state of the pieces `rotate` committed and records
+    /// their time; call once a later buffer on the queue has completed, so
+    /// every piece has too.
+    func settleSplitTimedBuffers() throws {
+        guard !splitTimedBuffers.isEmpty else { return }
+        for (role, cb) in splitTimedBuffers {
+            if let err = cb.error {
+                splitTimedBuffers.removeAll(keepingCapacity: true)
+                throw ModelError.commandBufferFailed(detail: "\(role) command buffer: \(err)")
+            }
+            recordKernelGPU(role: role, cb)
+        }
+        splitTimedBuffers.removeAll(keepingCapacity: true)
+    }
 
     /// The quantized GEMV for a projection at the width its *role* declares.
     ///
@@ -1118,10 +1152,7 @@ extension RealForwardRunner {
         if let phase1HitCB = pending.phase1HitCB {
             recordKernelGPU(role: "moe_phase1_hit", phase1HitCB)
         }
-        if splitKernelTiming {
-            for (role, cb) in splitTimedBuffers { recordKernelGPU(role: role, cb) }
-            splitTimedBuffers.removeAll(keepingCapacity: true)
-        }
+        try settleSplitTimedBuffers()
         recordKernelGPU(role: pending.kernelRole, pending.cb)
         totalCb2Nanos &+= pending.encodeAndCommitNanos
     }
