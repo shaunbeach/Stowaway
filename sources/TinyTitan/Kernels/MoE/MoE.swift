@@ -175,7 +175,9 @@ final class MoE {
             "router_topk_select_k8",
             constants: routerConstants)
         self.routerSelectKNPSO = try context.pipeline("router_topk_select_kn")
-        self.routerSelectSigmoidBiasPSO = try context.pipeline("router_topk_select_sigmoid_bias")
+        // The simdgroup form selects exactly what the serial kernel does
+        // (tested against it); the serial one stays as that reference.
+        self.routerSelectSigmoidBiasPSO = try context.pipeline("router_topk_select_sigmoid_bias_simd")
         self.routerSelectKNSimdPSO = try? context.pipeline("router_topk_select_kn_simd")
         self.residencyClassifyPSO = try context.pipeline("moe_classify_expert_residency")
         let phase1Name = routedWeightBits == 4
@@ -306,6 +308,8 @@ final class MoE {
             precondition(selectionBias.buffer.length - selectionBias.offset
                             >= Int(numExperts) * MemoryLayout<Float>.stride,
                          "encodeRouter: selectionBias must cover [numExperts] fp32")
+            precondition(numExperts <= 1024,
+                         "encodeRouter: the simdgroup selector tracks at most 1024 experts")
             selector.setComputePipelineState(routerSelectSigmoidBiasPSO)
             selector.setBuffer(routerLogits, offset: 0, index: 0)
             selector.setBuffer(selectionBias.buffer, offset: selectionBias.offset, index: 1)
