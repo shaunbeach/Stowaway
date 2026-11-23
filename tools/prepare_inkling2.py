@@ -257,8 +257,13 @@ def prepare_inkling2(
     output_dir: Path,
     bits: int = 4,
     plan_only: bool = False,
+    dense_bits: int | None = None,
 ) -> None:
-    print(f"=== Inkling-2-Mini Converter (Target: {bits}-bit affine) ===")
+    """`bits` is the routed experts' width; `dense_bits` (default: the same)
+    is every other quantized tensor's -- the attention projections, the
+    embedding and the output head -- recorded as per-tensor overrides."""
+    dense_bits = dense_bits or bits
+    print(f"=== Inkling-2-Mini Converter (experts {bits}-bit, dense {dense_bits}-bit affine) ===")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if not source_file.exists():
@@ -303,6 +308,7 @@ def prepare_inkling2(
             print(f"Warning: could not inject quantization slot into config.json: {e}")
 
     writer = ShardWriter(output_dir)
+    dense_overrides: dict[str, dict[str, int]] = {}
 
     print("\nReading source safetensors...")
     t0 = time.time()
@@ -381,13 +387,20 @@ def prepare_inkling2(
 
             # Quantize linear projections (wq_du, wo_ud, wk_dv, wv_dv, wr_du, gate_attn, embed, unembed)
             stem = target_name[: -len(".weight")] if target_name.endswith(".weight") else target_name
-            packed, scales, biases = quantize_affine_np(tensor, bits)
+            packed, scales, biases = quantize_affine_np(tensor, dense_bits)
+            if dense_bits != bits:
+                dense_overrides[stem] = {"bits": dense_bits, "group_size": GROUP_SIZE}
             writer.add(f"{stem}.weight", packed)
             writer.add(f"{stem}.scales", scales)
             writer.add(f"{stem}.biases", biases)
 
     print("\nFinishing output shards and writing index...")
     writer.finish()
+    if dense_overrides and cfg_file.exists():
+        cfg_dict = json.loads(cfg_file.read_text())
+        cfg_dict["quantization"].update(dense_overrides)
+        cfg_file.write_text(json.dumps(cfg_dict, indent=2))
+        print(f"Recorded {len(dense_overrides)} {dense_bits}-bit dense-tensor overrides in config.json")
     elapsed = time.time() - t0
     print(f"\nConversion finished successfully in {elapsed / 60:.1f} minutes!")
     print(f"Output saved to: {output_dir}")
@@ -401,6 +414,9 @@ def main() -> int:
                     help="Directory to write the quantized affine snapshot")
     ap.add_argument("--bits", type=int, choices=(4, 8), default=4,
                     help="Quantization width for weights (default: 4)")
+    ap.add_argument("--dense-bits", type=int, choices=(4, 8), default=None,
+                    help="Width of the attention projections, embedding and output head "
+                         "(default: --bits); e.g. --bits 4 --dense-bits 8 for a mixed build")
     ap.add_argument("--plan", action="store_true",
                     help="Print conversion plan and exit without converting")
     args = ap.parse_args()
@@ -410,6 +426,7 @@ def main() -> int:
         output_dir=args.output,
         bits=args.bits,
         plan_only=args.plan,
+        dense_bits=args.dense_bits,
     )
     return 0
 
