@@ -63,8 +63,15 @@ final class ResidentBuffer {
         // low RLIMIT_MEMLOCK must not fail the load. Set TINYTITAN_NO_PIN=1 to
         // opt out.
         if ProcessInfo.processInfo.environment["TINYTITAN_NO_PIN"] == nil {
-            if mlock(base, mappedLen) != 0 {
-                // ignore — the pin is best-effort
+            let pinned = mlock(base, mappedLen) == 0
+            let pinErrno = errno
+            // The pin is best-effort, but a silent failure leaves the resident
+            // weights evictable; TINYTITAN_WIRE_TRACE=1 reports the outcome
+            // beside the expert-slot wiring it competes with.
+            if ProcessInfo.processInfo.environment["TINYTITAN_WIRE_TRACE"] == "1" {
+                FileHandle.standardError.write(Data(
+                    ("[wire] resident mlock \(pinned ? "ok" : "FAILED errno=\(pinErrno)") "
+                        + "\(mappedLen / 1_048_576) MiB\n").utf8))
             }
         }
 
