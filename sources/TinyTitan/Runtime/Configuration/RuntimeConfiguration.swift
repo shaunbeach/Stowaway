@@ -459,7 +459,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     public let yarnContextTokens: Int
     public let hotrodMode: Bool
     public let hotrodMinRank: Int
-    public let hotrodBudget: Float
+    /// HotRod's stand-in budget (routing weight x router-logit gap), or nil
+    /// for the family's measured default (`RealForwardRunner.defaultHotRodBudget`).
+    public let hotrodBudget: Float?
 
     public init(expertCacheSlots: Int = 64,
                 expertCachePolicy: RuntimeExpertCachePolicy = .lfu,
@@ -508,7 +510,7 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         self.hotrodMinRank = hotrodMinRank ?? envMinRank ?? 1
 
         let envBudget = env["TINYTITAN_HOTROD_BUDGET"].flatMap(Float.init)
-        self.hotrodBudget = hotrodBudget ?? envBudget ?? 1e30
+        self.hotrodBudget = hotrodBudget ?? envBudget
     }
 
     public func validate(maxContext: Int) throws {

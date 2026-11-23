@@ -182,7 +182,7 @@ if [[ "${TINYTITAN_LAUNCHER_ASSUME_TTY:-0}" == "1" ]]; then INTERACTIVE=1; fi
 CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
 CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
-HOTROD=0; HOTROD_MIN_RANK=""
+HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
 # --web: after the server is up, hand the terminal over to TinyTitan's own
 # DeepSeek Harness, which opens a prompt box in the default browser. It is a
 # mode rather than a `--client` entry on purpose: the client list in
@@ -245,6 +245,7 @@ while [[ $# -gt 0 ]]; do
     --concurrency) CONCURRENCY_ARG="${2:?--concurrency needs a power of two}"; shift 2 ;;
     --hotrod)   HOTROD=1; shift ;;
     --hotrod-min-rank) HOTROD=1; HOTROD_MIN_RANK="${2:?--hotrod-min-rank needs a number}"; shift 2 ;;
+    --hotrod-budget) HOTROD=1; HOTROD_BUDGET="${2:?--hotrod-budget needs a number}"; shift 2 ;;
     --memory)   MEMORY=1; shift ;;
     --web)      WEB=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
@@ -1141,6 +1142,10 @@ if (( HOTROD )); then
     runtime_note="$runtime_note | HotRod mode (min-rank $HOTROD_MIN_RANK)"
   else
     runtime_note="$runtime_note | HotRod mode"
+  fi
+  if [[ -n "${HOTROD_BUDGET:-}" ]]; then
+    server_cmd+=(--hotrod-budget "$HOTROD_BUDGET")
+    runtime_note="$runtime_note (budget $HOTROD_BUDGET)"
   fi
 fi
 

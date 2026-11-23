@@ -473,6 +473,22 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let hotrodMode: Bool
     let hotrodMinRank: Int
     let hotrodBudget: Float
+
+    /// The HotRod budget used when none is given. Its units depend on a
+    /// family's routing scale (Inkling's eight weights sum to 8, Qwen's to
+    /// 1), so it is measured per family. Inkling 2 Mini 4-bit, teacher-forced
+    /// over 320 positions each of prose and code after 2.3k/3.5k-token
+    /// prefills: 0.25 drifts KL 0.019 / 0.010 from HotRod off with perplexity
+    /// unchanged within noise, and lifts decode after a 3.7k-token prompt
+    /// from 5.1 to 8.1 tok/s; 1 drifts 0.027 / 0.018 for 9.3 tok/s; 4 and
+    /// above cost +4-7% perplexity. Families not yet measured keep the
+    /// former unbounded budget.
+    static func defaultHotRodBudget(for family: ModelFamily) -> Float {
+        switch family {
+        case .inkling2: return 0.25
+        default: return 1e30
+        }
+    }
     public internal(set) var totalHotRodSubstitutions: UInt64 = 0
     let predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
@@ -531,6 +547,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
+            ?? Self.defaultHotRodBudget(for: model.config.family)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
