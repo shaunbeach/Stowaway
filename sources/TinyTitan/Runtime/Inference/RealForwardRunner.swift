@@ -242,6 +242,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let prefillRMS: PrefillRMSNorm
     let prefillQMM: PrefillInt4QMM
     let prefillMPPAffineInt4: MPPPrefillInt4QMM?
+    /// Inkling 2's attention projections at their own width when a mixed
+    /// build stores them wider than the manifest's attention slot (4-bit
+    /// experts, 8-bit attention): `prefillMPPAffineInt4` is compiled for the
+    /// slot's width, so without this every projection fell to the slower
+    /// per-width paths. Nil for every other family and every uniform build.
+    let prefillMPPAffineRoleWidth: MPPPrefillInt4QMM?
     let prefillQKVEpilogue: PrefillQKVEpilogue
     let prefillAttention: PrefillAttention
     let prefillRouter: PrefillRouter
@@ -733,6 +739,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.prefillMPPAffineInt4 = MPPPrefillInt4QMM(
             context: context,
             weightBits: model.attentionWeightBits)
+        self.prefillMPPAffineRoleWidth =
+            cfg.family == .inkling2 && model.qoProjectionWeightBits != model.attentionWeightBits
+                ? MPPPrefillInt4QMM(context: context, weightBits: model.qoProjectionWeightBits)
+                : nil
         self.prefillQKVEpilogue = try PrefillQKVEpilogue(context: context,
                                                          yarn: yarnParameters)
         self.prefillAttention = try PrefillAttention(context: context)

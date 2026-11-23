@@ -558,9 +558,12 @@ extension RealForwardRunner {
         // (Unsloth's UD-MLX layout) to per-row GEMV for every `q`-family
         // projection, GDN in_proj_qkv included: 18.1 s of a 1,822-token
         // prefill against 2.4 s at 4 bits.
-        if tokenCount >= 32, weightBits == model.attentionWeightBits,
+        let mppCandidate: MPPPrefillInt4QMM? = weightBits == model.attentionWeightBits
+            ? prefillMPPAffineInt4
+            : (weightBits == model.qoProjectionWeightBits ? prefillMPPAffineRoleWidth : nil)
+        if tokenCount >= 32,
            family == .q || family == .kv || family == .o,
-           let candidate = prefillMPPAffineInt4 {
+           let candidate = mppCandidate {
             let path = try candidate.encode(
                 commandBuffer: commandBuffer,
                 weights: weights.buffer,
