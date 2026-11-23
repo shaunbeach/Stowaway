@@ -363,7 +363,8 @@ extension RealForwardRunner {
                 outWeights: prefetchPredictionWeights,
                 numExperts: UInt32(cfg.numExperts), d: D, topK: UInt32(cfg.topKExperts),
                 selectionBias: (nextSelectionBias.buffer, Int(nextSelectionBias.offset)),
-                routeScale: 8.0)
+                routeScale: 8.0,
+                logits: moe.predictionLogits)
         }
 
         cb.commit()

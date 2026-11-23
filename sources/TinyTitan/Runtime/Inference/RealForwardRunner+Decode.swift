@@ -377,7 +377,8 @@ extension RealForwardRunner {
                     numExperts: UInt32(cfg.numExperts), d: D,
                     topK: UInt32(cfg.topKExperts),
                     selectionBias: try cfg.routerSigmoidBias
-                        ? model.routerExpertBias(layer: L + 1).asBufferOffset : nil)
+                        ? model.routerExpertBias(layer: L + 1).asBufferOffset : nil,
+                    logits: moe.predictionLogits)
             }
             if let next2RouterW {
                 // Trace-only: layer L+2's router on layer L's residual.
@@ -392,7 +393,8 @@ extension RealForwardRunner {
                     outIndices: prefetchPrediction2Indices,
                     outWeights: prefetchPrediction2Weights,
                     numExperts: UInt32(cfg.numExperts), d: D,
-                    topK: UInt32(cfg.topKExperts))
+                    topK: UInt32(cfg.topKExperts),
+                    logits: moe.predictionLogits)
             }
             if let residencyResources {
                 try moe.encodeResidencyClassification(

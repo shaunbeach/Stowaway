@@ -80,6 +80,9 @@ final class MoE {
     private let routerTopKSimd: Bool
     private let residencyClassifyPSO: MTLComputePipelineState
     let routerLogits: MTLBuffer
+    /// Raw-logit scratch for probe routers (next-layer prediction, traces), so
+    /// they never overwrite the layer's own `routerLogits`.
+    let predictionLogits: MTLBuffer
     private let phase1U16PSO: MTLComputePipelineState
     private let phase1U16SpecializedPSO: MTLComputePipelineState
     private let phase1SubsetU16PSO: MTLComputePipelineState
@@ -231,6 +234,12 @@ final class MoE {
             throw MetalError.noDevice
         }
         self.routerLogits = logits
+        guard let predictionLogits = context.device.makeBuffer(
+            length: Int(Self.maxRouterExperts) * MemoryLayout<Float>.stride,
+            options: .storageModeShared) else {
+            throw MetalError.noDevice
+        }
+        self.predictionLogits = predictionLogits
         readyStatus.contents().storeBytes(of: UInt32(1), as: UInt32.self)
         self.alwaysReadyIOStatus = readyStatus
         self.routedArgEncoder = phase1Function.makeArgumentEncoder(bufferIndex: 0)
@@ -255,7 +264,13 @@ final class MoE {
                                    d: UInt32,
                                    topK: UInt32,
                                    selectionBias: (buffer: MTLBuffer, offset: Int)? = nil,
-                                   routeScale: Float = 1.0) throws {
+                                   routeScale: Float = 1.0,
+                                   logits: MTLBuffer? = nil) throws {
+        // Where the raw logits land. The layer's own router uses
+        // `routerLogits`, which HotRod reads back to pick stand-ins; probe
+        // routers (next-layer prediction, traces) must pass
+        // `predictionLogits`, or they overwrite it with another layer's scores.
+        let logitsScratch = logits ?? routerLogits
         precondition(d.isMultiple(of: UInt32(Quantization.groupSize)))
         // Expert ids are UInt32 end to end (ExpertResidencyTable) and the
         // kernels read num_experts dynamically, so the guard is a real width
@@ -264,8 +279,8 @@ final class MoE {
                      "encodeRouter: numExperts \(numExperts) exceeds the router-logits scratch (\(Self.maxRouterExperts))")
         // The scratch is sized for the maximum above, but this is the check that
         // would have caught the two drifting apart in the first place.
-        precondition(routerLogits.length >= Int(numExperts) * MemoryLayout<Float>.stride,
-                     "encodeRouter: routerLogits must cover [numExperts] Float (allocated \(routerLogits.length) bytes, need \(Int(numExperts) * MemoryLayout<Float>.stride))")
+        precondition(logitsScratch.length >= Int(numExperts) * MemoryLayout<Float>.stride,
+                     "encodeRouter: logitsScratch must cover [numExperts] Float (allocated \(logitsScratch.length) bytes, need \(Int(numExperts) * MemoryLayout<Float>.stride))")
         precondition(topK == UInt32(maxStreamedExperts))
         // K16: `router_gemv_r4` multiplies every hidden element by
         // `effective_scale[idx]` and `router_topk_select_k8` multiplies every
@@ -292,7 +307,7 @@ final class MoE {
         encoder.setBuffer(biases, offset: biasesOffset, index: 2)
         encoder.setBuffer(hidden, offset: 0, index: 3)
         encoder.setBuffer(effectiveScale, offset: effectiveScaleOffset, index: 4)
-        encoder.setBuffer(routerLogits, offset: 0, index: 5)
+        encoder.setBuffer(logitsScratch, offset: 0, index: 5)
         encoder.setBytes(&expertCount, length: MemoryLayout<UInt32>.stride, index: 6)
         encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 7)
         encoder.dispatchThreadgroups(
@@ -311,7 +326,7 @@ final class MoE {
             precondition(numExperts <= 1024,
                          "encodeRouter: the simdgroup selector tracks at most 1024 experts")
             selector.setComputePipelineState(routerSelectSigmoidBiasPSO)
-            selector.setBuffer(routerLogits, offset: 0, index: 0)
+            selector.setBuffer(logitsScratch, offset: 0, index: 0)
             selector.setBuffer(selectionBias.buffer, offset: selectionBias.offset, index: 1)
             selector.setBuffer(outIndices, offset: 0, index: 2)
             selector.setBuffer(outWeights, offset: 0, index: 3)
@@ -336,7 +351,7 @@ final class MoE {
                 : maxStreamedExperts == 8
                     ? (useSpecialized ? routerSelectK8SpecializedPSO : routerSelectK8PSO)
                     : routerSelectKNPSO)
-        selector.setBuffer(routerLogits, offset: 0, index: 0)
+        selector.setBuffer(logitsScratch, offset: 0, index: 0)
         selector.setBuffer(perExpertScale, offset: perExpertScaleOffset, index: 1)
         selector.setBuffer(outIndices, offset: 0, index: 2)
         selector.setBuffer(outWeights, offset: 0, index: 3)
