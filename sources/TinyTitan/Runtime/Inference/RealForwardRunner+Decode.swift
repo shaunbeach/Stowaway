@@ -1189,6 +1189,7 @@ extension RealForwardRunner {
 
     /// Replaces non-resident expert picks with the closest resident stand-in
     /// in the same layer when HotRod mode is enabled, avoiding SSD stalls.
+    /// The rule itself is `HotRodPlan`.
     private func applyHotRodStandIns(
         layer: Int,
         experts: inout [Int],
@@ -1196,60 +1197,27 @@ extension RealForwardRunner {
     ) throws {
         guard hotrodMode else { return }
         let residentIDs = Set(try model.routedExpertResidentIDs(layer: layer))
-        let availableResidents = residentIDs.union(readyPrefetches.keys)
-        guard !availableResidents.isEmpty else { return }
+        let available = residentIDs.union(readyPrefetches.keys)
+        let logits = moe.routerLogits.contents()
+            .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
+        let weight = routingWeightReader(outWeights)
+        let plan = HotRodPlan.applyStandIns(
+            experts: experts, weight: weight, logit: { logits[$0] },
+            available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        experts = plan.experts
+        totalHotRodSubstitutions &+= UInt64(plan.substitutions)
+    }
 
-        var usedResidents = Set<Int>()
-        for exp in experts where availableResidents.contains(exp) {
-            usedResidents.insert(exp)
+    /// Reads rank `i`'s routing weight from a router output buffer, which
+    /// holds fp32 weights or, when too small for those, fp16.
+    private func routingWeightReader(_ buffer: MTLBuffer) -> (Int) -> Float {
+        let k = cfg.topKExperts
+        if buffer.length >= k * MemoryLayout<Float>.stride {
+            let p = buffer.contents().bindMemory(to: Float.self, capacity: k)
+            return { p[$0] }
         }
-
-        let numExp = Int(cfg.numExperts)
-        let logitsPtr = moe.routerLogits.contents().bindMemory(to: Float.self, capacity: numExp)
-        let weightsPtr: UnsafePointer<Float>?
-        let weightsPtr16: UnsafePointer<Float16>?
-        if outWeights.length >= cfg.topKExperts * MemoryLayout<Float>.stride {
-            weightsPtr = UnsafePointer(outWeights.contents().bindMemory(to: Float.self, capacity: cfg.topKExperts))
-            weightsPtr16 = nil
-        } else {
-            weightsPtr = nil
-            weightsPtr16 = UnsafePointer(outWeights.contents().bindMemory(to: Float16.self, capacity: cfg.topKExperts))
-        }
-
-        for i in 0..<cfg.topKExperts {
-            let exp = experts[i]
-            if availableResidents.contains(exp) {
-                continue
-            }
-            if i >= hotrodMinRank {
-                let origLogit = logitsPtr[exp]
-                var bestCandidate: Int? = nil
-                var bestLogit: Float = -Float.greatestFiniteMagnitude
-                for cand in availableResidents where !usedResidents.contains(cand) {
-                    let candLogit = logitsPtr[cand]
-                    if candLogit > bestLogit {
-                        bestLogit = candLogit
-                        bestCandidate = cand
-                    }
-                }
-                if let standIn = bestCandidate {
-                    let weight: Float
-                    if let wp = weightsPtr {
-                        weight = wp[i]
-                    } else if let wp16 = weightsPtr16 {
-                        weight = Float(wp16[i])
-                    } else {
-                        weight = 1.0
-                    }
-                    let gap = max(0, origLogit - bestLogit)
-                    if weight * gap <= hotrodBudget {
-                        experts[i] = standIn
-                        usedResidents.insert(standIn)
-                        totalHotRodSubstitutions &+= 1
-                    }
-                }
-            }
-        }
+        let p = buffer.contents().bindMemory(to: Float16.self, capacity: k)
+        return { Float(p[$0]) }
     }
 
     /// Routed-expert stage of one decode layer: top-k readback, expert fetch,
