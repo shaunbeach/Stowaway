@@ -1281,10 +1281,29 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         kv?.reset()
         gdnState?.reset()
         shortConvState?.reset()
+        if let inklingSConvState {
+            // A drain failure leaves the taps to be zeroed by the next
+            // position-0 prefill, which is what happened before this reset.
+            try? drainQueueForInklingState(inklingSConvState)
+            memset(inklingSConvState.contents(), 0, inklingSConvState.length)
+        }
         resetPLEState()
         qsaIndexer?.reset()
         resetTransientState()
         clearVisionState()
+    }
+
+    /// Waits until every command buffer already committed to the queue has
+    /// finished, so the CPU may read or overwrite Inkling's convolution taps.
+    /// The decode path commits each layer's MLP convolution without waiting.
+    func drainQueueForInklingState(_ state: MTLBuffer) throws {
+        guard let cb = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        cb.label = "inkling.sconvState.drain"
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
     }
 
     /// Reset one slot's KV rows and GDN state, leaving the other sequences'
@@ -1352,8 +1371,18 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         let kvLengths = try kv.snapshotSegmentLengths(at: kv.position)
         // The short-convolution state rides in the recurrent ("gdn") segments:
         // no family has both, and the descriptor's format stays unchanged.
+        // Inkling 2 keeps its K/V/attention/MLP convolution taps (the last
+        // three inputs of every layer pass) in one buffer of its own; it rides
+        // in the same segments as a single entry. Without it a restored
+        // prefix resumes convolving over the previous conversation's tail.
         let gdnLengths = gdnState?.snapshotSegmentLengths()
-            ?? shortConvState?.snapshotSegmentLengths() ?? []
+            ?? shortConvState?.snapshotSegmentLengths()
+            ?? inklingSConvState.map { [$0.length] } ?? []
+        if let inklingSConvState {
+            // The last layer's convolution update is committed without a
+            // wait; drain the queue so the buffer holds this prefix's taps.
+            try drainQueueForInklingState(inklingSConvState)
+        }
         var payloadBytes = 0
         for length in kvLengths + gdnLengths {
             let (next, overflow) = payloadBytes.addingReportingOverflow(length)
@@ -1370,8 +1399,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         try kv.appendSnapshotPayload(to: &payload, segmentLengths: kvLengths)
         if let gdnState {
             try gdnState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
-        } else {
-            try shortConvState?.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+        } else if let shortConvState {
+            try shortConvState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+        } else if let inklingSConvState {
+            payload.append(inklingSConvState.contents().assumingMemoryBound(to: UInt8.self),
+                           count: inklingSConvState.length)
         }
         guard payload.count == payloadBytes else {
             throw InferenceStateSnapshotError.invalidPayloadSize(
@@ -1456,6 +1488,16 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                         segmentLengths: descriptor.gdnSegmentLengths,
                         bytes: bytes,
                         offset: &offset)
+                } else if let inklingSConvState {
+                    try drainQueueForInklingState(inklingSConvState)
+                    let length = inklingSConvState.length
+                    guard descriptor.gdnSegmentLengths == [length],
+                          offset >= 0, offset <= bytes.count - length,
+                          let source = bytes.baseAddress?.advanced(by: offset) else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    memcpy(inklingSConvState.contents(), source, length)
+                    offset += length
                 } else if !descriptor.gdnSegmentLengths.isEmpty {
                     throw InferenceStateSnapshotError.invalidLayout
                 }
