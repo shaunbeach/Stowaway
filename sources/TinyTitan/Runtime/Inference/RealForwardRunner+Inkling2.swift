@@ -737,15 +737,12 @@ extension RealForwardRunner {
                     try controller.encodeDownPrefill(commandBuffer: cb, downWeight: down.buffer,
                                                      downWeightOffset: Int(down.offset), gateIn: inklingPrefillCtrlGateIn,
                                                      gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
-                    try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gain.buffer,
-                                                     gainWeightOffset: Int(gain.offset), gateOut: inklingPrefillCtrlGateOut,
-                                                     gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
-                    try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forget.buffer,
-                                                       forgetWeightOffset: Int(forget.offset), gateOut: inklingPrefillCtrlGateOut,
-                                                       forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
-                    try controller.encodeBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: off,
-                                                      message: msg, messageOffset: off,
-                                                      gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                    try controller.encodeGainForgetBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: off,
+                                                                    message: msg, messageOffset: off,
+                                                                    gateOut: inklingPrefillCtrlGateOut,
+                                                                    gainWeight: gain.buffer, gainWeightOffset: Int(gain.offset),
+                                                                    forgetWeight: forget.buffer, forgetWeightOffset: Int(forget.offset),
+                                                                    d: D, t: UInt32(t))
                 }
             }
             let kNormW = try model.kInputNorm(layer: L)
@@ -777,15 +774,12 @@ extension RealForwardRunner {
                     try controller.encodeDownPrefill(commandBuffer: cb, downWeight: down.buffer,
                                                      downWeightOffset: Int(down.offset), gateIn: inklingPrefillCtrlGateIn,
                                                      gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
-                    try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gain.buffer,
-                                                     gainWeightOffset: Int(gain.offset), gateOut: inklingPrefillCtrlGateOut,
-                                                     gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
-                    try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forget.buffer,
-                                                       forgetWeightOffset: Int(forget.offset), gateOut: inklingPrefillCtrlGateOut,
-                                                       forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
-                    try controller.encodeBlendPrefill(commandBuffer: cb, cur: targetBuf, curOffset: 0,
-                                                      message: msg, messageOffset: off,
-                                                      gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+                    try controller.encodeGainForgetBlendPrefill(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                                    message: msg, messageOffset: off,
+                                                                    gateOut: inklingPrefillCtrlGateOut,
+                                                                    gainWeight: gain.buffer, gainWeightOffset: Int(gain.offset),
+                                                                    forgetWeight: forget.buffer, forgetWeightOffset: Int(forget.offset),
+                                                                    d: D, t: UInt32(t))
                     try prefillRMS.encodeBF16W(commandBuffer: cb, x: targetBuf,
                                                weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
                                                out: targetBuf, t: UInt32(t), d: D, eps: eps)
@@ -944,15 +938,12 @@ extension RealForwardRunner {
             try controller.encodeDownPrefill(commandBuffer: cb, downWeight: downFFN.buffer,
                                              downWeightOffset: Int(downFFN.offset), gateIn: inklingPrefillCtrlGateIn,
                                              gateOut: inklingPrefillCtrlGateOut, d: D, t: UInt32(t))
-            try controller.encodeGainPrefill(commandBuffer: cb, gainWeight: gainFFN.buffer,
-                                             gainWeightOffset: Int(gainFFN.offset), gateOut: inklingPrefillCtrlGateOut,
-                                             gainRaw: inklingPrefillCtrlGainOut, d: D, t: UInt32(t))
-            try controller.encodeForgetPrefill(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
-                                               forgetWeightOffset: Int(forgetFFN.offset), gateOut: inklingPrefillCtrlGateOut,
-                                               forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
-            try controller.encodeBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: 0,
-                                              message: msg, messageOffset: 3 * tDBytes,
-                                              gainRaw: inklingPrefillCtrlGainOut, forgetRaw: inklingPrefillCtrlForgetOut, d: D, t: UInt32(t))
+            try controller.encodeGainForgetBlendPrefill(commandBuffer: cb, cur: inklingPrefillMixOut, curOffset: 0,
+                                                            message: msg, messageOffset: 3 * tDBytes,
+                                                            gateOut: inklingPrefillCtrlGateOut,
+                                                            gainWeight: gainFFN.buffer, gainWeightOffset: Int(gainFFN.offset),
+                                                            forgetWeight: forgetFFN.buffer, forgetWeightOffset: Int(forgetFFN.offset),
+                                                            d: D, t: UInt32(t))
         }
         try prefillRMS.encodeBF16W(commandBuffer: cb, x: inklingPrefillMixOut,
                                    weight: postAttn.buffer, weightOffset: Int(postAttn.offset),

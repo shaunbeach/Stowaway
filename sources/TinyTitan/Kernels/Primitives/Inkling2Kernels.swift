@@ -71,6 +71,7 @@ final class Inkling2Controller: Sendable {
     private let psoDownPrefill: MTLComputePipelineState
     private let psoGainForgetPrefill: MTLComputePipelineState
     private let psoBlendPrefill: MTLComputePipelineState
+    private let psoGainForgetBlendPrefill: MTLComputePipelineState
     private let bf16GEMV: BF16GEMV
 
     init(context: MetalContext) throws {
@@ -80,6 +81,7 @@ final class Inkling2Controller: Sendable {
         self.psoDownPrefill = try context.pipeline("inkling2_controller_down_prefill")
         self.psoGainForgetPrefill = try context.pipeline("inkling2_controller_gain_forget_prefill")
         self.psoBlendPrefill = try context.pipeline("inkling2_controller_blend_prefill")
+        self.psoGainForgetBlendPrefill = try context.pipeline("inkling2_controller_gain_forget_blend_prefill")
         self.bf16GEMV = try BF16GEMV(context: context)
     }
 
@@ -157,7 +159,7 @@ final class Inkling2Controller: Sendable {
         var tVar = t
         enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 3)
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 4)
-        enc.dispatchThreadgroups(MTLSize(width: 64 * Int(t), height: 1, depth: 1),
+        enc.dispatchThreadgroups(MTLSize(width: (Int(t) + 3) / 4, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc.endEncoding()
     }
@@ -264,6 +266,34 @@ final class Inkling2Controller: Sendable {
         enc.endEncoding()
     }
 
+    /// Gain, forget and blend for T tokens in one dispatch (bit-identical to
+    /// `encodeGainPrefill`, `encodeForgetPrefill` and `encodeBlendPrefill`).
+    func encodeGainForgetBlendPrefill(commandBuffer: MTLCommandBuffer,
+                                      cur: MTLBuffer, curOffset: Int = 0,
+                                      message: MTLBuffer, messageOffset: Int = 0,
+                                      gateOut: MTLBuffer,
+                                      gainWeight: MTLBuffer, gainWeightOffset: Int = 0,
+                                      forgetWeight: MTLBuffer, forgetWeightOffset: Int = 0,
+                                      d: UInt32,
+                                      t: UInt32) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        enc.setComputePipelineState(psoGainForgetBlendPrefill)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(message, offset: messageOffset, index: 1)
+        enc.setBuffer(gateOut, offset: 0, index: 2)
+        enc.setBuffer(gainWeight, offset: gainWeightOffset, index: 3)
+        enc.setBuffer(forgetWeight, offset: forgetWeightOffset, index: 4)
+        var dim = d
+        var tVar = t
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 5)
+        enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 6)
+        enc.dispatchThreads(MTLSize(width: Int(t * d), height: 1, depth: 1),
+                            threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
     /// Blends in place for T tokens: cur = (1 - tanh(forgetRaw)) * cur + tanh(gainRaw) * message.
     func encodeBlendPrefill(commandBuffer: MTLCommandBuffer,
                             cur: MTLBuffer, curOffset: Int = 0,
@@ -350,7 +380,7 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
         enc.setBytes(&start, length: MemoryLayout<UInt32>.size, index: 3)
         enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 4)
-        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.dispatchThreads(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -382,7 +412,7 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
         enc.setBytes(&start, length: MemoryLayout<UInt32>.size, index: 3)
         enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 4)
-        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.dispatchThreads(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -402,7 +432,7 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBuffer(v, offset: vOffset, index: 1)
         var tVar = t
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
-        enc.dispatchThreadgroups(MTLSize(width: 8 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.dispatchThreads(MTLSize(width: 8 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
     }
 
@@ -424,7 +454,7 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBuffer(sinks, offset: 0, index: 2)
         var tVar = t
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 3)
-        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        enc.dispatchThreads(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
         enc.endEncoding()
     }
 

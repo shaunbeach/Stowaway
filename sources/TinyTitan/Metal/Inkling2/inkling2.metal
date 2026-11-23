@@ -656,7 +656,7 @@ kernel void inkling2_q_clip_prefill(
     constant uint&      T     [[buffer(2)]],
     constant uint&      start_pos [[buffer(3)]],
     constant uint&      apply_tau [[buffer(4)]], // 1 on full-attention layers
-    uint tg_idx [[threadgroup_position_in_grid]]
+    uint tg_idx [[thread_position_in_grid]] // one (token, head) per thread
 ) {
     const uint h = tg_idx % 24u;
     const uint t = tg_idx / 24u;
@@ -694,7 +694,7 @@ kernel void inkling2_r_clip_prefill(
     constant uint&      T     [[buffer(2)]],
     constant uint&      start_pos [[buffer(3)]],
     constant uint&      apply_tau [[buffer(4)]], // 1 on full-attention layers
-    uint tg_idx [[threadgroup_position_in_grid]]
+    uint tg_idx [[thread_position_in_grid]] // one (token, head) per thread
 ) {
     const uint h = tg_idx % 24u;
     const uint t = tg_idx / 24u;
@@ -730,7 +730,7 @@ kernel void inkling2_kv_prep_prefill(
     device half*   k [[buffer(0)]], // inout: [T, 8, 128]
     device half*   v [[buffer(1)]], // inout: [T, 8, 128]
     constant uint& T [[buffer(2)]],
-    uint tg_idx [[threadgroup_position_in_grid]]
+    uint tg_idx [[thread_position_in_grid]] // one (token, head) per thread
 ) {
     const uint kv = tg_idx % 8u;
     const uint t = tg_idx / 8u;
@@ -767,7 +767,7 @@ kernel void inkling2_sink_proj_prefill(
     device const bfloat* weights [[buffer(1)]], // [24, 2304]
     device half*         sinks   [[buffer(2)]], // [T, 24]
     constant uint&       T       [[buffer(3)]],
-    uint tg_idx [[threadgroup_position_in_grid]]
+    uint tg_idx [[thread_position_in_grid]] // one (token, head) per thread
 ) {
     const uint h = tg_idx % 24u;
     const uint t = tg_idx / 24u;
@@ -929,6 +929,12 @@ kernel void inkling2_controller_prep_prefill(
 }
 
 // Controller down projection: gate_out [T, 64] = gate_in [T, 2*D] @ down_weight^T [2*D, 64]
+// One threadgroup computes all 64 outputs of kCtrlDownTokens tokens, so each
+// weight row is read once per group instead of once per (token, output). Each
+// output keeps the original reduction exactly: thread lid accumulates columns
+// lid, lid + 256, ... with fma, simd_sum within each simdgroup, then the eight
+// simdgroup partials summed in order. Grid: ceil(T / kCtrlDownTokens), 256 threads.
+constant constexpr uint kCtrlDownTokens = 4u;
 kernel void inkling2_controller_down_prefill(
     device const half*   gate_in     [[buffer(0)]], // [T, 2 * D]
     device const bfloat* down_weight [[buffer(1)]], // [64, 2 * D]
@@ -940,25 +946,37 @@ kernel void inkling2_controller_down_prefill(
     uint sg     [[simdgroup_index_in_threadgroup]],
     uint lane   [[thread_index_in_simdgroup]]
 ) {
-    const uint m = tg_idx % 64u;
-    const uint t = tg_idx / 64u;
-    if (m >= 64u || t >= T) return;
+    const uint t0 = tg_idx * kCtrlDownTokens;
+    if (t0 >= T) return;
     const uint two_d = 2u * D;
-    device const half* in_t = gate_in + t * two_d;
-    device const bfloat* w_m = down_weight + m * two_d;
+    const uint tokens = min(kCtrlDownTokens, T - t0);
+    threadgroup float tg_sum[kCtrlDownTokens][64][8];
 
-    threadgroup float tg_sum[8];
-    float dot = 0.0f;
-    for (uint i = lid; i < two_d; i += 256u) {
-        dot = fma(float(in_t[i]), float(w_m[i]), dot);
+    for (uint m = 0u; m < 64u; ++m) {
+        device const bfloat* w_m = down_weight + m * two_d;
+        float dot[kCtrlDownTokens];
+        for (uint k = 0u; k < kCtrlDownTokens; ++k) dot[k] = 0.0f;
+        for (uint i = lid; i < two_d; i += 256u) {
+            const float w = float(w_m[i]);
+            // A constant trip count keeps dot[] in registers; rows past T
+            // re-read the last token and are never stored.
+            for (uint k = 0u; k < kCtrlDownTokens; ++k) {
+                const uint row = min(t0 + k, T - 1u);
+                dot[k] = fma(float(gate_in[row * two_d + i]), w, dot[k]);
+            }
+        }
+        for (uint k = 0u; k < kCtrlDownTokens; ++k) {
+            const float sum = simd_sum(dot[k]);
+            if (lane == 0) tg_sum[k][m][sg] = sum;
+        }
     }
-    dot = simd_sum(dot);
-    if (lane == 0) tg_sum[sg] = dot;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    if (lid == 0) {
+    for (uint idx = lid; idx < tokens * 64u; idx += 256u) {
+        const uint k = idx / 64u;
+        const uint m = idx % 64u;
         float total = 0.0f;
-        for (uint s = 0; s < 8u; ++s) total += tg_sum[s];
-        gate_out[t * 64u + m] = half(total);
+        for (uint s = 0; s < 8u; ++s) total += tg_sum[k][m][s];
+        gate_out[(t0 + k) * 64u + m] = half(total);
     }
 }
 
@@ -1232,4 +1250,39 @@ kernel void inkling2_attn_rel_prefill_flash(
             }
         }
     }
+}
+
+// Controller gain, forget and blend in one pass for T tokens:
+// cur = (1 - tanh(forget)) * cur + tanh(gain) * message, where gain and forget
+// are the 64-wide projections of gate_out. Each projection is rounded to half
+// exactly as the separate kernels stored it, so the result is bit-identical to
+// gain_forget_prefill x2 followed by blend_prefill.
+kernel void inkling2_controller_gain_forget_blend_prefill(
+    device half*         cur      [[buffer(0)]], // [T, D] in place
+    device const half*   message  [[buffer(1)]], // [T, D]
+    device const half*   gate_out [[buffer(2)]], // [T, 64]
+    device const bfloat* gain_w   [[buffer(3)]], // [D, 64]
+    device const bfloat* forget_w [[buffer(4)]], // [D, 64]
+    constant uint&       D        [[buffer(5)]],
+    constant uint&       T        [[buffer(6)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid >= T * D) return;
+    const uint t = tid / D;
+    const uint d = tid % D;
+    device const half* go = gate_out + t * 64u;
+    device const bfloat* wg = gain_w + d * 64u;
+    device const bfloat* wf = forget_w + d * 64u;
+    float sum_g = 0.0f;
+    float sum_f = 0.0f;
+    for (uint k = 0; k < 64u; ++k) {
+        const float x = float(go[k]);
+        sum_g = fma(x, float(wg[k]), sum_g);
+        sum_f = fma(x, float(wf[k]), sum_f);
+    }
+    const float g = tanh(float(half(sum_g)));
+    const float f = tanh(float(half(sum_f)));
+    const float c = float(cur[tid]);
+    const float m = float(message[tid]);
+    cur[tid] = half((1.0f - f) * c + g * m);
 }
