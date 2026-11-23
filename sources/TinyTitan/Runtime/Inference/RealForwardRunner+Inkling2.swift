@@ -1,5 +1,6 @@
 import Metal
 import Foundation
+import QuartzCore
 import TinyTitanFormat
 
 extension RealForwardRunner {
@@ -8,6 +9,23 @@ extension RealForwardRunner {
         guard let blit = cb.makeBlitCommandEncoder() else { return }
         blit.copy(from: from, sourceOffset: fromOffset, to: to, destinationOffset: toOffset, size: byteCount)
         blit.endEncoding()
+    }
+
+    /// Reads the timestamps and error state of buffers waited on through
+    /// `inklingSpinner`. Every one finished before a later spinner wait
+    /// returned, so the blocking wait here returns at once; it is what
+    /// surfaces a buffer error.
+    private func settleInklingSpunBuffers() throws {
+        guard !inklingSpunBuffers.isEmpty else { return }
+        let settled = inklingSpunBuffers
+        inklingSpunBuffers.removeAll(keepingCapacity: true)
+        for (role, cb) in settled {
+            try waitForCompletion(cb)
+            if role == "inkling_attn_router", cb.gpuEndTime > cb.gpuStartTime {
+                totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+            }
+            recordKernelGPU(role: role, cb)
+        }
     }
 
     /// Single layer execution for Inkling 2 Mini decode.
@@ -367,18 +385,31 @@ extension RealForwardRunner {
                 logits: moe.predictionLogits)
         }
 
+        // The CPU needs the router's choice before it can plan this layer's
+        // experts, and the GPU idles until it does: wake as soon as the
+        // buffer signals rather than when the blocking wait returns.
+        let spinner = splitKernelTiming ? nil : inklingSpinner
+        let ticket = spinner?.arm(cb)
         cb.commit()
+        let committedAt = CACurrentMediaTime()
         let tWait0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        try waitForCompletion(cb)
-        totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
-        if cb.gpuEndTime > cb.gpuStartTime {
-            totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+        if let spinner, let ticket {
+            try spinner.wait(for: ticket, of: cb, key: step, committedAt: committedAt)
+            totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
+            try settleInklingSpunBuffers()
+            inklingSpunBuffers.append((role: "inkling_attn_router", cb: cb))
+        } else {
+            try waitForCompletion(cb)
+            totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
+            if cb.gpuEndTime > cb.gpuStartTime {
+                totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+            }
         }
         if splitKernelTiming {
             for (role, b) in splitTimedBuffers { recordKernelGPU(role: role, b) }
             splitTimedBuffers.removeAll(keepingCapacity: true)
             recordKernelGPU(role: "inkling_router", cb)
-        } else {
+        } else if spinner == nil {
             recordKernelGPU(role: "inkling_attn_router", cb)
         }
 
@@ -611,8 +642,14 @@ extension RealForwardRunner {
                     outToken: self.greedyTokenBuf,
                     d: D, vocab: vocabUnpadded,
                     rmsEps: eps)
+                let headTicket = inklingSpinner?.arm(headCB)
                 headCB.commit()
-                try waitForCompletion(headCB)
+                if let spinner = inklingSpinner, let headTicket {
+                    try spinner.wait(for: headTicket, of: headCB, key: 48,
+                                     committedAt: CACurrentMediaTime())
+                } else {
+                    try waitForCompletion(headCB)
+                }
                 self.lastGreedyToken = self.greedyTokenBuf.contents().load(as: UInt32.self)
             } else {
                 try self.rms.encodeBF16W(commandBuffer: headCB, x: self.hidden,
@@ -624,11 +661,21 @@ extension RealForwardRunner {
                                         biases: lm.buffer, biasesOffset: Int(lm.biasOffset),
                                         x: self.normed, y: logits,
                                         m: vocabUnpadded, n: D)
+                let headTicket = inklingSpinner?.arm(headCB)
                 headCB.commit()
-                try waitForCompletion(headCB)
+                if let spinner = inklingSpinner, let headTicket {
+                    try spinner.wait(for: headTicket, of: headCB, key: 48,
+                                     committedAt: CACurrentMediaTime())
+                } else {
+                    try waitForCompletion(headCB)
+                }
             }
             totalInklingHeadWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead0
-            recordKernelGPU(role: "head_fused", headCB)
+            if inklingSpinner != nil {
+                inklingSpunBuffers.append((role: "head_fused", cb: headCB))
+            } else {
+                recordKernelGPU(role: "head_fused", headCB)
+            }
         }
 
         kv?.advance(slot: slot, by: 1)

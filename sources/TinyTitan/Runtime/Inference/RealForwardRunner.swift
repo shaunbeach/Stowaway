@@ -347,6 +347,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingSConvState: MTLBuffer?
     /// Split-K decode attention scratch (`Inkling2AttentionDecode.splitPartialsBytes`).
     let inklingAttnPartials: MTLBuffer?
+    /// Low-latency router and head waits for the Inkling decode loop (see
+    /// `CompletionSpinner`); nil for other families or under
+    /// `TINYTITAN_DECODE_WAIT=block`.
+    let inklingSpinner: CompletionSpinner?
+    /// Buffers waited on through `inklingSpinner`, whose timestamps and error
+    /// state are read once they are certainly complete.
+    var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?
@@ -1068,6 +1075,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             }
             partials.label = "inkling.attnSplitPartials"
             self.inklingAttnPartials = partials
+            // 48 layer visits plus the head.
+            self.inklingSpinner = CompletionSpinner.enabled
+                ? CompletionSpinner(device: ctx.device, keys: 49) : nil
         } else {
             self.inklingAttnRes = nil
             self.inklingController = nil
@@ -1093,6 +1103,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingDynamicTaps = nil
             self.inklingSConvState = nil
             self.inklingAttnPartials = nil
+            self.inklingSpinner = nil
         }
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
