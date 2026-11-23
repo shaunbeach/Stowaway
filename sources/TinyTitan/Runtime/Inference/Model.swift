@@ -122,15 +122,20 @@ public struct Model {
                                      fallback: fallback)
     }
 
-    /// The width the `q_proj`/`o_proj` pair is stored at.
+    /// The width the `q_proj`/`o_proj` pair is stored at. Inkling 2 names its
+    /// projections `wq_du` (with `wr_du`, `gate_attn` and `wo_ud`, converted
+    /// at the same width); probing `q_proj` there missed every override and
+    /// read an 8-bit build's attention as 4-bit.
     public var qoProjectionWeightBits: Int {
-        roleWeightBits(roleSuffix: ".self_attn.q_proj", fallback: attentionWeightBits)
+        roleWeightBits(roleSuffix: config.family == .inkling2 ? ".self_attn.wq_du" : ".self_attn.q_proj",
+                       fallback: attentionWeightBits)
     }
 
     /// The width the `k_proj`/`v_proj` pair is stored at (one role: they share
     /// a shape and the KV cache treats them together).
     public var kvProjectionWeightBits: Int {
-        roleWeightBits(roleSuffix: ".self_attn.k_proj", fallback: attentionWeightBits)
+        roleWeightBits(roleSuffix: config.family == .inkling2 ? ".self_attn.wk_dv" : ".self_attn.k_proj",
+                       fallback: attentionWeightBits)
     }
 
     /// The width the feed-forward projections are stored at. For a dense model
