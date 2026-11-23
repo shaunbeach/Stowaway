@@ -465,12 +465,23 @@ extension RealForwardRunner {
         guard let embedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
-        try self.embedInt4.encode(commandBuffer: embedCB,
-                                  table: emb.buffer, tableOffset: Int(emb.offset),
-                                  scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
-                                  biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                                  out: self.hidden, tokenId: UInt32(bitPattern: token),
-                                  d: D, outScale: 1.0, vocab: UInt32(self.cfg.vocabSize))
+        // The embedding's own width: an 8-bit build read through the 4-bit
+        // lookup decoded every token's embedding as garbage.
+        if let affineEmbed = self.affineEmbed {
+            try affineEmbed.encode(commandBuffer: embedCB,
+                                   table: emb.buffer, tableOffset: Int(emb.offset),
+                                   scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
+                                   biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
+                                   out: self.hidden, tokenId: UInt32(bitPattern: token),
+                                   d: D, outScale: 1.0, vocab: UInt32(self.cfg.vocabSize))
+        } else {
+            try self.embedInt4.encode(commandBuffer: embedCB,
+                                      table: emb.buffer, tableOffset: Int(emb.offset),
+                                      scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
+                                      biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
+                                      out: self.hidden, tokenId: UInt32(bitPattern: token),
+                                      d: D, outScale: 1.0, vocab: UInt32(self.cfg.vocabSize))
+        }
         try self.rms.encodeBF16W(commandBuffer: embedCB, x: self.hidden,
                                  weight: embNorm.buffer, weightOffset: Int(embNorm.offset),
                                  out: self.hidden, d: D, eps: eps)
@@ -698,8 +709,6 @@ extension RealForwardRunner {
               let inklingPrefillVIn,
               let inklingPrefillCtrlGateIn,
               let inklingPrefillCtrlGateOut,
-              let inklingPrefillCtrlGainOut,
-              let inklingPrefillCtrlForgetOut,
               let inklingPrefillR,
               let inklingPrefillGate,
               let inklingPrefillSinks,
