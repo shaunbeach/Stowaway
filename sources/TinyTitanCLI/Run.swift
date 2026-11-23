@@ -97,8 +97,6 @@ public func run(args: Args,
             return errored(stderr, "one of --prompt or --messages-file is required", 2)
         }
         guard !promptIds.isEmpty else { return errored(stderr, "empty prompt", 2) }
-        print("[DEBUG] promptIds: \(promptIds)")
-        print("[DEBUG] decoded: \(tokenizer.decode(promptIds, skipSpecialTokens: false))")
         guard promptIds.count < args.maxContext else {
             return errored(
                 stderr,
@@ -281,9 +279,8 @@ public func run(args: Args,
                 switch progress {
                 case .prefill:
                     break
-                case .token(let index, let id, let delta):
-                    let str = "[\(index): id=\(id) '\(delta)']"
-                    stdout.write(Data(str.utf8))
+                case .token(_, _, let delta):
+                    if !delta.isEmpty { stdout.write(Data(delta.utf8)) }
                 case .tail(let tail):
                     stdout.write(Data(tail.utf8))
                 }
