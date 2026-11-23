@@ -274,7 +274,8 @@ extension RealForwardRunner {
                                    out: attnOut,
                                    position: UInt32(position),
                                    window: window,
-                                   ringCap: UInt32(ringCap))
+                                   ringCap: UInt32(ringCap),
+                                   splitPartials: inklingAttnPartials)
         try rotate(&cb, role: "inkling_attn_rel_decode")
 
         // 4. Output projection & Attn SConv

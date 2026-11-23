@@ -336,6 +336,8 @@ final class Inkling2AttentionDecode: Sendable {
     private let psoSinkProjPrefill: MTLComputePipelineState
     private let psoAttnRelPrefill: MTLComputePipelineState
     private let psoAttnRelPrefillFlash: MTLComputePipelineState
+    private let psoAttnRelDecodeSplit: MTLComputePipelineState
+    private let psoAttnRelDecodeCombine: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.psoQClip = try context.pipeline("inkling2_q_clip")
@@ -350,6 +352,8 @@ final class Inkling2AttentionDecode: Sendable {
         self.psoSinkProjPrefill = try context.pipeline("inkling2_sink_proj_prefill")
         self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill")
         self.psoAttnRelPrefillFlash = try context.pipeline("inkling2_attn_rel_prefill_flash")
+        self.psoAttnRelDecodeSplit = try context.pipeline("inkling2_attn_rel_decode_split")
+        self.psoAttnRelDecodeCombine = try context.pipeline("inkling2_attn_rel_decode_combine")
     }
 
     /// `position` and `isFullAttention` select the log-length scale the
@@ -469,7 +473,16 @@ final class Inkling2AttentionDecode: Sendable {
                     out: MTLBuffer,
                     position: UInt32,
                     window: UInt32,
-                    ringCap: UInt32 = 0) throws {
+                    ringCap: UInt32 = 0,
+                    splitPartials: MTLBuffer? = nil) throws {
+        if let splitPartials, Self.splitDecodeDefault {
+            try encodeAttnSplit(commandBuffer: commandBuffer, q: q,
+                                kCache: kCache, kOffset: kOffset, vCache: vCache, vOffset: vOffset,
+                                r: r, relProj: relProj, relProjOffset: relProjOffset,
+                                sinks: sinks, gate: gate, out: out, partials: splitPartials,
+                                position: position, window: window, ringCap: ringCap)
+            return
+        }
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoAttnRel)
         enc.setBuffer(q, offset: 0, index: 0)
@@ -486,6 +499,69 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 8)
         enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 9)
         enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 10)
+        enc.dispatchThreadgroups(MTLSize(width: 24, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    /// Bytes of the split-K decode scratch `encodeAttn` takes as
+    /// `splitPartials`: 24 heads x 1,024 splits x (max, sum, 128 accumulators).
+    static let splitPartialsBytes = 24 * 1024 * 130 * MemoryLayout<Float>.stride
+
+    /// Decode attention runs split-K unless `TINYTITAN_INKLING_SPLIT_DECODE=0`
+    /// selects the per-key kernel, which stays as the reference it is tested
+    /// against.
+    static let splitDecodeDefault: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_SPLIT_DECODE"] != "0"
+
+    /// Split-K decode attention: `inkling2_attn_rel_decode_split` over chunks
+    /// of at most 256 keys (more per chunk only past 262,144 visible keys, to
+    /// stay within 1,024 splits), then `inkling2_attn_rel_decode_combine`.
+    func encodeAttnSplit(commandBuffer: MTLCommandBuffer,
+                         q: MTLBuffer,
+                         kCache: MTLBuffer, kOffset: Int = 0,
+                         vCache: MTLBuffer, vOffset: Int = 0,
+                         r: MTLBuffer,
+                         relProj: MTLBuffer, relProjOffset: Int = 0,
+                         sinks: MTLBuffer,
+                         gate: MTLBuffer,
+                         out: MTLBuffer,
+                         partials: MTLBuffer,
+                         position: UInt32,
+                         window: UInt32,
+                         ringCap: UInt32 = 0) throws {
+        precondition(partials.length >= Self.splitPartialsBytes,
+                     "encodeAttnSplit: partials must cover \(Self.splitPartialsBytes) bytes")
+        let n = Int(position) + 1
+        let visible = min(n, Int(window))
+        let chunk = max(256, (visible + 1023) / 1024)
+        precondition(chunk <= 256, "encodeAttnSplit: more than 262,144 visible keys")
+        let splits = (visible + chunk - 1) / chunk
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
+        enc.setComputePipelineState(psoAttnRelDecodeSplit)
+        enc.setBuffer(q, offset: 0, index: 0)
+        enc.setBuffer(kCache, offset: kOffset, index: 1)
+        enc.setBuffer(vCache, offset: vOffset, index: 2)
+        enc.setBuffer(r, offset: 0, index: 3)
+        enc.setBuffer(relProj, offset: relProjOffset, index: 4)
+        enc.setBuffer(partials, offset: 0, index: 5)
+        var pos = position
+        var win = window
+        var ring = ringCap
+        var chunkVar = UInt32(chunk)
+        enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 6)
+        enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 7)
+        enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 8)
+        enc.setBytes(&chunkVar, length: MemoryLayout<UInt32>.size, index: 9)
+        enc.dispatchThreadgroups(MTLSize(width: splits, height: 24, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        enc.setComputePipelineState(psoAttnRelDecodeCombine)
+        enc.setBuffer(partials, offset: 0, index: 0)
+        enc.setBuffer(sinks, offset: 0, index: 1)
+        enc.setBuffer(gate, offset: 0, index: 2)
+        enc.setBuffer(out, offset: 0, index: 3)
+        var splitsVar = UInt32(splits)
+        enc.setBytes(&splitsVar, length: MemoryLayout<UInt32>.size, index: 4)
         enc.dispatchThreadgroups(MTLSize(width: 24, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.endEncoding()

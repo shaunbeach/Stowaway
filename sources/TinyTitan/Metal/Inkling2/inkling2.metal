@@ -1286,3 +1286,140 @@ kernel void inkling2_controller_gain_forget_blend_prefill(
     const float m = float(message[tid]);
     cur[tid] = half((1.0f - f) * c + g * m);
 }
+
+// ---------------------------------------------------------------------------
+// Split-K relative attention decode
+// ---------------------------------------------------------------------------
+//
+// Same result as `inkling2_attn_rel_decode` (scores q.k / sqrt(128) plus the
+// relative bias r . rel_proj[:, delta] for delta < 1024, the learned sink in
+// the denominator, the sigmoid gate), computed flash-decoding style. The
+// per-key kernel ran one threadgroup per head over every visible key with two
+// threadgroup barriers per key, so decode slowed with context (attention GPU
+// 49 -> 145 ms/token from a 20- to a 12k-token prompt).
+//
+// Pass 1 (grid: splits x 24 heads, 128 threads): each threadgroup takes
+// `chunk` consecutive keys of one head; its four simdgroups take every fourth
+// key, each lane four of the 128 dims, so a key's dot product is one
+// simd_sum with no threadgroup barrier. It writes the chunk's softmax state:
+// partials[(h * kInklingMaxSplits + split) * 130] = { max, sum, acc[128] }.
+// Pass 2 (grid: 24 heads, 128 threads) merges the splits with the sink and
+// applies the gate. The reduction order differs from the per-key kernel, so
+// the two agree to rounding, not bit for bit.
+constant constexpr uint kInklingMaxSplits = 1024u;
+constant constexpr uint kInklingSplitStride = 130u;
+constant constexpr uint kInklingMaxChunk = 256u;
+
+kernel void inkling2_attn_rel_decode_split(
+    device const half*   q         [[buffer(0)]], // [24, 128]
+    device const half*   k_cache   [[buffer(1)]], // [keys, 8, 128]
+    device const half*   v_cache   [[buffer(2)]], // [keys, 8, 128]
+    device const half*   r         [[buffer(3)]], // [24, 16]
+    device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
+    device float*        partials  [[buffer(5)]], // [24, kInklingMaxSplits, 130]
+    constant uint&       position  [[buffer(6)]], // 0-based token index (N = position + 1)
+    constant uint&       window    [[buffer(7)]], // 1024 for SWA, or N for full
+    constant uint&       ring_cap  [[buffer(8)]], // ring capacity (0 for a linear cache)
+    constant uint&       chunk     [[buffer(9)]], // keys per split (<= kInklingMaxChunk)
+    uint2 tg   [[threadgroup_position_in_grid]],
+    uint  tid  [[thread_index_in_threadgroup]],
+    uint  sg   [[simdgroup_index_in_threadgroup]],
+    uint  lane [[thread_index_in_simdgroup]]
+) {
+    const uint split = tg.x;
+    const uint h = tg.y;
+    const uint kv_head = h / 3u;
+    const uint N = position + 1u;
+    const uint j_start = N > window ? (N - window) : 0u;
+    const uint c0 = j_start + split * chunk;
+    const uint c1 = min(c0 + chunk, N);
+
+    threadgroup float shared_r[16];
+    threadgroup float bias[kInklingMaxChunk];
+    threadgroup float s_max[4];
+    threadgroup float s_sum[4];
+    threadgroup float s_acc[4][128];
+
+    if (tid < 16u) shared_r[tid] = float(r[h * 16u + tid]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint jj = tid; jj < c1 - c0 && jj < kInklingMaxChunk; jj += 128u) {
+        const uint delta = (N - 1u) - (c0 + jj);
+        float b = 0.0f;
+        if (delta < 1024u) {
+            for (uint m = 0; m < 16u; ++m) b += shared_r[m] * float(rel_proj[m * 1024u + delta]);
+        }
+        bias[jj] = b;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint d0 = lane * 4u;
+    device const half* qh = q + h * 128u + d0;
+    const float4 qv = float4(float(qh[0]), float(qh[1]), float(qh[2]), float(qh[3]));
+    float m_run = -INFINITY;
+    float d_run = 0.0f;
+    float4 acc = float4(0.0f);
+    for (uint j = c0 + sg; j < c1; j += 4u) {
+        const uint phys = ring_cap != 0u ? j % ring_cap : j;
+        device const half* kj = k_cache + phys * 1024u + kv_head * 128u + d0;
+        device const half* vj = v_cache + phys * 1024u + kv_head * 128u + d0;
+        const float4 kv = float4(float(kj[0]), float(kj[1]), float(kj[2]), float(kj[3]));
+        const float dot = simd_sum(qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w);
+        const float score = dot * 0.08838834764831845f + bias[j - c0];
+        const float new_m = max(m_run, score);
+        const float f_old = exp(m_run - new_m);   // 0 on the first key (m_run = -inf)
+        const float f_new = exp(score - new_m);
+        const float4 vv = float4(float(vj[0]), float(vj[1]), float(vj[2]), float(vj[3]));
+        d_run = d_run * f_old + f_new;
+        acc = acc * f_old + f_new * vv;
+        m_run = new_m;
+    }
+    s_acc[sg][d0 + 0u] = acc.x;
+    s_acc[sg][d0 + 1u] = acc.y;
+    s_acc[sg][d0 + 2u] = acc.z;
+    s_acc[sg][d0 + 3u] = acc.w;
+    if (lane == 0u) { s_max[sg] = m_run; s_sum[sg] = d_run; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Merge the four simdgroups; a simdgroup that saw no key has max -inf.
+    float M = -INFINITY;
+    for (uint s = 0; s < 4u; ++s) M = max(M, s_max[s]);
+    float D = 0.0f;
+    float A = 0.0f;
+    if (M != -INFINITY) {
+        for (uint s = 0; s < 4u; ++s) {
+            const float w = s_max[s] == -INFINITY ? 0.0f : exp(s_max[s] - M);
+            D += w * s_sum[s];
+            A += w * s_acc[s][tid];
+        }
+    }
+    device float* part = partials + (h * kInklingMaxSplits + split) * kInklingSplitStride;
+    part[2u + tid] = A;
+    if (tid == 0u) { part[0] = M; part[1] = D; }
+}
+
+kernel void inkling2_attn_rel_decode_combine(
+    device const float* partials [[buffer(0)]], // [24, kInklingMaxSplits, 130]
+    device const half*  sinks    [[buffer(1)]], // [24]
+    device const half*  gate     [[buffer(2)]], // [24, 128]
+    device half*        out      [[buffer(3)]], // [24, 128]
+    constant uint&      splits   [[buffer(4)]],
+    uint h   [[threadgroup_position_in_grid]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    device const float* base = partials + h * kInklingMaxSplits * kInklingSplitStride;
+    // The sink is one more logit with no value: it starts the merge at
+    // max = sink, sum = exp(0), acc = 0, as the per-key kernel does.
+    const float sink = float(sinks[h]);
+    float M = sink;
+    for (uint s = 0; s < splits; ++s) M = max(M, base[s * kInklingSplitStride]);
+    float D = exp(sink - M);
+    float A = 0.0f;
+    for (uint s = 0; s < splits; ++s) {
+        device const float* p = base + s * kInklingSplitStride;
+        const float w = p[0] == -INFINITY ? 0.0f : exp(p[0] - M);
+        D += w * p[1];
+        A += w * p[2u + tid];
+    }
+    const float g = float(gate[h * 128u + tid]);
+    out[h * 128u + tid] = half((A / D) * (1.0f / (1.0f + exp(-g))));
+}

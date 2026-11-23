@@ -345,6 +345,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingGate: MTLBuffer?
     let inklingDynamicTaps: MTLBuffer?
     let inklingSConvState: MTLBuffer?
+    /// Split-K decode attention scratch (`Inkling2AttentionDecode.splitPartialsBytes`).
+    let inklingAttnPartials: MTLBuffer?
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?
@@ -1039,6 +1041,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             sconvBuf.label = "inkling.sconvState"
             memset(sconvBuf.contents(), 0, sconvBytes)
             self.inklingSConvState = sconvBuf
+            guard let partials = ctx.device.makeBuffer(length: Inkling2AttentionDecode.splitPartialsBytes,
+                                                       options: .storageModePrivate) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            partials.label = "inkling.attnSplitPartials"
+            self.inklingAttnPartials = partials
         } else {
             self.inklingAttnRes = nil
             self.inklingController = nil
@@ -1063,6 +1071,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingGate = nil
             self.inklingDynamicTaps = nil
             self.inklingSConvState = nil
+            self.inklingAttnPartials = nil
         }
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
