@@ -64,7 +64,7 @@ HotRod replaces an uncached expert with the best cached one when
 | Setup | KL prose / code vs 8-bit | Decode at 3.7k |
 |---|---|---|
 | all 4-bit, budget 0.25 | 0.044 / 0.030 | 7.0-8.1 tok/s (before the wait fix) |
-| **mixed, budget 1** (daily) | **0.026 / 0.022** | 7.4-7.6 tok/s (after the wait fix below) |
+| **mixed, budget 1** (daily) | **0.026 / 0.022** | 9.6-9.8 tok/s (after the wait and staged-commit fixes below) |
 
 HotRod output is not reproducible run to run: a finished prefetch counts as
 cached, so which expert stands in depends on I/O timing. Compare outputs with
@@ -85,11 +85,36 @@ Measured on the internal drive with a 3,682-token prompt.
   of `waitUntilCompleted`: +10% (HotRod off) and +13% (HotRod on), output
   identical. `TINYTITAN_DECODE_WAIT=block` restores the old wait.
 
-Where a decode token goes now (mixed, HotRod 1, 3.7k, ~135 ms): about 96 ms of
-GPU work, ~26 ms waiting on SSD reads for missed experts (~7 visits a token),
-and ~200 µs per visit of CPU planning and command submission. A buffer parked
+- **Staged commits**: each layer's attention side (~40 kernels) was encoded
+  into one command buffer and committed at the end. Committing it at seven
+  stage boundaries lets the GPU start while the rest is still being encoded;
+  the same work then took ~55 instead of ~97 ms of GPU-busy time a token.
+  +28% (code prompt) and +33% (3.7k) with HotRod, +8% without, output
+  identical. `TINYTITAN_INKLING_STAGED_COMMITS=0` restores the single buffer.
+
+Where a decode token goes now (mixed, HotRod 1, 3.7k), timed stage by stage
+(`TINYTITAN_KERNEL_SPLIT=1 TINYTITAN_KERNEL_STATS=1`), GPU ms a token:
+
+| Stage | ms |
+|---|---|
+| experts, gate/up (phase 1) + cached-hit pass | 17.2 |
+| q / r / gate projections | 11.0 |
+| experts, down + weighted sum (phase 2) | 6.7 |
+| attention-side controllers, depth mix, norms | 4.8 |
+| output projection | 4.0 |
+| attention (split-K) | 3.8 |
+| MLP-side convolution, depth mix, controllers | 3.4 |
+| k / v projections | 3.0 |
+| K/V convolutions and cache store | 2.2 |
+| router and next-layer guess | 1.8 |
+
+About 58 ms plus ~5 ms for the head, against ~105 ms a token of wall time;
+the rest is SSD reads for missed experts and ~200 µs a visit of CPU planning
+and command submission. The large weight readers already run at roughly
+70-90 GB/s; the small-op stages (controllers, mixes, convolutions, router,
+~12 ms) are where upstream TinyTitan's Inkling fusions apply. A buffer parked
 on a CPU-signalled event starts no sooner than a fresh commit (185 vs 192 µs),
-so that last part needs expert selection on the GPU to remove.
+so removing the per-visit CPU step needs expert selection on the GPU.
 
 ## Tried and left out
 
@@ -117,7 +142,11 @@ The prefetch stays at one read, one visit ahead.
 ## Open
 
 - Vision (port the encoder).
-- Native NVFP4 experts: smaller SSD reads and the vendor's own numerics.
+- Native NVFP4 experts: the vendor's exact expert weights at the same size
+  (4.5 bits a weight, like affine groups of 64), so a quality gain, not a
+  speed one.
+- Upstream TinyTitan's Inkling small-op fusions (controllers, depth mix with
+  its norm, K/V finish, gate inside attention): an estimated 5-8 ms a token.
 - `golden-baseline.sh --server inkling-mixed` reports a mismatch that is only
   presentation: the server returns the thinking as reasoning, the CLI prints it.
 - HotRod reproducibility (stand-ins chosen only from the cache as it stood
