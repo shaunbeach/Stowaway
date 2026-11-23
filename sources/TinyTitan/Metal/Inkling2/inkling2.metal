@@ -1000,3 +1000,236 @@ kernel void inkling2_controller_blend_prefill(
     float f = tanh(float(forget_raw[tid]));
     cur[tid] = half((1.0f - f) * c + g * m);
 }
+
+// ---------------------------------------------------------------------------
+// Tiled (flash) relative attention prefill
+// ---------------------------------------------------------------------------
+//
+// Same result as `inkling2_attn_rel_prefill` (scores q.k / sqrt(128) plus the
+// relative bias r . rel_proj[:, delta] for delta < 1024, a learned per-token
+// sink in the softmax denominator, and the sigmoid gate), computed the way
+// `attention_prefill_causal_flash_sgmm` does: 8 query rows x 16 keys per step
+// with simdgroup matrices, one simdgroup per query head of a KV head, so the
+// three query heads share each K/V tile. The per-key kernel walked every key
+// serially with two threadgroup barriers per key.
+//
+// The softmax starts from the sink (max = sink, sum = 1, output 0), which is
+// the per-key kernel's algebra; the reduction order differs, so results agree
+// to rounding, not bit for bit.
+//
+// Grid: (ceil(T / 8), 8 KV heads). Threads: 96 (3 simdgroups).
+constant constexpr uint kInklingFlashQ = 8u;
+constant constexpr uint kInklingFlashBK = 16u;
+constant constexpr uint kInklingHD = 128u;
+
+static inline void inkling2_flash_load_tile(device const half* cache,
+                                            threadgroup half* tile,
+                                            uint block_start, uint key_end,
+                                            uint kvh, uint ring_cap,
+                                            uint tid, uint nthreads) {
+    constexpr uint QUADS_PER_ROW = kInklingHD / 4u;
+    for (uint quad = tid; quad < kInklingFlashBK * QUADS_PER_ROW; quad += nthreads) {
+        const uint row = quad / QUADS_PER_ROW;
+        const uint d = (quad % QUADS_PER_ROW) * 4u;
+        const uint key = block_start + row;
+        half4 value = half4(0.0h);
+        // Keys past the visible range are zero, not whatever the cache holds:
+        // their P is zero, and 0 * NaN would still poison the row.
+        if (key < key_end) {
+            const uint phys = ring_cap != 0u ? key % ring_cap : key;
+            device const half* src = cache + phys * 1024u + kvh * kInklingHD + d;
+            value = half4(src[0], src[1], src[2], src[3]);
+        }
+        threadgroup half* dst = tile + row * kInklingHD + d;
+        dst[0] = value.x; dst[1] = value.y; dst[2] = value.z; dst[3] = value.w;
+    }
+}
+
+[[max_total_threads_per_threadgroup(96)]]
+kernel void inkling2_attn_rel_prefill_flash(
+    device const half*   q         [[buffer(0)]], // [T, 24, 128]
+    device const half*   k_cache   [[buffer(1)]], // [keys, 8, 128] (ring when ring_cap != 0)
+    device const half*   v_cache   [[buffer(2)]], // [keys, 8, 128]
+    device const half*   r         [[buffer(3)]], // [T, 24, 16]
+    device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
+    device const half*   sinks     [[buffer(5)]], // [T, 24]
+    device const half*   gate      [[buffer(6)]], // [T, 24, 128]
+    device half*         out       [[buffer(7)]], // [T, 24, 128]
+    constant uint&       start_pos [[buffer(8)]],
+    constant uint&       window    [[buffer(9)]], // 1024 for SWA, >= every N for full
+    constant uint&       T         [[buffer(10)]],
+    constant uint&       ring_cap  [[buffer(11)]],
+    uint2 tg   [[threadgroup_position_in_grid]],
+    uint  tid  [[thread_index_in_threadgroup]],
+    uint  lane [[thread_index_in_simdgroup]],
+    uint  sg   [[simdgroup_index_in_threadgroup]]
+) {
+    constexpr uint HD = kInklingHD;
+    constexpr uint BK = kInklingFlashBK;
+    constexpr uint NC = HD / 8u;      // 16 column blocks of Q / O
+    constexpr uint SB = BK / 8u;      // 2 score blocks per key tile
+    constexpr uint EPL = BK / 4u;     // 4 score columns per lane
+    constexpr float kScale = 0.08838834764831845f;
+    threadgroup half k_tile[BK * HD];
+    threadgroup half v_tile[BK * HD];
+    threadgroup float s_scratch[3][kInklingFlashQ * BK];
+    threadgroup half p_scratch[3][kInklingFlashQ * BK];
+    threadgroup float d_scratch[3][64];
+
+    const uint tile_start = tg.x * kInklingFlashQ;
+    const uint kvh = tg.y;
+    if (tile_start >= T || kvh >= 8u || sg >= 3u) return;
+    const uint nthreads = 96u;
+    const uint qh = kvh * 3u + sg;
+
+    threadgroup float* s_mem = s_scratch[sg];
+    threadgroup half* p_mem = p_scratch[sg];
+    threadgroup float* d_mem = d_scratch[sg];
+    d_mem[lane * 2u] = 0.0f;
+    d_mem[lane * 2u + 1u] = 0.0f;
+
+    const uint rr = lane / 4u;
+    const uint c0 = (lane % 4u) * EPL;
+    const uint qi = tile_start + rr;
+    const bool row_valid = qi < T;
+    const uint abs_q = start_pos + qi;
+    const uint row_first = (abs_q + 1u > window) ? (abs_q + 1u - window) : 0u;
+    const uint row_end = row_valid ? abs_q + 1u : 0u;
+
+    const uint last_q = min(tile_start + kInklingFlashQ, T) - 1u;
+    const uint first_abs = start_pos + tile_start;
+    const uint key_begin = (first_abs + 1u > window) ? (first_abs + 1u - window) : 0u;
+    const uint key_end = start_pos + last_q + 1u;
+
+    // This lane's row of r (16 floats) for the relative bias.
+    float r_row[16];
+    for (uint m = 0u; m < 16u; ++m) {
+        r_row[m] = row_valid ? float(r[(qi * 24u + qh) * 16u + m]) : 0.0f;
+    }
+
+    // Q for this head, 8 rows x HD, staged through p_mem SB chunks at a time.
+    simdgroup_half8x8 qm[NC];
+    device const half* q_row = q + (qi * 24u + qh) * HD;
+    for (uint c = 0u; c < NC; c += SB) {
+        for (uint i = 0u; i < EPL; ++i) {
+            p_mem[rr * BK + c0 + i] = row_valid ? q_row[c * 8u + c0 + i] : 0.0h;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_load(qm[c + b], p_mem + 8u * b, BK);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    simdgroup_float8x8 om[NC];
+    for (uint c = 0u; c < NC; ++c) {
+        om[c] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+    }
+    // The sink is one extra logit with no value: max = sink, sum = exp(0).
+    float row_max = row_valid ? float(sinks[qi * 24u + qh]) : 0.0f;
+    float row_sum = 1.0f;
+
+    for (uint block = key_begin; block < key_end; block += BK) {
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        inkling2_flash_load_tile(k_cache, k_tile, block, key_end, kvh, ring_cap, tid, nthreads);
+        inkling2_flash_load_tile(v_cache, v_tile, block, key_end, kvh, ring_cap, tid, nthreads);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_float8x8 sm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            sm[b] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+        }
+        for (uint c = 0u; c < NC; ++c) {
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 kb;
+                simdgroup_load(kb, k_tile + 8u * b * HD + c * 8u, HD, ulong2(0, 0), true);
+                simdgroup_multiply_accumulate(sm[b], qm[c], kb, sm[b]);
+            }
+        }
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_store(sm[b], s_mem + 8u * b, BK);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        float scores[EPL];
+        float block_max = -INFINITY;
+        for (uint i = 0u; i < EPL; ++i) {
+            const uint key = block + c0 + i;
+            const bool visible = key >= row_first && key < row_end;
+            float s = -INFINITY;
+            if (visible) {
+                const uint delta = abs_q - key;
+                float rel_b = 0.0f;
+                if (delta < 1024u) {
+                    for (uint m = 0u; m < 16u; ++m) {
+                        rel_b = fma(r_row[m], float(rel_proj[m * 1024u + delta]), rel_b);
+                    }
+                }
+                s = s_mem[rr * BK + c0 + i] * kScale + rel_b;
+            }
+            scores[i] = s;
+            block_max = max(block_max, s);
+        }
+        block_max = max(block_max, simd_shuffle_xor(block_max, 1u));
+        block_max = max(block_max, simd_shuffle_xor(block_max, 2u));
+        const float new_max = max(row_max, block_max);
+        const float alpha = exp(row_max - new_max);
+        float block_sum = 0.0f;
+        for (uint i = 0u; i < EPL; ++i) {
+            const float prob = scores[i] == -INFINITY ? 0.0f : exp(scores[i] - new_max);
+            p_mem[rr * BK + c0 + i] = half(prob);
+            block_sum += prob;
+        }
+        block_sum += simd_shuffle_xor(block_sum, 1u);
+        block_sum += simd_shuffle_xor(block_sum, 2u);
+        row_sum = row_sum * alpha + block_sum;
+        row_max = new_max;
+        const bool rescale = !simd_all(alpha == 1.0f);
+        if (rescale && (lane % 4u) == 0u) {
+            d_mem[rr * 8u + rr] = alpha;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        simdgroup_half8x8 pm[SB];
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_load(pm[b], p_mem + 8u * b, BK);
+        }
+        if (rescale) {
+            simdgroup_float8x8 dm;
+            simdgroup_load(dm, d_mem, 8u);
+            for (uint c = 0u; c < NC; ++c) {
+                simdgroup_float8x8 scaled;
+                simdgroup_multiply(scaled, dm, om[c]);
+                om[c] = scaled;
+            }
+        }
+        for (uint c = 0u; c < NC; ++c) {
+            for (uint b = 0u; b < SB; ++b) {
+                simdgroup_half8x8 vb;
+                simdgroup_load(vb, v_tile + 8u * b * HD + c * 8u, HD);
+                simdgroup_multiply_accumulate(om[c], pm[b], vb, om[c]);
+            }
+        }
+    }
+
+    // Unstage the output SB chunks at a time; each lane divides its own row
+    // and applies the sigmoid gate.
+    const float inv_sum = 1.0f / row_sum;
+    device half* o_row = out + (qi * 24u + qh) * HD;
+    device const half* g_row = gate + (qi * 24u + qh) * HD;
+    for (uint c = 0u; c < NC; c += SB) {
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint b = 0u; b < SB; ++b) {
+            simdgroup_store(om[c + b], s_mem + 8u * b, BK);
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        if (row_valid) {
+            for (uint i = 0u; i < EPL; ++i) {
+                const uint col = c * 8u + c0 + i;
+                const float g = float(g_row[col]);
+                const float sig = 1.0f / (1.0f + exp(-g));
+                o_row[col] = half(s_mem[rr * BK + c0 + i] * inv_sum * sig);
+            }
+        }
+    }
+}

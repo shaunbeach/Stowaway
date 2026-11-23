@@ -13,11 +13,46 @@ import Metal
 /// unchecked-invariant: immutable MTLComputePipelineState is thread-safe across command buffers
 final class BF16GEMV: @unchecked Sendable {
     private let pipeline: MTLComputePipelineState
+    private let tokensPipeline: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.pipeline = try context.pipeline("bf16_gemv_simd",
                                              constants: [],
                                              maxTotalThreadsPerThreadgroup: 256)
+        self.tokensPipeline = try context.pipeline("bf16_gemv_simd_tokens",
+                                                   constants: [],
+                                                   maxTotalThreadsPerThreadgroup: 256)
+    }
+
+    /// `encode` for `tokenCount` contiguous rows of x ([tokenCount, n]) into
+    /// y ([tokenCount, m]) in one dispatch; per token it is bit-identical to
+    /// `encode`.
+    func encodeTokens(commandBuffer: MTLCommandBuffer,
+                      weights: MTLBuffer, weightsOffset: Int = 0,
+                      x: MTLBuffer, xOffset: Int = 0,
+                      y: MTLBuffer, yOffset: Int = 0,
+                      m: UInt32, n: UInt32, tokenCount: Int) throws {
+        precondition(n.isMultiple(of: 64),
+                     "bf16 GEMV expects a column count that is a multiple of 64")
+        guard tokenCount > 0 else { return }
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        encoder.setComputePipelineState(tokensPipeline)
+        encoder.setBuffer(weights, offset: weightsOffset, index: 0)
+        encoder.setBuffer(x, offset: xOffset, index: 1)
+        encoder.setBuffer(y, offset: yOffset, index: 2)
+        var rows = m
+        var columns = n
+        encoder.setBytes(&rows, length: MemoryLayout<UInt32>.size, index: 3)
+        encoder.setBytes(&columns, length: MemoryLayout<UInt32>.size, index: 4)
+        let rowsPerThreadgroup = 8
+        let groups = (Int(m) + rowsPerThreadgroup - 1) / rowsPerThreadgroup
+        encoder.dispatchThreadgroups(
+            MTLSize(width: groups, height: tokenCount, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 32 * rowsPerThreadgroup,
+                                           height: 1, depth: 1))
+        encoder.endEncoding()
     }
 
     func encode(commandBuffer: MTLCommandBuffer,

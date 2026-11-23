@@ -42,3 +42,36 @@ kernel void bf16_gemv_simd(
     accumulator = simd_sum(accumulator);
     if (lane == 0u) y[row] = half(accumulator);
 }
+
+// `bf16_gemv_simd` over a batch of token rows: threadgroup (g, t) computes
+// output rows [8g, 8g + 8) of token t, x and y advancing by `columns` and
+// `rows` per token. Each token's arithmetic is exactly the single-token
+// kernel's, so batching does not change a bit of the result.
+kernel void bf16_gemv_simd_tokens(
+    device const bfloat* weights [[buffer(0)]],
+    device const half*   x       [[buffer(1)]],
+    device half*         y       [[buffer(2)]],
+    constant uint&       rows    [[buffer(3)]],
+    constant uint&       columns [[buffer(4)]],
+    uint2 tg     [[threadgroup_position_in_grid]],
+    uint  sg_idx [[simdgroup_index_in_threadgroup]],
+    uint  lane   [[thread_index_in_simdgroup]]
+) {
+    constexpr uint rows_per_threadgroup = 8;
+    constexpr uint lanes = 32;
+    const uint row = tg.x * rows_per_threadgroup + sg_idx;
+    if (row >= rows) return;
+    device const half* xt = x + tg.y * columns;
+
+    device const bfloat* row_weights = weights + row * columns;
+    float accumulator = 0.0f;
+    for (uint base = 0; base < columns; base += lanes * 2u) {
+        const uint first = base + lane * 2u;
+        accumulator = fma(float(row_weights[first]), float(xt[first]),
+                          accumulator);
+        accumulator = fma(float(row_weights[first + 1u]), float(xt[first + 1u]),
+                          accumulator);
+    }
+    accumulator = simd_sum(accumulator);
+    if (lane == 0u) y[tg.y * rows + row] = half(accumulator);
+}

@@ -843,22 +843,16 @@ extension RealForwardRunner {
         if isFull, let dynTaps = inklingPrefillDynTaps {
             let kDynW = try model.kSConvWeightProj(layer: L)
             let vDynW = try model.vSConvWeightProj(layer: L)
-            for row in 0..<t {
-                try bf16Projection.encode(commandBuffer: cb, weights: kDynW.buffer, weightsOffset: Int(kDynW.offset),
-                                          x: kInBuf, xOffset: row * Int(D) * 2,
-                                          y: dynTaps, yOffset: row * 32 * 2,
-                                          m: 32, n: D)
-            }
+            try bf16Projection.encodeTokens(commandBuffer: cb, weights: kDynW.buffer,
+                                            weightsOffset: Int(kDynW.offset),
+                                            x: kInBuf, y: dynTaps, m: 32, n: D, tokenCount: t)
             try inklingSConv.encodeDynamicPrefill(commandBuffer: cb, x: scratch.kStage,
                                                  staticWeight: kSConvW.buffer, staticWeightOffset: Int(kSConvW.offset),
                                                  dynamicTaps: dynTaps,
                                                  state: inklingSConvState, stateOffset: kStateOffset, channels: 1024, t: UInt32(t))
-            for row in 0..<t {
-                try bf16Projection.encode(commandBuffer: cb, weights: vDynW.buffer, weightsOffset: Int(vDynW.offset),
-                                          x: vInBuf, xOffset: row * Int(D) * 2,
-                                          y: dynTaps, yOffset: row * 32 * 2,
-                                          m: 32, n: D)
-            }
+            try bf16Projection.encodeTokens(commandBuffer: cb, weights: vDynW.buffer,
+                                            weightsOffset: Int(vDynW.offset),
+                                            x: vInBuf, y: dynTaps, m: 32, n: D, tokenCount: t)
             try inklingSConv.encodeDynamicPrefill(commandBuffer: cb, x: scratch.vStage,
                                                  staticWeight: vSConvW.buffer, staticWeightOffset: Int(vSConvW.offset),
                                                  dynamicTaps: dynTaps,

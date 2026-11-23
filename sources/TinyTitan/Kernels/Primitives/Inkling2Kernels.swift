@@ -305,6 +305,7 @@ final class Inkling2AttentionDecode: Sendable {
     private let psoKVPrepPrefill: MTLComputePipelineState
     private let psoSinkProjPrefill: MTLComputePipelineState
     private let psoAttnRelPrefill: MTLComputePipelineState
+    private let psoAttnRelPrefillFlash: MTLComputePipelineState
 
     init(context: MetalContext) throws {
         self.psoQClip = try context.pipeline("inkling2_q_clip")
@@ -318,6 +319,7 @@ final class Inkling2AttentionDecode: Sendable {
         self.psoKVPrepPrefill = try context.pipeline("inkling2_kv_prep_prefill")
         self.psoSinkProjPrefill = try context.pipeline("inkling2_sink_proj_prefill")
         self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill")
+        self.psoAttnRelPrefillFlash = try context.pipeline("inkling2_attn_rel_prefill_flash")
     }
 
     /// `position` and `isFullAttention` select the log-length scale the
@@ -471,9 +473,10 @@ final class Inkling2AttentionDecode: Sendable {
                            startPosition: UInt32,
                            window: UInt32,
                            t: UInt32,
-                           ringCap: UInt32 = 0) throws {
+                           ringCap: UInt32 = 0,
+                           tiled: Bool = Inkling2AttentionDecode.tiledPrefillDefault) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
-        enc.setComputePipelineState(psoAttnRelPrefill)
+        enc.setComputePipelineState(tiled ? psoAttnRelPrefillFlash : psoAttnRelPrefill)
         enc.setBuffer(q, offset: 0, index: 0)
         enc.setBuffer(kCache, offset: kOffset, index: 1)
         enc.setBuffer(vCache, offset: vOffset, index: 2)
@@ -490,10 +493,21 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 9)
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 10)
         enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 11)
-        enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1),
-                                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        if tiled {
+            enc.dispatchThreadgroups(MTLSize(width: (Int(t) + 7) / 8, height: 8, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 96, height: 1, depth: 1))
+        } else {
+            enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        }
         enc.endEncoding()
     }
+
+    /// Prefill attention runs the tiled (flash) kernel unless
+    /// `TINYTITAN_INKLING_FLASH_PREFILL=0` selects the per-key kernel, which
+    /// stays as the reference the tiled one is tested against.
+    static let tiledPrefillDefault: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_FLASH_PREFILL"] != "0"
 }
 
 final class Inkling2SConv: Sendable {
