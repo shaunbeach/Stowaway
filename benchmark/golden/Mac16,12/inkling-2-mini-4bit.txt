@@ -1,0 +1,28 @@
+# prompt:      Explain what a mutex is and when you would use one.
+# max-new:     96
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      inkling-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      cfa8f503
+---
+
+
+sobes.tech AI
+
+Answer from AI
+
+A mutex (mutual exclusion) is a synchronization primitive that allows only one thread to access a shared resource at a time. It is used to prevent race conditions when multiple threads try to modify the same data simultaneously.
+
+Example in Go:
+
+```
+var mu sync.Mutex
+var counter int
+
+func increment() {
+    mu.Lock()
+    defer mu.Unlock()
+    counter++
+}
+

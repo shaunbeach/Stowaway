@@ -10,7 +10,7 @@
 #
 # Targets: ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8,
 # agentworld-4, agentworld-8, katcoder-4, katcoder-8, and the dense
-# qwen35-{2b,4b,9b}-{4,8}. The katcoder and qwen35 targets are declared whether
+# qwen35-{2b,4b,9b}-{4,8}, and inkling-4. The katcoder and qwen35 targets are declared whether
 # or not their install is present: a target is inert until the directory is
 # there, and release.sh demands the baseline as soon as it is.
 # Bare 4 and 8 still mean
@@ -308,7 +308,10 @@ for t in "${targets[@]+"${targets[@]}"}"; do
     qwen35-4b-8) dir="qwen3.5_4B_8Bit"; file="qwen3.5-4b-8bit.txt"; q=8 ;;
     qwen35-9b-4) dir="qwen3.5_9B_4Bit"; file="qwen3.5-9b-4bit.txt"; q=4 ;;
     qwen35-9b-8) dir="qwen3.5_9B_8Bit"; file="qwen3.5-9b-8bit.txt"; q=8 ;;
-    *) echo "unknown target: $t (ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8, agentworld-4, agentworld-8, katcoder-4, katcoder-8, qwen35-2b-4, qwen35-2b-8, qwen35-4b-4, qwen35-4b-8, qwen35-9b-4, qwen35-9b-8)" >&2
+    # Inkling 2 Mini: the looped core, block residuals, short convolutions and
+    # relative attention reach none of the Qwen kernels' paths.
+    inkling-4)  dir="inkling-2-mini_4Bit"; file="inkling-2-mini-4bit.txt"; q=4 ;;
+    *) echo "unknown target: $t (ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8, agentworld-4, agentworld-8, katcoder-4, katcoder-8, qwen35-2b-4, qwen35-2b-8, qwen35-4b-4, qwen35-4b-8, qwen35-9b-4, qwen35-9b-8, inkling-4)" >&2
        status=1; continue ;;
   esac
   model="$MODELS_DIR/$dir"

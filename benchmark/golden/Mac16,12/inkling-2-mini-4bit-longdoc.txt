@@ -1,0 +1,19 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      inkling-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      cfa8f503
+---
+
+## 2026-08-28 — the ANE decode gap is a cache-eviction artifact, not a decode cost
+
+Measured on the release M3, 4-bit, 512-token generation, interleaved arms,
+fresh server per run, prompt cache off, greedy, seed 41, the pinned 10,141-token
+prompt, commit `895844a`:
+
+| Arm | Prefill | Decode |
+| --- | ---: | ---: |
+| GPU | 132.90 s | 8.70 tok/s |
+| ANE
