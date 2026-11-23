@@ -95,6 +95,12 @@ flowchart LR
 * **Speed:** **~26 – 27 tok/s** (pure GPU speed, 0 ms SSD reads).
 * **Tradeoff:** On intricate code or complex multi-step math, replacing the primary specialist can cause semantic drift or infinite repetitive loops (e.g., `def fib(n): return fib(n)`).
 
+### The budget (`--hotrod-budget`)
+A stand-in is taken only when `routing weight × (missing expert's logit − stand-in's logit) ≤ budget`, so the budget caps how far from the router's choice a substitution may stray. Its units follow each family's routing weights (Inkling's eight weights sum to 8, Qwen's to 1), so the default is measured per family (`RealForwardRunner.defaultHotRodBudget`):
+
+* **Inkling 2 Mini:** 1 on the mixed build, 0.25 on all-4-bit ([docs/inkling-2-mini.md](inkling-2-mini.md)).
+* **Every other family:** unbounded (any substitution allowed beyond rank 0), which is what the speeds above were measured with; not yet calibrated.
+
 ---
 
 ## 5. Workload Selection Matrix
