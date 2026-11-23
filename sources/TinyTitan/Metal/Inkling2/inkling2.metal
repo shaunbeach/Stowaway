@@ -244,10 +244,22 @@ kernel void inkling2_sconv_dynamic(
     x[c] = half((x_val + acc_static + acc_dyn) * inv_3);
 }
 
+// Log-length attention scaling of full-attention layers (log_scaling_n_floor
+// 8192, log_scaling_alpha 0.1): q and r are multiplied by
+// tau = 1 + alpha * ln(max(1, (pos + 1) / floor)) after their L2 clip, as
+// llama.cpp's inkling2 graph does. tau is exactly 1 below 8192 tokens, where
+// the multiply is skipped so short-context output is unchanged.
+static inline float inkling2_log_tau(uint pos) {
+    const float n = float(pos + 1u) / 8192.0f;
+    return n > 1.0f ? 1.0f + 0.1f * log(n) : 1.0f;
+}
+
 // Per-head Q L2 clipping with scale
 kernel void inkling2_q_clip(
     device half*        q     [[buffer(0)]], // inout: [24, 128]
     device const float* scale [[buffer(1)]], // [24, 128]
+    constant uint&      position  [[buffer(2)]],
+    constant uint&      apply_tau [[buffer(3)]], // 1 on full-attention layers
     uint h [[thread_position_in_grid]]
 ) {
     if (h >= 24u) return;
@@ -267,12 +279,22 @@ kernel void inkling2_q_clip(
             qh[d] = half(float(qh[d]) * factor);
         }
     }
+    if (apply_tau != 0u) {
+        const float tau = inkling2_log_tau(position);
+        if (tau != 1.0f) {
+            for (uint d = 0; d < 128u; ++d) {
+                qh[d] = half(float(qh[d]) * tau);
+            }
+        }
+    }
 }
 
 // Per-head R L2 clipping with scale
 kernel void inkling2_r_clip(
     device half*        r     [[buffer(0)]], // inout: [24, 16]
     device const float* scale [[buffer(1)]], // [24, 16]
+    constant uint&      position  [[buffer(2)]],
+    constant uint&      apply_tau [[buffer(3)]], // 1 on full-attention layers
     uint h [[thread_position_in_grid]]
 ) {
     if (h >= 24u) return;
@@ -290,6 +312,14 @@ kernel void inkling2_r_clip(
         float factor = threshold / norm;
         for (uint d = 0; d < 16u; ++d) {
             rh[d] = half(float(rh[d]) * factor);
+        }
+    }
+    if (apply_tau != 0u) {
+        const float tau = inkling2_log_tau(position);
+        if (tau != 1.0f) {
+            for (uint d = 0; d < 16u; ++d) {
+                rh[d] = half(float(rh[d]) * tau);
+            }
         }
     }
 }
@@ -624,6 +654,8 @@ kernel void inkling2_q_clip_prefill(
     device half*        q     [[buffer(0)]], // inout: [T, 24, 128]
     device const float* scale [[buffer(1)]], // [24, 128]
     constant uint&      T     [[buffer(2)]],
+    constant uint&      start_pos [[buffer(3)]],
+    constant uint&      apply_tau [[buffer(4)]], // 1 on full-attention layers
     uint tg_idx [[threadgroup_position_in_grid]]
 ) {
     const uint h = tg_idx % 24u;
@@ -645,6 +677,14 @@ kernel void inkling2_q_clip_prefill(
             qh[d] = half(float(qh[d]) * factor);
         }
     }
+    if (apply_tau != 0u) {
+        const float tau = inkling2_log_tau(start_pos + t);
+        if (tau != 1.0f) {
+            for (uint d = 0; d < 128u; ++d) {
+                qh[d] = half(float(qh[d]) * tau);
+            }
+        }
+    }
 }
 
 // Per-head R L2 clipping with scale for T tokens
@@ -652,6 +692,8 @@ kernel void inkling2_r_clip_prefill(
     device half*        r     [[buffer(0)]], // inout: [T, 24, 16]
     device const float* scale [[buffer(1)]], // [24, 16]
     constant uint&      T     [[buffer(2)]],
+    constant uint&      start_pos [[buffer(3)]],
+    constant uint&      apply_tau [[buffer(4)]], // 1 on full-attention layers
     uint tg_idx [[threadgroup_position_in_grid]]
 ) {
     const uint h = tg_idx % 24u;
@@ -671,6 +713,14 @@ kernel void inkling2_r_clip_prefill(
         float factor = threshold / norm;
         for (uint d = 0; d < 16u; ++d) {
             rh[d] = half(float(rh[d]) * factor);
+        }
+    }
+    if (apply_tau != 0u) {
+        const float tau = inkling2_log_tau(start_pos + t);
+        if (tau != 1.0f) {
+            for (uint d = 0; d < 16u; ++d) {
+                rh[d] = half(float(rh[d]) * tau);
+            }
         }
     }
 }

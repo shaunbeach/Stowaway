@@ -210,9 +210,11 @@ extension RealForwardRunner {
                                        weights: sinkW.buffer, weightsOffset: Int(sinkW.offset),
                                        sinks: inklingSinks)
         try inklingAttn.encodeQClip(commandBuffer: cb, q: qScratch,
-                                    scale: qClipW.buffer, scaleOffset: Int(qClipW.offset))
+                                    scale: qClipW.buffer, scaleOffset: Int(qClipW.offset),
+                                    position: UInt32(position), isFullAttention: isFull)
         try inklingAttn.encodeRClip(commandBuffer: cb, r: inklingR,
-                                    scale: rClipW.buffer, scaleOffset: Int(rClipW.offset))
+                                    scale: rClipW.buffer, scaleOffset: Int(rClipW.offset),
+                                    position: UInt32(position), isFullAttention: isFull)
         try rotate(&cb, role: "inkling_proj_q_r_gate")
 
         try encodeRoleGEMV(commandBuffer: cb, projection: k,
@@ -825,9 +827,11 @@ extension RealForwardRunner {
                                               weights: sinkW.buffer, weightsOffset: Int(sinkW.offset),
                                               sinks: inklingPrefillSinks, t: UInt32(t))
         try inklingAttn.encodeQClipPrefill(commandBuffer: cb, q: scratch.q,
-                                           scale: qClipW.buffer, scaleOffset: Int(qClipW.offset), t: UInt32(t))
+                                           scale: qClipW.buffer, scaleOffset: Int(qClipW.offset), t: UInt32(t),
+                                           startPosition: UInt32(startPosition), isFullAttention: isFull)
         try inklingAttn.encodeRClipPrefill(commandBuffer: cb, r: inklingPrefillR,
-                                           scale: rClipW.buffer, scaleOffset: Int(rClipW.offset), t: UInt32(t))
+                                           scale: rClipW.buffer, scaleOffset: Int(rClipW.offset), t: UInt32(t),
+                                           startPosition: UInt32(startPosition), isFullAttention: isFull)
 
         try encodeAffineProjection(commandBuffer: cb, family: .kv, weightBits: model.kvProjectionWeightBits,
                                    weights: k, x: kInBuf, y: scratch.kStage, rows: 1024, columns: Int(D),

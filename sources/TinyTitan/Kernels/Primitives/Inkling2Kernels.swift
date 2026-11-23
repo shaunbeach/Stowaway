@@ -320,42 +320,66 @@ final class Inkling2AttentionDecode: Sendable {
         self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill")
     }
 
-    func encodeQClip(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0) throws {
+    /// `position` and `isFullAttention` select the log-length scale the
+    /// full-attention layers apply after the clip (`inkling2_log_tau`).
+    func encodeQClip(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0,
+                position: UInt32, isFullAttention: Bool) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoQClip)
         enc.setBuffer(q, offset: 0, index: 0)
         enc.setBuffer(scale, offset: scaleOffset, index: 1)
+        var pos = position
+        var applyTau: UInt32 = isFullAttention ? 1 : 0
+        enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 3)
         enc.dispatchThreads(MTLSize(width: 24, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
         enc.endEncoding()
     }
 
-    func encodeQClipPrefill(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32) throws {
+    func encodeQClipPrefill(commandBuffer: MTLCommandBuffer, q: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32,
+                       startPosition: UInt32, isFullAttention: Bool) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoQClipPrefill)
         enc.setBuffer(q, offset: 0, index: 0)
         enc.setBuffer(scale, offset: scaleOffset, index: 1)
         var tVar = t
+        var start = startPosition
+        var applyTau: UInt32 = isFullAttention ? 1 : 0
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.setBytes(&start, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 4)
         enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
     }
 
-    func encodeRClip(commandBuffer: MTLCommandBuffer, r: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0) throws {
+    /// `position` and `isFullAttention` select the log-length scale the
+    /// full-attention layers apply after the clip (`inkling2_log_tau`).
+    func encodeRClip(commandBuffer: MTLCommandBuffer, r: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0,
+                position: UInt32, isFullAttention: Bool) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoRClip)
         enc.setBuffer(r, offset: 0, index: 0)
         enc.setBuffer(scale, offset: scaleOffset, index: 1)
+        var pos = position
+        var applyTau: UInt32 = isFullAttention ? 1 : 0
+        enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 3)
         enc.dispatchThreads(MTLSize(width: 24, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 24, height: 1, depth: 1))
         enc.endEncoding()
     }
 
-    func encodeRClipPrefill(commandBuffer: MTLCommandBuffer, r: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32) throws {
+    func encodeRClipPrefill(commandBuffer: MTLCommandBuffer, r: MTLBuffer, scale: MTLBuffer, scaleOffset: Int = 0, t: UInt32,
+                       startPosition: UInt32, isFullAttention: Bool) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoRClipPrefill)
         enc.setBuffer(r, offset: 0, index: 0)
         enc.setBuffer(scale, offset: scaleOffset, index: 1)
         var tVar = t
+        var start = startPosition
+        var applyTau: UInt32 = isFullAttention ? 1 : 0
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 2)
+        enc.setBytes(&start, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&applyTau, length: MemoryLayout<UInt32>.size, index: 4)
         enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
         enc.endEncoding()
     }
