@@ -1,0 +1,18 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      inkling-mixed (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      11c52fae
+---
+
+## 2026-09-01 — the ANE prefill gate is now a measured number
+
+The gate was `>= 1.5x`, a round number chosen before anything was measured.
+It is now `>= 1.8x`, and the reason is a measurement rather than a preference.
+
+**The ANE path is not free.** It costs 0.023 s per generated token, and it
+costs it *every* token, so the break-even is a fixed number of tokens:
+
+    0.023 s/token x N tokens = 215 s of

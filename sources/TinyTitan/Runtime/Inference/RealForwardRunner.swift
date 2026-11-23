@@ -481,11 +481,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// prefills: 0.25 drifts KL 0.019 / 0.010 from HotRod off with perplexity
     /// unchanged within noise, and lifts decode after a 3.7k-token prompt
     /// from 5.1 to 8.1 tok/s; 1 drifts 0.027 / 0.018 for 9.3 tok/s; 4 and
-    /// above cost +4-7% perplexity. Families not yet measured keep the
+    /// above cost +4-7% perplexity. The mixed build (8-bit attention,
+    /// embedding and head over 4-bit experts) takes 1: it drifts 0.026 /
+    /// 0.022 from the 8-bit reference (all-4-bit with HotRod off: 0.037 /
+    /// 0.033) for 6.4-6.7 tok/s at 3.7k. Families not yet measured keep the
     /// former unbounded budget.
-    static func defaultHotRodBudget(for family: ModelFamily) -> Float {
+    static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4) -> Float {
         switch family {
-        case .inkling2: return 0.25
+        case .inkling2: return attentionBits >= 8 ? 1 : 0.25
         default: return 1e30
         }
     }
@@ -547,7 +550,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
-            ?? Self.defaultHotRodBudget(for: model.config.family)
+            ?? Self.defaultHotRodBudget(for: model.config.family,
+                                        attentionBits: model.qoProjectionWeightBits)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
