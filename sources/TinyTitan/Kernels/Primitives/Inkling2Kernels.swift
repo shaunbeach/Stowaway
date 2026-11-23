@@ -412,7 +412,8 @@ final class Inkling2AttentionDecode: Sendable {
                     gate: MTLBuffer,
                     out: MTLBuffer,
                     position: UInt32,
-                    window: UInt32) throws {
+                    window: UInt32,
+                    ringCap: UInt32 = 0) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoAttnRel)
         enc.setBuffer(q, offset: 0, index: 0)
@@ -425,8 +426,10 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBuffer(out, offset: 0, index: 7)
         var pos = position
         var win = window
+        var ring = ringCap
         enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 8)
         enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 9)
+        enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 10)
         enc.dispatchThreadgroups(MTLSize(width: 24, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.endEncoding()
@@ -443,7 +446,8 @@ final class Inkling2AttentionDecode: Sendable {
                            out: MTLBuffer,
                            startPosition: UInt32,
                            window: UInt32,
-                           t: UInt32) throws {
+                           t: UInt32,
+                           ringCap: UInt32 = 0) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
         enc.setComputePipelineState(psoAttnRelPrefill)
         enc.setBuffer(q, offset: 0, index: 0)
@@ -457,9 +461,11 @@ final class Inkling2AttentionDecode: Sendable {
         var pos = startPosition
         var win = window
         var tVar = t
+        var ring = ringCap
         enc.setBytes(&pos, length: MemoryLayout<UInt32>.size, index: 8)
         enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 9)
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 10)
+        enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 11)
         enc.dispatchThreadgroups(MTLSize(width: 24 * Int(t), height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.endEncoding()

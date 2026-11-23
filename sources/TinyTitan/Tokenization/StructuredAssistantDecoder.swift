@@ -43,6 +43,10 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     private var label = ""
     private var emittedCalls = 0
     private var failed = false
+    private var inklingToolHeader = ""
+    private var afterMessageModel = false
+    private let inklingMessageModelID: Int32?
+    private let inklingContentTextID: Int32?
 
     /// `startsInThought` is true when the rendered prompt already opened a
     /// `<think>` block: the model's first token is then reasoning, and it
@@ -62,6 +66,13 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         self.parsesToolCalls = parsesToolCalls
         self.idGenerator = idGenerator
         self.channel = startsInThought ? .thought : .visible
+        if tokenizer.dialect == .inkling {
+            self.inklingMessageModelID = tokenizer.specialTokenID("<|message_model|>")
+            self.inklingContentTextID = tokenizer.specialTokenID("<|content_text|>")
+        } else {
+            self.inklingMessageModelID = nil
+            self.inklingContentTextID = nil
+        }
     }
 
     /// The decoder a generation's output runs through. Both engines ask this
@@ -132,6 +143,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         guard !failed else { throw ToolCallParserError.malformed }
         if tokenizer.dialect == .gemma {
             return try consumeGemma(tokenID: tokenID, delta: delta)
+        }
+        if tokenizer.dialect == .inkling {
+            return try consumeInkling(tokenID: tokenID, delta: delta)
         }
         return try consumeChatML(tokenID: tokenID, delta: delta)
     }
@@ -292,6 +306,108 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         return []
     }
 
+    /// ThinkingMachines Inkling 2 transitions: `<|content_thinking|>`…`<|end_message|>`
+    /// carry reasoning, and `<|content_invoke_tool_json|>`…`<|end_message|>` buffer tokens
+    /// for the JSON tool-call parser. Special added tokens are swallowed.
+    private func consumeInkling(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent] {
+        if parsesToolCalls, let events = try consumeInklingToolToken(tokenID: tokenID, delta: delta) {
+            return events
+        }
+        if tokenID == tokenizer.thinkStartID {
+            afterMessageModel = false
+            inklingToolHeader = ""
+            var events: [StructuredAssistantEvent] = []
+            if !delta.isEmpty { events += channelEvents(delta) }
+            channel = .thought
+            trimsLeadingNewlines = false
+            return events
+        }
+        if channel == .thought && tokenID == tokenizer.thinkEndID {
+            var events: [StructuredAssistantEvent] = []
+            if !delta.isEmpty { events += channelEvents(delta) }
+            channel = .visible
+            trimsLeadingNewlines = true
+            return events
+        }
+        if tokenID == inklingMessageModelID {
+            var events: [StructuredAssistantEvent] = []
+            if !delta.isEmpty { events += channelEvents(delta) }
+            if parsesToolCalls {
+                afterMessageModel = true
+                inklingToolHeader = ""
+            }
+            return events
+        }
+        if tokenID == inklingContentTextID {
+            var events: [StructuredAssistantEvent] = []
+            if afterMessageModel {
+                afterMessageModel = false
+                if !inklingToolHeader.isEmpty {
+                    events += channelEvents(inklingToolHeader)
+                    inklingToolHeader = ""
+                }
+            }
+            if !delta.isEmpty { events += channelEvents(delta) }
+            return events
+        }
+        if tokenID == tokenizer.eosID || tokenID == tokenizer.channelEndID {
+            var events: [StructuredAssistantEvent] = []
+            if afterMessageModel && !inklingToolHeader.isEmpty {
+                events += channelEvents(inklingToolHeader)
+                inklingToolHeader = ""
+                afterMessageModel = false
+            }
+            if !delta.isEmpty { events += channelEvents(delta) }
+            return events
+        }
+        if afterMessageModel {
+            inklingToolHeader += delta
+            let couldBeTool = allowedTools.contains { $0.hasPrefix(inklingToolHeader) }
+            if !couldBeTool {
+                afterMessageModel = false
+                let text = inklingToolHeader
+                inklingToolHeader = ""
+                return channelEvents(text)
+            }
+            return []
+        }
+        return channelEvents(delta)
+    }
+
+    private func consumeInklingToolToken(tokenID: Int32, delta: String) throws -> [StructuredAssistantEvent]? {
+        if tokenID == tokenizer.toolCallStartID {
+            guard toolTokens == nil else {
+                failed = true
+                throw ToolCallParserError.malformed
+            }
+            afterMessageModel = false
+            inklingToolHeader = ""
+            toolTokens = []
+            return []
+        }
+        if tokenID == tokenizer.toolCallEndID, let tokens = toolTokens {
+            toolTokens = nil
+            let text = tokenizer.decode(tokens, skipSpecialTokens: false)
+            do {
+                let call = try InklingToolCallParser().parse(
+                    text, allowedTools: allowedTools, id: idGenerator())
+                emittedCalls += 1
+                return [.toolCall(call)]
+            } catch {
+                failed = true
+                throw error
+            }
+        }
+        guard var tokens = toolTokens else { return nil }
+        tokens.append(tokenID)
+        guard tokens.count * MemoryLayout<Int32>.size <= InklingToolCallParser.maximumBytes else {
+            failed = true
+            throw ToolCallParserError.oversized
+        }
+        toolTokens = tokens
+        return []
+    }
+
     /// Routes the detokenizer's final buffered bytes through the current
     /// channel: a thought's tail is reasoning, and an unfinished tool call's
     /// tail never becomes visible.
@@ -299,6 +415,12 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         guard !failed else { throw ToolCallParserError.malformed }
         guard toolTokens == nil else { return [] }
         if tokenizer.dialect == .gemma { return gemmaRoute(text) }
+        if tokenizer.dialect == .inkling, afterMessageModel, !inklingToolHeader.isEmpty {
+            let pending = inklingToolHeader + text
+            inklingToolHeader = ""
+            afterMessageModel = false
+            return channelEvents(pending)
+        }
         return channelEvents(text)
     }
 

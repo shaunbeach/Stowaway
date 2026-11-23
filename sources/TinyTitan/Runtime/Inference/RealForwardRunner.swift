@@ -625,7 +625,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      config: cfg,
                                      maxContext: maxContext,
                                      slots: slots,
-                                     fp16RingEnabled: cfg.family == .inkling2 ? false : useFP16Ring,
+                                     fp16RingEnabled: useFP16Ring,
                                      precision: cfg.family == .inkling2 ? .fp16 : runtimeConfiguration.kvCachePrecision,
                                      slidingWindow: cfg.slidingWindow,
                                      maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens)

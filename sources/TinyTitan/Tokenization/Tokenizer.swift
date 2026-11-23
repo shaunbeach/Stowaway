@@ -170,6 +170,17 @@ public struct GFTokenizer: @unchecked Sendable {
                 }
             }
         }
+        if dialect == .inkling {
+            for token in [
+                "<|message_user|>", "<|message_model|>", "<|message_system|>",
+                "<|message_tool|>", "<|content_text|>", "<|content_image|>",
+                "<|content_xml|>", "<|content_tool_error|>", "<|begin_of_text|>",
+            ] {
+                if let tid = Self.specialTokenID(tokenizer, token) {
+                    ids.insert(Int32(tid))
+                }
+            }
+        }
         return ids
     }
     public let thinkingMode: ModelThinkingMode
@@ -275,25 +286,11 @@ public struct GFTokenizer: @unchecked Sendable {
         let decoder = try GFByteLevelDecoderConfiguration.load(
             from: folder.appendingPathComponent("tokenizer.json"),
             tokenizer: underlying)
-        var template = chatTemplate
-        if template == nil {
-            let jinjaURL = folder.appendingPathComponent("chat_template.jinja")
-            if let raw = try? String(contentsOf: jinjaURL, encoding: .utf8) {
-                template = raw
-            } else {
-                let configURL = folder.appendingPathComponent("tokenizer_config.json")
-                if let data = try? Data(contentsOf: configURL),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let raw = json["chat_template"] as? String {
-                    template = raw
-                }
-            }
-        }
         return try GFTokenizer(tokenizer: underlying,
                                byteLevelDecoderConfiguration: decoder,
                                thinkingMode: thinkingMode,
                                reasoningEffort: reasoningEffort,
-                               chatTemplate: template.map(Self.sanitizeChatTemplate))
+                               chatTemplate: chatTemplate.map(Self.sanitizeChatTemplate))
     }
 
     /// Sanitizes Jinja chat templates for `swift-jinja` compatibility.
@@ -507,10 +504,15 @@ public struct GFTokenizer: @unchecked Sendable {
 
     /// Resolves a token string to its ID, rejecting the unk-token fallback
     /// some tokenizers substitute for out-of-vocabulary strings.
-    private static func specialTokenID(_ tokenizer: any Tokenizer, _ token: String) -> Int? {
+    static func specialTokenID(_ tokenizer: any Tokenizer, _ token: String) -> Int? {
         guard let id = tokenizer.convertTokenToId(token),
               tokenizer.convertIdToToken(id) == token else { return nil }
         return id
+    }
+
+    /// Resolves a token string to its 32-bit ID using this tokenizer.
+    public func specialTokenID(_ token: String) -> Int32? {
+        Self.specialTokenID(tokenizer, token).map(Int32.init)
     }
 
     /// The model's padded embedding/lm_head row count. The tokenizer's own
@@ -769,7 +771,7 @@ public struct GFTokenizer: @unchecked Sendable {
             thinkStartID: thinkStart,
             thinkEndID: endMessage,
             stopTokenIDs: [eos, pad],
-            vocabSize: max(Self.derivedVocabSize(tokenizer) ?? 0, 201_024))
+            vocabSize: Self.derivedVocabSize(tokenizer) ?? 200_058)
     }
 
     /// Encode UTF-8 text to token IDs.

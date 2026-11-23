@@ -718,7 +718,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                            runtimeConfiguration: runtime)
         }
         let scratches = try (0..<effectiveSlots).map { _ in
-            try RawCompletionScratch(context: context, vocab: model.config.vocabSize,
+            try RawCompletionScratch(context: context, vocab: model.config.unpaddedVocabSize,
                                      logitSoftcap: Float(model.config.finalLogitSoftcap))
         }
         let vision = try ServerVision.resolve(options: visionOptions,
@@ -1389,7 +1389,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // is built once per model.
         if let node = request.jsonSchema {
             config.constraint = JSONConstraint(table: structuredOutputTable(), node: node,
-                                               vocab: model.config.vocabSize)
+                                               vocab: model.config.unpaddedVocabSize)
         }
 
         // The full render, not the cache-trimmed suffix, decides whether the

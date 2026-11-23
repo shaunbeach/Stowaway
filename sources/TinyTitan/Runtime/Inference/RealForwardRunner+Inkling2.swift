@@ -261,6 +261,7 @@ extension RealForwardRunner {
         let valueView = kv.valueView(layer: kvLayer, slot: slot, validTokenCount: position + 1)
         let relProjW = try model.relLogitsProj(layer: L)
         let window: UInt32 = isFull ? UInt32(position + 1) : 1024
+        let ringCap = kv.ringCapacity(layer: kvLayer)
         try inklingAttn.encodeAttn(commandBuffer: cb, q: qScratch,
                                    kCache: keyView.buffer, kOffset: keyView.offset,
                                    vCache: valueView.buffer, vOffset: valueView.offset,
@@ -270,7 +271,8 @@ extension RealForwardRunner {
                                    gate: inklingGate,
                                    out: attnOut,
                                    position: UInt32(position),
-                                   window: window)
+                                   window: window,
+                                   ringCap: UInt32(ringCap))
         try rotate(&cb, role: "inkling_attn_rel_decode")
 
         // 4. Output projection & Attn SConv
@@ -578,7 +580,7 @@ extension RealForwardRunner {
             let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
             let fNorm = try model.finalNorm()
             let lm = try model.lmHead()
-            let vocabUnpadded: UInt32 = 200_058
+            let vocabUnpadded: UInt32 = UInt32(cfg.unpaddedVocabSize)
             guard let headCB = ctx.queue.makeCommandBuffer() else {
                 throw ModelError.residentBufferWrapFailed
             }
@@ -867,10 +869,25 @@ extension RealForwardRunner {
         }
         try inklingAttn.encodeKVPrepPrefill(commandBuffer: cb, k: scratch.kStage, v: scratch.vStage, t: UInt32(t))
 
-        let kTarget = kv.kRange(layer: kvLayer, start: startPosition, count: t, slot: slot)
-        let vTarget = kv.vRange(layer: kvLayer, start: startPosition, count: t, slot: slot)
-        blitCopy(commandBuffer: cb, from: scratch.kStage, to: kTarget.buffer, toOffset: kTarget.offset, byteCount: t * 1024 * 2)
-        blitCopy(commandBuffer: cb, from: scratch.vStage, to: vTarget.buffer, toOffset: vTarget.offset, byteCount: t * 1024 * 2)
+        let capacity = kv.capacity(layer: kvLayer)
+        let ringCap = kv.ringCapacity(layer: kvLayer)
+        let physicalStart = startPosition % capacity
+        let firstSpan = min(t, capacity - physicalStart)
+        let kTarget = kv.kRange(layer: kvLayer, start: startPosition, count: firstSpan, slot: slot)
+        let vTarget = kv.vRange(layer: kvLayer, start: startPosition, count: firstSpan, slot: slot)
+        blitCopy(commandBuffer: cb, from: scratch.kStage, to: kTarget.buffer, toOffset: kTarget.offset, byteCount: firstSpan * 1024 * 2)
+        blitCopy(commandBuffer: cb, from: scratch.vStage, to: vTarget.buffer, toOffset: vTarget.offset, byteCount: firstSpan * 1024 * 2)
+
+        if firstSpan < t {
+            let secondCount = t - firstSpan
+            let secondStart = startPosition + firstSpan
+            let kTarget2 = kv.kRange(layer: kvLayer, start: secondStart, count: secondCount, slot: slot)
+            let vTarget2 = kv.vRange(layer: kvLayer, start: secondStart, count: secondCount, slot: slot)
+            blitCopy(commandBuffer: cb, from: scratch.kStage, fromOffset: firstSpan * 1024 * 2,
+                     to: kTarget2.buffer, toOffset: kTarget2.offset, byteCount: secondCount * 1024 * 2)
+            blitCopy(commandBuffer: cb, from: scratch.vStage, fromOffset: firstSpan * 1024 * 2,
+                     to: vTarget2.buffer, toOffset: vTarget2.offset, byteCount: secondCount * 1024 * 2)
+        }
 
         // 3. Attention Execution
         let keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
@@ -887,7 +904,8 @@ extension RealForwardRunner {
                                           out: scratch.attentionOutput,
                                           startPosition: UInt32(startPosition),
                                           window: window,
-                                          t: UInt32(t))
+                                          t: UInt32(t),
+                                          ringCap: UInt32(ringCap))
 
         // 4. Output projection & Attn SConv
         let o = try model.oProj(layer: L)
@@ -1102,7 +1120,7 @@ extension RealForwardRunner {
             let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
             let fNorm = try model.finalNorm()
             let lm = try model.lmHead()
-            let vocabUnpadded: UInt32 = 200_058
+            let vocabUnpadded: UInt32 = UInt32(cfg.unpaddedVocabSize)
             let lastTokenOffset = (t - 1) * Int(D) * MemoryLayout<Float16>.stride
 
             if useFusedHeadForThisToken {

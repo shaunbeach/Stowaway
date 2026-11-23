@@ -730,9 +730,11 @@ public enum OpenAIRequestValidator {
                 // request and `--reasoning` cannot disagree about what a
                 // model does with a level it lacks.
                 let efforts = supported.filter { $0 != .off && $0 != .on }
+                let whenOnLevel = reasoningProfile.effectiveEffort.flatMap { ReasoningLevel(rawValue: $0.rawValue) }
+                    ?? (efforts.contains(.medium) ? .medium : efforts.last)
                 let applied = ReasoningFallback.effectiveLevel(
                     requested, supported: supported,
-                    whenOn: efforts.last)
+                    whenOn: whenOnLevel)
                 // This is what makes a mid-session switch real: the level is
                 // carried into generation, which resolves a tokenizer for it
                 // rather than re-rendering with the loaded one.
@@ -741,11 +743,11 @@ public enum OpenAIRequestValidator {
                     effort: applied == .off
                         ? nil
                         : ModelReasoningEffort(rawValue: applied.rawValue))
-                if applied != requested {
+                if applied != requested && requested != .on {
+                    let suppList = supported.map(\.displayName).joined(separator: ", ")
                     reasoningNotes.append(
                         "reasoning level '\(effortRaw)' is not supported by this model; "
-                        + "applied \(applied.displayName) instead (supports: "
-                        + supported.map(\.displayName).joined(separator: ", ") + ")")
+                        + "applied \(applied.displayName) instead (supports: \(suppList))")
                 }
             } else {
                 // Unintelligible, not impossible: keep what the model was

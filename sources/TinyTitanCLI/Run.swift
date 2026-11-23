@@ -268,7 +268,7 @@ public func run(args: Args,
             maxContext: args.maxContext,
             runtimeConfiguration: runtime)
         let scratch = try RawCompletionScratch(context: context,
-                                               vocab: model.config.vocabSize,
+                                               vocab: model.config.unpaddedVocabSize,
                                                logitSoftcap: Float(model.config.finalLogitSoftcap))
         let stats = try await runRawCompletion(
             producer: runner,

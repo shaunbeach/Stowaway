@@ -997,6 +997,11 @@ public struct ArchConfig: Sendable, Equatable {
         return shapes
     }
 
+    public var unpaddedVocabSize: Int {
+        if family == .inkling2 { return 200_058 }
+        return vocabSize
+    }
+
     public var kvLayersCount: Int {
         if family == .inkling2 { return 48 }
         return numLayers

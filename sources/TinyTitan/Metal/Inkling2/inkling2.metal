@@ -357,6 +357,7 @@ kernel void inkling2_attn_rel_decode(
     device half*         out       [[buffer(7)]], // [24, 128]
     constant uint&       position  [[buffer(8)]], // 0-based token index (N = position + 1)
     constant uint&       window    [[buffer(9)]], // 1024 for SWA, or N for full
+    constant uint&       ring_cap  [[buffer(10)]], // ring capacity (0 for full linear)
     uint tid [[thread_position_in_threadgroup]], // 0...127
     uint h   [[threadgroup_position_in_grid]]    // 0...23 (Q head)
 ) {
@@ -392,7 +393,8 @@ kernel void inkling2_attn_rel_decode(
     float acc = 0.0f;
 
     for (uint j = j_start; j < N; ++j) {
-        device const half* kj = k_cache + j * 1024u + kv_head * 128u;
+        const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
+        device const half* kj = k_cache + phys_j * 1024u + kv_head * 128u;
         float elem = q_val * float(kj[tid]);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
@@ -405,7 +407,7 @@ kernel void inkling2_attn_rel_decode(
         float rel_b = delta < 1024u ? shared_rel_bias[delta] : 0.0f;
         float score = dot * 0.08838834764831845f + rel_b;
 
-        device const half* vj = v_cache + j * 1024u + kv_head * 128u;
+        device const half* vj = v_cache + phys_j * 1024u + kv_head * 128u;
         float new_m = max(m_run, score);
         float factor_old = exp(m_run - new_m);
         float factor_new = exp(score - new_m);
@@ -742,6 +744,7 @@ kernel void inkling2_attn_rel_prefill(
     constant uint&       start_pos [[buffer(8)]],
     constant uint&       window    [[buffer(9)]],
     constant uint&       T         [[buffer(10)]],
+    constant uint&       ring_cap  [[buffer(11)]], // ring capacity (0 for full linear)
     uint tid    [[thread_position_in_threadgroup]], // 0...127
     uint tg_idx [[threadgroup_position_in_grid]]
 ) {
@@ -782,7 +785,8 @@ kernel void inkling2_attn_rel_prefill(
     float acc = 0.0f;
 
     for (uint j = j_start; j < N; ++j) {
-        device const half* kj = k_cache + j * 1024u + kv_head * 128u;
+        const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
+        device const half* kj = k_cache + phys_j * 1024u + kv_head * 128u;
         float elem = q_val * float(kj[tid]);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
@@ -795,7 +799,7 @@ kernel void inkling2_attn_rel_prefill(
         float rel_b = delta < 1024u ? shared_rel_bias[delta] : 0.0f;
         float score = dot * 0.08838834764831845f + rel_b;
 
-        device const half* vj = v_cache + j * 1024u + kv_head * 128u;
+        device const half* vj = v_cache + phys_j * 1024u + kv_head * 128u;
         float new_m = max(m_run, score);
         float factor_old = exp(m_run - new_m);
         float factor_new = exp(score - new_m);
