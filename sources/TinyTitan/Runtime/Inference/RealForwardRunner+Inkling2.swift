@@ -21,11 +21,40 @@ extension RealForwardRunner {
         inklingSpunBuffers.removeAll(keepingCapacity: true)
         for (role, cb) in settled {
             try waitForCompletion(cb)
-            if role == "inkling_attn_router", cb.gpuEndTime > cb.gpuStartTime {
+            if role != "head_fused", cb.gpuEndTime > cb.gpuStartTime {
                 totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
             }
             recordKernelGPU(role: role, cb)
         }
+    }
+
+    /// `TINYTITAN_INKLING_STAGED_COMMITS=0` encodes each layer's attention
+    /// side into one command buffer, as before.
+    static let inklingStagedCommits =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_STAGED_COMMITS"] != "0"
+
+    /// Commits a layer's attention-side work at a stage boundary and goes on
+    /// in a new buffer. Fed in pieces, the GPU starts while the rest of the
+    /// layer is still being encoded, and the same kernels in the same order
+    /// ran in about 55 instead of 97 ms of GPU time a token (128 tokens, an
+    /// 84-token prompt, mixed build, HotRod on); decode measured +12%
+    /// (HotRod off) to +21-27% (HotRod on), output identical. The committed
+    /// stages are returned in `staged` so their error state is still checked
+    /// (`settleInklingSpunBuffers`). Under TINYTITAN_KERNEL_SPLIT the timed
+    /// split does the same and records each stage.
+    private func commitInklingStage(_ cb: inout MTLCommandBuffer, role: String,
+                                    staged: inout [(role: String, cb: MTLCommandBuffer)]) throws {
+        if splitKernelTiming {
+            try rotate(&cb, role: role)
+            return
+        }
+        guard Self.inklingStagedCommits else { return }
+        cb.commit()
+        staged.append((role: role, cb: cb))
+        guard let next = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        cb = next
     }
 
     /// Single layer execution for Inkling 2 Mini decode.
@@ -88,7 +117,8 @@ extension RealForwardRunner {
         let attnStateOffset = layerStateOffset + 6 * 1024 * 4
         let mlpStateOffset = layerStateOffset + (6 * 1024 + 3 * 2304) * 4
 
-        // 1. Attention + Router pipeline in a single command buffer
+        // 1. Attention + Router pipeline, committed stage by stage
+        var staged: [(role: String, cb: MTLCommandBuffer)] = []
         guard var cb = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
@@ -173,7 +203,7 @@ extension RealForwardRunner {
                                     out: normed, d: D, eps: eps)
             }
         }
-        try rotate(&cb, role: "inkling_ctrl_attn")
+        try commitInklingStage(&cb, role: "inkling_ctrl_attn", staged: &staged)
 
         let qInBuf = (isFull || messagesBuf != nil) ? qIn : normed
         let kInBuf = (isFull || messagesBuf != nil) ? kIn : normed
@@ -233,7 +263,7 @@ extension RealForwardRunner {
         try inklingAttn.encodeRClip(commandBuffer: cb, r: inklingR,
                                     scale: rClipW.buffer, scaleOffset: Int(rClipW.offset),
                                     position: UInt32(position), isFullAttention: isFull)
-        try rotate(&cb, role: "inkling_proj_q_r_gate")
+        try commitInklingStage(&cb, role: "inkling_proj_q_r_gate", staged: &staged)
 
         try encodeRoleGEMV(commandBuffer: cb, projection: k,
                            weightBits: model.kvProjectionWeightBits,
@@ -241,7 +271,7 @@ extension RealForwardRunner {
         try encodeRoleGEMV(commandBuffer: cb, projection: v,
                            weightBits: model.kvProjectionWeightBits,
                            x: vInBuf, y: vStage, m: 1024, n: D)
-        try rotate(&cb, role: "inkling_proj_k_v")
+        try commitInklingStage(&cb, role: "inkling_proj_k_v", staged: &staged)
 
         if isFull, let dynTaps = inklingDynamicTaps {
             let kDynW = try model.kSConvWeightProj(layer: L)
@@ -274,7 +304,7 @@ extension RealForwardRunner {
         let vSlot = kv.vSlot(layer: kvLayer, position: position, slot: slot)
         blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
         blitCopy(commandBuffer: cb, from: vStage, to: vSlot.buffer, toOffset: vSlot.offset, byteCount: 1024 * 2)
-        try rotate(&cb, role: "inkling_sconv_kv")
+        try commitInklingStage(&cb, role: "inkling_sconv_kv", staged: &staged)
 
         // 3. Attention Execution
         let keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: position + 1)
@@ -294,14 +324,14 @@ extension RealForwardRunner {
                                    window: window,
                                    ringCap: UInt32(ringCap),
                                    splitPartials: inklingAttnPartials)
-        try rotate(&cb, role: "inkling_attn_rel_decode")
+        try commitInklingStage(&cb, role: "inkling_attn_rel_decode", staged: &staged)
 
         // 4. Output projection & Attn SConv
         let o = try model.oProj(layer: L)
         try encodeRoleGEMV(commandBuffer: cb, projection: o,
                            weightBits: model.qoProjectionWeightBits,
                            x: attnOut, y: oOut, m: D, n: 3072)
-        try rotate(&cb, role: "inkling_proj_o")
+        try commitInklingStage(&cb, role: "inkling_proj_o", staged: &staged)
 
         let attnSConvW = try model.attnSConv(layer: L)
         try inklingSConv.encode(commandBuffer: cb, x: oOut,
@@ -348,7 +378,7 @@ extension RealForwardRunner {
         try rms.encodeBF16W(commandBuffer: cb, x: mixOut,
                             weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
                             out: routedX, d: D, eps: eps)
-        try rotate(&cb, role: "inkling_sconv_attn_res_ctrl_mlp")
+        try commitInklingStage(&cb, role: "inkling_sconv_attn_res_ctrl_mlp", staged: &staged)
 
         // 7. Router
         let routerW = try model.router(layer: L)
@@ -389,6 +419,7 @@ extension RealForwardRunner {
         // experts, and the GPU idles until it does: wake as soon as the
         // buffer signals rather than when the blocking wait returns.
         let spinner = splitKernelTiming ? nil : inklingSpinner
+        let routerRole = Self.inklingStagedCommits ? "inkling_router" : "inkling_attn_router"
         let ticket = spinner?.arm(cb)
         cb.commit()
         let committedAt = CACurrentMediaTime()
@@ -396,13 +427,22 @@ extension RealForwardRunner {
         if let spinner, let ticket {
             try spinner.wait(for: ticket, of: cb, key: step, committedAt: committedAt)
             totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
+            // The previous layer's buffers, certainly complete by now; this
+            // layer's stages are settled at the next wait, off the critical path.
             try settleInklingSpunBuffers()
-            inklingSpunBuffers.append((role: "inkling_attn_router", cb: cb))
+            inklingSpunBuffers.append(contentsOf: staged)
+            inklingSpunBuffers.append((role: routerRole, cb: cb))
         } else {
             try waitForCompletion(cb)
             totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
-            if cb.gpuEndTime > cb.gpuStartTime {
-                totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+            for stage in staged + [(role: routerRole, cb: cb)] {
+                try waitForCompletion(stage.cb)
+                if stage.cb.gpuEndTime > stage.cb.gpuStartTime {
+                    totalInklingAttnGPUNanos &+= UInt64((stage.cb.gpuEndTime - stage.cb.gpuStartTime) * 1e9)
+                }
+            }
+            if !splitKernelTiming {
+                for stage in staged { recordKernelGPU(role: stage.role, stage.cb) }
             }
         }
         if splitKernelTiming {
@@ -410,7 +450,7 @@ extension RealForwardRunner {
             splitTimedBuffers.removeAll(keepingCapacity: true)
             recordKernelGPU(role: "inkling_router", cb)
         } else if spinner == nil {
-            recordKernelGPU(role: "inkling_attn_router", cb)
+            recordKernelGPU(role: routerRole, cb)
         }
 
         let predictedNextLayer: [Int]
