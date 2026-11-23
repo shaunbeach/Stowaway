@@ -413,7 +413,8 @@ public struct GFTokenizer: @unchecked Sendable {
         let activeEffort = thinkingMode.isEnabled ? reasoningEffort : nil
         self.reasoningEffort = activeEffort
         let context = Self.templateContext(thinkingEnabled: thinkingMode.isEnabled,
-                                           reasoningEffort: activeEffort)
+                                           reasoningEffort: activeEffort,
+                                           dialect: dialect)
         let template = chatTemplate.map(ChatTemplateArgument.literal)
         self.generationSuffix = Self.deriveGenerationSuffix(
             tokenizer, thinkingEnabled: thinkingMode.isEnabled, context: context,
@@ -432,20 +433,31 @@ public struct GFTokenizer: @unchecked Sendable {
     /// The Jinja context shared by every bundled-template render: the binary
     /// switch always, plus the effort override only when one is active (an
     /// absent key selects the template's own default level).
-    private static func templateContext(
+    ///
+    /// Inkling 2's template has no `enable_thinking` switch: it always writes
+    /// a `Thinking effort level:` message and defaults it to 0.9 when
+    /// `reasoning_effort` is absent. Thinking off must therefore pass its
+    /// lowest level, `none` (rendered as 0), or every "off" prompt asks for
+    /// high effort. The model card notes that even 0 does not fully stop it
+    /// reasoning; the decoder routes whatever it thinks to reasoning content.
+    static func templateContext(
         thinkingEnabled: Bool,
-        reasoningEffort: ModelReasoningEffort?
+        reasoningEffort: ModelReasoningEffort?,
+        dialect: ChatDialect
     ) -> [String: any Sendable] {
         var context: [String: any Sendable] = ["enable_thinking": thinkingEnabled]
         if let reasoningEffort {
             context["reasoning_effort"] = reasoningEffort.rawValue
+        } else if dialect == .inkling && !thinkingEnabled {
+            context["reasoning_effort"] = "none"
         }
         return context
     }
 
     private var templateContext: [String: any Sendable] {
         Self.templateContext(thinkingEnabled: thinkingMode.isEnabled,
-                             reasoningEffort: reasoningEffort)
+                             reasoningEffort: reasoningEffort,
+                             dialect: dialect)
     }
 
     private struct ResolvedSpecialTokens {
