@@ -187,6 +187,25 @@ The prefetch stays at one read, one visit ahead.
 - HotRod reproducibility (stand-ins chosen only from the cache as it stood
   when the layer began).
 
+## Short prompts
+
+Reading a short prompt is mostly expert reads: at `--ram 8` (48 slots) 61-72%
+of the time is SSD wait at ~2.1 GB/s, and 20-160 tokens need 1,000-2,050 expert
+reads. Two changes (2026-11-24; output byte-identical, writing speed and
+HotRod stand-ins unchanged):
+
+- **Early reading starts at 768 tokens** instead of 256
+  (`PrefillExpertStager.inklingMinimumChunkTokens`). Below that, half of what it
+  read was never used. Wall seconds before / after at 48 slots: 276 tokens 9.2 /
+  5.8, 398 9.0 / 6.1, 641 9.0 / 7.2. At 72 slots: 6.6 / 4.4, 6.4 / 4.7, 6.7 / 6.2.
+- **A chunk keeps the experts it just used** (`beginChunkRetention`), since the
+  core layers run three times. Below 768 tokens only; -0.3 to -0.6 s on 22-392
+  tokens (4 runs each). Perfect foresight would save 0.5-0.75 s.
+  `TINYTITAN_INKLING_CHUNK_RETENTION=0` turns it off.
+
+What is left is mostly necessary reading. `--ram 10` (72 slots) reads a 22-156
+token prompt 25-40% faster, except the first one after a start.
+
 ## Images
 
 Put the mmproj (F16) at `~/.tinytitan/mmproj/inkling-2-mini.gguf`. Images work

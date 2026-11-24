@@ -59,3 +59,14 @@ extension PrefillGroupedRoutedMoETests {
     stagerAll.release()
   }
 }
+
+extension PrefillGroupedRoutedMoETests {
+  /// Staging guesses "every non-resident expert"; Inkling 2 needs a longer
+  /// chunk than the other families before that guess pays.
+  @Test func stagingCutoffIsPerFamily() {
+    #expect(PrefillExpertStager.minimumChunkTokens(for: .inkling2) == 768)
+    for family: ModelFamily in [.qwen36, .qwen38flash, .gemma4, .lfm2moe, .flint, .maxwell] {
+      #expect(PrefillExpertStager.minimumChunkTokens(for: family) == 256)
+    }
+  }
+}

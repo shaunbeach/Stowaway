@@ -33,6 +33,29 @@ extension PreadExpertStreamerTests {
     }
   }
 
+  /// During a looped prefill chunk the experts it has just used outlive the
+  /// cache's long-run favourites; afterwards the ordinary order is back.
+  @Test func chunkRetentionEvictsUnusedExpertsFirst() throws {
+    let url = try Self.writeSyntheticLayer()
+    defer { try? FileManager.default.removeItem(at: url) }
+    let device = try MetalContext().device
+    func residents(retaining: Bool) throws -> Set<Int> {
+      let streamer = try PreadExpertStreamer(
+        layout: Self.makeLayout(path: url.path), device: device, slotCount: 2,
+        cachePolicy: .lfu)
+      // Expert 0 is the long-run favourite, 1 an also-ran.
+      for _ in 0..<4 { _ = try streamer.loadExpertsCached(experts: [0]) }
+      _ = try streamer.loadExpertsCached(experts: [1])
+      if retaining { streamer.beginChunkRetention() }
+      _ = try streamer.loadExpertsCached(experts: [2])  // evicts 1 either way
+      _ = try streamer.loadExpertsCached(experts: [3])  // keeps 2 only if retaining
+      if retaining { streamer.endChunkRetention() }
+      return Set(streamer.residentExperts())
+    }
+    #expect(try residents(retaining: false) == [0, 3])
+    #expect(try residents(retaining: true) == [2, 3])
+  }
+
   @Test func adviseExpertsDoesNotChangeLoadedBytes() throws {
     let url = try Self.writeSyntheticLayer()
     defer { try? FileManager.default.removeItem(at: url) }

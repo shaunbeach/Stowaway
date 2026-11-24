@@ -748,6 +748,14 @@ extension RealForwardRunner {
         kv?.advance(slot: slot, by: 1)
     }
 
+    /// The core layers run three times a chunk, so a short chunk keeps the
+    /// experts it has just used rather than the cache's long-run favourites.
+    /// Only below the staging cutoff: staged experts bypass the cache, and at
+    /// 1,304 tokens retention cost 0.4 s. Which experts are resident never
+    /// changes prefill's output. TINYTITAN_INKLING_CHUNK_RETENTION=0 turns it off.
+    static let inklingChunkRetention =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_CHUNK_RETENTION"] != "0"
+
     struct Inkling2PrefillTiming {
         var routeNanos: UInt64 = 0
         var tileNanos: UInt64 = 0
@@ -1133,6 +1141,10 @@ extension RealForwardRunner {
             memset(sconvState.contents(), 0, 48 * 19968 * MemoryLayout<Float>.stride)
         }
         prefillChunkState.markDirty(startPosition: startPosition, tokenCount: t)
+        let retains = Self.inklingChunkRetention
+            && t < PrefillExpertStager.minimumChunkTokens(for: cfg.family)
+        if retains { model.setRoutedExpertChunkRetention(true) }
+        defer { if retains { model.setRoutedExpertChunkRetention(false) } }
 
         // Reused UInt32 token-ID buffer
         let tokenBytes = t * MemoryLayout<UInt32>.stride

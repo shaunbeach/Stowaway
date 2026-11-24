@@ -963,9 +963,32 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         for i in expertUseCount.indices { expertUseCount[i] = 0 }
     }
 
+    /// While set, slots used since this point are evicted last (see
+    /// `beginChunkRetention`).
+    private var chunkRetentionStart: Int?
+
+    /// Until `endChunkRetention`, prefer evicting experts this prefill chunk
+    /// has not used: a looped layer is visited again within the chunk.
+    public func beginChunkRetention() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        chunkRetentionStart = useClock + 1
+    }
+
+    public func endChunkRetention() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        chunkRetentionStart = nil
+    }
+
     private func shouldEvictSlot(_ lhs: Int, before rhs: Int) -> Bool {
         if cachePolicy == .lru {
             return slotLastUse[lhs] < slotLastUse[rhs]
+        }
+        if let start = chunkRetentionStart {
+            let lhsUsed = slotLastUse[lhs] >= start
+            let rhsUsed = slotLastUse[rhs] >= start
+            if lhsUsed != rhsUsed { return rhsUsed }
         }
         let lhsExpert = slotExpert[lhs]
         let rhsExpert = slotExpert[rhs]

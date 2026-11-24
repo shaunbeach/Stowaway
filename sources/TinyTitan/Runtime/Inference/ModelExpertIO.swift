@@ -181,6 +181,14 @@ extension Model {
         for streamer in streamers { streamer?.resetExpertUseCounts() }
     }
 
+    /// Retention for one prefill chunk of a looped model, on every open layer.
+    func setRoutedExpertChunkRetention(_ on: Bool) {
+        let streamers = streamersQueue.sync { streamersBox.streamers }
+        for streamer in streamers {
+            if on { streamer?.beginChunkRetention() } else { streamer?.endChunkRetention() }
+        }
+    }
+
     /// Every layer's resident experts, most valuable first; an unopened layer
     /// has none. What a warm start reloads (`warmRoutedExperts`).
     public func routedExpertWarmList() -> [[Int]] {

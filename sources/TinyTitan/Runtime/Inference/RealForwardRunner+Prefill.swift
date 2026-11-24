@@ -1529,7 +1529,7 @@ extension RealForwardRunner {
     /// for chunks long enough to route nearly every expert.
     func beginPrefillStaging(layer L: Int, tokenCount t: Int) throws {
         guard let stager = prefillStager, cfg.numExperts > 0,
-              t >= PrefillExpertStager.minimumChunkTokens else { return }
+              t >= PrefillExpertStager.minimumChunkTokens(for: cfg.family) else { return }
         let resident = Set(try model.routedExpertResidentIDs(layer: L))
         let offsets = model.routedExpertPhysicalOffsets(layer: L)
         let order = (0..<cfg.numExperts)

@@ -40,6 +40,18 @@ final class PrefillExpertStager {
     /// Below this many tokens a chunk may route only part of a layer, so a
     /// guess of "every non-resident expert" would mostly be wasted reads.
     static let minimumChunkTokens = 256
+    /// Inkling 2's core layers run three times a chunk and route a narrower set
+    /// each time, so about half of that guess is wasted until the chunk is much
+    /// longer. Measured 2026-11-24, two rounds, staged / not. 48 slots: 276
+    /// tokens 9.2 / 5.8 s, 398 9.0 / 6.1 s, 641 9.0 / 7.2 s, 924 9.3 / 8.7 s,
+    /// 1297 10.0 / 10.6 s. 72 slots: 276 6.6 / 4.4 s, 398 6.4 / 4.7 s,
+    /// 641 6.7 / 6.2 s, 924 6.9 / 7.8 s. More slots leave fewer to guess, so
+    /// the break-even falls; 768 loses to staging at no size measured.
+    static let inklingMinimumChunkTokens = 768
+
+    static func minimumChunkTokens(for family: ModelFamily) -> Int {
+        family == .inkling2 ? inklingMinimumChunkTokens : minimumChunkTokens
+    }
     /// Reads per storage operation: a tile waits only for the batch holding
     /// its experts, not for the whole pool.
     static let batchSize = 8
