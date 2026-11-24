@@ -481,7 +481,8 @@ extension Model {
                                                       fallback: quant.embedding))
         case .inkling2:
             try Self.validateInkling2Schema(checks: checks, layout: layout, config: config,
-                                            quant: quant, overrides: manifest.quantOverrides)
+                                            quant: quant, overrides: manifest.quantOverrides,
+                                            schemes: manifest.quantOverrideSchemes ?? [:])
             return true
         case .maxwell:
             try Self.validateMaxwellSchema(checks: checks, manifest: manifest, config: config, quant: quant)
@@ -592,7 +593,8 @@ extension Model {
         layout: PackedExpertsLayout,
         config: ArchConfig,
         quant: ManifestQuant,
-        overrides: [String: Int]
+        overrides: [String: Int],
+        schemes: [String: String] = [:]
     ) throws {
         let schema = TensorSchema.schema(for: config.family)
         let D = config.hiddenSize
@@ -632,7 +634,8 @@ extension Model {
             try checks.requireFP32(schema.routerExpertBias(L), count: config.numExperts)
         }
         try validateRoutedExpertLayout(checks: checks, layout: layout,
-                                       config: config, quant: quant)
+                                       config: config, quant: quant,
+                                       nvfp4Layers: try nvfp4ExpertLayers(schemes: schemes, config: config))
     }
 
     /// One kernel per role is built, so a role has to be uniform — and an
@@ -1010,12 +1013,35 @@ extension Model {
         }
     }
 
+    /// The layers whose routed experts the manifest declares NVFP4. A layer
+    /// must declare all three matrices alike, or the install is refused.
+    static func nvfp4ExpertLayers(schemes: [String: String], config: ArchConfig) throws -> Set<Int> {
+        var layers = Set<Int>()
+        for layer in 0..<config.numLayers {
+            let declared = ["gate_proj", "up_proj", "down_proj"].map { role in
+                schemes.contains { $0.key.hasSuffix(".layers.\(layer).mlp.switch_mlp.\(role)") && $0.value == "nvfp4" }
+            }
+            if declared.allSatisfy({ $0 }) {
+                layers.insert(layer)
+            } else if declared.contains(true) {
+                throw ModelError.indexCorrupt(
+                    detail: "routed layer \(layer) declares NVFP4 for only some of gate, up and down")
+            }
+        }
+        return layers
+    }
+
     /// Routed-expert tensor shapes cross-checked against the packed layout.
+    /// Layers in `nvfp4Layers` hold the checkpoint's NVFP4 instead of affine:
+    /// E2M1 codes (U32 words, 16-byte aligned for the wide kernels), the E4M3
+    /// block scales (one byte per 16 columns) and the 16-byte fp32 matrix
+    /// scale, the latter two in BF16-typed containers.
     private static func validateRoutedExpertLayout(
         checks: RuntimeSchemaChecks,
         layout: PackedExpertsLayout,
         config: ArchConfig,
-        quant: ManifestQuant
+        quant: ManifestQuant,
+        nvfp4Layers: Set<Int> = []
     ) throws {
         let routedShapes: [(String, Int, Int)] = [
             ("gate", config.moeIntermediateSize, config.hiddenSize),
@@ -1037,11 +1063,24 @@ extension Model {
                     detail: "routed layer \(layer.layer) has no experts")
             }
             for (role, rows, columns) in routedShapes {
+                let expectedRoles: [(String, String, [UInt32], Int?, UInt64, UInt64)]
+                if nvfp4Layers.contains(layer.layer) {
+                    guard columns % 64 == 0 else {
+                        throw ModelError.indexCorrupt(
+                            detail: "routed layer \(layer.layer) \(role): NVFP4 needs columns in 64s")
+                    }
+                    let r = UInt32(rows), c = UInt32(columns)
+                    expectedRoles = [
+                        (role, "U32", [r, c], 4, UInt64(rows * columns / 2), 16),
+                        ("\(role)_scales", "BF16", [r, c / 32], nil, UInt64(rows * columns / 16), 2),
+                        ("\(role)_biases", "BF16", [8], nil, 16, 16),
+                    ]
+                } else {
                 let sizes = try checks.affineSizes(
                     rows: rows, columns: columns,
                     slot: quant.routedExpert,
                     field: "routed layer \(layer.layer) \(role)")
-                let expectedRoles: [(String, String, [UInt32], Int?, UInt64, UInt64)] = [
+                expectedRoles = [
                     (role, "U32", [sizes.shape.0, sizes.shape.1],
                      quant.routedExpert.weightBits, sizes.weight,
                      UInt64(MemoryLayout<UInt32>.alignment)),
@@ -1052,6 +1091,7 @@ extension Model {
                      [sizes.shape.0, UInt32(columns / quant.routedExpert.groupSize)],
                      nil, sizes.aux, UInt64(MemoryLayout<UInt16>.alignment)),
                 ]
+                }
                 for (name, dtype, shape, bits, size, alignment) in expectedRoles {
                     guard let expected = reference.subTensors[name] else {
                         throw ModelError.indexCorrupt(

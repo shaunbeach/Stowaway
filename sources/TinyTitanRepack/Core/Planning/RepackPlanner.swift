@@ -105,6 +105,9 @@ struct RepackPlan: Sendable {
     let matchedModelID: String?
     let excludedMultimodalTensorNames: [String]
     let passthroughFiles: [PassthroughFile]
+    /// Routed-expert tensor stems stored in a scheme other than affine
+    /// ("…mlp.switch_mlp.gate_proj" -> "nvfp4"), for the manifest.
+    var expertSchemes: [String: String] = [:]
 }
 
 extension RepackPlanner {
@@ -353,6 +356,16 @@ enum RepackPlanner {
 
         let matched = SourceFingerprint.modelID(forIndexSha256: meta.indexSha256Hex)
 
+        var expertSchemes: [String: String] = [:]
+        for byRole in routedByLayerAndRole.values {
+            for name in byRole.values {
+                let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
+                guard spec.mode != "affine" else { continue }
+                let stem = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
+                expertSchemes[stem] = spec.mode
+            }
+        }
+
         return RepackPlan(arch: arch,
                           baseMode: meta.baseMode,
                           baseGroupSize: meta.baseGroupSize,
@@ -361,7 +374,8 @@ enum RepackPlanner {
                           layers: layerPlans,
                           matchedModelID: matched,
                           excludedMultimodalTensorNames: excludedMultimodalNames,
-                          passthroughFiles: passthroughFiles)
+                          passthroughFiles: passthroughFiles,
+                          expertSchemes: expertSchemes)
     }
 
     private static func isMultimodalTensorName(_ name: String) -> Bool {
@@ -513,8 +527,15 @@ enum RepackPlanner {
             let perExpertSourceShape = Array(w.shape.dropFirst())
             let scalesLogical = Array(s.shape.dropFirst())
             let biasesLogical = Array(b.shape.dropFirst())
-            let logicalPerExpert = try logicalShape(forPackedSource: perExpertSourceShape,
+            let logicalPerExpert: [UInt64]
+            if spec.mode == "nvfp4" {
+                logicalPerExpert = try nvfp4LogicalShape(
+                    name: name, packed: perExpertSourceShape,
+                    scaleBytes: perExpertScaleSize, matrixScaleBytes: perExpertBiasSize)
+            } else {
+                logicalPerExpert = try logicalShape(forPackedSource: perExpertSourceShape,
                                                     scalesShape: scalesLogical)
+            }
 
             let wSlice = PerExpertTensorSlice(
                 role: role, component: "weights", dtype: 0,
@@ -577,6 +598,28 @@ enum RepackPlanner {
     /// Logical shape of an MLX packed quantized tensor. The scale grid is
     /// authoritative because six-bit values do not have an integral U32
     /// packing factor.
+    /// Logical [rows, columns] of one NVFP4 expert matrix, checking its
+    /// companions' byte counts. The converter carries the E4M3 block scales
+    /// (one byte per 16 columns) and the fp32 matrix scale (padded to 16 bytes,
+    /// which keeps every region of the expert blob 16-byte aligned for the
+    /// wide kernels) in BF16-typed containers, because the safetensors reader
+    /// here has no 8-bit type; only their sizes matter.
+    private static func nvfp4LogicalShape(name: String, packed: [UInt64],
+                                          scaleBytes: UInt64,
+                                          matrixScaleBytes: UInt64) throws -> [UInt64] {
+        guard packed.count == 2 else {
+            throw RepackError.shapeMismatch(name: name,
+                detail: "NVFP4 expert matrix must be rank 2 per expert, got \(packed)")
+        }
+        let rows = packed[0], columns = packed[1] * 8
+        guard columns % 64 == 0, scaleBytes == rows * columns / 16, matrixScaleBytes == 16 else {
+            throw RepackError.shapeMismatch(name: name,
+                detail: "NVFP4 \(rows)x\(columns): \(scaleBytes) block-scale bytes (want "
+                    + "\(rows * columns / 16)) and \(matrixScaleBytes) matrix-scale bytes (want 16)")
+        }
+        return [rows, columns]
+    }
+
     private static func logicalShape(forPackedSource source: [UInt64],
                                      scalesShape: [UInt64]) throws -> [UInt64] {
         guard !source.isEmpty else { return source }

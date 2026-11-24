@@ -26,4 +26,8 @@ struct SourceTensor: Sendable, Hashable {
 /// Bit-width override resolved from `config.json -> quantization`.
 struct QuantSpec: Sendable, Hashable {
     let bits: Int
+    /// "affine" (group-64 scales and biases), or "nvfp4" for routed experts
+    /// kept in their checkpoint's NVFP4 (E2M1 codes, one E4M3 scale per 16,
+    /// one fp32 scale per matrix).
+    var mode: String = "affine"
 }

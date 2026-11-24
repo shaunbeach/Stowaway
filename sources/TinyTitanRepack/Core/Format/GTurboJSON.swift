@@ -173,6 +173,13 @@ enum GTurboJSON {
             guard dict[stem] == nil else { continue }
             dict[stem] = entry(spec.bits)
         }
+        // Routed experts in another scheme: the runtime picks its kernels per
+        // layer from these (Model.routedExpertNVFP4Layers).
+        for (stem, scheme) in plan.expertSchemes where dict[stem] == nil {
+            precondition(scheme == "nvfp4", "unexpected expert scheme \(scheme)")
+            dict[stem] = ["weightBits": 4, "scheme": scheme, "scaleType": "E4M3",
+                          "biasType": "F32", "groupSize": 16]
+        }
         return dict
     }
 

@@ -252,18 +252,91 @@ def dequant_mxfp8(w_raw: np.ndarray, scale_raw: np.ndarray) -> np.ndarray:
     return decompressed.reshape(num_experts, rows, cols)
 
 
+def raw_bytes(tensor: np.ndarray) -> np.ndarray:
+    """The tensor's bytes as uint8, whatever 1-byte dtype safetensors gave it."""
+    t = np.ascontiguousarray(tensor)
+    assert t.dtype.itemsize == 1, t.dtype
+    return t.view(np.uint8)
+
+
+def nvfp4_matrix_scale_container(global_scale: np.ndarray) -> np.ndarray:
+    """Per-expert fp32 matrix scales as [E, 8] bf16: 4 bytes of fp32 and 12
+    of padding, so every region of the packed expert stays 16-byte aligned.
+    The installer has no fp32-per-expert companion; only the bytes matter."""
+    e = global_scale.shape[0]
+    out = np.zeros((e, 16), dtype=np.uint8)
+    out[:, :4] = global_scale.astype("<f4").view(np.uint8).reshape(e, 4)
+    return out.view(np.uint16).view(ml_dtypes.bfloat16)
+
+
+def write_nvfp4_experts(f, writer, layer: int, w13_name: str, w2_name: str,
+                        overrides: dict) -> None:
+    """Layer `layer`'s experts as the checkpoint's NVFP4 bytes.
+
+    Per matrix: `.weight` the E2M1 codes (two per byte, low nibble first)
+    viewed as uint32 [E, rows, cols / 8]; `.scales` the E4M3 block scales (one
+    per 16 columns) in a bf16 container [E, rows, cols / 32]; `.biases` the fp32
+    matrix scale amax / denominator (nvfp4_matrix_scale_container). w13's rows
+    interleave gate (even) and up (odd), codes and scales alike, so splitting
+    them moves bytes without changing a value. Before writing, one expert's
+    rows are re-decoded from the output and compared with dequant_nvfp4.
+    """
+    w13 = raw_bytes(f.get_tensor(w13_name))                 # [E, 2F, D/2]
+    w13_sc = raw_bytes(f.get_tensor(f"{w13_name}_scale"))   # [E, 2F, D/16]
+    w13_amax = f.get_tensor(f"{w13_name}_amax").astype(np.float32)
+    w13_den = float(f.get_tensor(f"{w13_name}_outer_scale_denominator")[0])
+    w2 = raw_bytes(f.get_tensor(w2_name))                   # [E, D, F/2]
+    w2_sc = raw_bytes(f.get_tensor(f"{w2_name}_scale"))     # [E, D, F/16]
+    w2_amax = f.get_tensor(f"{w2_name}_amax").astype(np.float32)
+    w2_den = float(f.get_tensor(f"{w2_name}_outer_scale_denominator")[0])
+    g13 = (w13_amax / np.float32(w13_den)).astype(np.float32)
+    g2 = (w2_amax / np.float32(w2_den)).astype(np.float32)
+    parts = {
+        "gate_proj": (w13[:, 0::2], w13_sc[:, 0::2], g13),
+        "up_proj": (w13[:, 1::2], w13_sc[:, 1::2], g13),
+        "down_proj": (w2, w2_sc, g2),
+    }
+
+    # Self-check on expert 0: decoding the rearranged bytes must give exactly
+    # what dequant_nvfp4 gives for the checkpoint's rows.
+    ref13 = dequant_nvfp4(w13[:1], w13_sc[:1], w13_amax[:1], w13_den)[0]
+    ref2 = dequant_nvfp4(w2[:1], w2_sc[:1], w2_amax[:1], w2_den)[0]
+    for role, (codes, sc, glob) in parts.items():
+        mine = dequant_nvfp4(np.ascontiguousarray(codes[:1]), np.ascontiguousarray(sc[:1]),
+                             glob[:1] * np.float32(1.0), 1.0)[0]
+        ref = ref13[0::2] if role == "gate_proj" else ref13[1::2] if role == "up_proj" else ref2
+        if not np.array_equal(mine, ref):
+            raise SystemExit(f"layer {layer} {role}: NVFP4 rearrangement changed values")
+
+    for role, (codes, sc, glob) in parts.items():
+        stem = f"model.layers.{layer}.mlp.switch_mlp.{role}"
+        writer.add(f"{stem}.weight", np.ascontiguousarray(codes).view(np.uint32))
+        writer.add(f"{stem}.scales", np.ascontiguousarray(sc).view(np.uint16).view(ml_dtypes.bfloat16))
+        writer.add(f"{stem}.biases", nvfp4_matrix_scale_container(glob))
+        overrides[stem] = {"bits": 4, "group_size": 16, "mode": "nvfp4"}
+
+
 def prepare_inkling2(
     source_file: Path,
     output_dir: Path,
     bits: int = 4,
     plan_only: bool = False,
     dense_bits: int | None = None,
+    experts: str = "affine",
 ) -> None:
     """`bits` is the routed experts' width; `dense_bits` (default: the same)
     is every other quantized tensor's -- the attention projections, the
-    embedding and the output head -- recorded as per-tensor overrides."""
+    embedding and the output head -- recorded as per-tensor overrides.
+    `dense_bits` 16 keeps the attention projections in the checkpoint's BF16
+    (the embedding and head stay 8-bit).
+
+    `experts` "nvfp4" keeps layers 0-19's experts in the checkpoint's own
+    NVFP4 (only rearranged: gate and up de-interleaved), tagged
+    mode "nvfp4" for the installer; layers 20-23 (MXFP8 in the checkpoint)
+    are quantized at `bits` as before."""
     dense_bits = dense_bits or bits
-    print(f"=== Inkling-2-Mini Converter (experts {bits}-bit, dense {dense_bits}-bit affine) ===")
+    print(f"=== Inkling-2-Mini Converter (experts {experts} / {bits}-bit, "
+          f"dense {'bf16' if dense_bits == 16 else str(dense_bits) + '-bit affine'}) ===")
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if not source_file.exists():
@@ -308,7 +381,7 @@ def prepare_inkling2(
             print(f"Warning: could not inject quantization slot into config.json: {e}")
 
     writer = ShardWriter(output_dir)
-    dense_overrides: dict[str, dict[str, int]] = {}
+    dense_overrides: dict[str, dict] = {}
 
     print("\nReading source safetensors...")
     t0 = time.time()
@@ -325,6 +398,10 @@ def prepare_inkling2(
             w13_name = f"model.llm.layers.{layer}.mlp.experts.w13_weight"
             w2_name = f"model.llm.layers.{layer}.mlp.experts.w2_weight"
 
+            if layer < 20 and experts == "nvfp4":
+                write_nvfp4_experts(f, writer, layer, w13_name, w2_name, dense_overrides)
+                print(f"  Layer {layer} experts kept as NVFP4 ({time.time() - layer_t0:.1f}s)")
+                continue
             if layer < 20:
                 # NVFP4
                 w13_bytes = f.get_tensor(w13_name)
@@ -387,9 +464,17 @@ def prepare_inkling2(
 
             # Quantize linear projections (wq_du, wo_ud, wk_dv, wv_dv, wr_du, gate_attn, embed, unembed)
             stem = target_name[: -len(".weight")] if target_name.endswith(".weight") else target_name
-            packed, scales, biases = quantize_affine_np(tensor, dense_bits)
-            if dense_bits != bits:
-                dense_overrides[stem] = {"bits": dense_bits, "group_size": GROUP_SIZE}
+            width = dense_bits
+            if dense_bits == 16:
+                if "embed_tokens" not in stem and not stem.startswith("lm_head"):
+                    # The attention projections in the checkpoint's BF16; the
+                    # runtime reads a BF16 projection by its dtype.
+                    writer.add(target_name, tensor.astype(ml_dtypes.bfloat16))
+                    continue
+                width = 8
+            packed, scales, biases = quantize_affine_np(tensor, width)
+            if width != bits:
+                dense_overrides[stem] = {"bits": width, "group_size": GROUP_SIZE}
             writer.add(f"{stem}.weight", packed)
             writer.add(f"{stem}.scales", scales)
             writer.add(f"{stem}.biases", biases)
@@ -400,7 +485,7 @@ def prepare_inkling2(
         cfg_dict = json.loads(cfg_file.read_text())
         cfg_dict["quantization"].update(dense_overrides)
         cfg_file.write_text(json.dumps(cfg_dict, indent=2))
-        print(f"Recorded {len(dense_overrides)} {dense_bits}-bit dense-tensor overrides in config.json")
+        print(f"Recorded {len(dense_overrides)} per-tensor overrides in config.json")
     elapsed = time.time() - t0
     print(f"\nConversion finished successfully in {elapsed / 60:.1f} minutes!")
     print(f"Output saved to: {output_dir}")
@@ -414,9 +499,13 @@ def main() -> int:
                     help="Directory to write the quantized affine snapshot")
     ap.add_argument("--bits", type=int, choices=(4, 8), default=4,
                     help="Quantization width for weights (default: 4)")
-    ap.add_argument("--dense-bits", type=int, choices=(4, 8), default=None,
+    ap.add_argument("--dense-bits", type=int, choices=(4, 8, 16), default=None,
                     help="Width of the attention projections, embedding and output head "
-                         "(default: --bits); e.g. --bits 4 --dense-bits 8 for a mixed build")
+                         "(default: --bits); e.g. --bits 4 --dense-bits 8 for a mixed build. "
+                         "16 keeps the attention projections in BF16 (embedding and head 8-bit)")
+    ap.add_argument("--experts", choices=("affine", "nvfp4"), default="affine",
+                    help="nvfp4: keep layers 0-19's experts in the checkpoint's NVFP4 "
+                         "(layers 20-23 at --bits affine)")
     ap.add_argument("--plan", action="store_true",
                     help="Print conversion plan and exit without converting")
     args = ap.parse_args()
@@ -427,6 +516,7 @@ def main() -> int:
         bits=args.bits,
         plan_only=args.plan,
         dense_bits=args.dense_bits,
+        experts=args.experts,
     )
     return 0
 

@@ -95,6 +95,18 @@ enum IndexLoader {
                 guard let entry = v as? [String: Any] else { continue }
                 let bits = (entry["bits"] as? Int) ?? baseBits
                 let g    = (entry["group_size"] as? Int) ?? baseGroup
+                if let mode = entry["mode"] as? String, mode != "affine" {
+                    // NVFP4 routed experts carried as the checkpoint ships
+                    // them; nothing else is accepted in another mode.
+                    guard mode == "nvfp4", bits == 4, g == 16 else {
+                        throw RepackError.configJsonInvalid(
+                            path: configPath,
+                            detail: "quantization override \(k): mode \(mode) bits \(bits) group_size \(g); "
+                                + "the only non-affine override accepted is nvfp4 at 4 bits, group 16")
+                    }
+                    overrides[k] = QuantSpec(bits: 4, mode: "nvfp4")
+                    continue
+                }
                 guard g == baseGroup else {
                     throw RepackError.configJsonInvalid(
                         path: configPath,
