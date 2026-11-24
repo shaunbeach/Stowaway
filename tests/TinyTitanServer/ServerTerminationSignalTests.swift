@@ -18,7 +18,7 @@ struct ServerTerminationSignalTests {
     }
 
     @Test func dispatchSignalCrossesIntoAsyncCodeWithoutExecutorTrap() async {
-        let signals = ServerTerminationSignals([SIGUSR1], forceExit: {})
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .zero, forceExit: {})
         let waiter = Task {
             await signals.wait()
         }
@@ -34,7 +34,7 @@ struct ServerTerminationSignalTests {
     /// without a signal -- reachable simply by ordering the two calls, since the
     /// API is public. Production waits first, so it never hit it.
     @Test func cancellingBeforeWaitingResolvesWithNil() async {
-        let signals = ServerTerminationSignals([SIGUSR1], forceExit: {})
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .zero, forceExit: {})
         await signals.cancel()
 
         #expect(await signals.wait() == nil)
@@ -46,7 +46,7 @@ struct ServerTerminationSignalTests {
     /// so it aborted whichever suite ran next and left no summary.
     @Test func aSecondSignalForcesExitInsteadOfBeingDropped() async {
         let exits = Mutex(0)
-        let signals = ServerTerminationSignals([SIGUSR1], forceExit: {
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .zero, forceExit: {
             exits.withLock { $0 += 1 }
         })
         let waiter = Task {
@@ -69,11 +69,41 @@ struct ServerTerminationSignalTests {
         await signals.cancel()
     }
 
+    /// One Ctrl-C arrives from the terminal and again from the launcher: within
+    /// the grace the repeats are the same request, after it they force the exit.
+    @Test func repeatsWithinTheGraceDoNotForceExit() async {
+        let exits = Mutex(0)
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .milliseconds(400), forceExit: {
+            exits.withLock { $0 += 1 }
+        })
+        let waiter = Task { await signals.wait() }
+        kill(getpid(), SIGUSR1)
+        #expect(await waiter.value == SIGUSR1)
+        for _ in 0..<4 {
+            kill(getpid(), SIGUSR1)
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(exits.withLock { $0 } == 0)
+        try? await Task.sleep(for: .milliseconds(500))
+        kill(getpid(), SIGUSR1)
+        #expect(await waitForExitCount(exits, toReach: 1) == 1)
+        await signals.cancel()
+    }
+
+    /// `nohup` ignores SIGHUP before the server starts; it must stay ignored.
+    @Test func hangupIsLeftAloneUnderNohup() {
+        let previous = signal(SIGHUP, SIG_IGN)
+        #expect(!ServerTerminationSignals.defaultSignals().contains(SIGHUP))
+        signal(SIGHUP, SIG_DFL)
+        #expect(ServerTerminationSignals.defaultSignals() == [SIGINT, SIGTERM, SIGHUP])
+        signal(SIGHUP, previous)
+    }
+
     /// Repeated delivery keeps the first signal for the waiter and calls the
     /// forced exit for each later one.
     @Test func repeatedDeliveryKeepsTheFirstSignalAndForcesExitOnce() async {
         let exits = Mutex(0)
-        let signals = ServerTerminationSignals([SIGUSR1], forceExit: {
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .zero, forceExit: {
             exits.withLock { $0 += 1 }
         })
         let waiter = Task {

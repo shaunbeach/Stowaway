@@ -268,7 +268,15 @@ do {
                 + "cold prefill\n").utf8))
     }
 
-    _ = await signals.wait()
+    if await signals.wait() == SIGHUP {
+        // The terminal is gone: a log line written to it now fails, and a
+        // failed FileHandle write ends the process before anything is saved.
+        let null = open("/dev/null", O_WRONLY)
+        if null >= 0 {
+            dup2(null, STDOUT_FILENO)
+            dup2(null, STDERR_FILENO)
+        }
+    }
     try await server.shutdown()
     // After the server, so nothing is still writing: this flushes memory that
     // has not reached a session boundary and releases the workspace lock.

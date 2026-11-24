@@ -1349,8 +1349,20 @@ server_pid=$!
 # A harness starts this script and later signals it; without a trap on this
 # path the backgrounded server is orphaned, which leaves a model process
 # running -- and this project's own guard then refuses the next golden or gate.
-cleanup() { kill "$server_pid" 2>/dev/null || true; }
-trap cleanup EXIT INT TERM
+#
+# The server is signalled once, from the EXIT trap, and waited for: it saves
+# its warm-start list and prompt cache as it stops, and a second signal a
+# second or more after the first makes it quit without saving. HUP is a closed
+# terminal window.
+cleanup() {
+  trap - EXIT
+  kill "$server_pid" 2>/dev/null || true
+  wait "$server_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Wait for the API to answer, not for a fixed number of seconds.
 for _ in $(seq 1 240); do

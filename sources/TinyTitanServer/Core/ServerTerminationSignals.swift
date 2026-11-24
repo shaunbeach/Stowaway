@@ -3,7 +3,8 @@ import Dispatch
 import Foundation
 
 public actor ServerTerminationSignals {
-    // Graceful shutdown on SIGINT/SIGTERM: stop accepting work, drain, exit.
+    // Graceful shutdown on SIGINT/SIGTERM/SIGHUP (a closed terminal window):
+    // stop accepting work, drain, save, exit.
     private let stream: AsyncStream<Int32>
     private let continuation: AsyncStream<Int32>.Continuation
     private let sources: [any DispatchSourceSignal]
@@ -17,14 +18,30 @@ public actor ServerTerminationSignals {
     /// this register carried as unexplained.
     private let forceExit: @Sendable () -> Void
 
-    public init(_ signals: [Int32] = [SIGINT, SIGTERM],
+    /// The signals a server shuts down on. SIGHUP is left alone when it was
+    /// already ignored at launch: that is `nohup`, which means "outlive the
+    /// terminal".
+    public static func defaultSignals() -> [Int32] {
+        var current = sigaction()
+        let ignored = sigaction(SIGHUP, nil, &current) == 0
+            && unsafeBitCast(current.__sigaction_u.__sa_handler, to: Int.self)
+                == unsafeBitCast(SIG_IGN, to: Int.self)
+        return ignored ? [SIGINT, SIGTERM] : [SIGINT, SIGTERM, SIGHUP]
+    }
+
+    /// `repeatGrace`: how long after the first signal further ones still count
+    /// as the same request. One Ctrl-C reaches the server from the terminal and
+    /// again from the launcher's trap; taking the second for an impatient user
+    /// quit before the warm-start list and the prompt cache were saved.
+    public init(_ signals: [Int32] = ServerTerminationSignals.defaultSignals(),
+                repeatGrace: Duration = .seconds(1),
                 forceExit: @escaping @Sendable () -> Void = { exit(1) }) {
         var capturedContinuation: AsyncStream<Int32>.Continuation?
         let stream = AsyncStream<Int32>(bufferingPolicy: .bufferingOldest(1)) {
             capturedContinuation = $0
         }
         let continuation = capturedContinuation!
-        let shared = SignalState()
+        let shared = SignalState(repeatGrace: repeatGrace)
 
         self.stream = stream
         self.continuation = continuation
@@ -71,14 +88,17 @@ public actor ServerTerminationSignals {
     ) -> any DispatchSourceSignal {
         let source = DispatchSource.makeSignalSource(signal: signal, queue: .global())
         source.setEventHandler { @Sendable [continuation, state, forceExit] in
-            if state.record() {
+            switch state.record() {
+            case .first:
+                continuation.yield(signal)
+            case .repeated:
+                break
+            case .second:
                 // S33: the first signal begins a graceful shutdown; a second
                 // one during shutdown forces immediate exit instead of being
                 // silently dropped. Injected so the behaviour can be asserted
                 // without ending the process running the assertion.
                 forceExit()
-            } else {
-                continuation.yield(signal)
             }
         }
         return source
@@ -86,19 +106,27 @@ public actor ServerTerminationSignals {
 }
 
 /// Shared first-signal bookkeeping across the per-signal dispatch sources.
-/// unchecked-invariant: `delivered` is guarded by `lock`. Signal handlers can
-/// fire on any thread and may fire more than once, so the flag exists to make
-/// the first delivery win and the rest no-ops.
+/// unchecked-invariant: `first` is guarded by `lock`. Signal handlers can
+/// fire on any thread and may fire more than once, so it exists to make the
+/// first delivery win.
 private final class SignalState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var delivered = false
+    enum Delivery { case first, repeated, second }
 
-    /// Returns true when a signal arrives after the first one.
-    func record() -> Bool {
+    private let lock = NSLock()
+    private let repeatGrace: Duration
+    private var first: ContinuousClock.Instant?
+
+    init(repeatGrace: Duration) {
+        self.repeatGrace = repeatGrace
+    }
+
+    func record() -> Delivery {
         lock.withLock {
-            if delivered { return true }
-            delivered = true
-            return false
+            guard let first else {
+                self.first = .now
+                return .first
+            }
+            return ContinuousClock.now - first < repeatGrace ? .repeated : .second
         }
     }
 }
