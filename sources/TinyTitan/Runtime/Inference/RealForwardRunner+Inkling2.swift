@@ -139,6 +139,15 @@ extension RealForwardRunner {
                     let down = try model.controllerDown(layer: L, role: role)
                     let gain = try model.controllerGain(layer: L, role: role)
                     let forget = try model.controllerForget(layer: L, role: role)
+                    if Inkling2Controller.fusedDecodeDefault {
+                        try controller.encodeFused(commandBuffer: cb, cur: mixOut, curOffset: off,
+                                                   message: msg, messageOffset: off,
+                                                   downWeight: down.buffer, downWeightOffset: Int(down.offset),
+                                                   gainWeight: gain.buffer, gainWeightOffset: Int(gain.offset),
+                                                   forgetWeight: forget.buffer, forgetWeightOffset: Int(forget.offset),
+                                                   gateOut: gateOut, d: D)
+                        continue
+                    }
                     try controller.encodePrep(commandBuffer: cb, cur: mixOut, curOffset: off,
                                               message: msg, messageOffset: off, gateIn: gateIn, d: D)
                     try controller.encodeDown(commandBuffer: cb, downWeight: down.buffer,
@@ -179,20 +188,29 @@ extension RealForwardRunner {
                     let gain = try model.controllerGain(layer: L, role: role)
                     let forget = try model.controllerForget(layer: L, role: role)
                     blitCopy(commandBuffer: cb, from: mixOut, fromOffset: 0, to: targetBuf, toOffset: 0, byteCount: dBytes)
-                    try controller.encodePrep(commandBuffer: cb, cur: targetBuf, curOffset: 0,
-                                              message: msg, messageOffset: off, gateIn: gateIn, d: D)
-                    try controller.encodeDown(commandBuffer: cb, downWeight: down.buffer,
-                                              downWeightOffset: Int(down.offset), gateIn: gateIn,
-                                              gateOut: gateOut, d: D)
-                    try controller.encodeGain(commandBuffer: cb, gainWeight: gain.buffer,
-                                              gainWeightOffset: Int(gain.offset), gateOut: gateOut,
-                                              gainRaw: gainOut, d: D)
-                    try controller.encodeForget(commandBuffer: cb, forgetWeight: forget.buffer,
-                                                forgetWeightOffset: Int(forget.offset), gateOut: gateOut,
-                                                forgetRaw: forgetOut, d: D)
-                    try controller.encodeBlend(commandBuffer: cb, cur: targetBuf, curOffset: 0,
-                                               message: msg, messageOffset: off,
-                                               gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+                    if Inkling2Controller.fusedDecodeDefault {
+                        try controller.encodeFused(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                   message: msg, messageOffset: off,
+                                                   downWeight: down.buffer, downWeightOffset: Int(down.offset),
+                                                   gainWeight: gain.buffer, gainWeightOffset: Int(gain.offset),
+                                                   forgetWeight: forget.buffer, forgetWeightOffset: Int(forget.offset),
+                                                   gateOut: gateOut, d: D)
+                    } else {
+                        try controller.encodePrep(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                  message: msg, messageOffset: off, gateIn: gateIn, d: D)
+                        try controller.encodeDown(commandBuffer: cb, downWeight: down.buffer,
+                                                  downWeightOffset: Int(down.offset), gateIn: gateIn,
+                                                  gateOut: gateOut, d: D)
+                        try controller.encodeGain(commandBuffer: cb, gainWeight: gain.buffer,
+                                                  gainWeightOffset: Int(gain.offset), gateOut: gateOut,
+                                                  gainRaw: gainOut, d: D)
+                        try controller.encodeForget(commandBuffer: cb, forgetWeight: forget.buffer,
+                                                    forgetWeightOffset: Int(forget.offset), gateOut: gateOut,
+                                                    forgetRaw: forgetOut, d: D)
+                        try controller.encodeBlend(commandBuffer: cb, cur: targetBuf, curOffset: 0,
+                                                   message: msg, messageOffset: off,
+                                                   gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+                    }
                     try rms.encodeBF16W(commandBuffer: cb, x: targetBuf,
                                         weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
                                         out: targetBuf, d: D, eps: eps)
@@ -360,20 +378,29 @@ extension RealForwardRunner {
             let downFFN = try model.controllerDown(layer: L, role: "mlp")
             let gainFFN = try model.controllerGain(layer: L, role: "mlp")
             let forgetFFN = try model.controllerForget(layer: L, role: "mlp")
-            try controller.encodePrep(commandBuffer: cb, cur: mixOut, curOffset: 0,
-                                      message: msg, messageOffset: 3 * dBytes, gateIn: gateIn, d: D)
-            try controller.encodeDown(commandBuffer: cb, downWeight: downFFN.buffer,
-                                      downWeightOffset: Int(downFFN.offset), gateIn: gateIn,
-                                      gateOut: gateOut, d: D)
-            try controller.encodeGain(commandBuffer: cb, gainWeight: gainFFN.buffer,
-                                      gainWeightOffset: Int(gainFFN.offset), gateOut: gateOut,
-                                      gainRaw: gainOut, d: D)
-            try controller.encodeForget(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
-                                        forgetWeightOffset: Int(forgetFFN.offset), gateOut: gateOut,
-                                        forgetRaw: forgetOut, d: D)
-            try controller.encodeBlend(commandBuffer: cb, cur: mixOut, curOffset: 0,
-                                       message: msg, messageOffset: 3 * dBytes,
-                                       gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+            if Inkling2Controller.fusedDecodeDefault {
+                try controller.encodeFused(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                           message: msg, messageOffset: 3 * dBytes,
+                                           downWeight: downFFN.buffer, downWeightOffset: Int(downFFN.offset),
+                                           gainWeight: gainFFN.buffer, gainWeightOffset: Int(gainFFN.offset),
+                                           forgetWeight: forgetFFN.buffer, forgetWeightOffset: Int(forgetFFN.offset),
+                                           gateOut: gateOut, d: D)
+            } else {
+                try controller.encodePrep(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                          message: msg, messageOffset: 3 * dBytes, gateIn: gateIn, d: D)
+                try controller.encodeDown(commandBuffer: cb, downWeight: downFFN.buffer,
+                                          downWeightOffset: Int(downFFN.offset), gateIn: gateIn,
+                                          gateOut: gateOut, d: D)
+                try controller.encodeGain(commandBuffer: cb, gainWeight: gainFFN.buffer,
+                                          gainWeightOffset: Int(gainFFN.offset), gateOut: gateOut,
+                                          gainRaw: gainOut, d: D)
+                try controller.encodeForget(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
+                                            forgetWeightOffset: Int(forgetFFN.offset), gateOut: gateOut,
+                                            forgetRaw: forgetOut, d: D)
+                try controller.encodeBlend(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                           message: msg, messageOffset: 3 * dBytes,
+                                           gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+            }
         }
         try rms.encodeBF16W(commandBuffer: cb, x: mixOut,
                             weight: postAttn.buffer, weightOffset: Int(postAttn.offset),

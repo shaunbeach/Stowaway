@@ -162,6 +162,123 @@ kernel void inkling2_controller_prep(
     }
 }
 
+// Controller prep + down projection in one dispatch:
+// gate_out [64] = down [64, 2*D] @ [RMSNorm(cur), RMSNorm(message)].
+// Bit-identical to inkling2_controller_prep followed by bf16_gemv_simd
+// (m = 64, n = 2*D): every threadgroup recomputes the two RMS factors with
+// prep's exact 256-thread reduction, rounds each normalised input to half as
+// prep stored it, and accumulates its rows in bf16_gemv_simd's order (one
+// simdgroup per row, two adjacent columns per lane, 64 columns a step).
+// Dispatch: 8 threadgroups of 256 threads (8 rows each).
+kernel void inkling2_controller_down_fused(
+    device const half*   cur      [[buffer(0)]],
+    device const half*   message  [[buffer(1)]],
+    device const bfloat* weights  [[buffer(2)]],
+    device half*         gate_out [[buffer(3)]],
+    constant uint&       D        [[buffer(4)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint lid    [[thread_position_in_threadgroup]],
+    uint sg     [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    threadgroup float tg_r[2];
+    threadgroup float tg_scratch[8];
+
+    // RMS of cur and of message, exactly as inkling2_controller_prep.
+    float sum_cur = 0.0f;
+    for (uint i = lid; i < D; i += 256u) {
+        float v = float(cur[i]);
+        sum_cur = fma(v, v, sum_cur);
+    }
+    sum_cur = simd_sum(sum_cur);
+    if (lane == 0) tg_scratch[sg] = sum_cur;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid == 0) {
+        float total = 0.0f;
+        for (uint s = 0; s < 8u; ++s) total += tg_scratch[s];
+        tg_r[0] = rsqrt(total / float(D) + 1e-6f);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sum_msg = 0.0f;
+    for (uint i = lid; i < D; i += 256u) {
+        float v = float(message[i]);
+        sum_msg = fma(v, v, sum_msg);
+    }
+    sum_msg = simd_sum(sum_msg);
+    if (lane == 0) tg_scratch[sg] = sum_msg;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid == 0) {
+        float total = 0.0f;
+        for (uint s = 0; s < 8u; ++s) total += tg_scratch[s];
+        tg_r[1] = rsqrt(total / float(D) + 1e-6f);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float r_cur = tg_r[0];
+    const float r_msg = tg_r[1];
+
+    // The down projection, exactly as bf16_gemv_simd over gate_in.
+    const uint row = tg_idx * 8u + sg;
+    if (row >= 64u) return;
+    const uint columns = 2u * D;
+    device const bfloat* row_weights = weights + row * columns;
+    float accumulator = 0.0f;
+    for (uint base = 0; base < columns; base += 64u) {
+        const uint first = base + lane * 2u;
+        const uint second = first + 1u;
+        const half x0 = first < D ? half(float(cur[first]) * r_cur)
+                                  : half(float(message[first - D]) * r_msg);
+        const half x1 = second < D ? half(float(cur[second]) * r_cur)
+                                   : half(float(message[second - D]) * r_msg);
+        accumulator = fma(float(row_weights[first]), float(x0), accumulator);
+        accumulator = fma(float(row_weights[second]), float(x1), accumulator);
+    }
+    accumulator = simd_sum(accumulator);
+    if (lane == 0u) gate_out[row] = half(accumulator);
+}
+
+// Controller gain, forget and blend in one dispatch, in place on cur:
+// cur = (1 - tanh(forget)) * cur + tanh(gain) * message, gain = gainW [D, 64]
+// @ gate, forget = forgetW [D, 64] @ gate. Bit-identical to two
+// bf16_gemv_simd calls (m = D, n = 64) and inkling2_controller_blend: each
+// projection is reduced in bf16_gemv_simd's order and rounded to half before
+// the tanh, as the separate kernels pass it through memory.
+// Dispatch: ceil(D / 8) threadgroups of 256 threads (one simdgroup per row).
+kernel void inkling2_controller_gain_forget_blend(
+    device half*         cur      [[buffer(0)]],
+    device const half*   message  [[buffer(1)]],
+    device const bfloat* gain_w   [[buffer(2)]],
+    device const bfloat* forget_w [[buffer(3)]],
+    device const half*   gate     [[buffer(4)]],
+    constant uint&       D        [[buffer(5)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg     [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    const uint row = tg_idx * 8u + sg;
+    if (row >= D) return;
+    const uint first = lane * 2u;
+    device const bfloat* gw = gain_w + row * 64u;
+    device const bfloat* fw = forget_w + row * 64u;
+    float g = 0.0f;
+    g = fma(float(gw[first]), float(gate[first]), g);
+    g = fma(float(gw[first + 1u]), float(gate[first + 1u]), g);
+    float f = 0.0f;
+    f = fma(float(fw[first]), float(gate[first]), f);
+    f = fma(float(fw[first + 1u]), float(gate[first + 1u]), f);
+    g = simd_sum(g);
+    f = simd_sum(f);
+    if (lane == 0u) {
+        const float gt = tanh(float(half(g)));
+        const float ft = tanh(float(half(f)));
+        const float c = float(cur[row]);
+        const float m = float(message[row]);
+        // Spelled as the compiler contracts inkling2_controller_blend's
+        // `(1 - f) * c + g * m`; the plain expression contracted the other
+        // way here and moved 1 value in 2,304 by one half ulp.
+        cur[row] = half(fma(1.0f - ft, c, gt * m));
+    }
+}
+
 // Controller blend: cur = (1 - tanh(forget_raw)) * cur + tanh(gain_raw) * message
 kernel void inkling2_controller_blend(
     device half*         cur        [[buffer(0)]],

@@ -72,7 +72,15 @@ final class Inkling2Controller: Sendable {
     private let psoGainForgetPrefill: MTLComputePipelineState
     private let psoBlendPrefill: MTLComputePipelineState
     private let psoGainForgetBlendPrefill: MTLComputePipelineState
+    private let psoDownFused: MTLComputePipelineState
+    private let psoGainForgetBlend: MTLComputePipelineState
     private let bf16GEMV: BF16GEMV
+
+    /// `TINYTITAN_INKLING_FUSED_CONTROLLER=0` runs the decode controllers as
+    /// five dispatches again (prep, down, gain, forget, blend); the fused
+    /// pair is bit-identical to them.
+    static let fusedDecodeDefault =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_FUSED_CONTROLLER"] != "0"
 
     init(context: MetalContext) throws {
         self.psoPrep = try context.pipeline("inkling2_controller_prep")
@@ -82,7 +90,47 @@ final class Inkling2Controller: Sendable {
         self.psoGainForgetPrefill = try context.pipeline("inkling2_controller_gain_forget_prefill")
         self.psoBlendPrefill = try context.pipeline("inkling2_controller_blend_prefill")
         self.psoGainForgetBlendPrefill = try context.pipeline("inkling2_controller_gain_forget_blend_prefill")
+        self.psoDownFused = try context.pipeline("inkling2_controller_down_fused")
+        self.psoGainForgetBlend = try context.pipeline("inkling2_controller_gain_forget_blend")
         self.bf16GEMV = try BF16GEMV(context: context)
+    }
+
+    /// One decode controller in two dispatches: gate = down @ [RMSNorm(cur),
+    /// RMSNorm(message)], then cur blended in place with message through the
+    /// gain and forget projections. Bit-identical to `encodePrep`,
+    /// `encodeDown`, `encodeGain`, `encodeForget` and `encodeBlend`;
+    /// `gateOut` holds the 64-wide gate in between.
+    func encodeFused(commandBuffer: MTLCommandBuffer,
+                     cur: MTLBuffer, curOffset: Int = 0,
+                     message: MTLBuffer, messageOffset: Int = 0,
+                     downWeight: MTLBuffer, downWeightOffset: Int = 0,
+                     gainWeight: MTLBuffer, gainWeightOffset: Int = 0,
+                     forgetWeight: MTLBuffer, forgetWeightOffset: Int = 0,
+                     gateOut: MTLBuffer, gateOutOffset: Int = 0,
+                     d: UInt32) throws {
+        precondition(d.isMultiple(of: 32), "the fused down projection needs 2*D a multiple of 64")
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        var dim = d
+        enc.setComputePipelineState(psoDownFused)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(message, offset: messageOffset, index: 1)
+        enc.setBuffer(downWeight, offset: downWeightOffset, index: 2)
+        enc.setBuffer(gateOut, offset: gateOutOffset, index: 3)
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 4)
+        enc.dispatchThreadgroups(MTLSize(width: 8, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.setComputePipelineState(psoGainForgetBlend)
+        enc.setBuffer(cur, offset: curOffset, index: 0)
+        enc.setBuffer(message, offset: messageOffset, index: 1)
+        enc.setBuffer(gainWeight, offset: gainWeightOffset, index: 2)
+        enc.setBuffer(forgetWeight, offset: forgetWeightOffset, index: 3)
+        enc.setBuffer(gateOut, offset: gateOutOffset, index: 4)
+        enc.setBytes(&dim, length: MemoryLayout<UInt32>.size, index: 5)
+        enc.dispatchThreadgroups(MTLSize(width: (Int(d) + 7) / 8, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
     }
 
     /// Prepares `gateIn` [2 * D] by concatenating RMSNorm(cur) and RMSNorm(message).
