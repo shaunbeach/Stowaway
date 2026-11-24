@@ -28,6 +28,12 @@ constant uint FC_PREFILL_AFFINE_BITS [[function_constant(78)]];
 constant uint FC_PREFILL_ROUTER_BITS [[function_constant(79)]];
 // Softcapped SwiGLU for Inkling 2 (situ)
 constant bool FC_PREFILL_ACT_SITU [[function_constant(120)]];
+// Routed experts stored in NVFP4 (see moe.metal's NVFP4 section) rather than
+// affine; only the simdgroup-matrix routed kernels read them.
+constant bool FC_PREFILL_EXPERT_NVFP4 [[function_constant(121)]];
+static inline bool prefill_expert_nvfp4() {
+    return is_function_constant_defined(FC_PREFILL_EXPERT_NVFP4) && FC_PREFILL_EXPERT_NVFP4;
+}
 
 static inline uint prefill_affine_bits() {
     return is_function_constant_defined(FC_PREFILL_AFFINE_BITS)
@@ -685,6 +691,38 @@ static inline void prefill_routed_sgmm_load_weights(
     }
 }
 
+// 32 weight rows x one 64-wide group of an NVFP4 matrix, as half, without the
+// matrix's fp32 scale (the caller applies it to the accumulated tile, which
+// keeps small weights out of half's subnormal range). Each thread's 16
+// weights are exactly one NVFP4 block: one E4M3 scale, eight code bytes.
+static inline void prefill_routed_sgmm_load_weights_nvfp4(
+    device const uint8_t* W,
+    device const uint8_t* S,
+    uint first_row,
+    uint K,
+    uint g,
+    threadgroup half* dst,
+    uint tid
+) {
+    const uint r = tid / 4u;
+    const uint c0 = (tid % 4u) * 16u;
+    const uint row = first_row + r;
+    const uint col = g * kRoutedSgmmK + c0;
+    const uint sc = S[row * (K / 16u) + col / 16u];
+    // E4M3 bits in an fp16 give value * 2^-8; E2M1 bits give value * 2^-14.
+    const float scale = float(as_type<half>(ushort(((sc & 0x80u) << 8u) | ((sc & 0x7Fu) << 7u))))
+        * 4194304.0f;
+    device const uint8_t* src = W + row * (K / 2u) + col / 2u;
+    threadgroup half* out = dst + r * kRoutedSgmmK + c0;
+    for (uint i = 0u; i < 8u; ++i) {
+        const uint v = src[i];
+        const float lo = float(as_type<half>(ushort(((v & 0x7u) << 9u) | ((v & 0x8u) << 12u))));
+        const float hi = float(as_type<half>(ushort((((v >> 4u) & 0x7u) << 9u) | (((v >> 4u) & 0x8u) << 12u))));
+        out[2u * i] = half(lo * scale);
+        out[2u * i + 1u] = half(hi * scale);
+    }
+}
+
 [[max_total_threads_per_threadgroup(128)]]
 kernel void prefill_routed_moe_sgmm_phase1(
     device const half*                                   hidden          [[buffer(0)]],
@@ -739,8 +777,13 @@ kernel void prefill_routed_moe_sgmm_phase1(
         } else {
             for (uint i = 0u; i < 16u; ++i) xdst[i] = 0.0h;
         }
-        prefill_routed_sgmm_load_weights(gate_W, gate_s, gate_b, f0, p.D, g, gw, tid);
-        prefill_routed_sgmm_load_weights(up_W, up_s, up_b, f0, p.D, g, uw, tid);
+        if (prefill_expert_nvfp4()) {
+            prefill_routed_sgmm_load_weights_nvfp4(gate_W, expert + p.gate_s_off, f0, p.D, g, gw, tid);
+            prefill_routed_sgmm_load_weights_nvfp4(up_W, expert + p.up_s_off, f0, p.D, g, uw, tid);
+        } else {
+            prefill_routed_sgmm_load_weights(gate_W, gate_s, gate_b, f0, p.D, g, gw, tid);
+            prefill_routed_sgmm_load_weights(up_W, up_s, up_b, f0, p.D, g, uw, tid);
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0u; kk < kRoutedSgmmK / 8u; ++kk) {
             simdgroup_half8x8 a;
@@ -763,12 +806,14 @@ kernel void prefill_routed_moe_sgmm_phase1(
         simdgroup_store(au[fb], out_u + (sg * 8u) * kRoutedSgmmCols + fb * 8u, kRoutedSgmmCols);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float g_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.gate_b_off) : 1.0f;
+    const float u_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.up_b_off) : 1.0f;
     for (uint i = 0u; i < (kRoutedSgmmRows * kRoutedSgmmCols) / kRoutedSgmmThreads; ++i) {
         const uint idx = tid + i * kRoutedSgmmThreads;
         const uint r = idx / kRoutedSgmmCols;
         const uint c = idx % kRoutedSgmmCols;
         if (r < e.rows) {
-            const float act_val = prefill_moe_activation(out_g[idx], out_u[idx]);
+            const float act_val = prefill_moe_activation(out_g[idx] * g_mat, out_u[idx] * u_mat);
             act[(e.pair_offset + r) * p.F + f0 + c] =
                 half(clamp(act_val, -65504.0f, 65504.0f));
         }
@@ -826,7 +871,11 @@ kernel void prefill_routed_moe_sgmm_down(
         } else {
             for (uint i = 0u; i < 16u; ++i) xdst[i] = 0.0h;
         }
-        prefill_routed_sgmm_load_weights(down_W, down_s, down_b, d0, p.F, g, dw, tid);
+        if (prefill_expert_nvfp4()) {
+            prefill_routed_sgmm_load_weights_nvfp4(down_W, expert + p.down_s_off, d0, p.F, g, dw, tid);
+        } else {
+            prefill_routed_sgmm_load_weights(down_W, down_s, down_b, d0, p.F, g, dw, tid);
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint kk = 0u; kk < kRoutedSgmmK / 8u; ++kk) {
             simdgroup_half8x8 a;
@@ -844,12 +893,13 @@ kernel void prefill_routed_moe_sgmm_down(
         simdgroup_store(ad[fb], out_d + (sg * 8u) * kRoutedSgmmCols + fb * 8u, kRoutedSgmmCols);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    const float d_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.down_b_off) : 1.0f;
     for (uint i = 0u; i < (kRoutedSgmmRows * kRoutedSgmmCols) / kRoutedSgmmThreads; ++i) {
         const uint idx = tid + i * kRoutedSgmmThreads;
         const uint r = idx / kRoutedSgmmCols;
         const uint c = idx % kRoutedSgmmCols;
         if (dst_rows[r] != 0xFFFFFFFFu) {
-            route_partials[dst_rows[r] * p.D + d0 + c] = half(clamp(out_d[idx], -65504.0f, 65504.0f));
+            route_partials[dst_rows[r] * p.D + d0 + c] = half(clamp(out_d[idx] * d_mat, -65504.0f, 65504.0f));
         }
     }
 }

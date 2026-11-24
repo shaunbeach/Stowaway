@@ -144,6 +144,10 @@ public struct Manifest: Decodable, Equatable, Sendable {
     /// .model.layers.3.self_attn.k_proj" -> 8). Absent when the build has no
     /// overrides, and in manifests written before this existed.
     public let quantOverrides: [String: Int]
+    /// Per-tensor storage schemes other than affine, keyed by tensor stem
+    /// ("model.layers.3.mlp.switch_mlp.gate_proj" -> "nvfp4"). Nil in
+    /// manifests whose overrides are all affine, and in older manifests.
+    public let quantOverrideSchemes: [String: String]?
     public let files: [String: ManifestFileEntry]
     public let expertsPerLayer: Int
     public let numLayers: Int
@@ -592,6 +596,11 @@ private extension Manifest {
                   arch: ManifestArch(wire: wire.arch),
                   quant: wire.quant.map(ManifestQuant.init(wire:)),
                   quantOverrides: wire.quant?.overrides?.mapValues(\.weightBits) ?? [:],
+                  quantOverrideSchemes: {
+                      let schemes = (wire.quant?.overrides ?? [:])
+                          .filter { $0.value.scheme != "affine" }.mapValues(\.scheme)
+                      return schemes.isEmpty ? nil : schemes
+                  }(),
                   files: wire.files.mapValues(ManifestFileEntry.init(wire:)),
                   expertsPerLayer: wire.expertsPerLayer,
                   numLayers: wire.numLayers,

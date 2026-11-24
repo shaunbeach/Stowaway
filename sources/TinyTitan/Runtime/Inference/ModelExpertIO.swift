@@ -64,6 +64,17 @@ extension Model {
         return streamers.reduce(.zero) { $0.adding($1.statistics()) }
     }
 
+    /// Whether each layer's routed experts are stored as NVFP4 (the
+    /// manifest's per-tensor scheme for the layer's gate projection); the
+    /// rest are affine at `routedExpertWeightBits`.
+    public func routedExpertNVFP4Layers() -> [Bool] {
+        let schemes = manifest.quantOverrideSchemes ?? [:]
+        return (0..<config.numLayers).map { layer in
+            let suffix = ".layers.\(layer).mlp.switch_mlp.gate_proj"
+            return schemes.contains { $0.key.hasSuffix(suffix) && $0.value == "nvfp4" }
+        }
+    }
+
     public func routedExpertOffsets(layer: Int) throws -> MoEExpertOffsets {
         let expert = try packedExpertsLayout.expert(layer: layer, expert: 0)
         func offset(_ role: String) -> UInt32 {

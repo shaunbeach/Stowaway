@@ -351,6 +351,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// `CompletionSpinner`); nil for other families or under
     /// `TINYTITAN_DECODE_WAIT=block`.
     let inklingSpinner: CompletionSpinner?
+    /// Per layer: routed experts stored as NVFP4 (read by the NVFP4 kernels)
+    /// rather than affine. From the manifest's per-tensor schemes.
+    let routedExpertNVFP4: [Bool]
     /// Buffers waited on through `inklingSpinner`, whose timestamps and error
     /// state are read once they are certainly complete.
     var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
@@ -556,6 +559,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
+        self.routedExpertNVFP4 = model.routedExpertNVFP4Layers()
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
             ?? Self.defaultHotRodBudget(for: model.config.family,
                                         attentionBits: model.qoProjectionWeightBits)

@@ -394,6 +394,9 @@ final class PrefillGroupedRoutedMoE {
         ProcessInfo.processInfo.environment["TINYTITAN_ROUTED_SGMM"] != "0"
     private var sgmmPhase1PSO: MTLComputePipelineState?
     private var sgmmDownPSO: MTLComputePipelineState?
+    /// The same kernels reading NVFP4 experts (function constant 121).
+    private var sgmmPhase1NVFP4PSO: MTLComputePipelineState?
+    private var sgmmDownNVFP4PSO: MTLComputePipelineState?
     private var sgmmActScratch: MTLBuffer?
     private let sgmmDevice: MTLDevice
     static let sgmmRows = 32
@@ -446,9 +449,11 @@ final class PrefillGroupedRoutedMoE {
                             routePartialsOffset: Int = 0,
                             argumentBuffer: PrefillStreamedTileArgumentBuffer,
                             binding: PrefillStreamedTileBinding,
-                            params: PrefillGroupedRoutedMoEStreamedParams) throws -> Bool {
+                            params: PrefillGroupedRoutedMoEStreamedParams,
+                            nvfp4: Bool = false) throws -> Bool {
         guard sgmmEnabled,
-              let phase1 = sgmmPhase1PSO, let down = sgmmDownPSO,
+              let phase1 = nvfp4 ? sgmmPhase1NVFP4PSO : sgmmPhase1PSO,
+              let down = nvfp4 ? sgmmDownNVFP4PSO : sgmmDownPSO,
               params.d % 64 == 0, params.routedIntermediate % 64 == 0,
               params.pairCount > 0,
               params.liveExpertCount == UInt32(binding.views.count),
@@ -540,6 +545,13 @@ final class PrefillGroupedRoutedMoE {
             "prefill_routed_moe_sgmm_down",
             constants: [MetalFunctionConstant(index: 78,
                                                value: .uint32(UInt32(weightBits)))])
+        let nvfp4Constant = MetalFunctionConstant(index: 121, value: .bool(true))
+        self.sgmmPhase1NVFP4PSO = try? context.pipeline(
+            "prefill_routed_moe_sgmm_phase1", constants: activationConstants + [nvfp4Constant])
+        self.sgmmDownNVFP4PSO = try? context.pipeline(
+            "prefill_routed_moe_sgmm_down",
+            constants: [MetalFunctionConstant(index: 78, value: .uint32(UInt32(weightBits))),
+                        nvfp4Constant])
         guard let streamedFn = context.library.makeFunction(name: "prefill_grouped_routed_moe_batched_phase1") else {
             throw MetalError.missingFunction("prefill_grouped_routed_moe_batched_phase1")
         }

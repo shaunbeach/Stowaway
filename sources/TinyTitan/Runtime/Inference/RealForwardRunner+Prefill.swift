@@ -1379,6 +1379,7 @@ extension RealForwardRunner {
                     let argumentBuffer = try prefillGroupedMoE.makeStreamedArgumentBuffer(
                         device: ctx.device,
                         binding: fetch.binding)
+                    let layerNVFP4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
                     let streamedParams = PrefillGroupedRoutedMoEStreamedParams(
                         pairStart: tile.pairStart,
                         pairCount: tile.pairCount,
@@ -1399,7 +1400,14 @@ extension RealForwardRunner {
                         routePartials: scratch.routePartials,
                         argumentBuffer: argumentBuffer,
                         binding: fetch.binding,
-                        params: streamedParams)
+                        params: streamedParams,
+                        nvfp4: layerNVFP4)
+                    if !sgmmEncoded && layerNVFP4 {
+                        // The batched kernels below read affine experts only.
+                        throw ModelError.internalInconsistency(
+                            detail: "layer \(L): NVFP4 experts need the simdgroup-matrix prefill kernels "
+                                + "(TINYTITAN_ROUTED_SGMM=0, or a shape they do not cover)")
+                    }
                     if !sgmmEncoded {
                     _ = try prefillGroupedMoE.encodeStreamedBatched(
                         commandBuffer: tileCB,

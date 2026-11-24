@@ -1427,6 +1427,7 @@ extension RealForwardRunner {
         // empty value-semantic snapshots and silently disabled hit/fixup.
         let phase1HitSlots = decodeHitSlotsScratch
         let phase1MissSlots = decodeMissSlotsScratch
+        let layerNVFP4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
         func encodeRoutedPhase1Full(
             _ cb: MTLCommandBuffer,
             argBuf: MTLBuffer,
@@ -1444,7 +1445,8 @@ extension RealForwardRunner {
                                                     f: FmoE,
                                                     topK: topK,
                                                     ioStatus: ioStatus,
-                                                    ioStatusOffset: ioStatusOffset)
+                                                    ioStatusOffset: ioStatusOffset,
+                                                    nvfp4: layerNVFP4)
         }
 
         func encodeRoutedPhase1Subset(
@@ -1471,7 +1473,8 @@ extension RealForwardRunner {
                 f: FmoE,
                 topK: topK,
                 ioStatus: ioStatus,
-                ioStatusOffset: ioStatusOffset)
+                ioStatusOffset: ioStatusOffset,
+                nvfp4: layerNVFP4)
         }
 
         if let plan = plannedFetch,
@@ -1680,7 +1683,8 @@ extension RealForwardRunner {
                                                f: FmoE,
                                                topK: topK,
                                                ioStatus: ioStatus?.0,
-                                               ioStatusOffset: ioStatus?.1 ?? 0)
+                                               ioStatusOffset: ioStatus?.1 ?? 0,
+                                               nvfp4: layerNVFP4)
         try gTail(routedCB)
         routedCB.commit()
         if missCount > 0, let completed = completedStorageNanos, completed > 0 {
