@@ -661,6 +661,14 @@ public struct ValidatedChatRequest: Sendable {
 }
 
 public enum OpenAIRequestValidator {
+    /// The sampler's top-k for a request's. No limit (0 or less) samples the
+    /// whole vocabulary in one pass, which the sampler does only without a
+    /// top-p; with one, the widest top-k of the tiled sampler stands in.
+    static func samplerTopK(_ requested: Int, topP: Float) -> Int? {
+        if requested > 0 { return requested }
+        return topP >= 1 ? nil : 64
+    }
+
     /// lint:allow-long a straight-line validation cascade: each guard
     /// rejects one malformed field with its own error. Grouping them into
     /// sub-validators would add indirection without removing a single check.
@@ -811,10 +819,12 @@ public enum OpenAIRequestValidator {
             throw invalid("top_p must be greater than 0 and at most 1",
                           "top_p", "invalid_value")
         }
-        let topK = request.topK ?? effectiveSampling.topK
-        guard (1...256).contains(topK) else {
-            throw invalid("top_k must be between 1 and 256", "top_k", "invalid_value")
+        // 0 (llama.cpp, transformers) and -1 (vLLM) both mean no top-k limit.
+        let requestedTopK = request.topK ?? effectiveSampling.topK
+        guard (-1...256).contains(requestedTopK) else {
+            throw invalid("top_k must be between 1 and 256, or 0 for no limit", "top_k", "invalid_value")
         }
+        let topK = Self.samplerTopK(requestedTopK, topP: topP)
         // The family's row when the client says nothing: LFM2.5 is meant to
         // run at 1.05, every other family at 1 (off).
         let repetitionPenalty = request.repetitionPenalty ?? effectiveSampling.repetitionPenalty

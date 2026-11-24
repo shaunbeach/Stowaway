@@ -204,6 +204,26 @@ struct ServerPromptCacheTests {
         #expect(tokenizer.decode(Array(effective[cached...]), skipSpecialTokens: false)
             .contains("hello"))
 
+        // A client may follow the result with its own messages (a screenshot
+        // sent as a user turn, a note). A template that renders the turn the
+        // same with them resumes (Inkling 2); Qwen's drops the turn's think
+        // block once a user message follows, so the bridge is refused, not
+        // spliced onto a KV that holds something else.
+        let bridged = request(messages: next.messages + [
+            GFTokenizer.Message(role: .assistant, content: "Looking at it."),
+            GFTokenizer.Message(role: .user, content: "Here is the picture."),
+        ], tools: tools)
+        #expect(cache.match(domain: domain, request: bridged,
+                            renderedPromptIDs: try tokenizer.encodeToolChat(
+                                messages: bridged.messages, tools: tools),
+                            tokenizer: tokenizer) == .miss)
+        // Not a request for a reply: the last message is the assistant's.
+        let unfinished = request(messages: Array(bridged.messages.dropLast()), tools: tools)
+        #expect(cache.match(domain: domain, request: unfinished,
+                            renderedPromptIDs: try tokenizer.encodeToolChat(
+                                messages: unfinished.messages, tools: tools),
+                            tokenizer: tokenizer) == .miss)
+
         // Different prose than the model wrote: the KV does not hold it, so miss.
         let edited = request(messages: initial.messages + [
             GFTokenizer.Message(role: .assistant, content: "Something else.", toolCalls: [

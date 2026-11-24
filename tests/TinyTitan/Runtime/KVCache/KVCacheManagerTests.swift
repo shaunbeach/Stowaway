@@ -91,6 +91,56 @@ import Metal
         #expect(offset == payload.count)
     }
 
+    /// A ring layer's snapshot holds its window alone, in row order, and lands
+    /// where the ring keeps those rows -- across the wrap too.
+    @Test(arguments: [900, 1024, 1500, 5120, 5200, 9000])
+    func aWindowOnlySnapshotRestoresTheRowsTheWindowReads(_ position: Int) throws {
+        let cfg = ArchConfig.inkling2_mini
+        let window = cfg.slidingWindow
+        func manager(windowOnly: Bool) throws -> KVCacheManager {
+            try KVCacheManager(device: try MetalContext().device, config: cfg, maxContext: 16_384,
+                               fp16RingEnabled: true, slidingWindow: window,
+                               maxPrefillChunkTokens: 4096, snapshotsKeepWindowOnly: windowOnly)
+        }
+        let ring = 0, full = 5
+        func tag(_ row: Int, _ salt: Int) -> UInt8 { UInt8(truncatingIfNeeded: row &* 31 &+ salt) }
+        let saver = try manager(windowOnly: true)
+        try saver.reserve(tokens: position)
+        saver.advance(by: position)
+        for layer in [ring, full] {
+            let capacity = saver.capacity(layer: layer), stride = saver.stride(layer: layer)
+            let k = saver.keyBuffer(layer: layer, validTokenCount: 0).contents()
+            let v = saver.valueBuffer(layer: layer, validTokenCount: 0).contents()
+            for row in max(0, position - capacity)..<position {
+                memset(k + (row % capacity) * stride, Int32(tag(row, 1)), stride)
+                memset(v + (row % capacity) * stride, Int32(tag(row, 2)), stride)
+            }
+        }
+        let lengths = try saver.snapshotSegmentLengths(at: position)
+        #expect(lengths[2 * ring] == min(position, window) * saver.stride(layer: ring))
+        #expect(lengths[2 * full] == position * saver.stride(layer: full))
+        var payload = Data()
+        try saver.appendSnapshotPayload(to: &payload, segmentLengths: lengths)
+        #expect(payload.count == lengths.reduce(0, +))
+
+        let receiver = try manager(windowOnly: true)
+        var offset = 0
+        try payload.withUnsafeBytes {
+            try receiver.restoreSnapshot(position: position, segmentLengths: lengths, bytes: $0, offset: &offset)
+        }
+        #expect(offset == payload.count && receiver.position == position)
+        for layer in [ring, full] {
+            let capacity = receiver.capacity(layer: layer), stride = receiver.stride(layer: layer)
+            let k = receiver.keyBuffer(layer: layer, validTokenCount: 0).contents()
+            let v = receiver.valueBuffer(layer: layer, validTokenCount: 0).contents()
+            let rows = layer == ring ? max(0, position - window)..<position : 0..<position
+            for row in rows {
+                #expect((k + (row % capacity) * stride).load(as: UInt8.self) == tag(row, 1))
+                #expect((v + (row % capacity) * stride + stride - 1).load(as: UInt8.self) == tag(row, 2))
+            }
+        }
+    }
+
     @Test func strideAndBufferSizes_matchConfig() throws {
         let (_, kv) = try makeManager(maxContext: 128)
 

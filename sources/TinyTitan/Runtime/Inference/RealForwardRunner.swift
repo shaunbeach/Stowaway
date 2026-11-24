@@ -674,7 +674,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      fp16RingEnabled: useFP16Ring,
                                      precision: cfg.family == .inkling2 ? .fp16 : runtimeConfiguration.kvCachePrecision,
                                      slidingWindow: cfg.slidingWindow,
-                                     maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens)
+                                     maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens,
+                                     // 40 of Inkling's 48 layer visits are rings.
+                                     snapshotsKeepWindowOnly: cfg.family == .inkling2)
 
         let silu = cfg.hiddenActivation == "silu" && cfg.family != .inkling2
         let situ = cfg.family == .inkling2
@@ -1416,6 +1418,21 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
         resetTransientState()
     }
+
+    /// Payload bytes a snapshot of the current state would take.
+    public func inferenceStateBytes() -> Int {
+        guard let kv, kv.position > 0 else { return 0 }
+        let kvBytes = (try? kv.snapshotSegmentLengths(at: kv.position).reduce(0, +)) ?? 0
+        let stateBytes = gdnState?.snapshotSegmentLengths().reduce(0, +)
+            ?? shortConvState?.snapshotSegmentLengths().reduce(0, +)
+            ?? inklingSConvState?.length ?? 0
+        return kvBytes + stateBytes
+    }
+
+    /// Whether snapshots are large enough (Inkling 2's 48 layer visits) that a
+    /// session keeps only the newest of a conversation and never writes one per
+    /// reply to disk.
+    public var snapshotsAreLarge: Bool { cfg.family == .inkling2 }
 
     public func captureInferenceState(
         maximumBytes: Int? = nil

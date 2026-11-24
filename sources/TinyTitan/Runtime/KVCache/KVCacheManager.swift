@@ -62,6 +62,9 @@ public final class KVCacheManager {
     public let config: ArchConfig
     public let maxContext: Int
     public let fp16RingEnabled: Bool
+    /// Whether a snapshot of a ring layer holds only its sliding window.
+    private let snapshotsKeepWindowOnly: Bool
+    private let slidingWindowRows: Int
     public let precision: KVCachePrecision
     /// Retained so `reserve` can allocate; init-only allocation was the previous
     /// invariant and growth deliberately relaxes it.
@@ -106,7 +109,8 @@ public final class KVCacheManager {
                 fp16RingEnabled: Bool = false,
                 precision: KVCachePrecision = .fp16,
                 slidingWindow: Int? = nil,
-                maxPrefillChunkTokens: Int = 128) throws {
+                maxPrefillChunkTokens: Int = 128,
+                snapshotsKeepWindowOnly: Bool = false) throws {
         precondition(maxContext > 0, "maxContext must be positive")
         precondition(maxPrefillChunkTokens > 0, "maxPrefillChunkTokens must be positive")
         precondition(slots > 0 && slots <= Self.maximumSlots,
@@ -119,6 +123,8 @@ public final class KVCacheManager {
         self.precision = precision
         let ringEnabled = fp16RingEnabled
         self.fp16RingEnabled = ringEnabled
+        self.snapshotsKeepWindowOnly = snapshotsKeepWindowOnly
+        self.slidingWindowRows = slidingWindow ?? config.slidingWindow
 
         let swaStride  = config.numKVHeads     * config.headDim     * Self.fp16Size
         let fullStride = config.numFullKVHeads * config.fullHeadDim  * Self.fp16Size
@@ -503,7 +509,7 @@ public final class KVCacheManager {
         // captured/restored at slot 0's region base (offset 0), which is what the
         // prompt cache keys on. A batched slot's payload is a later phase.
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
-            let storedTokens = min(snapshotPosition, capacityTokens[layer])
+            let storedTokens = snapshotRows(layer: layer, at: snapshotPosition).count
             let (length, overflow) = storedTokens.multipliedReportingOverflow(
                 by: strides[layer])
             guard !overflow else { throw InferenceStateSnapshotError.integerOverflow }
@@ -521,15 +527,40 @@ public final class KVCacheManager {
         }
         var segment = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
-            let kLength = segmentLengths[segment]
-            payload.append(kBuffers[layer].contents().assumingMemoryBound(to: UInt8.self),
-                           count: kLength)
-            segment += 1
-            let vLength = segmentLengths[segment]
-            payload.append(vBuffers[layer].contents().assumingMemoryBound(to: UInt8.self),
-                           count: vLength)
-            segment += 1
+            let rows = snapshotRows(layer: layer, at: position)
+            for buffer in [kBuffers[layer], vBuffers[layer]] {
+                for span in physicalSpans(layer: layer, rows: rows) {
+                    payload.append(buffer.contents().advanced(by: span.offset)
+                        .assumingMemoryBound(to: UInt8.self), count: span.length)
+                }
+                segment += 1
+            }
         }
+    }
+
+    /// The logical rows of `layer` a snapshot at `position` holds. A ring layer
+    /// of a model that opted in (`snapshotsKeepWindowOnly`) holds only the rows
+    /// its sliding window can still read: the ring also has room for a prefill
+    /// chunk, five times the window on Inkling 2, and nothing ever reads that.
+    private func snapshotRows(layer: Int, at position: Int) -> Range<Int> {
+        let stored = min(position, capacityTokens[layer])
+        guard snapshotsKeepWindowOnly, fp16RingEnabled, kinds[layer] == .swa,
+              position > slidingWindowRows else {
+            return 0..<stored
+        }
+        return (position - slidingWindowRows)..<position
+    }
+
+    /// Where `rows` lie in slot 0's region, in row order: two spans when a ring
+    /// wraps between them. A whole prefix is copied as stored.
+    private func physicalSpans(layer: Int, rows: Range<Int>) -> [(offset: Int, length: Int)] {
+        let stride = strides[layer]
+        let capacity = capacityTokens[layer]
+        let start = rows.lowerBound % capacity
+        let first = min(rows.count, capacity - start)
+        var spans = [(offset: start * stride, length: first * stride)]
+        if first < rows.count { spans.append((offset: 0, length: (rows.count - first) * stride)) }
+        return spans
     }
 
     func restoreSnapshot(position snapshotPosition: Int,
@@ -553,18 +584,17 @@ public final class KVCacheManager {
         reset()
         var segment = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
-            let kLength = segmentLengths[segment]
-            try copySnapshotSegment(bytes: bytes,
-                                    offset: &offset,
-                                    length: kLength,
-                                    destination: kBuffers[layer])
-            segment += 1
-            let vLength = segmentLengths[segment]
-            try copySnapshotSegment(bytes: bytes,
-                                    offset: &offset,
-                                    length: vLength,
-                                    destination: vBuffers[layer])
-            segment += 1
+            let rows = snapshotRows(layer: layer, at: snapshotPosition)
+            for buffer in [kBuffers[layer], vBuffers[layer]] {
+                for span in physicalSpans(layer: layer, rows: rows) {
+                    try copySnapshotSegment(bytes: bytes,
+                                            offset: &offset,
+                                            length: span.length,
+                                            destination: buffer,
+                                            destinationOffset: span.offset)
+                }
+                segment += 1
+            }
         }
         positions[0] = snapshotPosition
     }
@@ -572,15 +602,17 @@ public final class KVCacheManager {
     private func copySnapshotSegment(bytes: UnsafeRawBufferPointer,
                                      offset: inout Int,
                                      length: Int,
-                                     destination: MTLBuffer) throws {
-        guard length <= destination.length,
+                                     destination: MTLBuffer,
+                                     destinationOffset: Int) throws {
+        guard destinationOffset >= 0,
+              length <= destination.length - destinationOffset,
               offset >= 0,
               length >= 0,
               offset <= bytes.count - length,
               let source = bytes.baseAddress?.advanced(by: offset) else {
             throw InferenceStateSnapshotError.invalidLayout
         }
-        memcpy(destination.contents(), source, length)
+        memcpy(destination.contents().advanced(by: destinationOffset), source, length)
         offset += length
     }
 

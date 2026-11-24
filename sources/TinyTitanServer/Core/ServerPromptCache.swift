@@ -69,6 +69,10 @@ struct ServerPromptCache: Sendable {
         entries.removeAll { removed.contains($0.id) }
     }
 
+    func entry(id: UUID) -> ServerPromptCacheEntry? {
+        entries.first { $0.id == id }
+    }
+
     @discardableResult
     mutating func publish(
         domain: ServerPromptCacheDomain,
@@ -311,9 +315,14 @@ struct ServerPromptCache: Sendable {
         continuation: [GFTokenizer.Message],
         tokenizer: GFTokenizer
     ) -> (effective: [Int32], cached: Int)? {
+        // The results come first, in the order of the calls. What follows them
+        // (a client's note, a screenshot sent as a user message, a turn the
+        // user stopped) is rendered by the template with them, and the bridge
+        // is verified against the whole render either way.
         let calls = entry.assistantTurn.message.toolCalls
         guard entry.assistantTurn.rawStopReason == .toolCalls,
-              continuation.count == calls.count,
+              continuation.count >= calls.count,
+              continuation.last?.role != .assistant,
               zip(continuation, calls).allSatisfy({ message, call in
                   message.role == .tool
                     && message.toolCallID == call.id

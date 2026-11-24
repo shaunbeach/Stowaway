@@ -18,6 +18,24 @@ struct OpenAIValidationTests {
         #expect(validated.generationConfig.presencePenalty == 0)
     }
 
+    /// 0 and -1 mean no top-k limit: the whole vocabulary without a top-p, the
+    /// sampler's widest top-k with one.
+    @Test func topKZeroOrMinusOneMeansNoLimit() throws {
+        func topK(_ fields: String) throws -> Int? {
+            let data = Data(#"{"model":"m","messages":[{"role":"user","content":"x"}],\#(fields)}"#.utf8)
+            let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
+            let config = try OpenAIRequestValidator.validate(request, modelID: "m").generationConfig
+            try config.validate()
+            return config.topK
+        }
+        #expect(try topK(#""top_k":0,"top_p":1.0"#) == nil)
+        #expect(try topK(#""top_k":-1,"top_p":1.0"#) == nil)
+        #expect(try topK(#""top_k":0,"top_p":0.95"#) == 64)
+        #expect(try topK(#""top_k":40,"top_p":1.0"#) == 40)
+        #expect(throws: (any Error).self) { _ = try topK(#""top_k":257"#) }
+        #expect(throws: (any Error).self) { _ = try topK(#""top_k":-2"#) }
+    }
+
     @Test func qwen38SelectsItsSamplingRowFromTheThinkingMode() throws {
         let data = Data(#"{"model":"m","messages":[{"role":"user","content":"x"}]}"#.utf8)
         let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)

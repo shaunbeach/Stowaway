@@ -204,6 +204,20 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }
     }
 
+    var memoryLimitBytes: Int { configuration.memoryLimitBytes }
+
+    /// `save`, on the calling thread: for a session that is going away.
+    func saveNow(entry: ServerPromptCacheEntry, snapshot: InferenceStateSnapshot) {
+        _ = diskQueue.sync { saveSync(entry: entry, snapshot: snapshot) }
+    }
+
+    /// Drops `entryIDs` after every save queued so far, so one still being
+    /// written does not come back.
+    func removeAfterPendingSaves(entryIDs: [UUID]) {
+        guard !entryIDs.isEmpty else { return }
+        diskQueue.async { [self] in remove(entryIDs: entryIDs) }
+    }
+
     private func saveSync(entry: ServerPromptCacheEntry,
                           snapshot: InferenceStateSnapshot) -> ServerPromptStateSaveResult {
         precondition(entry.kvPosition == snapshot.descriptor.position)

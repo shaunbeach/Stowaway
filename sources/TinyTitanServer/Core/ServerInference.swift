@@ -417,6 +417,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private var promptCache: ServerPromptCache
     private let promptStateStore: ServerPromptStateStore?
     private var activePromptCacheEntryID: UUID?
+    /// The live conversation, when its snapshot is too large for the RAM tier:
+    /// saved once the session has been quiet, or as it is released, instead of
+    /// after every reply (see `deferSnapshot`).
+    private var deferredSnapshot: ServerPromptCacheEntry?
+    private static let deferredSnapshotDelay: Duration = .seconds(20)
     /// Concise-mode system prompt injected into every completion, or nil when
     /// concise mode is off. Selected per quantization (see ConcisePrompt).
     private nonisolated let concisePrompt: String?
@@ -842,6 +847,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                            modelID: warmIdentity.id,
                                            sourceSnapshotHash: warmIdentity.hash,
                                            to: warmStartURL)
+        }
+        if let entry = deferredSnapshot, let promptStateStore,
+           entry.id == activePromptCacheEntryID,
+           runner.continuationPosition == entry.kvPosition,
+           let snapshot = try? runner.captureInferenceState(
+            maximumBytes: promptStateStore.maximumSnapshotBytes) {
+            promptStateStore.saveNow(entry: entry, snapshot: snapshot)
         }
     }
 
@@ -1629,6 +1641,18 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                         throw ServerPromptStateStoreError.missing(
                             publication.entry.id)
                     }
+                    deferredSnapshot = nil
+                    if runner.snapshotsAreLarge {
+                        // This turn continues the one before it: the older
+                        // state is superseded, and leaving it to be pushed out
+                        // of RAM would write it to the SSD for nothing.
+                        dropSuperseded(by: publication.entry, previous: previousActive)
+                        if runner.inferenceStateBytes() > promptStateStore.memoryLimitBytes {
+                            deferSnapshot(publication.entry)
+                            activePromptCacheEntryID = publication.entry.id
+                            return
+                        }
+                    }
                     // S2: capture is bounded by the store's hard snapshot cap;
                     // the payload is a plain Data copy, so the disk write can
                     // proceed off the actor (dedicated store disk queue) while
@@ -1680,6 +1704,40 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             } else {
                 activePromptCacheEntryID = nil
             }
+        }
+    }
+
+    private func dropSuperseded(by entry: ServerPromptCacheEntry, previous: UUID?) {
+        guard let previous, previous != entry.id,
+              let older = promptCache.entry(id: previous),
+              older.domain == entry.domain,
+              entry.kvBackedTokenIDs.starts(with: older.kvBackedTokenIDs) else { return }
+        promptCache.remove(entryIDs: [previous])
+        promptStateStore?.removeAfterPendingSaves(entryIDs: [previous])
+    }
+
+    /// Saves `entry`'s snapshot once nothing has run for a while. Until then
+    /// the live KV serves the conversation's next turn, which is what an agent
+    /// loop sends; one that replaces it first costs a re-prefill.
+    private func deferSnapshot(_ entry: ServerPromptCacheEntry) {
+        deferredSnapshot = entry
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.deferredSnapshotDelay)
+            await self?.saveDeferredSnapshot(entryID: entry.id)
+        }
+    }
+
+    private func saveDeferredSnapshot(entryID: UUID) {
+        guard let entry = deferredSnapshot, entry.id == entryID, let promptStateStore,
+              freeSlots.count == slots, entryID == activePromptCacheEntryID,
+              runner.continuationPosition == entry.kvPosition else { return }
+        deferredSnapshot = nil
+        guard let snapshot = try? runner.captureInferenceState(
+            maximumBytes: promptStateStore.maximumSnapshotBytes) else { return }
+        PromptCacheWrites.shared.enter()
+        Task.detached(priority: .utility) { [promptStateStore] in
+            defer { PromptCacheWrites.shared.leave() }
+            _ = await promptStateStore.save(entry: entry, snapshot: snapshot)
         }
     }
 
