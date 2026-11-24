@@ -94,6 +94,10 @@ final class MoE {
     /// LFM2-shaped wide kernels; nil unless the runner asked for them.
     private let phase1WidePSO: MTLComputePipelineState?
     private let phase2WidePSO: MTLComputePipelineState?
+    /// The wide kernels' NVFP4 twins, for layers whose experts are stored in
+    /// the vendor's NVFP4 (see `moe_phase1_wide_gate_up_act_nvfp4`).
+    private let phase1WideNVFP4PSO: MTLComputePipelineState?
+    private let phase2WideNVFP4PSO: MTLComputePipelineState?
     private let identitySlots: MTLBuffer?
     private let routedArgEncoder: MTLArgumentEncoder
     private let reusableRoutedArgBuffer: MTLBuffer
@@ -214,6 +218,10 @@ final class MoE {
                 "moe_phase1_wide_gate_up_act", constants: moeConstants)
             self.phase2WidePSO = try context.pipeline(
                 "moe_phase2_wide_down_reduce", constants: moeConstants)
+            self.phase1WideNVFP4PSO = try context.pipeline(
+                "moe_phase1_wide_gate_up_act_nvfp4", constants: moeConstants)
+            self.phase2WideNVFP4PSO = try context.pipeline(
+                "moe_phase2_down_reduce_nvfp4", constants: moeConstants)
             var identity = (0..<UInt32(16)).map { $0 }
             self.identitySlots = context.device.makeBuffer(
                 bytes: &identity, length: 16 * MemoryLayout<UInt32>.stride,
@@ -221,6 +229,8 @@ final class MoE {
         } else {
             self.phase1WidePSO = nil
             self.phase2WidePSO = nil
+            self.phase1WideNVFP4PSO = nil
+            self.phase2WideNVFP4PSO = nil
             self.identitySlots = nil
         }
 
@@ -459,15 +469,18 @@ final class MoE {
         f: UInt32,
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
-        ioStatusOffset: Int = 0
+        ioStatusOffset: Int = 0,
+        nvfp4: Bool = false
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
+        try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
         if useWideKernels(d: d, f: f, offsets: routedOffsets), let identitySlots {
             try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
                                  routedBlobs: routedBlobs, routedOffsets: routedOffsets,
                                  x: x, xOffset: xOffset, acts: acts, actsOffset: actsOffset,
                                  activeSlots: identitySlots, activeCount: topK, d: d, f: f,
-                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset,
+                                 nvfp4: nvfp4)
             return
         }
         var dimension = d
@@ -514,18 +527,21 @@ final class MoE {
         f: UInt32,
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
-        ioStatusOffset: Int = 0
+        ioStatusOffset: Int = 0,
+        nvfp4: Bool = false
     ) throws {
         guard activeCount > 0 else { return }
         validate(routedBlobs: routedBlobs, topK: topK)
         precondition(activeSlotIndices.count == Int(activeCount))
+        try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
         if useWideKernels(d: d, f: f, offsets: routedOffsets) {
             try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
                                  routedBlobs: activeSlotIndices.map { routedBlobs[Int($0)] },
                                  routedOffsets: routedOffsets, x: x, xOffset: 0,
                                  acts: acts, actsOffset: 0, activeSlots: activeSlots,
                                  activeCount: activeCount, d: d, f: f,
-                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset)
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset,
+                                 nvfp4: nvfp4)
             return
         }
         var dimension = d
@@ -579,16 +595,43 @@ final class MoE {
         f: UInt32,
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
-        ioStatusOffset: Int = 0
+        ioStatusOffset: Int = 0,
+        nvfp4: Bool = false
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
+        try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
         var dimension = d
         var intermediate = f
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        if maxStreamedExperts != 8 && useWideKernels(d: d, f: f, offsets: routedOffsets), let phase2WidePSO {
-            encoder.setComputePipelineState(phase2WidePSO)
+        if nvfp4, let phase2WideNVFP4PSO {
+            // One threadgroup per output row, one simdgroup per slot.
+            encoder.setComputePipelineState(phase2WideNVFP4PSO)
+            encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
+            for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+            var offsets = routedOffsets
+            encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
+            encoder.setBuffer(acts, offset: actsOffset, index: 2)
+            encoder.setBuffer(routingWeights, offset: routingWeightsOffset, index: 3)
+            encoder.setBuffer(residual, offset: residualOffset, index: 4)
+            encoder.setBuffer(y, offset: yOffset, index: 5)
+            encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 6)
+            encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 7)
+            encoder.setBuffer(ioStatus ?? alwaysReadyIOStatus,
+                              offset: ioStatus == nil ? 0 : ioStatusOffset, index: 8)
+            var k = UInt32(maxStreamedExperts)
+            encoder.setBytes(&k, length: MemoryLayout<UInt32>.stride, index: 9)
+            encoder.dispatchThreadgroups(
+                MTLSize(width: Int(d), height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 32 * maxStreamedExperts, height: 1, depth: 1))
+            encoder.endEncoding()
+            return
+        }
+        let widePhase2 = maxStreamedExperts != 8 && useWideKernels(d: d, f: f, offsets: routedOffsets)
+            ? phase2WidePSO : nil
+        if let widePhase2 {
+            encoder.setComputePipelineState(widePhase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
             for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
             var offsets = routedOffsets
@@ -678,12 +721,13 @@ final class MoE {
                                   routedBlobs: [MTLBuffer], routedOffsets: MoEExpertOffsets,
                                   x: MTLBuffer, xOffset: Int, acts: MTLBuffer, actsOffset: Int,
                                   activeSlots: MTLBuffer, activeCount: UInt32, d: UInt32, f: UInt32,
-                                  ioStatus: MTLBuffer?, ioStatusOffset: Int) throws {
-        guard let phase1WidePSO,
+                                  ioStatus: MTLBuffer?, ioStatusOffset: Int,
+                                  nvfp4: Bool = false) throws {
+        guard let pso = nvfp4 ? phase1WideNVFP4PSO : phase1WidePSO,
               let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        encoder.setComputePipelineState(phase1WidePSO)
+        encoder.setComputePipelineState(pso)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
         for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
         var offsets = routedOffsets
@@ -703,6 +747,18 @@ final class MoE {
             MTLSize(width: (Int(activeCount * f) + 15) / 16, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
         encoder.endEncoding()
+    }
+
+    /// NVFP4 experts run only on the wide kernels; a layer that cannot use
+    /// them must fail rather than be read as 4-bit affine.
+    private func requireNVFP4Support(_ nvfp4: Bool, d: UInt32, f: UInt32,
+                                     offsets: MoEExpertOffsets) throws {
+        guard nvfp4 else { return }
+        guard phase1WideNVFP4PSO != nil, phase2WideNVFP4PSO != nil,
+              useWideKernels(d: d, f: f, offsets: offsets) else {
+            throw MetalError.invalidState(
+                "NVFP4 experts need the wide routed-expert kernels (d \(d), f \(f))")
+        }
     }
 
     private func useRealDecodeConstants(d: UInt32, f: UInt32) -> Bool {

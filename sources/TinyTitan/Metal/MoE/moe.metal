@@ -1476,6 +1476,153 @@ static inline float wide_group_dot(device const uint8_t* group_bytes,
     return dot;
 }
 
+// ---------------------------------------------------------------------------
+// NVFP4 experts (Inkling 2 Mini's vendor format, read as shipped).
+//
+// Each matrix row is E2M1 codes, two per byte (low nibble first, the order
+// the 4-bit affine rows use), in `*_W_off`; one signed FP8 E4M3 scale per 16
+// values in `*_s_off` (D/16 bytes a row, the space the affine scales and
+// biases share); and one fp32 scale for the whole matrix at `*_b_off`
+// (amax / denominator from the checkpoint). A weight is
+// e2m1(code) * e4m3(block scale) * matrix scale.
+//
+// Both decodes are arithmetic, after upstream TinyTitan's nvfp4_gemv_ids:
+// the E2M1 magnitude bits shifted into an fp16 give value * 2^-14 (the
+// subnormal 0.5 included) and the E4M3 bits give value * 2^-8, so a row sum
+// is rescaled by 2^22 once at the end.
+// ---------------------------------------------------------------------------
+
+constant constexpr float kNVFP4Unscale = 4194304.0f;  // 2^14 * 2^8
+
+/// Four E2M1 codes (the low nibble of each byte of `codes`) as value * 2^-14,
+/// in byte order: the magnitude bits shifted into an fp16's exponent and
+/// mantissa give the value exactly, the subnormal 0.5 included; bit 3 is
+/// the sign. Applied to a row word it yields elements 0, 2, 4, 6; to the word
+/// shifted right by 4, elements 1, 3, 5, 7.
+static inline float4 nvfp4_e2m1x4(uint codes) {
+    const uint even = codes & 0x000F000Fu;          // bytes 0 and 2
+    const uint odd = (codes >> 8u) & 0x000F000Fu;   // bytes 1 and 3
+    const half2 a = as_type<half2>(((even & 0x00070007u) << 9u) | ((even & 0x00080008u) << 12u));
+    const half2 b = as_type<half2>(((odd & 0x00070007u) << 9u) | ((odd & 0x00080008u) << 12u));
+    return float4(float(a.x), float(b.x), float(a.y), float(b.y));
+}
+
+/// Signed E4M3 byte as value * 2^-8 (scales are finite; 0x7F/0xFF never occur).
+static inline float nvfp4_e4m3(uint code) {
+    return float(as_type<half>(ushort(((code & 0x80u) << 8u) | ((code & 0x7Fu) << 7u))));
+}
+
+/// Eight consecutive NVFP4 weights (one 32-bit word of codes) against eight
+/// activations, in units of 2^-14.
+static inline float nvfp4_dot8(uint w, half4 xa, half4 xb) {
+    const float4 lo = nvfp4_e2m1x4(w);
+    const float4 hi = nvfp4_e2m1x4(w >> 4u);
+    return dot(lo, float4(float(xa.x), float(xa.z), float(xb.x), float(xb.z)))
+         + dot(hi, float4(float(xa.y), float(xa.w), float(xb.y), float(xb.w)));
+}
+
+// moe_phase1_wide_gate_up_act for NVFP4 experts, same dispatch geometry (16
+// rows per threadgroup, one simdgroup per row). Each lane takes eight
+// consecutive weights a step, so a simdgroup reads 128 contiguous bytes of
+// codes; lanes 2i and 2i+1 share a block scale.
+kernel void moe_phase1_wide_gate_up_act_nvfp4(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* x [[buffer(2)]],
+    device half* acts [[buffer(3)]],
+    constant uint& F [[buffer(4)]],
+    device const uint* active_slots [[buffer(5)]],
+    constant uint& active_count [[buffer(6)]],
+    device const uint* io_status [[buffer(7)]],
+    constant uint& D [[buffer(8)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    if (!moe_io_ready(io_status)) return;
+    const uint DD = moe_fc_d(D);
+    const uint FF = moe_fc_f(F);
+
+    threadgroup half xt[kWideMaxD];
+    for (uint i = tid; i < DD; i += 512u) xt[i] = x[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint rowg = tg_idx * 16u + sg_idx;
+    if (rowg >= active_count * FF) return;
+    const uint slot = active_slots[rowg / FF];
+    const uint f = rowg % FF;
+    device const uint8_t* base = routed.blob[slot];
+    device const uint8_t* g_row = base + re.gate_W_off + f * (DD / 2u);
+    device const uint8_t* u_row = base + re.up_W_off + f * (DD / 2u);
+    device const uint8_t* g_sc = base + re.gate_s_off + f * (DD / 16u);
+    device const uint8_t* u_sc = base + re.up_s_off + f * (DD / 16u);
+
+    float g_acc = 0.0f;
+    float u_acc = 0.0f;
+    for (uint elem = lane * 8u; elem < DD; elem += 256u) {
+        const half4 xa = *((threadgroup const half4*)(xt + elem));
+        const half4 xb = *((threadgroup const half4*)(xt + elem + 4u));
+        const uint gw = *((device const uint*)(g_row + elem / 2u));
+        const uint uw = *((device const uint*)(u_row + elem / 2u));
+        g_acc = fma(nvfp4_e4m3(g_sc[elem / 16u]), nvfp4_dot8(gw, xa, xb), g_acc);
+        u_acc = fma(nvfp4_e4m3(u_sc[elem / 16u]), nvfp4_dot8(uw, xa, xb), u_acc);
+    }
+    const float gs = *(device const float*)(base + re.gate_b_off) * kNVFP4Unscale;
+    const float us = *(device const float*)(base + re.up_b_off) * kNVFP4Unscale;
+    const float g = simd_sum(g_acc) * gs;
+    const float u = simd_sum(u_acc) * us;
+    if (lane == 0) acts[slot * FF + f] = half(clamp(moe_gate_up_activation(g, u), -65504.0f, 65504.0f));
+}
+
+// Phase 2 (down, weighted sum, residual) for NVFP4 experts, in
+// moe_phase2_down_reduce_k8's geometry: one threadgroup per output row, one
+// simdgroup per expert slot (32 * top_k threads), eight consecutive weights
+// per lane a step. Slots are summed in order, as the k8 kernel does.
+kernel void moe_phase2_down_reduce_nvfp4(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* acts [[buffer(2)]],
+    device const half* routing_w [[buffer(3)]],
+    device const half* residual [[buffer(4)]],
+    device half* y [[buffer(5)]],
+    constant uint& D [[buffer(6)]],
+    constant uint& F [[buffer(7)]],
+    device const uint* io_status [[buffer(8)]],
+    constant uint& top_k [[buffer(9)]],
+    uint d [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup float partial[kMaxStreamedExperts];
+    const uint DD = moe_fc_d(D);
+    const uint FF = moe_fc_f(F);
+    if (d >= DD) return;
+    if (!moe_io_ready(io_status)) {
+        if (sg_idx == 0 && lane == 0) y[d] = residual[d];
+        return;
+    }
+    device const uint8_t* base = routed.blob[sg_idx];
+    device const uint8_t* w_row = base + re.down_W_off + d * (FF / 2u);
+    device const uint8_t* sc = base + re.down_s_off + d * (FF / 16u);
+    device const half* a = acts + sg_idx * FF;
+    float v = 0.0f;
+    for (uint elem = lane * 8u; elem < FF; elem += 256u) {
+        const half4 xa = *((device const half4*)(a + elem));
+        const half4 xb = *((device const half4*)(a + elem + 4u));
+        const uint w = *((device const uint*)(w_row + elem / 2u));
+        v = fma(nvfp4_e4m3(sc[elem / 16u]), nvfp4_dot8(w, xa, xb), v);
+    }
+    v = simd_sum(v) * (*(device const float*)(base + re.down_b_off) * kNVFP4Unscale);
+    if (lane == 0) partial[sg_idx] = float(routing_w[sg_idx]) * v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg_idx == 0 && lane == 0) {
+        float acc = float(residual[d]);
+        for (uint i = 0; i < top_k; ++i) acc += partial[i];
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
+    }
+}
+
 // Phase 1 (gate, up, activation) for `active_count` slots listed in
 // `active_slots` (the identity list for a full layer). 16 rows per
 // threadgroup, one simdgroup per row.
