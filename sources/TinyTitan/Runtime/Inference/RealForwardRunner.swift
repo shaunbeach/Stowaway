@@ -494,11 +494,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// above cost +4-7% perplexity. The mixed build (8-bit attention,
     /// embedding and head over 4-bit experts) takes 1: it drifts 0.026 /
     /// 0.022 from the 8-bit reference (all-4-bit with HotRod off: 0.037 /
-    /// 0.033) for 6.4-6.7 tok/s at 3.7k. Families not yet measured keep the
+    /// 0.033) for 6.4-6.7 tok/s at 3.7k. The NVFP4 build (the checkpoint's
+    /// own experts, 8-bit dense) takes 2: 0.039 / 0.028 for ~11.0 tok/s,
+    /// against the mixed build at 1: 0.031 / 0.024 for ~9.3 (same-top 95.0 /
+    /// 97.8% against 94.1 / 97.8%). Families not yet measured keep the
     /// former unbounded budget.
-    static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4) -> Float {
+    static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
+                                    nvfp4Experts: Bool = false) -> Float {
         switch family {
-        case .inkling2: return attentionBits >= 8 ? 1 : 0.25
+        case .inkling2: return nvfp4Experts ? 2 : (attentionBits >= 8 ? 1 : 0.25)
         default: return 1e30
         }
     }
@@ -559,10 +563,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
-        self.routedExpertNVFP4 = model.routedExpertNVFP4Layers()
+        let nvfp4Layers = model.routedExpertNVFP4Layers()
+        self.routedExpertNVFP4 = nvfp4Layers
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
             ?? Self.defaultHotRodBudget(for: model.config.family,
-                                        attentionBits: model.qoProjectionWeightBits)
+                                        attentionBits: model.qoProjectionWeightBits,
+                                        nvfp4Experts: nvfp4Layers.contains(true))
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }

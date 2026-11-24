@@ -98,8 +98,8 @@ flowchart LR
 ### The budget (`--hotrod-budget`)
 A stand-in is taken only when `routing weight × (missing expert's logit − stand-in's logit) ≤ budget`, so the budget caps how far from the router's choice a substitution may stray. Its units follow each family's routing weights (Inkling's eight weights sum to 8, Qwen's to 1), so the default is measured per family (`RealForwardRunner.defaultHotRodBudget`):
 
-* **Inkling 2 Mini:** 1 on the mixed build, 0.25 on all-4-bit ([docs/inkling-2-mini.md](inkling-2-mini.md)).
-* **Every other family:** unbounded (any substitution allowed beyond rank 0), which is what the speeds above were measured with; not yet calibrated.
+* **Inkling 2 Mini:** 2 on the NVFP4 build, 1 on the mixed build, 0.25 on all-4-bit ([docs/inkling-2-mini.md](inkling-2-mini.md)).
+* **Every other family:** unbounded (any substitution allowed beyond rank 0), which is what the speeds above were measured with; not yet calibrated. Measured on Qwen 3.6 (2026-11-23, KL against its Q8_0 over 8,188 positions): unbounded HotRod raised the drift from 0.073 to 0.167 on the original 4-bit install and from 0.018 to 0.082 on the calibrated C1.
 
 ---
 

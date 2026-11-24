@@ -1,0 +1,20 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      inkling-nvfp4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      4de4c717
+---
+
+---
+
+# Items 13-16 — from the Qwen3.8-Flash-Next decode profile
+
+Source: `benchmark/qwen38_decode_profile.py`, which instruments the real
+`Qwen38DecodeRunner` and reports per-layer GPU time, expert-I/O wait, and
+cache hit rate. Qwen3.8-Flash-Next, 4-bit, 512-token generation, 8-bit
+control, idle machine.
+
+The headline: **decode is not compute-bound and not I/O-bound. It is
+latency-

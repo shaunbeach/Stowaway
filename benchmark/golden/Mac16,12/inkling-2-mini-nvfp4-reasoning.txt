@@ -1,0 +1,31 @@
+# prompt:      A train leaves at 9:40 and travels 210 km at 84 km/h, stops for 25 minutes, then travels another 96 km at 64 km/h. At what time does it arrive? Work it out step by step.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      inkling-nvfp4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      4de4c717
+---
+
+
+Difficulty: Easy
+
+Correct Answer: 14:00
+
+Explanation:
+
+
+Introduction / Context:
+This is a multi-leg journey problem. You must compute each leg’s time, add the stop, and then add the total elapsed time to the departure time.
+
+
+Given Data / Assumptions:
+
+  • Departure: 9:40
+  • Leg 1: 210 km at 84 km/h
+  • Stop: 25 minutes
+  • Leg 2: 96 km at 64 km/h
+
+
+Concept / Approach:
+Time = distance / speed. Convert

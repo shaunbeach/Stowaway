@@ -173,10 +173,11 @@ Python-style tool calls. On this 16 GB Mac it decodes at about 12 tok/s: its
 **Inkling 2 Mini** (thinkingmachines, `inkling2_loop`: a 24-layer model whose
 middle 12 layers run three times per token, 128 experts at top-8) converts
 from the vendor's NVFP4/MXFP8 checkpoint with
-`tools/prepare_inkling2.py --bits 4 --dense-bits 8 --output <dir>` and installs
-with `TinyTitanRepack --input-snapshot <dir> --model-id inkling-2-mini
+`tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <dir>`
+(the vendor's NVFP4 experts read as shipped) and installs with
+`TinyTitanRepack --input-snapshot <dir> --model-id inkling-2-mini
 --output <install>`. Text only (its vision tower is not supported), with
-thinking and tool calls. On this Mac it decodes at about 9.5 tok/s after a
+thinking and tool calls. On this Mac it decodes at about 11 tok/s after a
 3.7k-token prompt with `--hotrod`, 4.7 without. Build choices, quality numbers
 and what was tried: [docs/inkling-2-mini.md](docs/inkling-2-mini.md).
 

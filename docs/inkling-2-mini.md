@@ -31,40 +31,65 @@ tokens. 128 experts per layer, top 8, sigmoid router with a selection bias and
 route scale 8. Final logit softcap 30.
 
 The vendor checkpoint stores experts as NVFP4 (layers 0-19) and MXFP8 (20-23),
-the rest as BF16. Stowaway converts everything to affine groups of 64.
+the rest as BF16.
 
 ## Builds
 
+The daily install is the **NVFP4 build**: layers 0-19's experts as the
+checkpoint ships them (NVFP4: E2M1 codes, one E4M3 scale per 16 values, one
+fp32 scale per matrix), layers 20-23 re-quantized to affine 4-bit, the
+attention projections, embedding and head at affine 8-bit.
+
 ```bash
-python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --output <snapshot>
+python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <snapshot>
 TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
 ```
 
-`--bits` is the experts' width, `--dense-bits` the attention projections,
-embedding and output head (default: the same). Quality is the mean KL
-divergence from an 8-bit build (the reference), teacher-forced over 320
-positions each of prose and code after 2.3k/3.5k-token prompts:
+`--experts nvfp4` keeps the vendor's bytes (gate and up rows de-interleaved;
+one expert per layer is re-decoded and compared exactly before writing).
+Without it every expert is re-quantized to affine groups of 64 at `--bits`,
+which adds about 9% relative weight error. `--dense-bits` sets the attention
+projections, embedding and head (16 keeps the projections in BF16). NVFP4
+occupies the same expert slot as affine 4-bit (4.5 bits a weight), so the
+expert cache, streaming and memory budget are unchanged; the NVFP4 kernels
+(`moe_phase1_wide_gate_up_act_nvfp4`, `moe_phase2_down_reduce_nvfp4`, and the
+prefill sgmm kernels under function constant 121) are faster than the affine
+ones in a microbenchmark (0.348 against 0.419 ms a layer visit).
 
-| Build | Size | KL prose / code | Decode at 3.7k, HotRod off |
+Quality is the mean KL divergence from an 8-bit build (the reference; it has
+~0.5% weight error of its own, a floor under the NVFP4 numbers),
+teacher-forced over 320 positions each of prose and code after 2.3k/3.5k-token
+prompts, HotRod off:
+
+| Build | Size | KL prose / code | Same top token |
 |---|---|---|---|
-| all 4-bit | 14 GB | 0.037 / 0.033 | 4.7-5.1 tok/s |
-| **mixed** (4-bit experts, 8-bit rest) | 15 GB | **0.018 / 0.017** | 4.1-4.2 tok/s |
+| all 4-bit (affine) | 14 GB | 0.037 / 0.033 | |
+| mixed (affine 4-bit experts, 8-bit rest) | 15 GB | 0.018 / 0.015 | 95.6 / 97.8% |
+| **NVFP4** (vendor experts, 8-bit rest) | 15 GB | **0.005 / 0.009** | **98.4 / 98.4%** |
 
-The mixed build reads about 0.95 GB more per token (attention 0.75 → 1.5 GB,
-head 0.26 → 0.46 GB), which accounts for its slower decode: no kernel,
-pinning or swap cause was found. It is the daily install.
+Builds kept on the T7: the mixed and all-4-bit installs in
+`tinytitan/backups`, the NVFP4 source install in `LLMs/inkling-2-mini_nvfp4-d8`.
 
 ## HotRod on Inkling
 
 HotRod replaces an uncached expert with the best cached one when
 `routing weight × logit gap ≤ budget`, never at rank 0, in decode only. With
-`--hotrod` alone the budget follows the build: **1** on the mixed build,
-**0.25** on all-4-bit. `--hotrod-budget` overrides it.
+`--hotrod` alone the budget follows the build: **2** on the NVFP4 build, 1 on
+the mixed build, 0.25 on all-4-bit. `--hotrod-budget` overrides it.
 
-| Setup | KL prose / code vs 8-bit | Decode at 3.7k |
+Measured 2026-11-23 on the internal drive: KL from the 8-bit reference (prose /
+code) and decode speed averaged over a code prompt and a 3.7k-token prompt,
+two interleaved rounds:
+
+| Budget | Mixed: speed, KL | **NVFP4: speed, KL** |
 |---|---|---|
-| all 4-bit, budget 0.25 | 0.044 / 0.030 | 7.0-8.1 tok/s (before the wait fix) |
-| **mixed, budget 1** (daily) | **0.026 / 0.022** | 9.6-9.8 tok/s (after the wait and staged-commit fixes below) |
+| 1 | 9.3 tok/s, 0.031 / 0.024 | 9.9 tok/s, 0.029 / 0.020 |
+| **2** (NVFP4 default) | 10.7 tok/s, 0.046 / 0.030 | **11.0 tok/s, 0.039 / 0.028** |
+| 3 | 11.2 tok/s, 0.063 / 0.044 | 11.5 tok/s, 0.049 / 0.036 |
+
+With HotRod on, its substitutions dominate the drift, so NVFP4's lead is
+smaller than with it off; NVFP4 is ahead on both axes at every budget. 320
+positions and HotRod's run-to-run variation make about ±0.003 KL noise.
 
 HotRod output is not reproducible run to run: a finished prefetch counts as
 cached, so which expert stands in depends on I/O timing. Compare outputs with
@@ -148,9 +173,10 @@ The prefetch stays at one read, one visit ahead.
 ## Open
 
 - Vision (port the encoder).
-- Native NVFP4 experts: the vendor's exact expert weights at the same size
-  (4.5 bits a weight, like affine groups of 64), so a quality gain, not a
-  speed one.
+- Layers 20-23 at their native 8-bit (MXFP8): the install format has one
+  expert slot size for every layer, and 8-bit experts need twice the slot.
+  Per-layer slot sizes would unlock it (and a vendor-exact BF16 reference
+  build, which needs the same).
 - Upstream TinyTitan's remaining small-op fusions (depth mix with its norm,
   K/V finish, residual inside the post-convolution): ~1-2 ms of GPU a token
   each, which only shows with HotRod off. With HotRod on a ~108 ms token is
