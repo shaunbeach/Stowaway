@@ -1644,7 +1644,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             snapshot.descriptor.position)
                     }
                     let entry = publication.entry
+                    PromptCacheWrites.shared.enter()
                     Task.detached(priority: .utility) { [promptStateStore] in
+                        defer { PromptCacheWrites.shared.leave() }
                         let saved = await promptStateStore.save(
                             entry: entry,
                             snapshot: snapshot)

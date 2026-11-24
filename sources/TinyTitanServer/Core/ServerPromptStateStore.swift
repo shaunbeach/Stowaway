@@ -478,6 +478,8 @@ final class ServerPromptStateStore: @unchecked Sendable {
                            snapshot: InferenceStateSnapshot,
                            touch: Bool = true) throws {
         guard let root = configuration.diskDirectory else { return }
+        PromptCacheWrites.shared.enter()
+        defer { PromptCacheWrites.shared.leave() }
         let id = entry.id
         let finalDirectory = root.appendingPathComponent(id.uuidString.lowercased())
         let temporaryDirectory = root.appendingPathComponent(

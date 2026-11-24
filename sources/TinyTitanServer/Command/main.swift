@@ -286,6 +286,9 @@ do {
     // After the server, so the reaper cannot outlive it.
     await managed?.shutdown()
     await router?.shutdown()
+    // Snapshots are saved off this task; exiting now would cut one short.
+    // A second signal still forces the exit.
+    await PromptCacheWrites.shared.waitUntilIdle()
     await signals.cancel()
 } catch {
     FileHandle.standardError.write(Data("error: \(error)\n".utf8))
