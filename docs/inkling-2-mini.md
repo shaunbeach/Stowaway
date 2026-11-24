@@ -92,6 +92,12 @@ Measured on the internal drive with a 3,682-token prompt.
   +28% (code prompt) and +33% (3.7k) with HotRod, +8% without, output
   identical. `TINYTITAN_INKLING_STAGED_COMMITS=0` restores the single buffer.
 
+- **Fused controllers** (upstream TinyTitan's `control_down` idea): each of
+  the ~96 loop controllers a token went from five dispatches to two, written
+  to be bit-identical. +8% with HotRod off; neutral with HotRod on, where GPU
+  time is no longer the limit. `TINYTITAN_INKLING_FUSED_CONTROLLER=0`
+  restores the five.
+
 Where a decode token goes now (mixed, HotRod 1, 3.7k), timed stage by stage
 (`TINYTITAN_KERNEL_SPLIT=1 TINYTITAN_KERNEL_STATS=1`), GPU ms a token:
 
@@ -145,8 +151,12 @@ The prefetch stays at one read, one visit ahead.
 - Native NVFP4 experts: the vendor's exact expert weights at the same size
   (4.5 bits a weight, like affine groups of 64), so a quality gain, not a
   speed one.
-- Upstream TinyTitan's Inkling small-op fusions (controllers, depth mix with
-  its norm, K/V finish, gate inside attention): an estimated 5-8 ms a token.
+- Upstream TinyTitan's remaining small-op fusions (depth mix with its norm,
+  K/V finish, residual inside the post-convolution): ~1-2 ms of GPU a token
+  each, which only shows with HotRod off. With HotRod on a ~108 ms token is
+  ~62 ms GPU, ~25 ms waiting on SSD reads for missed experts and ~18 ms of
+  per-layer CPU planning and encoding (164 µs of encoding a visit, one
+  compute encoder per dispatch).
 - `golden-baseline.sh --server inkling-mixed` reports a mismatch that is only
   presentation: the server returns the thinking as reasoning, the CLI prints it.
 - HotRod reproducibility (stand-ins chosen only from the cache as it stood
