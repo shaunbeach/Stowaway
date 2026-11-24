@@ -538,6 +538,26 @@ public final class KVCacheManager {
         }
     }
 
+    /// `appendSnapshotPayload` into memory the caller sized from
+    /// `segmentLengths`. Returns the bytes written.
+    func writeSnapshotPayload(to base: UnsafeMutableRawPointer,
+                              segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == (try snapshotSegmentLengths(at: position)) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var offset = 0
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
+            let rows = snapshotRows(layer: layer, at: position)
+            for buffer in [kBuffers[layer], vBuffers[layer]] {
+                for span in physicalSpans(layer: layer, rows: rows) {
+                    memcpy(base + offset, buffer.contents() + span.offset, span.length)
+                    offset += span.length
+                }
+            }
+        }
+        return offset
+    }
+
     /// The logical rows of `layer` a snapshot at `position` holds. A ring layer
     /// of a model that opted in (`snapshotsKeepWindowOnly`) holds only the rows
     /// its sliding window can still read: the ring also has room for a prefill

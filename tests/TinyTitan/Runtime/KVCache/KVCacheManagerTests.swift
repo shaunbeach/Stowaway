@@ -122,6 +122,11 @@ import Metal
         var payload = Data()
         try saver.appendSnapshotPayload(to: &payload, segmentLengths: lengths)
         #expect(payload.count == lengths.reduce(0, +))
+        var written = [UInt8](repeating: 0, count: payload.count)
+        #expect(try written.withUnsafeMutableBytes {
+            try saver.writeSnapshotPayload(to: $0.baseAddress!, segmentLengths: lengths)
+        } == payload.count)
+        #expect(Data(written) == payload)
 
         let receiver = try manager(windowOnly: true)
         var offset = 0

@@ -1419,6 +1419,24 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         resetTransientState()
     }
 
+    /// `byteCount` bytes in a mapping of their own, filled by `fill`.
+    private static func mappedPayload(
+        byteCount: Int, fill: (UnsafeMutableRawPointer) throws -> Void
+    ) throws -> Data {
+        guard byteCount > 0,
+              let base = mmap(nil, byteCount, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+              base != MAP_FAILED else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        do {
+            try fill(base)
+        } catch {
+            munmap(base, byteCount)
+            throw error
+        }
+        return Data(bytesNoCopy: base, count: byteCount, deallocator: .unmap)
+    }
+
     /// Payload bytes a snapshot of the current state would take.
     public func inferenceStateBytes() -> Int {
         guard let kv, kv.position > 0 else { return 0 }
@@ -1473,15 +1491,22 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 limit: maximumBytes)
         }
         var payload = Data()
-        payload.reserveCapacity(payloadBytes)
-        try kv.appendSnapshotPayload(to: &payload, segmentLengths: kvLengths)
+        if let inklingSConvState, gdnState == nil, shortConvState == nil {
+            // Hundreds of megabytes, a different size each reply: malloc keeps
+            // such a block's pages after it is freed, so the process held one
+            // it no longer used. A mapping goes back to the system at once.
+            payload = try Self.mappedPayload(byteCount: payloadBytes) { base in
+                let used = try kv.writeSnapshotPayload(to: base, segmentLengths: kvLengths)
+                memcpy(base + used, inklingSConvState.contents(), inklingSConvState.length)
+            }
+        } else {
+            payload.reserveCapacity(payloadBytes)
+            try kv.appendSnapshotPayload(to: &payload, segmentLengths: kvLengths)
+        }
         if let gdnState {
             try gdnState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
         } else if let shortConvState {
             try shortConvState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
-        } else if let inklingSConvState {
-            payload.append(inklingSConvState.contents().assumingMemoryBound(to: UInt8.self),
-                           count: inklingSConvState.length)
         }
         guard payload.count == payloadBytes else {
             throw InferenceStateSnapshotError.invalidPayloadSize(
