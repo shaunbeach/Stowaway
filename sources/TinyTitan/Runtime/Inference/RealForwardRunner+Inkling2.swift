@@ -1168,6 +1168,9 @@ extension RealForwardRunner {
         try prefillRMS.encodeBF16W(commandBuffer: cb, x: scratch.hidden,
                                    weight: embNorm.buffer, weightOffset: Int(embNorm.offset),
                                    out: scratch.hidden, t: UInt32(t), d: D, eps: eps)
+        // Image rows replace normalized embeddings and are not normalized.
+        try encodeVisionEmbeddings(commandBuffer: cb, target: scratch.hidden,
+                                   startPosition: startPosition, tokenCount: t)
 
         let layerViews = try makeLayerPrefillViews()
         var timing = Inkling2PrefillTiming()

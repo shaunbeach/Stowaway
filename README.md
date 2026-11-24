@@ -284,6 +284,11 @@ large image into up to nine detail slices, which this server does not, so very
 fine print in a large image is read less well than upstream. The 4x mmproj
 (`mmproj-model-f16-4x.gguf`) is not supported.
 
+Inkling 2 Mini reads images through its own mmproj, named
+`inkling-2-mini.gguf`, at one token per 40x40 pixels and up to 1,296 tokens
+(1920x1080) unless `--image-max-tokens` says otherwise. See
+[docs/inkling-2-mini.md](docs/inkling-2-mini.md#images).
+
 - **Sending images.** Chat Completions `image_url` parts, Responses
   `input_image` parts and Anthropic `image` blocks, in user messages and in
   tool results (a screenshot a tool returned). Images must be inline

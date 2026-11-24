@@ -171,6 +171,8 @@ public struct ServerArguments: Equatable, Sendable {
                              (default 1024, about one megapixel); larger
                              images are scaled down. Gemma 4 takes 70...1120
                              (default 280) and scales every image to it.
+                             Inkling 2 defaults to 1296 (1920x1080) and
+                             never scales an image up.
       --image-min-tokens <n> Fewest prompt tokens one image is given, 64...16384
                              (default 1024); smaller images are scaled up,
                              because the vision tower misreads fine detail

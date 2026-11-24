@@ -37,7 +37,7 @@ extension RealForwardRunner {
     public var visionUnsupportedReason: String? {
         if cfg.hyperConnections.enabled { return "it uses hyper-connections" }
         if qsaIndexer != nil { return "it uses sparse attention" }
-        if visionUsesBidirectionalBlocks { return nil }
+        if visionUsesOrdinaryPositions { return nil }
         if !cfg.ropeNeoxSubdim { return "its rotary embedding is not the Qwen sub-dim form" }
         if !cfg.attnOutputGate { return "its full attention is not the gated Qwen form" }
         return nil
@@ -47,6 +47,13 @@ extension RealForwardRunner {
     /// image's tokens attend to the whole image (`use_bidirectional_attention
     /// = "vision"`); the full-attention layers stay causal.
     public var visionUsesBidirectionalBlocks: Bool { cfg.family == .gemma4 }
+
+    /// Families whose image tokens keep ordinary 1-D positions, so an image
+    /// can arrive in a continuation of a cached prompt: Gemma 4, and Inkling 2,
+    /// whose images are causal like its text.
+    public var visionUsesOrdinaryPositions: Bool {
+        visionUsesBidirectionalBlocks || cfg.family == .inkling2
+    }
 
     /// Attach images to the next prefill. Consumed by that prefill; any
     /// reset drops it.
@@ -117,9 +124,9 @@ extension RealForwardRunner {
         guard slot == 0 else {
             throw VisionError.unsupportedPrefill("only slot 0 prefills images")
         }
-        // mRoPE positions are planned for a whole prompt; Gemma's are ordinary
-        // positions, so its images can arrive in a continuation too.
-        guard startPosition == 0 || visionUsesBidirectionalBlocks else {
+        // mRoPE positions are planned for a whole prompt; ordinary positions
+        // (Gemma, Inkling) let an image arrive in a continuation too.
+        guard startPosition == 0 || visionUsesOrdinaryPositions else {
             throw VisionError.unsupportedPrefill(
                 "an image prompt must be prefilled from position 0, not \(startPosition)")
         }
@@ -127,7 +134,7 @@ extension RealForwardRunner {
                                         && $0.span.tokenEnd <= startPosition + tokenCount }) else {
             throw VisionError.unsupportedPrefill("an image lies outside the tokens being prefilled")
         }
-        if !visionUsesBidirectionalBlocks {
+        if !visionUsesOrdinaryPositions {
             activeVisionPositions = try MRoPEPositions.plan(
                 tokenCount: tokenCount, images: input.images.map(\.span), style: input.style)
         }

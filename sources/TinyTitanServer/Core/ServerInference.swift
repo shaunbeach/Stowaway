@@ -1014,8 +1014,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     }
 
     /// The request validator writes Qwen's image placeholder; a Gemma 4
-    /// template marks an image with its own token, and MiniCPM-V 4.7 wraps
-    /// each image in its own numbered markers (`ServerVision.miniCPMPlaceholder`).
+    /// or Inkling 2 template marks an image with its own tokens, and MiniCPM-V
+    /// 4.7 wraps each image in its own numbered markers
+    /// (`ServerVision.miniCPMPlaceholder`).
     static func imagePlaceholders(_ messages: [GFTokenizer.Message],
                                   dialect: GFTokenizer.ChatDialect,
                                   miniCPM: Bool) -> [GFTokenizer.Message] {
@@ -1036,12 +1037,17 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                            name: message.name)
             }
         }
-        guard dialect == .gemma else { return messages }
+        let marker: String
+        switch dialect {
+        case .gemma: marker = ServerVision.gemmaPlaceholder
+        case .inkling: marker = GFTokenizer.inklingImageMarker
+        default: return messages
+        }
         return messages.map { message in
             GFTokenizer.Message(
                 role: message.role,
                 content: message.content?.replacingOccurrences(
-                    of: RequestImage.placeholder, with: ServerVision.gemmaPlaceholder),
+                    of: RequestImage.placeholder, with: marker),
                 toolCalls: message.toolCalls, toolCallID: message.toolCallID, name: message.name)
         }
     }
@@ -1101,7 +1107,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                         : nil
             if let tail,
                covered + tail.spans.count == request.images.count,
-               tail.spans.isEmpty || runner.visionUsesBidirectionalBlocks,
+               tail.spans.isEmpty || runner.visionUsesOrdinaryPositions,
                tail.ids.count < maxContext {
                 resolved.effectivePromptIDs = tail.ids
                 first = covered

@@ -82,6 +82,9 @@ final class ServerVision: @unchecked Sendable {
         /// it), canvas positions. `markers` are the tokens transformers counts
         /// into an image's frame when they follow its `</image>`.
         case minicpm(MiniCPMVisionEncoder, sections: SIMD2<UInt32>, imageEnd: Int32, markers: Set<Int32>)
+        /// An Inkling 2 mmproj: rows per 40x40 pixels, each image a message
+        /// part of its own, ordinary positions.
+        case inkling(InklingVisionEncoder, maxTokens: Int)
     }
 
     let tower: Tower
@@ -199,6 +202,10 @@ final class ServerVision: @unchecked Sendable {
             return try loadMiniCPM(url: url, tokenizerFolder: tokenizerFolder, tokenizer: tokenizer,
                                    hiddenSize: hiddenSize, context: context)
         }
+        if InklingVisionProjector.isInkling(url) || tokenizer.dialect == .inkling {
+            return try loadInkling(url: url, options: options, tokenizer: tokenizer,
+                                   hiddenSize: hiddenSize, context: context)
+        }
         if runner.visionUsesBidirectionalBlocks || isGemmaPack(url) {
             return try loadGemma(url: url, options: options, tokenizerFolder: tokenizerFolder,
                                  tokenizer: tokenizer, runner: runner, hiddenSize: hiddenSize,
@@ -267,6 +274,39 @@ final class ServerVision: @unchecked Sendable {
         return ServerVision(tower: .minicpm(encoder, sections: sections, imageEnd: end, markers: markers),
                             imageTokenID: pad, hiddenSize: hiddenSize)
     }
+
+    /// Load an Inkling 2 mmproj and check it against the install: the
+    /// projector's width and the image tokens in the tokenizer.
+    static func loadInkling(url: URL,
+                            options: ServerVisionOptions,
+                            tokenizer: GFTokenizer,
+                            hiddenSize: Int,
+                            context: MetalContext) throws -> ServerVision {
+        guard tokenizer.dialect == .inkling else {
+            throw ServerVisionError.incompatible("\(url.lastPathComponent) is an Inkling 2 mmproj and this model is not")
+        }
+        let projector = try InklingVisionProjector(url: url, device: context.device)
+        guard projector.config.projectionDim == hiddenSize else {
+            throw ServerVisionError.incompatible(
+                "the projector writes \(projector.config.projectionDim)-wide rows and this model's "
+                    + "hidden size is \(hiddenSize); it belongs to another model")
+        }
+        let token = tokenizer.encode(GFTokenizer.inklingImageToken, addBOS: false)
+        let marker = tokenizer.encode(GFTokenizer.inklingImageMarker, addBOS: false)
+        guard token.count == 1, marker.count == 3, marker[1] == token[0] else {
+            throw ServerVisionError.incompatible(
+                "the tokenizer encodes the Inkling image marker as \(marker)")
+        }
+        let encoder = try InklingVisionEncoder(projector: projector, context: context)
+        return ServerVision(tower: .inkling(encoder, maxTokens: options.maxImageTokensWasSet
+                                                ? options.maxImageTokens : inklingDefaultMaxTokens),
+                            imageTokenID: token[0], hiddenSize: hiddenSize)
+    }
+
+    /// Most tokens an Inkling image takes unless `--image-max-tokens` says
+    /// otherwise: a 1920x1080 screenshot (1,296) is read at full size. The
+    /// reference never resizes, so a smaller image is never scaled up.
+    static let inklingDefaultMaxTokens = 1296
 
     /// The interleaved mRoPE sections of a Qwen 3.5-family text config.
     static func readMRoPESections(_ url: URL) throws -> SIMD2<UInt32> {
@@ -347,6 +387,8 @@ final class ServerVision: @unchecked Sendable {
         case .minicpm(let encoder, _, _, _):
             let side = encoder.config.imageSize / encoder.config.sideFactor
             return "images at overview resolution, about \(side * side) tokens"
+        case .inkling(_, let maxTokens):
+            return "images up to \(maxTokens) tokens"
         }
     }
 
@@ -412,6 +454,10 @@ final class ServerVision: @unchecked Sendable {
             guard let size = try? MiniCPMImagePreprocessor.targetSize(
                 width: width, height: height, config: config) else { return nil }
             return (size.height / config.sideFactor, size.width / config.sideFactor)
+        case .inkling(let encoder, let maxTokens):
+            guard let plan = try? InklingImagePreprocessor.plan(
+                width: width, height: height, config: encoder.config, maxTokens: maxTokens) else { return nil }
+            return (plan.rows, plan.columns)
         }
     }
 
@@ -511,6 +557,11 @@ final class ServerVision: @unchecked Sendable {
                     let pre = try MiniCPMImagePreprocessor.preprocess(data: image.data, config: encoder.config)
                     embeddings = try encoder.encode(pre)
                     grid = (pre.gridHeight / 4, pre.gridWidth / 4)
+                case .inkling(let encoder, let maxTokens):
+                    let pre = try InklingImagePreprocessor.preprocess(data: image.data, config: encoder.config,
+                                                                      maxTokens: maxTokens)
+                    embeddings = try encoder.encode(pre)
+                    grid = (pre.gridHeight / 2, pre.gridWidth / 2)
                 }
             } catch let error as VisionImagePreprocessor.PreprocessError {
                 throw ServerRequestError.invalid(message: "image \(images.startIndex + index + 1): \(error)",
@@ -531,7 +582,7 @@ final class ServerVision: @unchecked Sendable {
             return VisionPrefillInput(images: rows, sections: sections)
         case .minicpm(_, let sections, _, _):
             return VisionPrefillInput(images: rows, sections: sections, style: .canvas)
-        case .gemma:
+        case .gemma, .inkling:
             return VisionPrefillInput(images: rows, sections: .zero)
         }
     }

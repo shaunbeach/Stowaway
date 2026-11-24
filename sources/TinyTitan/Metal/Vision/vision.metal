@@ -670,3 +670,83 @@ kernel void vision_window4_attention(
         o[d] = half(acc / total);
     }
 }
+
+// MARK: - Inkling 2 vision tower
+//
+// Inkling 2's tower is a ViT with a class token, LayerScale on both branches
+// and an axial rotary over interleaved channel pairs. Everything else runs on
+// the kernels above; these are the three it adds.
+
+// As `vision_qkv_rope`, with element 2i paired with 2i + 1 and the *width*
+// frequencies in the first half of the pairs. `rope` holds (row, col), 1-based
+// for patches and (0, 0) for the class token, so a class row is only split.
+kernel void vision_qkv_rope_pairs(
+    device const float* qkv [[buffer(0)]],
+    device const float2* rope [[buffer(1)]],
+    device half* q [[buffer(2)]],
+    device half* k [[buffer(3)]],
+    device half* v [[buffer(4)]],
+    constant uint& tokens [[buffer(5)]],
+    constant uint& heads [[buffer(6)]],
+    constant uint& head_dim [[buffer(7)]],
+    constant float& theta [[buffer(8)]],
+    uint3 gid [[thread_position_in_grid]]
+) {
+    const uint i = gid.x;          // 0 ..< head_dim / 2
+    const uint h = gid.y;
+    const uint t = gid.z;
+    const uint half_dim = head_dim / 2u;
+    if (i >= half_dim || h >= heads || t >= tokens) return;
+
+    const uint quarter = half_dim / 2u;
+    const uint freq_index = i < quarter ? i : i - quarter;
+    const float coord = i < quarter ? rope[t].y : rope[t].x;
+    const float inv_freq = 1.0f / pow(theta, float(2u * freq_index) / float(half_dim));
+    const float angle = coord * inv_freq;
+    const float cs = precise::cos(angle);
+    const float sn = precise::sin(angle);
+
+    const uint width = heads * head_dim;
+    device const float* row = qkv + ulong(t) * 3u * width;
+    const uint lo = h * head_dim + 2u * i;
+    const ulong dst = (ulong(h) * tokens + t) * head_dim + 2u * i;
+
+    const float q0 = row[lo];
+    const float q1 = row[lo + 1u];
+    q[dst] = half(q0 * cs - q1 * sn);
+    q[dst + 1u] = half(q1 * cs + q0 * sn);
+    const float k0 = row[width + lo];
+    const float k1 = row[width + lo + 1u];
+    k[dst] = half(k0 * cs - k1 * sn);
+    k[dst + 1u] = half(k1 * cs + k0 * sn);
+    v[dst] = half(row[2u * width + lo]);
+    v[dst + 1u] = half(row[2u * width + lo + 1u]);
+}
+
+// x[r, c] += gamma[c] * y[r, c]: a LayerScale residual.
+kernel void vision_layerscale_add(
+    device float* x [[buffer(0)]],
+    device const float* y [[buffer(1)]],
+    device const float* gamma [[buffer(2)]],
+    constant uint& count [[buffer(3)]],
+    constant uint& columns [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid >= count) return;
+    x[gid] += gamma[gid % columns] * y[gid];
+}
+
+template <typename IT, typename OT>
+kernel void vision_convert(
+    device const IT* x [[buffer(0)]],
+    device OT* out [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    if (gid < count) out[gid] = OT(x[gid]);
+}
+
+typedef decltype(vision_convert<half, float>) vision_convert_hf_t;
+typedef decltype(vision_convert<float, half>) vision_convert_fh_t;
+template [[host_name("vision_convert_hf")]] kernel vision_convert_hf_t vision_convert<half, float>;
+template [[host_name("vision_convert_fh")]] kernel vision_convert_fh_t vision_convert<float, half>;

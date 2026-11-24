@@ -18,6 +18,10 @@ frame for the temporal axis, as Qwen's processor does for a still image.
 `--minicpm` checks MiniCPM-V 4.7 (MiniCPMVisionEncoderLiveTests, which also
 dumps `coordinates.i32`) against llama.cpp's graph written out in torch.
 
+`--inkling` checks Inkling 2 (InklingVisionEncoderLiveTests) against
+transformers' `Inkling2VisionModel` written out in torch, and with `--image`
+also the dumped pixels against its image processor.
+
 Needs numpy, torch, transformers (>= 4.57, for qwen3_vl) and gguf.
 """
 
@@ -260,6 +264,110 @@ def minicpm_main(args):
     report(ours, served, reference, f"grid {grid['height']}x{grid['width']} patches")
 
 
+def inkling_pixels(path, p):
+    """transformers' Inkling2ImageProcessor: checkerboard under transparency,
+    pad right and bottom to 2p blocks with -1 on the 0-255 scale, (x/255-.5)/.5.
+    Returns ([N, 3*p*p] channel-major in merge order, grid in patches)."""
+    from PIL import Image
+
+    image = Image.open(path)
+    if image.has_transparency_data:
+        rgba = np.asarray(image.convert("RGBA"), dtype=np.int32)
+        ys, xs = np.indices(rgba.shape[:2])
+        under = np.where((ys // 8 + xs // 8) % 2 == 0, 204, 153)[..., None]
+        a = rgba[..., 3:]
+        rgb = (rgba[..., :3] * a + under * (255 - a) + 127) // 255
+    else:
+        rgb = np.asarray(image.convert("RGB"))
+    side = 2 * p
+    h, w = rgb.shape[:2]
+    rows, cols = -(-h // side), -(-w // side)
+    padded = np.full((rows * side, cols * side, 3), -1.0, np.float32)
+    padded[:h, :w] = rgb
+    x = (padded / 255 - 0.5) / 0.5
+    x = x.reshape(rows, 2, p, cols, 2, p, 3).transpose(0, 3, 1, 4, 6, 2, 5)
+    return x.reshape(-1, 3 * p * p), {"height": 2 * rows, "width": 2 * cols}
+
+
+def inkling_forward(meta, tensors, patches, grid, dtype):
+    import torch
+    import torch.nn.functional as F
+
+    t = {k: torch.from_numpy(np.array(v)).to(dtype) for k, v in tensors.items()}
+    hidden = int(meta["clip.vision.embedding_length"])
+    heads = int(meta["clip.vision.attention.head_count"])
+    depth = int(meta["clip.vision.block_count"])
+    eps = float(meta["clip.vision.attention.layer_norm_epsilon"])
+    theta = float(meta.get("clip.vision.rope.freq_base", 10000.0))
+    hd = hidden // heads
+    gh, gw = grid["height"], grid["width"]
+
+    def linear(x, name):
+        return F.linear(x, t[name + ".weight"], t.get(name + ".bias"))
+
+    def ln(x, name):
+        return F.layer_norm(x, (hidden,), t[name + ".weight"], t[name + ".bias"], eps)
+
+    # (row, col) of each patch in merge order.
+    rows, cols = torch.meshgrid(torch.arange(gh), torch.arange(gw), indexing="ij")
+    merge = lambda g: g.reshape(gh // 2, 2, gw // 2, 2).permute(0, 2, 1, 3).reshape(-1)
+    rows, cols = merge(rows), merge(cols)
+
+    table = t["v.position_embd.weight"]
+    side = int(round(table.shape[0] ** 0.5))
+    pos = F.interpolate(table.float().reshape(1, side, side, hidden).permute(0, 3, 1, 2),
+                        size=(gh, gw), mode="bilinear", align_corners=False)[0]
+    pos = pos[:, rows, cols].T.to(dtype)
+    x = F.linear(patches.to(dtype), t["v.patch_embd.weight"].reshape(hidden, -1)) + pos
+    cls = (t["v.class_embd"] + t["v.class_position_embd.weight"]).reshape(1, hidden)
+    x = ln(torch.cat([cls, x]), "v.pre_ln")
+
+    # Axial rotary over interleaved pairs, width first; class token at (0, 0).
+    inv = 1.0 / theta ** (torch.arange(0, hd // 2, 2).float() / (hd // 2))
+    zero = torch.zeros(1)
+    ph = torch.cat([zero, rows.float() + 1])
+    pw = torch.cat([zero, cols.float() + 1])
+    angles = torch.cat([pw[:, None] * inv, ph[:, None] * inv], dim=-1)
+    turn = torch.polar(torch.ones_like(angles), angles)[:, None]
+
+    def rotate(v):
+        z = torch.view_as_complex(v.float().reshape(*v.shape[:-1], -1, 2))
+        return torch.view_as_real(z * turn).flatten(-2).to(dtype)
+
+    for i in range(depth):
+        p = f"v.blk.{i}."
+        h = ln(x, p + "ln1")
+        q, k, v = (linear(h, p + n).reshape(-1, heads, hd) for n in ("attn_q", "attn_k", "attn_v"))
+        q, k = rotate(q), rotate(k)
+        a = F.scaled_dot_product_attention(*(y.transpose(0, 1)[None] for y in (q, k, v)))
+        x = x + t[p + "ls1.weight"] * linear(a[0].transpose(0, 1).reshape(-1, hidden), p + "attn_out")
+        h = F.gelu(linear(ln(x, p + "ln2"), p + "ffn_up"))
+        x = x + t[p + "ls2.weight"] * linear(h, p + "ffn_down")
+    h = x[1:].reshape(-1, 4 * hidden)
+    return linear(F.gelu(linear(h, "mm.1")), "mm.2").float().numpy()
+
+
+def inkling_main(args):
+    import torch
+
+    dump = pathlib.Path(args.dump)
+    grid = json.loads((dump / "grid.json").read_text())
+    meta, tensors = load_tensors(args.mmproj)
+    p = int(meta["clip.vision.patch_size"])
+    patches = np.fromfile(dump / "patches.f32", dtype=np.float32).reshape(-1, 3 * p * p)
+    if args.image:
+        expected, expected_grid = inkling_pixels(args.image, p)
+        if expected_grid != grid:
+            sys.exit(f"grid {grid}, the processor makes {expected_grid}")
+        print(f"pixels: max difference {np.abs(expected - patches).max() * 127.5:.3f} on the 0-255 scale")
+    inputs = torch.from_numpy(patches)
+    with torch.no_grad():
+        reference = inkling_forward(meta, tensors, inputs, grid, torch.float32)
+        served = inkling_forward(meta, tensors, inputs, grid, torch.bfloat16)
+    ours = np.fromfile(dump / "embeddings.f32", dtype=np.float32).reshape(reference.shape)
+    report(ours, served, reference, f"grid {grid['height']}x{grid['width']} patches")
+
+
 def report(ours, served, reference, what):
     def stats(x):
         rel = np.linalg.norm(x - reference) / np.linalg.norm(reference)
@@ -288,11 +396,16 @@ def main():
     ap.add_argument("--dump", required=True, help="directory TinyTitan's live test wrote")
     ap.add_argument("--minicpm", action="store_true",
                     help="--mmproj is a MiniCPM-V 4.7 mmproj (MiniCPMVisionEncoderLiveTests' dump)")
+    ap.add_argument("--inkling", action="store_true",
+                    help="--mmproj is an Inkling 2 mmproj (InklingVisionEncoderLiveTests' dump)")
+    ap.add_argument("--image", help="with --inkling: the image, to check the dumped pixels too")
     args = ap.parse_args()
     if args.gemma_pack:
         return gemma_main(args)
     if args.minicpm:
         return minicpm_main(args)
+    if args.inkling:
+        return inkling_main(args)
     if not args.mmproj:
         sys.exit("one of --mmproj or --gemma-pack is required")
 

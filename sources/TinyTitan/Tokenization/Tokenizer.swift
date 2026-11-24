@@ -1086,6 +1086,24 @@ public struct GFTokenizer: @unchecked Sendable {
         return s
     }
 
+    /// What an image leaves in an Inkling 2 message's text. The template
+    /// renders a message's text and images as separate parts, each under its
+    /// own role header, so `templateContent` splits on this marker.
+    public static let inklingImageToken = "<|unused_200054|>"
+    public static let inklingImageMarker = "<|content_image|>" + inklingImageToken + "<|end_message|>"
+
+    /// An Inkling 2 message's content as the template's parts, or nil when it
+    /// carries no image (the template takes the plain string then).
+    static func inklingContentParts(_ content: String?) -> [[String: any Sendable]]? {
+        guard let content, content.contains(inklingImageMarker) else { return nil }
+        var parts: [[String: any Sendable]] = []
+        for (index, text) in content.components(separatedBy: inklingImageMarker).enumerated() {
+            if index > 0 { parts.append(["type": "image"]) }
+            if !text.isEmpty { parts.append(["type": "text", "text": text]) }
+        }
+        return parts
+    }
+
     public func encodeToolChat(messages: [Message],
                                tools: [FunctionDefinition]) throws -> [Int32] {
         guard tokenizer.hasChatTemplate || chatTemplateOverride != nil else {
@@ -1099,6 +1117,9 @@ public struct GFTokenizer: @unchecked Sendable {
                 "role": roleStr,
                 "content": message.content,
             ]
+            if dialect == .inkling, let parts = Self.inklingContentParts(message.content) {
+                value["content"] = parts
+            }
             if !message.toolCalls.isEmpty {
                 value["tool_calls"] = try message.toolCalls.map { call -> [String: any Sendable] in
                     [

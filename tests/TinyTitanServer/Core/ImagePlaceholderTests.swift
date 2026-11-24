@@ -29,4 +29,15 @@ import TinyTitan
         let out = ServerModelSession.imagePlaceholders(messages, dialect: .chatml, miniCPM: false)
         #expect(out[0].content == messages[0].content)
     }
+
+    /// Inkling 2's marker, in a tool result too; applying it twice (the cache
+    /// request and the render) changes nothing more.
+    @Test func inklingWritesItsMarkerOnce() {
+        let messages = [message(.user, "look"), message(.tool, "done\(RequestImage.placeholder)")]
+        let once = ServerModelSession.imagePlaceholders(messages, dialect: .inkling, miniCPM: false)
+        #expect(once[0].content == "look")
+        #expect(once[1].content == "done" + GFTokenizer.inklingImageMarker)
+        let twice = ServerModelSession.imagePlaceholders(once, dialect: .inkling, miniCPM: false)
+        #expect(twice[1].content == once[1].content)
+    }
 }

@@ -12,7 +12,7 @@ on the 16 GB M4 Air, and what was tried and left out.
 | Chat template, thinking | works; "thinking off" sends effort level 0, and the model still writes a short thinking section, which the server returns as reasoning |
 | Tool calls | template and reply parser wired in; not yet exercised in a live tool-calling session |
 | HotRod (`--hotrod`) | works; budget picked per build (below) |
-| Vision | **not supported**. The engine runs Qwen3-VL, MiniCPM-V and Gemma vision towers only. An Inkling mmproj is found, rejected (`projector type …`) and the model is served text-only. Reference for a port: llama.cpp `tools/mtmd/models/inkling2.cpp` |
+| Vision | supported, through the model's own mmproj (`clip.vision.projector_type = inkling2v`); see [Images](#images) |
 | DSpark draft (`mtp.safetensors`) | **not used**; the converter drops it. See *Speculative decoding* |
 
 Golden targets: `inkling-mixed` (the mixed build) and `inkling-4` (the
@@ -172,7 +172,6 @@ The prefetch stays at one read, one visit ahead.
 
 ## Open
 
-- Vision (port the encoder).
 - Layers 20-23 at their native 8-bit (MXFP8): the install format has one
   expert slot size for every layer, and 8-bit experts need twice the slot.
   Per-layer slot sizes would unlock it (and a vendor-exact BF16 reference
@@ -187,3 +186,27 @@ The prefetch stays at one read, one visit ahead.
   presentation: the server returns the thinking as reasoning, the CLI prints it.
 - HotRod reproducibility (stand-ins chosen only from the cache as it stood
   when the layer began).
+
+## Images
+
+Put the mmproj (F16) at `~/.tinytitan/mmproj/inkling-2-mini.gguf`. Images work
+in user messages and in tool results, in all three APIs, and in a continuation
+of a cached conversation.
+
+- **Encoder** (`InklingVision.swift`): 23-layer ViT, 20 px patches, class token,
+  LayerScale, axial rotary over interleaved pairs (width first). Image rows
+  replace token embeddings after `embed_norm` and are not normalized; positions
+  are ordinary and attention stays causal. transformers, vLLM, omlx and
+  llama.cpp agree on all of this.
+- **Checked** 2026-11-24 with `tools/vision_reference.py --inkling`, a torch
+  transcription of transformers' model: relative L2 0.003 to 0.007 against fp32,
+  where torch bf16 is 0.04 to 0.09. The mmproj equals the vendor checkpoint to
+  F16 rounding.
+- **Size.** One token per 40x40 pixels, at most 1,296 tokens by default (exactly
+  1920x1080; `--image-max-tokens` changes it). Larger images are scaled down,
+  which the reference never does; smaller ones are never scaled up.
+- **Cost** (M4 Air, `--hotrod --ram 8`): encoding 0.35 s for 653x417, 3.4 to
+  4.5 s at the cap. Decode speed is unchanged (10 to 12 tok/s). Footprint
+  grows by about 190 MB over the first 17 large images, then stays flat.
+- **Known weakness.** Fine detail in a scaled-down Retina screenshot can be
+  misread: one of two completed runs returned straight quotes as curly ones.
