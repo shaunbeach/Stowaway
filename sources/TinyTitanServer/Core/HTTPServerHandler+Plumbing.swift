@@ -104,6 +104,11 @@ extension ServerHTTPHandler {
         if !(error is CancellationError) {
             ServerLog.failed(id: id, phase: phase, status: status.code, error: error)
         }
+        metrics.recordFailed(id: id, endpoint: Self.metricsEndpoint(surface),
+                             model: responseModelID, streaming: stream,
+                             phase: phase, status: status.code,
+                             code: envelope.error.code,
+                             cancelled: error is CancellationError)
         // The stream branch is only correct once the SSE head exists -- it is
         // written by `startStream`, which the coordinator calls when it admits
         // the request. A rejection that happens *before* admission (queue full,
@@ -179,7 +184,8 @@ extension ServerHTTPHandler {
     func writeCompletion(_ context: ChannelHandlerContext,
                                  id: String,
                                  created: Int,
-                                 completion: ServerCompletion) {
+                                 completion: ServerCompletion,
+                                 timings: RequestTimings? = nil) {
         let encodedContent: Any =
             completion.content.isEmpty && !completion.toolCalls.isEmpty
                 ? NSNull()
@@ -196,7 +202,7 @@ extension ServerHTTPHandler {
         if !completion.toolCalls.isEmpty {
             message["tool_calls"] = completion.toolCalls.map(toolCallObject)
         }
-        let object: [String: Any] = [
+        var object: [String: Any] = [
             "id": id,
             "object": "chat.completion",
             "created": created,
@@ -208,6 +214,9 @@ extension ServerHTTPHandler {
             ]],
             "usage": usageObject(completion.usage),
         ]
+        // llama.cpp's server reports the same object in the same place, so a
+        // client that reads its tok/s from there reads Stowaway's too.
+        if let timings { object["timings"] = timings.jsonObject }
         writeJSON(context, status: .ok, object: object)
     }
 
@@ -273,11 +282,14 @@ extension ServerHTTPHandler {
                               created: Int,
                               completion: ServerCompletion,
                               includeUsage: Bool,
+                              timings: RequestTimings? = nil,
                               outbox: SSEOutbox) {
-        if let frame = streamFrame(
-            chunk(id: id, created: created,
-                  delta: [:],
-                  finishReason: completion.finishReason)) {
+        // The timings ride on the chunk that carries finish_reason, where
+        // llama.cpp puts them, so they arrive without stream_options.
+        var last = chunk(id: id, created: created, delta: [:],
+                         finishReason: completion.finishReason)
+        if let timings { last["timings"] = timings.jsonObject }
+        if let frame = streamFrame(last) {
             _ = outbox.enqueue(frame)
         }
         if includeUsage,

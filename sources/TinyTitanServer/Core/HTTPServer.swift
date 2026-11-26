@@ -63,6 +63,8 @@ public actor TinyTitanHTTPServer {
         maximumChannels: maximumConcurrentConnections)
     /// Finished /v1/responses kept for previous_response_id and retrieval.
     private let responseStore = ResponseStore()
+    /// Request timings and running totals, served by `GET /metrics`.
+    public nonisolated let metrics = ServerMetrics()
     /// Largest request body accepted; see `visionMaximumBodyBytes`.
     private let maximumBodyBytes: Int
     /// Whether the served model takes images; reported in `/v1/models`.
@@ -105,6 +107,7 @@ public actor TinyTitanHTTPServer {
         let router = self.router
         let childChannels = self.childChannels
         let responseStore = self.responseStore
+        let metrics = self.metrics
         let maximumBodyBytes = self.maximumBodyBytes
         let imageInput = self.imageInput
         let bootstrap = ServerBootstrap(group: group)
@@ -125,6 +128,7 @@ public actor TinyTitanHTTPServer {
                         router: router,
                         childChannels: childChannels,
                         responseStore: responseStore,
+                        metrics: metrics,
                         maximumBodyBytes: maximumBodyBytes,
                         imageInput: imageInput))
                 }

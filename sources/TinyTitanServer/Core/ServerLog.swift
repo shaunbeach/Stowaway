@@ -30,15 +30,19 @@ enum ServerLog {
         write("request \(id) generating")
     }
 
+    /// The timing fields go after `finish=`, so a script that splits the
+    /// line on `completion=` or `finish=` reads what it always did.
     static func completed(id: String,
                           duration: Duration,
-                          completion: ServerCompletion) {
+                          completion: ServerCompletion,
+                          timings: RequestTimings? = nil) {
         let usage = completion.usage
         write("request \(id) completed in \(format(duration)) "
             + "prompt=\(usage.promptTokens) "
             + "cached=\(usage.promptTokensDetails.cachedTokens) "
             + "completion=\(usage.completionTokens) "
-            + "finish=\(completion.finishReason)")
+            + "finish=\(completion.finishReason)"
+            + (timings.map { " " + $0.logFields } ?? ""))
         for trip in completion.watchdogTrips {
             watchdog(id: id, trip: trip)
         }

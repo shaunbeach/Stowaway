@@ -128,14 +128,15 @@ extension ServerHTTPHandler {
                     }
                 }
                 do {
-                    let completion = try await self.coordinator.run(onQueued: onQueued) {
+                    let (completion, admittedAt) = try await self.coordinator.run(onQueued: onQueued) {
                         try Task.checkCancellation()
                         startStream()
                         try await streamState.waitUntilStarted()
                         try Task.checkCancellation()
                         phaseState.set("generating")
                         ServerLog.generating(id: messageID)
-                        return try await self.backend.generate(request) { event in
+                        let admittedAt = ContinuousClock.now
+                        return (try await self.backend.generate(request) { event in
                             guard request.stream, let outbox else { return }
                             switch event {
                             case .content(let text):
@@ -151,11 +152,11 @@ extension ServerHTTPHandler {
                                     call, blockState: blockState,
                                     outbox: outbox, context: contextBox.value)
                             }
-                        }
+                        }, admittedAt)
                     }
-                    ServerLog.completed(id: messageID,
-                                        duration: started.duration(to: .now),
-                                        completion: completion)
+                    self.settleRequest(
+                        id: messageID, surface: .anthropic, streaming: request.stream,
+                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
                     if request.stream, let outbox {
                         streamState.stop()
                         self.finishAnthropicStream(

@@ -45,6 +45,8 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     let router: (any ModelRouting)?
     let childChannels: ChildChannelRegistry
     let responseStore: ResponseStore
+    /// Shared by every connection; read by `GET /metrics`.
+    let metrics: ServerMetrics
     let maximumBodyBytes: Int
     /// Whether the served model takes images; reported in `/v1/models`.
     let imageInput: Bool
@@ -92,8 +94,10 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
          router: (any ModelRouting)?,
          childChannels: ChildChannelRegistry,
          responseStore: ResponseStore,
+         metrics: ServerMetrics = ServerMetrics(),
          maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
          imageInput: Bool = false) {
+        self.metrics = metrics
         self.maximumBodyBytes = maximumBodyBytes
         self.imageInput = imageInput
         self.modelID = modelID

@@ -83,6 +83,9 @@ public struct ServerCompletion: Equatable, Sendable {
     /// folds this into finish_reason "stop"; the Anthropic Messages API
     /// distinguishes it as stop_reason "stop_sequence" and names the string.
     public let stopSequence: String?
+    /// Where the session's time went, for `timings` and `/metrics`; nil from
+    /// a backend that does not measure (the CPU engine, test doubles).
+    public let timings: GenerationTimings?
 
     public init(content: String,
                 toolCalls: [ParsedToolCall],
@@ -91,7 +94,9 @@ public struct ServerCompletion: Equatable, Sendable {
                 watchdogTrips: [WatchdogSet.Trip] = [],
                 stopSequence: String? = nil,
                 reasoning: String = "",
-                unrequestedReasoning: Int = 0) {
+                unrequestedReasoning: Int = 0,
+                timings: GenerationTimings? = nil) {
+        self.timings = timings
         self.content = content
         self.reasoning = reasoning
         self.unrequestedReasoning = unrequestedReasoning
@@ -1171,7 +1176,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         cacheRequest: ValidatedChatRequest,
         promptIDs: [Int32],
         requestedReasoning: RequestReasoning?,
-        imageDigests: [String] = []
+        imageDigests: [String] = [],
+        tier: inout String?
     ) async throws -> (effectivePromptIDs: [Int32], start: RawCompletionStart) {
         if reasoningForbidsCacheReuse(requestedReasoning) {
             promptCache.invalidate()
@@ -1200,6 +1206,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     effectivePromptIDs = promptIDs
                     completionStart = .reset
                 } else {
+                    tier = "live"
                     effectivePromptIDs = effective
                     completionStart = .resume(cachedPromptTokens: cached)
                 }
@@ -1224,6 +1231,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     // position). Anything else falls through to a snapshot
                     // restore or a full prefill instead of resuming from a
                     // stale or mismatched KV.
+                    tier = "live"
                     print(
                         "Stowaway prompt_cache hit tier=live "
                             + "cached_tokens=\(cached) entry=\(entryID.uuidString.lowercased())")
@@ -1232,11 +1240,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                         guard let promptStateStore else {
                             throw ServerPromptStateStoreError.missing(entryID)
                         }
-                        let tier = try await promptStateStore.restore(
+                        let restoredTier = try await promptStateStore.restore(
                             entryID: entryID,
                             into: runner)
+                        tier = restoredTier
                         print(
-                            "Stowaway prompt_cache hit tier=\(tier) "
+                            "Stowaway prompt_cache hit tier=\(restoredTier) "
                                 + "cached_tokens=\(cached) entry=\(entryID.uuidString.lowercased())")
                     } catch {
                         // Drop the stale entry and prefill from scratch rather
@@ -1289,6 +1298,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         _ request: ValidatedChatRequest,
         onEvent: @escaping @Sendable (ServerInferenceEvent) -> Void
     ) async throws -> ServerCompletion {
+        let sessionStartedAt = ContinuousClock.now
         // Real work takes the GPU and the SSD from here on: end any warm-up.
         warmStartControl.stop()
         // One slot per in-flight generation. The coordinator bounds concurrency
@@ -1374,25 +1384,35 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // session loaded at is a mid-session switch: resolve the tokenizer for
         // it here, so the render, the special tokens and the decoder all
         // follow the switch. `nil` (the common case) reuses the session's.
+        let prepareStart = ContinuousClock.now
         let renderTokenizer = try await resolvedTokenizer(for: request.reasoning)
         let prepared = try preparePrompt(request, renderTokenizer: renderTokenizer)
+        let prepareSeconds = RequestTimings.seconds(prepareStart.duration(to: .now))
         let cacheRequest = prepared.cacheRequest
         let needsToolTemplate = prepared.needsToolTemplate
         // Images are sized into the prompt from their headers; the cache,
         // keyed on their digests as well as the tokens, then says which of
         // them a cached prefix already holds, and only the rest are encoded.
+        let planStart = ContinuousClock.now
         let imagePlan = try planVision(request, promptIDs: prepared.promptIDs, slot: slot)
         let imageDigests = imagePlan == nil ? [] : ServerVision.digests(request.images)
         let promptIDs = imagePlan?.ids ?? prepared.promptIDs
+        var visionSeconds = RequestTimings.seconds(planStart.duration(to: .now))
 
+        let lookupStart = ContinuousClock.now
+        var cacheTier: String?
         var resolved = try await resolveCacheStart(
             cacheRequest: cacheRequest,
             promptIDs: promptIDs,
             requestedReasoning: request.reasoning,
-            imageDigests: imageDigests)
+            imageDigests: imageDigests,
+            tier: &cacheTier)
+        let cacheLookupSeconds = RequestTimings.seconds(lookupStart.duration(to: .now))
         var visionInput: VisionPrefillInput?
         if let imagePlan {
+            let settleStart = ContinuousClock.now
             (resolved, visionInput) = try settleVision(request, plan: imagePlan, resolved: resolved)
+            visionSeconds += RequestTimings.seconds(settleStart.duration(to: .now))
         }
         let effectivePromptIDs = resolved.effectivePromptIDs
         let completionStart = resolved.start
@@ -1423,9 +1443,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // The stall clock starts at the first visible token, so a long
         // thought before the answer cannot trip it. Reasoning is watched for
         // loops alone, in a window of its own.
+        let marks = GenerationMarks()
         let state = GenerationDecodeState(decoder: decoder, output: AssistantOutput(
             stops: request.generationConfig.stopStrings,
-            onEvent: onEvent,
+            onEvent: { event in
+                marks.note(event)
+                onEvent(event)
+            },
             observeVisible: { watchdogs.observe($0) },
             observeReasoning: { watchdogs.observeReasoning($0) }))
 
@@ -1466,6 +1490,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if let visionInput {
             try runner.attachVision(visionInput)
         }
+        let generationStartedAt = ContinuousClock.now
         let result = try await runRawCompletion(
             producer: activeProducer,
             tokenizer: renderTokenizer,
@@ -1485,6 +1510,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     case .prefill:
                         break
                     case .token(_, let tokenID, let delta):
+                        marks.noteToken()
                         publish(try state.decoder.consume(tokenID: tokenID, delta: delta), true)
                     case .tail(let text):
                         publish(try state.decoder.consumeTail(text), false)
@@ -1494,9 +1520,36 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     state.shouldStop = true
                 }
         }
+        let finishedAt = ContinuousClock.now
         emitGenerationDiagnostics(activeProducer: activeProducer,
                                   result: result,
                                   snapshot: runnerSnapshot)
+        let experts = runner.expertStreamingStatistics()
+            .subtracting(runnerSnapshot.expertStreaming)
+        let mtpStatistics = (activeProducer as? StreamingMTPDecoder)?.statistics
+        let timings = GenerationTimings(
+            sessionStartedAt: sessionStartedAt,
+            generationStartedAt: generationStartedAt,
+            firstTokenAt: marks.firstToken,
+            firstContentAt: marks.firstContent,
+            finishedAt: finishedAt,
+            prepareSeconds: prepareSeconds,
+            cacheLookupSeconds: cacheLookupSeconds,
+            visionSeconds: visionSeconds,
+            prefillSeconds: result.prefillSeconds,
+            decodeSeconds: result.decodeSeconds,
+            promptTokens: result.prefillTokens,
+            cachedTokens: result.cachedPromptTokens,
+            prefilledTokens: result.computedPrefillTokens,
+            generatedTokens: result.newTokens,
+            // The MTP producer always prefills from scratch, so a cache hit
+            // the lookup found was not used.
+            cacheTier: result.cachedPromptTokens > 0 ? cacheTier : nil,
+            expertHits: experts.hits,
+            expertMisses: experts.misses,
+            expertBytesRead: experts.bytesRead,
+            draftedTokens: mtpStatistics?.draftedTokens,
+            acceptedDraftTokens: mtpStatistics?.acceptedTokens)
         func structuredFailure(
             kind: StructuredOutputFailureKind,
             cause: StructuredOutputFailureCause
@@ -1592,7 +1645,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             // switched thinking off per request is the one whose thought is
             // unrequested.
             unrequestedReasoning: renderTokenizer.thinkingMode.isEnabled
-                ? 0 : state.output.reasoning.count)
+                ? 0 : state.output.reasoning.count,
+            timings: timings)
     }
 
     /// Publish this turn's KV range to the prompt cache, and persist a snapshot

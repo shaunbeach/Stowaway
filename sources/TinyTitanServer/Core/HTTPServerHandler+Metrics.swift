@@ -1,0 +1,59 @@
+//
+//  HTTPServerHandler+Metrics.swift
+//  TinyTitanServer
+//
+//  Per-request timings and the `GET /metrics` endpoint.
+//
+
+import Foundation
+import NIOCore
+import NIOHTTP1
+import TinyTitan
+
+extension ServerHTTPHandler {
+    /// The path each API surface is counted under in `/metrics`.
+    static func metricsEndpoint(_ surface: APISurface) -> String {
+        switch surface {
+        case .chat: "/v1/chat/completions"
+        case .responses: "/v1/responses"
+        case .anthropic: "/v1/messages"
+        }
+    }
+
+    /// Close a finished request's books: its timings from arrival to now,
+    /// recorded in `/metrics` and logged on the `completed` line. Returns the
+    /// timings so the chat surface can also put them in its response.
+    @discardableResult
+    func settleRequest(id: String,
+                       surface: APISurface,
+                       streaming: Bool,
+                       arrivedAt: ContinuousClock.Instant,
+                       admittedAt: ContinuousClock.Instant,
+                       completion: ServerCompletion) -> RequestTimings {
+        let completedAt = ContinuousClock.now
+        let timings = RequestTimings(arrivedAt: arrivedAt, admittedAt: admittedAt,
+                                     completedAt: completedAt,
+                                     generation: completion.timings)
+        ServerLog.completed(id: id, duration: arrivedAt.duration(to: completedAt),
+                            completion: completion, timings: timings)
+        metrics.recordCompleted(id: id, endpoint: Self.metricsEndpoint(surface),
+                                model: responseModelID, streaming: streaming,
+                                completion: completion, timings: timings)
+        return timings
+    }
+
+    /// `GET /metrics`: lifetime totals, the coordinator's live queue, memory,
+    /// and the last `ServerMetrics.recentLimit` requests with their timings.
+    func handleMetrics(context: ChannelHandlerContext) {
+        let contextBox = SendableContext(context)
+        let served = router?.servedModels.map(\.id) ?? [modelID, modelID + "-fast"]
+        activeTask = childChannels.startTask {
+            let running = await self.coordinator.runningCount
+            let queued = await self.coordinator.queuedCount
+            let object = self.metrics.snapshot(
+                modelID: self.modelID, servedModels: served, imageInput: self.imageInput,
+                running: running, queued: queued)
+            self.writeJSON(contextBox.value, status: .ok, object: object)
+        }
+    }
+}

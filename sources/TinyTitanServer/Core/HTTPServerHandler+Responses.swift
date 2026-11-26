@@ -111,23 +111,24 @@ extension ServerHTTPHandler {
                     }
                 }
                 do {
-                    let completion = try await self.coordinator.run(onQueued: onQueued) {
+                    let (completion, admittedAt) = try await self.coordinator.run(onQueued: onQueued) {
                         try Task.checkCancellation()
                         startStream()
                         try await streamState.waitUntilStarted()
                         try Task.checkCancellation()
                         phaseState.set("generating")
                         ServerLog.generating(id: responseID)
-                        return try await self.backend.generate(request) { event in
+                        let admittedAt = ContinuousClock.now
+                        return (try await self.backend.generate(request) { event in
                             guard request.stream, let outbox else { return }
                             self.enqueueResponsesEvent(event, id: responseID, echo: echo,
                                                        itemState: itemState,
                                                        outbox: outbox, context: contextBox.value)
-                        }
+                        }, admittedAt)
                     }
-                    ServerLog.completed(id: responseID,
-                                        duration: started.duration(to: .now),
-                                        completion: completion)
+                    self.settleRequest(
+                        id: responseID, surface: .responses, streaming: request.stream,
+                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
                     let final: [String: Any]
                     if request.stream, let outbox {
                         streamState.stop()

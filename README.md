@@ -238,6 +238,40 @@ Code, Qwen Code, OpenCode, Zed and `curl`. For those details, see the upstream
 and [runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Controls).
 Using it from Arc is in [QUICKSTART.md](QUICKSTART.md#5-add-it-to-arc).
 
+### Timings and metrics
+
+Stowaway adds two things upstream does not have:
+
+- **A `timings` object on every Chat Completions response.** It goes at the
+  top level of a normal response, and on the chunk that carries
+  `finish_reason` in a stream. It uses llama.cpp's field names with
+  llama.cpp's meanings: `prompt_n` is the number of tokens actually
+  prefilled, `cache_n` the number served from the prompt cache, plus
+  `prompt_ms`, `prompt_per_second`, `predicted_n`, `predicted_ms`,
+  `predicted_per_second`, and `draft_n` / `draft_n_accepted` when MTP ran.
+  Tools that read llama.cpp's tok/s read these too. Stowaway's own fields:
+  `ttft_ms` and `first_content_ms` (from arrival to the first token, and to
+  the first answer token after any thinking), `queue_ms`, `load_ms` (a model
+  load or switch), `setup_ms` with its parts `prepare_ms`, `cache_lookup_ms`
+  and `vision_ms`, `total_ms`, `cache_tier` (`live`, `ram`, `disk` or
+  `none`), and `expert_hits`, `expert_misses`, `expert_hit_rate` and
+  `ssd_read_mib` for routed experts. The Responses and Messages APIs keep
+  their bodies as their clients expect them; their timings are in `/metrics`.
+- **`GET /metrics`**, a JSON document for monitoring: server version and
+  uptime, the model, requests (completed, failed, cancelled, running, queued,
+  per endpoint), token totals, average prefill and decode tok/s and TTFT,
+  prompt-cache hits by tier, expert hit rate and SSD reads, the process's
+  memory footprint, and the last 32 requests with their timings
+  (`recent_requests`, newest last; `last_request` is the newest). The ids
+  match the response ids (`chatcmpl-…`, `resp_…`, `msg_…`).
+
+```bash
+curl -s 127.0.0.1:8081/metrics | jq '.averages, .last_request.timings'
+```
+
+The server log's `request … completed` line ends with the same figures:
+`queue= ttft= prefill=N@tok/s decode=N@tok/s cache= ssd=`.
+
 ## Images
 
 Gemma 4 reads images through its vision pack, `<install>.vision.gturbo`,

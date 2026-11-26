@@ -212,7 +212,8 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
     }
 
     /// The completion a memory turn returns: the whole turn's visible text
-    /// and thoughts in place of the last round's, with that round's usage.
+    /// and thoughts in place of the last round's, with that round's usage
+    /// and timings.
     ///
     /// Rebuilding the completion must not drop what the watchdogs saw: this
     /// path runs for every memory-enabled request, so forgetting it here
@@ -231,7 +232,8 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
                          watchdogTrips: completion.watchdogTrips,
                          stopSequence: completion.stopSequence,
                          reasoning: reasoning,
-                         unrequestedReasoning: completion.unrequestedReasoning)
+                         unrequestedReasoning: completion.unrequestedReasoning,
+                         timings: completion.timings)
     }
 
     /// Writes the turn to the journal after the completion is settled.

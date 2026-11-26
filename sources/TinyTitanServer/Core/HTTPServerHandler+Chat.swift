@@ -61,23 +61,24 @@ extension ServerHTTPHandler {
                     }
                 }
                 do {
-                    let completion = try await self.coordinator.run(onQueued: onQueued) {
+                    let (completion, admittedAt) = try await self.coordinator.run(onQueued: onQueued) {
                         try Task.checkCancellation()
                         startStream()
                         try await streamState.waitUntilStarted()
                         try Task.checkCancellation()
                         phaseState.set("generating")
                         ServerLog.generating(id: responseID)
-                        return try await self.backend.generate(request) { event in
+                        let admittedAt = ContinuousClock.now
+                        return (try await self.backend.generate(request) { event in
                             guard request.stream, let outbox else { return }
                             self.enqueueChatEvent(event, id: responseID, created: created,
                                                   streamState: streamState,
                                                   outbox: outbox, context: contextBox.value)
-                        }
+                        }, admittedAt)
                     }
-                    ServerLog.completed(id: responseID,
-                                        duration: started.duration(to: .now),
-                                        completion: completion)
+                    let timings = self.settleRequest(
+                        id: responseID, surface: .chat, streaming: request.stream,
+                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
                     if request.stream, let outbox {
                         streamState.stop()
                         self.finishStream(contextBox.value,
@@ -85,12 +86,14 @@ extension ServerHTTPHandler {
                                           created: created,
                                           completion: completion,
                                           includeUsage: request.includeUsage,
+                                          timings: timings,
                                           outbox: outbox)
                     } else {
                         self.writeCompletion(contextBox.value,
                                              id: responseID,
                                              created: created,
-                                             completion: completion)
+                                             completion: completion,
+                                             timings: timings)
                     }
                 } catch {
                     streamState.stop()
