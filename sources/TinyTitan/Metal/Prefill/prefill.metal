@@ -1652,7 +1652,15 @@ static inline void prefill_flash_load_tile(
 // full-attention layers), where two 16-key half tiles alone would fill the
 // 32 KB of threadgroup memory. Each lane owns BK/4 columns of one query row of
 // the 8 x BK score block, which is BK/8 8x8 matrices.
-template <uint HD, uint BK>
+//
+// MSG is the most simdgroups (query heads per KV head) a variant serves; the
+// per-simdgroup scratch is sized by it. The default 8 covers Qwen's 16/2
+// heads; Gemma 4's sliding layers (16/8, two simdgroups) take the MSG = 2
+// variant, whose threadgroup memory drops from 24 to 18 KB so more
+// threadgroups fit at once: 194 -> 153 ms a layer for a 3,924-token prompt
+// with an 8-bit KV cache. Only the scratch size differs, so the output is
+// bit-identical to the MSG = 8 variant.
+template <uint HD, uint BK, uint MSG = kPrefillFlashMaxSimdGroups>
 [[max_total_threads_per_threadgroup(256)]]
 kernel void attention_prefill_causal_flash_sgmm(
     device const half* Q [[buffer(0)]],
@@ -1675,9 +1683,9 @@ kernel void attention_prefill_causal_flash_sgmm(
     threadgroup half v_tile[BK * HD];
     // Per simdgroup: scores 8xBK (float), probabilities 8xBK (half), and an
     // 8x8 diagonal for rescaling the output rows.
-    threadgroup float s_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
-    threadgroup half p_scratch[kPrefillFlashMaxSimdGroups][kPrefillFlashQ * BK];
-    threadgroup float d_scratch[kPrefillFlashMaxSimdGroups][64];
+    threadgroup float s_scratch[MSG][kPrefillFlashQ * BK];
+    threadgroup half p_scratch[MSG][kPrefillFlashQ * BK];
+    threadgroup float d_scratch[MSG][64];
 
     const uint tile_start = tg.x * kPrefillFlashQ;
     const uint kvh = tg.y;
@@ -2077,6 +2085,9 @@ template [[host_name("attention_prefill_causal_flash_sgmm_128")]]
 kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<128, 16>;
 template [[host_name("attention_prefill_causal_flash_sgmm_512")]]
 kernel prefill_flash_sgmm_t attention_prefill_causal_flash_sgmm<512, 8>;
+typedef decltype(attention_prefill_causal_flash_sgmm<256, 16, 2>) prefill_flash_sgmm_sg2_t;
+template [[host_name("attention_prefill_causal_flash_sgmm_256_sg2")]]
+kernel prefill_flash_sgmm_sg2_t attention_prefill_causal_flash_sgmm<256, 16, 2>;
 
 
 #if defined(__HAVE_TENSOR__)

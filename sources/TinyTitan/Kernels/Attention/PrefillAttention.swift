@@ -301,9 +301,14 @@ final class PrefillAttention {
         let qPerKV = params.numQHeads / params.numKVHeads
         guard qPerKV >= 1, qPerKV <= 8 else { return nil }
         // Head dim 512 splits each query head over two simdgroups.
+        // Two query heads a KV head at 256 (Gemma 4's sliding layers) take the
+        // variant with scratch for two simdgroups: same arithmetic, ~20% less
+        // time from the smaller threadgroup footprint.
         let name = params.headDim == 512
             ? "attention_prefill_causal_flash_sgmm_512_split\(Self.flashSplit(params))"
-            : "attention_prefill_causal_flash_sgmm_\(params.headDim)"
+            : params.headDim == 256 && qPerKV <= 2
+                ? "attention_prefill_causal_flash_sgmm_256_sg2"
+                : "attention_prefill_causal_flash_sgmm_\(params.headDim)"
         let constants = kvRingCapacity > 0
             ? [MetalFunctionConstant(index: 76, value: .uint32(kvRingCapacity))]
             : []

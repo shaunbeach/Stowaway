@@ -55,7 +55,20 @@ import TinyTitanRepackCore
         let maxwell8 = ModelProfile.resolve(modelID: "maxwell-v1-flash-8bit", family: .maxwell,
                                             weightBits: 8, environment: [:])
         #expect(maxwell8.isTabled && maxwell8.key == ModelProfile.Key("maxwell-v1-flash", 8))
-        #expect(ModelProfile.table.count == 20)
+        // Gemma 4 26B-A4B's install carries mlx-community's repo id.
+        let gemma = ModelProfile.resolve(modelID: "mlx-community/gemma-4-26b-a4b-it-4bit",
+                                         family: .gemma4, weightBits: 4, environment: [:])
+        #expect(gemma.isTabled && gemma.key == ModelProfile.Key("gemma-4-26b-a4b-it", 4))
+        #expect(gemma.prefetchDepth == 1 && gemma.keepExpertCacheWired)
+        #expect(gemma.sampling == GenerationDefaults.forFamily(.gemma4))
+        #expect(gemma.slotLayout == .uniform)
+        // Inkling 2 Mini is tabled for both 4-bit and 8-bit.
+        for bits in [4, 8] {
+            let inkling = ModelProfile.resolve(modelID: "inkling-2-mini", family: .inkling2,
+                                               weightBits: bits, environment: [:])
+            #expect(inkling.isTabled && inkling.key == ModelProfile.Key("inkling-2-mini", bits))
+        }
+        #expect(ModelProfile.table.count == 23)
     }
 
     /// The ids installs really carry, not the table's bare names: the

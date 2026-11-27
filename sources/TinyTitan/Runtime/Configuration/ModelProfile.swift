@@ -208,6 +208,19 @@ public struct ModelProfile: Sendable, Equatable {
         Key("groot-65b-a6b", 8): (Int(9.5 * Double(1 << 30)), 1, 4_096,
                                   GenerationDefaults.Sampling(temperature: 1.0, topK: 20, topP: 0.95),
                                   true, true, false, false, true),
+        // Gemma 4 26B-A4B (mlx-community's 4-bit, 128 experts at top-8, 3.4
+        // MB each). Until 2026-11-26 it had no row and ran on the family
+        // default: prefetch off, cache unwired. Prefetch depth 1 measured on
+        // the 16 GB M4 Air, --ram-budget 10G (80 slots a layer), two
+        // interleaved rounds, 75 s cool-downs, 256 tokens, greedy output
+        // identical: after a 3.9k-token prompt 14.6 / 14.6 -> 16.2 / 15.3 tok/s
+        // decode on a cold cache and 17.2 / 16.5 -> 18.0 / 16.4 warm, with the
+        // expert hit rate 95.8 -> 97.0% and SSD reads down 30%. The early-heavy
+        // slot layout fitted to Qwen loses here (hit rate 93.7%) and stays off.
+        // Budget and chunk stay the family's; sampling is Google's card.
+        Key("gemma-4-26b-a4b-it", 4): (8 << 30, 1, nil,
+                                       GenerationDefaults.forFamily(.gemma4),
+                                       true, true, false, false, true),
         // LFM2.5-8B-A1B: 32-expert short-conv/attention hybrid MoE reasoning model.
         // Total packed routed expert storage is ~3.9 GB at 4-bit; budget 2 GiB caches
         // over half of active experts. Sampling is from generation_config.json:

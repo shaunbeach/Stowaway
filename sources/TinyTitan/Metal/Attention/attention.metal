@@ -36,6 +36,8 @@ constant constexpr uint kAttnMaxQPerKV     = 2;
 // Largest head_dim we run with (full-attention layers). SWA uses 256 — the
 // kernel still allocates the 512-slot scratch but only touches the live half.
 constant constexpr uint kAttnMaxHeadDim   = 512;
+// Keys the GQA sliding-window pass 1 scores between two barriers.
+constant constexpr uint kAttnSWABlockKeys = 64;
 constant uint FC_ATTN_HEAD_DIM [[function_constant(60)]];
 constant uint FC_ATTN_NUM_Q_HEADS [[function_constant(61)]];
 constant uint FC_ATTN_NUM_KV_HEADS [[function_constant(62)]];
@@ -113,6 +115,39 @@ static inline float attn_load_kv(
     device const half* scales = reinterpret_cast<device const half*>(row + values_bytes);
     device const half* biases = scales + groups;
     const uint group = flat_element / group_size;
+    return float(quantized) * float(scales[group]) + float(biases[group]);
+}
+
+// attn_load_kv with the row's group count and the element's group worked out
+// by the caller: an element's group is the same at every position, so a
+// kernel that walks positions does the two divisions once instead of per
+// load. Returns exactly what attn_load_kv returns.
+static inline float attn_load_kv_grouped(
+    device const uchar* cache,
+    uint physical_position,
+    uint flat_element,
+    uint group,
+    uint groups,
+    uint elements_per_row,
+    uint bits,
+    uint row_stride,
+    uint values_bytes
+) {
+    if (bits == 16u) {
+        device const half* fp16 = reinterpret_cast<device const half*>(cache);
+        return float(fp16[physical_position * elements_per_row + flat_element]);
+    }
+    device const uchar* row = cache + physical_position * row_stride;
+    uint quantized;
+    if (bits == 8u) {
+        quantized = uint(row[flat_element]);
+    } else {
+        const uchar packed = row[flat_element / 2u];
+        quantized = (flat_element & 1u) == 0u
+            ? uint(packed & 0x0fu) : uint(packed >> 4u);
+    }
+    device const half* scales = reinterpret_cast<device const half*>(row + values_bytes);
+    device const half* biases = scales + groups;
     return float(quantized) * float(scales[group]) + float(biases[group]);
 }
 
@@ -296,8 +331,7 @@ void attention_decode_gqa_swa_partial(
     uint simdgroups      [[simdgroups_per_threadgroup]]
 ) {
     threadgroup float q_smem[kAttnMaxQPerKV * kAttnMaxHeadDim];
-    threadgroup float reduce_scratch[kAttnMaxQPerKV * kAttnMaxSimdGroups];
-    threadgroup float bcast[kAttnMaxQPerKV];
+    threadgroup float block_scores[kAttnSWABlockKeys * kAttnMaxQPerKV * kAttnMaxSimdGroups];
     const uint HD = attn_fc_head_dim(head_dim);
     const uint NQ = attn_fc_num_q_heads(num_q_heads);
     const uint NKV = attn_fc_num_kv_heads(num_kv_heads);
@@ -337,47 +371,148 @@ void attention_decode_gqa_swa_partial(
     float m_run = -INFINITY;
     float d_run = 0.0f;
 
-    for (uint p = p_start; p < p_end; ++p) {
-        const uint phys_p = attn_ring_slot(p);
-        float partial = 0.0f;
-        for (uint i = local_lid; i < HD; i += threads_per_q) {
-            const uint flat = kv_head * HD + i;
-            const float k_val = attn_load_kv(K, phys_p, flat, NKV * HD,
-                                              kv_bits, kv_stride, kv_value_bytes,
-                                              kv_group_size);
-            partial = fma(q_smem[active_q * kAttnMaxHeadDim + i], k_val, partial);
+    // Keys go in blocks of kAttnSWABlockKeys: every simdgroup scores its
+    // share of the block, one barrier publishes the partial sums, then each
+    // simdgroup folds the block into its running softmax key by key. The old
+    // loop took two barriers and, for a quantized cache, two integer
+    // divisions per loaded element for every key.
+    //
+    // The arithmetic is the old kernel's, value for value and lane for lane:
+    // each thread's fma chain over its dims in the same order, the same
+    // simd_sum of each simdgroup's partial, the same simd_sum over lanes
+    // 0..<groups_per_q for the head's score (now done by every simdgroup of
+    // the head rather than by one and broadcast), and the same recurrence over
+    // keys in order. Output is bit-identical (gemma4-4 golden; the kernel's
+    // partials compared byte for byte), only the waiting changed.
+    //
+    // Two dims a thread (head_dim 256 over 128 threads a query, Gemma 4's
+    // sliding layers) take registers and keep four keys' loads in flight;
+    // other shapes take the generic walk. Gemma 4 at a full 1,024-key window,
+    // 8-bit KV, per layer: 0.505 -> 0.377 ms.
+    if (HD == 2u * threads_per_q) {
+        const uint row_elems = NKV * HD;
+        const uint kv_groups = (row_elems + kv_group_size - 1u) / kv_group_size;
+        const uint f0 = kv_head * HD + local_lid;
+        const uint f1 = f0 + threads_per_q;
+        const uint g0 = f0 / kv_group_size;
+        const uint g1 = f1 / kv_group_size;
+        const float q0 = q_smem[active_q * kAttnMaxHeadDim + local_lid];
+        const float q1 = q_smem[active_q * kAttnMaxHeadDim + local_lid + threads_per_q];
+        float o0 = 0.0f, o1 = 0.0f;
+        #define SWA_LD(BUF, P, F, G) attn_load_kv_grouped(BUF, P, F, G, kv_groups, row_elems, \
+                                                          kv_bits, kv_stride, kv_value_bytes)
+        #define SWA_SCORE_AT(R) block_scores[((R) * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups + local_group]
+        #define SWA_READ_AT(R) ((simd_lane_id < groups_per_q) \
+            ? block_scores[((R) * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups + simd_lane_id] : 0.0f)
+        for (uint block = p_start; block < p_end; block += kAttnSWABlockKeys) {
+            const uint keys = min(kAttnSWABlockKeys, p_end - block);
+            uint r = 0;
+            for (; r + 4u <= keys; r += 4u) {
+                const uint pa = attn_ring_slot(block + r), pb = attn_ring_slot(block + r + 1u);
+                const uint pc = attn_ring_slot(block + r + 2u), pd = attn_ring_slot(block + r + 3u);
+                const float ka0 = SWA_LD(K, pa, f0, g0), ka1 = SWA_LD(K, pa, f1, g1);
+                const float kb0 = SWA_LD(K, pb, f0, g0), kb1 = SWA_LD(K, pb, f1, g1);
+                const float kc0 = SWA_LD(K, pc, f0, g0), kc1 = SWA_LD(K, pc, f1, g1);
+                const float kd0 = SWA_LD(K, pd, f0, g0), kd1 = SWA_LD(K, pd, f1, g1);
+                const float sa = simd_sum(fma(q1, ka1, fma(q0, ka0, 0.0f)));
+                const float sb = simd_sum(fma(q1, kb1, fma(q0, kb0, 0.0f)));
+                const float sc_ = simd_sum(fma(q1, kc1, fma(q0, kc0, 0.0f)));
+                const float sd = simd_sum(fma(q1, kd1, fma(q0, kd0, 0.0f)));
+                if (simd_lane_id == 0) {
+                    SWA_SCORE_AT(r) = sa; SWA_SCORE_AT(r + 1u) = sb;
+                    SWA_SCORE_AT(r + 2u) = sc_; SWA_SCORE_AT(r + 3u) = sd;
+                }
+            }
+            for (; r < keys; ++r) {
+                const uint pa = attn_ring_slot(block + r);
+                const float ka0 = SWA_LD(K, pa, f0, g0), ka1 = SWA_LD(K, pa, f1, g1);
+                const float sa = simd_sum(fma(q1, ka1, fma(q0, ka0, 0.0f)));
+                if (simd_lane_id == 0) { SWA_SCORE_AT(r) = sa; }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            r = 0;
+            for (; r < keys; ) {
+                const uint n = min(4u, keys - r);
+                const uint pa = attn_ring_slot(block + r);
+                const uint pb = attn_ring_slot(block + r + min(1u, n - 1u));
+                const uint pc = attn_ring_slot(block + r + min(2u, n - 1u));
+                const uint pd = attn_ring_slot(block + r + min(3u, n - 1u));
+                const float va0 = SWA_LD(V, pa, f0, g0), va1 = SWA_LD(V, pa, f1, g1);
+                const float vb0 = SWA_LD(V, pb, f0, g0), vb1 = SWA_LD(V, pb, f1, g1);
+                const float vc0 = SWA_LD(V, pc, f0, g0), vc1 = SWA_LD(V, pc, f1, g1);
+                const float vd0 = SWA_LD(V, pd, f0, g0), vd1 = SWA_LD(V, pd, f1, g1);
+                const float v0s[4] = {va0, vb0, vc0, vd0};
+                const float v1s[4] = {va1, vb1, vc1, vd1};
+                for (uint u = 0; u < 4u; ++u) {
+                    if (u < n) {
+                        const float s = simd_sum(SWA_READ_AT(r + u)) * attn_fc_scale(scale);
+                        const float m_new = max(m_run, s);
+                        const float alpha = attn_softmax_exp(m_run - m_new);
+                        const float p_exp = attn_softmax_exp(s - m_new);
+                        d_run = d_run * alpha + p_exp;
+                        o0 *= alpha; o1 *= alpha;
+                        m_run = m_new;
+                        o0 += p_exp * v0s[u];
+                        o1 += p_exp * v1s[u];
+                    }
+                }
+                r += n;
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
+        #undef SWA_LD
+        #undef SWA_SCORE_AT
+        #undef SWA_READ_AT
+        o_local[0] = o0;
+        o_local[1] = o1;
+    } else {
+        for (uint block = p_start; block < p_end; block += kAttnSWABlockKeys) {
+            const uint keys = min(kAttnSWABlockKeys, p_end - block);
+            for (uint r = 0; r < keys; ++r) {
+                const uint phys_p = attn_ring_slot(block + r);
+                float partial = 0.0f;
+                for (uint i = local_lid; i < HD; i += threads_per_q) {
+                    const uint flat = kv_head * HD + i;
+                    const float k_val = attn_load_kv(K, phys_p, flat, NKV * HD,
+                                                      kv_bits, kv_stride, kv_value_bytes,
+                                                      kv_group_size);
+                    partial = fma(q_smem[active_q * kAttnMaxHeadDim + i], k_val, partial);
+                }
+                const float s = simd_sum(partial);
+                if (simd_lane_id == 0) {
+                    block_scores[(r * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups
+                                 + local_group] = s;
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            for (uint r = 0; r < keys; ++r) {
+                float t = (simd_lane_id < groups_per_q)
+                    ? block_scores[(r * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups
+                                   + simd_lane_id]
+                    : 0.0f;
+                t = simd_sum(t);
+                const float s = t * attn_fc_scale(scale);
 
-        float s = simd_sum(partial);
-        if (simd_lane_id == 0) {
-            reduce_scratch[active_q * kAttnMaxSimdGroups + local_group] = s;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        if (local_group == 0) {
-            float t = (simd_lane_id < groups_per_q)
-                ? reduce_scratch[active_q * kAttnMaxSimdGroups + simd_lane_id]
-                : 0.0f;
-            t = simd_sum(t);
-            if (simd_lane_id == 0) { bcast[active_q] = t; }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        s = bcast[active_q] * attn_fc_scale(scale);
+                const float m_new = max(m_run, s);
+                const float alpha = attn_softmax_exp(m_run - m_new);
+                const float p_exp = attn_softmax_exp(s - m_new);
+                d_run = d_run * alpha + p_exp;
+                for (uint slot = 0; slot < kGQAPerThread; ++slot) { o_local[slot] *= alpha; }
+                m_run = m_new;
 
-        const float m_new = max(m_run, s);
-        const float alpha = attn_softmax_exp(m_run - m_new);
-        const float p_exp = attn_softmax_exp(s - m_new);
-        d_run = d_run * alpha + p_exp;
-        for (uint slot = 0; slot < kGQAPerThread; ++slot) { o_local[slot] *= alpha; }
-        m_run = m_new;
-
-        uint slot = 0;
-        for (uint i = local_lid; i < HD; i += threads_per_q) {
-            const uint flat = kv_head * HD + i;
-            const float v_val = attn_load_kv(V, phys_p, flat, NKV * HD,
-                                              kv_bits, kv_stride, kv_value_bytes,
-                                              kv_group_size);
-            o_local[slot] += p_exp * v_val;
-            slot += 1;
+                const uint phys_p = attn_ring_slot(block + r);
+                uint slot = 0;
+                for (uint i = local_lid; i < HD; i += threads_per_q) {
+                    const uint flat = kv_head * HD + i;
+                    const float v_val = attn_load_kv(V, phys_p, flat, NKV * HD,
+                                                      kv_bits, kv_stride, kv_value_bytes,
+                                                      kv_group_size);
+                    o_local[slot] += p_exp * v_val;
+                    slot += 1;
+                }
+            }
+            // The next block overwrites the scores this one is still reading.
+            threadgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
 
