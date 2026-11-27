@@ -1,0 +1,18 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      gemma4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      9fab836e+gemma-staged-fix
+---
+Summar0.
+    
+    *   **ANE Prefill is the new default:** It is a clear win for end-to-end throughput (up to 3.14x) and meets all quality/performance gates. Itness-based 
+    *    
+    *       
+    *   *   **8-bit is the target, 4-bit is the fallback:** 
+    *   *   **8-bit is the target, bit-depths are bit-depths:** 
+    *   *   *   **    
+    *   
+    *

@@ -894,6 +894,8 @@ extension RealForwardRunner {
             // LFM2 short convolution: in_proj -> gated causal conv ->
             // out_proj, with a fixed-size per-slot state. No KV, no RoPE.
             try encodeShortConvDecode(attnCB, layer: L, slot: slot)
+            // The layer's tail reads oOut; see the end of the ungated branch.
+            try rotate(&attnCB, role: "shortconv")
         } else if isLinear {
             // Gated-DeltaNet linear attention: no KV slots, no RoPE — a
             // fixed-size recurrent state updated in place, one per slot.
@@ -1055,6 +1057,20 @@ extension RealForwardRunner {
             try encodeRoleGEMV(commandBuffer: tailCB, projection: o,
                                weightBits: model.qoProjectionWeightBits,
                                x: attnOut, y: oOut, m: D, n: qDim)
+            // Staged commits put tailCB on the queue at its first stage
+            // boundary, which comes before the layer loop commits attnCB and
+            // softmaxCB. So enqueue the projections and the softmax here,
+            // ahead of it: left in place, the O-projection ran before the
+            // attention it reads, and Gemma 4 (the family on this branch
+            // that is installed) produced word salad from 5326b74d on. The
+            // gated and linear branches end in a rotate for the same reason.
+            if stagedCommitsActive {
+                try rotate(&attnCB, role: "attn_norm_qkv")
+                attentionCB.commit()
+                splitTimedBuffers.append((isFull ? "attn_softmax_full" : "attn_softmax_swa",
+                                          attentionCB))
+                softmaxCB = nil
+            }
         }
 
         // Plain pre-norm residual block: hidden += attention branch,

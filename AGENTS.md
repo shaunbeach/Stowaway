@@ -180,7 +180,12 @@ output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
 there with `TINYTITAN_MODELS_DIR=<that models folder>` (one model directory per
 run). The Mac16,12 files were captured with the build from
 before this project's speed work (`73e2ff1`), so a pass means output is
-unchanged since then.
+unchanged since then. A change to the shared decode loop also runs
+`--check gemma4-4`: Gemma 4 takes the ungated-attention and sandwich-norm
+branches no Qwen target reaches, and a staged-commit change broke only it
+(fixed with that baseline's capture; the raw-prompt `longdoc` output
+degrades by itself, as it did in September's build, while the chat-templated
+document reads correctly).
 
 A speed change that keeps output byte-identical cannot change quality, and
 that is the bar to aim for. A change that cannot be byte-identical (a different

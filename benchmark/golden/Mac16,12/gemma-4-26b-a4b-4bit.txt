@@ -1,0 +1,16 @@
+# prompt:      Explain what a mutex is and when you would use one.
+# max-new:     96
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      gemma4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      9fab836e+gemma-staged-fix
+---
+thought
+In computer programming, a **mutex** (short for **mutual exclusion**) is a synchronization primitive used to prevent multiple threads from accessing a shared resource simultaneously.
+
+Think of a mutex as a **physical lock on a door** to a single-occupancy restroom. If one person is inside, they lock the door. Anyone else who wants to use the restroom must wait in line until the first person comes out and unlocks the door.
+
+---
+
+### How a

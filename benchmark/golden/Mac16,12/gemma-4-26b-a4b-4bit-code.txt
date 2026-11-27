@@ -1,0 +1,25 @@
+# prompt:      Write a Python function that merges overlapping intervals in a list, with a docstring and three example calls.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      gemma4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      9fab836e+gemma-staged-fix
+---
+-thought
+Here is the Python function to merge overlapping intervals, complete with a docstring and example test cases.
+
+```python
+from typing import List
+
+def merge_intervals(intervals: List[List[int]]) -> List[List[int]]:
+    """
+    Merges all overlapping intervals in a list.
+
+    The function sorts the intervals by their start times and then iterates 
+    through them to combine overlapping or adjacent intervals into a single 
+    interval.
+
+    Args:
+        intervals (List[List[int]]): A list of intervals, where each interval 
+                                     
