@@ -173,10 +173,26 @@ footprint figure after each reply (`GET /metrics`), two interleaved rounds.
   exactly 0): mean KLD 0.044 ± 0.010 and 96.6% same top at 16k tokens, 0.029
   ± 0.005 and 97.2% at 32k -- most positions identical (median ~0), a few far
   apart (p99 0.56-0.75). That is about what HotRod at budget 2 costs, so it
-  stays opt-in. Upstream's finer groups (32 values) did not help: 0.044 and
+  stays opt-in (decided 2026-11-28). Upstream's finer groups (32 values) did not help: 0.044 and
   0.036.
 
 ## Tried and left out
+
+**One command buffer per token (upstream TinyTitan's event routing,
+`fd29609c`). Skipped 2026-11-28, measured, not built.** Upstream encodes a
+whole decode token as one command buffer: at each router the GPU signals an
+event and waits for the CPU's reply, so no buffer is committed per visit
+(+9% on their M3: 8.3-8.6 -> 9.1-9.3 tok/s at 76 slots). Here, NVFP4 with
+`--hotrod` and 48 slots (`--ram 7`), a 4.2k-token prompt, 256 tokens:
+87.2 ms a token (11.5 tok/s), of which ~14 ms is the GPU idle at the 48
+router-to-experts steps (0.30 ms each) and ~11 ms waiting on SSD reads for
+missed experts. Event routing removes only the commit-to-start part of the
+first, at most ~5 ms, and an earlier microbenchmark found a buffer parked on
+a CPU-signalled event starting no sooner than a fresh commit (185 vs
+192 us); the spin-wait and staged commits already took the share upstream
+gained. It would also have meant reworking the shared MoE encode (Ornith and
+Qwen use it) so expert slots are filled in after encoding. Expert selection
+on the GPU, which could remove most of the ~14 ms, is left open.
 
 **Speculative decoding (the bundled DSpark draft).** The 3-layer draft was
 replayed in Python (vLLM's `vllm/models/inkling2/nvidia/dspark.py`) over
