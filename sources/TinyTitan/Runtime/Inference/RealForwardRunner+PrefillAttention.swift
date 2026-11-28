@@ -281,6 +281,18 @@ extension RealForwardRunner {
                                        normalizeV: !Self.attentionLeavesVUnnormalized(cfg))
         }
 
+        // Compact rings: a sliding layer keeps only its window between chunks,
+        // so the chunk is written to and read against the shared
+        // prompt-reading ring, with the window staged in before and the new
+        // window copied back after attention. The kernels see the rows where
+        // the layer's own ring used to hold them.
+        let compactRing = kv.map { $0.usesCompactRings && $0.layerKind(L) == .swa } ?? false
+        let ringWindow = kv?.layerSlidingWindowRows ?? 0
+        if let kv, compactRing {
+            try kv.encodeRingTransfer(commandBuffer: cb, layer: L, slot: slot,
+                                      keys: max(0, startPosition - ringWindow)..<startPosition,
+                                      toPrefillRing: true)
+        }
         if let kv {
             let bytes = t * kvDim * MemoryLayout<Float16>.stride
             try copyPrefillKVToCache(commandBuffer: cb,
@@ -291,7 +303,8 @@ extension RealForwardRunner {
                                      slot: slot,
                                      keySource: scratch.kStage,
                                      valueSource: scratch.vStage,
-                                     bytesPerToken: bytes / t)
+                                     bytesPerToken: bytes / t,
+                                     intoPrefillRing: compactRing)
         }
         let kvView = kv?.keyView(layer: L, slot: slot,
                                  validTokenCount: startPosition + t)
@@ -316,11 +329,17 @@ extension RealForwardRunner {
                     UInt32($0.lowerBound)..<UInt32($0.upperBound)
                 })
         if let kv {
-                let keyView = kv.keyView(layer: L, slot: slot,
-                                         validTokenCount: startPosition + t)
-                let valueView = kv.valueView(layer: L, slot: slot,
+                let keyView: KVView
+                let valueView: KVView
+                if compactRing {
+                    (keyView, valueView) = kv.prefillRingViews(layer: L, slot: slot,
+                                                               validTokenCount: startPosition + t)
+                } else {
+                    keyView = kv.keyView(layer: L, slot: slot, validTokenCount: startPosition + t)
+                    valueView = kv.valueView(layer: L, slot: slot,
                                              validTokenCount: startPosition + t)
-                let ringCapacity = kv.ringCapacity(layer: L)
+                }
+                let ringCapacity = compactRing ? kv.prefillRingCapacity : kv.ringCapacity(layer: L)
                 let activeRingCapacity = ringCapacity > 0 && startPosition + t > ringCapacity
                     ? UInt32(ringCapacity)
                     : 0
@@ -342,6 +361,13 @@ extension RealForwardRunner {
                                                   // honours a selection.
                                                   : .causalTiled,
                                               softmaxOffset: layerSoftmaxOffsets[L])
+                if compactRing {
+                    // The window this chunk leaves behind goes back to the ring.
+                    let end = startPosition + t
+                    try kv.encodeRingTransfer(commandBuffer: cb, layer: L, slot: slot,
+                                              keys: max(0, end - ringWindow)..<end,
+                                              toPrefillRing: false)
+                }
         } else {
             throw PrefillError.chunkedUnsupported(
                 "chunked prefill attention requires a KV cache")

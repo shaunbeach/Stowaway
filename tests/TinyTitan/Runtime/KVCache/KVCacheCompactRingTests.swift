@@ -33,6 +33,25 @@ import Testing
         #expect(wide.prefillRingBufferLength == 0)
     }
 
+    /// Gemma 4's sliding layers take compact rings too (its 8-bit rows), and
+    /// its full-attention layers stay linear.
+    @Test func gemmaSlidingLayersGetCompactRings() throws {
+        let gemma = ArchConfig.gemma4_26B_A4B
+        #expect(KVCacheManager.usesCompactRings(family: .gemma4, environment: [:]))
+        #expect(!KVCacheManager.usesCompactRings(family: .gemma4,
+                                                 environment: ["TINYTITAN_COMPACT_RINGS": "0"]))
+        #expect(!KVCacheManager.usesCompactRings(family: .qwen36, environment: [:]))
+        let kv = try KVCacheManager(device: try MetalContext().device, config: gemma,
+                                    maxContext: 16_384, fp16RingEnabled: true,
+                                    precision: .int8, slidingWindow: gemma.slidingWindow,
+                                    maxPrefillChunkTokens: 4096, compactRings: true)
+        let sliding = try #require((0..<gemma.kvLayersCount).first { kv.layerKind($0) == .swa })
+        let full = try #require((0..<gemma.kvLayersCount).first { kv.layerKind($0) == .full })
+        #expect(kv.capacity(layer: sliding) == gemma.slidingWindow + KVCacheManager.compactRingMarginRows)
+        #expect(kv.prefillRingCapacity == gemma.slidingWindow + 4096)
+        #expect(kv.ringCapacity(layer: full) == 0)
+    }
+
     /// The formula the server's memory budget uses agrees with what is
     /// allocated, shared ring included.
     @Test func worstCaseMatchesTheAllocatedLayout() throws {

@@ -212,7 +212,10 @@ TinyTitanServer --model <path>/gemma4.gturbo --ram-budget 10G
 Its vision pack, `gemma4.vision.gturbo` beside the install, is found by
 itself. Thinking, tool calls and the prompt cache work as they do for Qwen.
 Reading long prompts is still about 15% slower than turbo-fieldfare (114
-against 136 tok/s at 27k tokens); writing is about twice as fast.
+against 136 tok/s at 27k tokens); writing is about twice as fast. Its 25
+sliding-window layers keep only their 1,024-token window between prompt
+chunks (compact rings, as on Inkling 2): 397 MiB less K/V at every length,
+same speed and output (`TINYTITAN_COMPACT_RINGS=0` restores the old rings).
 
 ## Managing models across drives
 
