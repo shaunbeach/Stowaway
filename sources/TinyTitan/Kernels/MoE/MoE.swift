@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 
 @frozen
@@ -99,6 +100,13 @@ final class MoE {
     private let phase1WideNVFP4PSO: MTLComputePipelineState?
     private let phase2WideNVFP4PSO: MTLComputePipelineState?
     private let identitySlots: MTLBuffer?
+    /// GGUF-block expert kernels (`moe_*_gguf_<format>`), built the first time
+    /// a layer in that format runs; most models never build one.
+    private let ggufContext: MetalContext
+    private let ggufConstants: [MetalFunctionConstant]
+    private let ggufLock = NSLock()
+    private var ggufPSOs: [String: MTLComputePipelineState] = [:]
+    private let ggufIdentitySlots: MTLBuffer
     private let routedArgEncoder: MTLArgumentEncoder
     private let reusableRoutedArgBuffer: MTLBuffer
     private let alwaysReadyIOStatus: MTLBuffer
@@ -160,6 +168,15 @@ final class MoE {
             MetalFunctionConstant(index: 2, value: .uint32(realDecodeTopK)),
             MetalFunctionConstant(index: 3, value: .bool(true)),
         ] + activationConstants + weightConstants + ioConstants
+        self.ggufContext = context
+        self.ggufConstants = moeConstants
+        var ggufIdentity = (0..<UInt32(16)).map { $0 }
+        guard let ggufIdentitySlots = context.device.makeBuffer(
+            bytes: &ggufIdentity, length: 16 * MemoryLayout<UInt32>.stride,
+            options: .storageModeShared) else {
+            throw MetalError.bufferAllocationFailed("moe gguf identity slots")
+        }
+        self.ggufIdentitySlots = ggufIdentitySlots
         let routerConstants: [MetalFunctionConstant] = [
             MetalFunctionConstant(index: 40, value: .uint32(specializedNumExperts)),
             MetalFunctionConstant(index: 41, value: .uint32(specializedD)),
@@ -470,10 +487,20 @@ final class MoE {
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
         ioStatusOffset: Int = 0,
-        nvfp4: Bool = false
+        nvfp4: Bool = false,
+        gguf: GGUFExpertFormats? = nil
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
         try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
+        if let gguf {
+            try encodeGGUFPhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: routedBlobs, routedOffsets: routedOffsets,
+                                 x: x, xOffset: xOffset, acts: acts, actsOffset: actsOffset,
+                                 activeSlots: ggufIdentitySlots, activeCount: topK, d: d, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset,
+                                 format: gguf.gateUp)
+            return
+        }
         if useWideKernels(d: d, f: f, offsets: routedOffsets), let identitySlots {
             try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
                                  routedBlobs: routedBlobs, routedOffsets: routedOffsets,
@@ -528,12 +555,23 @@ final class MoE {
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
         ioStatusOffset: Int = 0,
-        nvfp4: Bool = false
+        nvfp4: Bool = false,
+        gguf: GGUFExpertFormats? = nil
     ) throws {
         guard activeCount > 0 else { return }
         validate(routedBlobs: routedBlobs, topK: topK)
         precondition(activeSlotIndices.count == Int(activeCount))
         try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
+        if let gguf {
+            try encodeGGUFPhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: activeSlotIndices.map { routedBlobs[Int($0)] },
+                                 routedOffsets: routedOffsets, x: x, xOffset: 0,
+                                 acts: acts, actsOffset: 0, activeSlots: activeSlots,
+                                 activeCount: activeCount, d: d, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: ioStatusOffset,
+                                 format: gguf.gateUp)
+            return
+        }
         if useWideKernels(d: d, f: f, offsets: routedOffsets) {
             try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
                                  routedBlobs: activeSlotIndices.map { routedBlobs[Int($0)] },
@@ -596,18 +634,22 @@ final class MoE {
         topK: UInt32,
         ioStatus: MTLBuffer? = nil,
         ioStatusOffset: Int = 0,
-        nvfp4: Bool = false
+        nvfp4: Bool = false,
+        gguf: GGUFExpertFormats? = nil
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
         try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
         var dimension = d
         var intermediate = f
+        let ggufPhase2 = try gguf.map {
+            try ggufPipeline(phase: "moe_phase2_down_reduce_gguf_", format: $0.down, d: d, f: f)
+        }
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        if nvfp4, let phase2WideNVFP4PSO {
+        if let phase2 = ggufPhase2 ?? (nvfp4 ? phase2WideNVFP4PSO : nil) {
             // One threadgroup per output row, one simdgroup per slot.
-            encoder.setComputePipelineState(phase2WideNVFP4PSO)
+            encoder.setComputePipelineState(phase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
             for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
             var offsets = routedOffsets
@@ -725,6 +767,58 @@ final class MoE {
                                   nvfp4: Bool = false) throws {
         guard let pso = nvfp4 ? phase1WideNVFP4PSO : phase1WidePSO,
               let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        encoder.setComputePipelineState(pso)
+        encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
+        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        var offsets = routedOffsets
+        encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
+        encoder.setBuffer(x, offset: xOffset, index: 2)
+        encoder.setBuffer(acts, offset: actsOffset, index: 3)
+        var intermediate = f
+        var count = activeCount
+        var dimension = d
+        encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 4)
+        encoder.setBuffer(activeSlots, offset: 0, index: 5)
+        encoder.setBytes(&count, length: MemoryLayout<UInt32>.stride, index: 6)
+        encoder.setBuffer(ioStatus ?? alwaysReadyIOStatus,
+                          offset: ioStatus == nil ? 0 : ioStatusOffset, index: 7)
+        encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 8)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (Int(activeCount * f) + 15) / 16, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
+        encoder.endEncoding()
+    }
+
+    /// The GGUF-block kernel for `format`, built on first use. Refuses a shape
+    /// the kernels do not cover rather than reading it wrongly: rows must be
+    /// whole blocks and the staged activation must fit.
+    private func ggufPipeline(phase: String, format: GGUFExpertBlockFormat,
+                              d: UInt32, f: UInt32) throws -> MTLComputePipelineState {
+        guard format.rowBytes(columns: Int(d)) != nil, format.rowBytes(columns: Int(f)) != nil,
+              d <= 2816 else {
+            throw MetalError.invalidState(
+                "GGUF \(format.kernelSuffix) experts: d \(d), f \(f) are not whole blocks "
+                    + "or exceed the staged activation (2816)")
+        }
+        let name = phase + format.kernelSuffix
+        ggufLock.lock()
+        defer { ggufLock.unlock() }
+        if let pso = ggufPSOs[name] { return pso }
+        let pso = try ggufContext.pipeline(name, constants: ggufConstants)
+        ggufPSOs[name] = pso
+        return pso
+    }
+
+    private func encodeGGUFPhase1(commandBuffer: MTLCommandBuffer, routedArgBuffer: MTLBuffer,
+                                  routedBlobs: [MTLBuffer], routedOffsets: MoEExpertOffsets,
+                                  x: MTLBuffer, xOffset: Int, acts: MTLBuffer, actsOffset: Int,
+                                  activeSlots: MTLBuffer, activeCount: UInt32, d: UInt32, f: UInt32,
+                                  ioStatus: MTLBuffer?, ioStatusOffset: Int,
+                                  format: GGUFExpertBlockFormat) throws {
+        let pso = try ggufPipeline(phase: "moe_phase1_gate_up_act_gguf_", format: format, d: d, f: f)
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
         encoder.setComputePipelineState(pso)

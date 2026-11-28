@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import TinyTitan
+@testable import TinyTitanFormat
 
 @Suite struct GGUFExpertLayoutTests {
     private static var realModelPath: String? {

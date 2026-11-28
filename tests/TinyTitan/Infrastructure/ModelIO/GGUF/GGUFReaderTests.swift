@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import TinyTitan
+@testable import TinyTitanFormat
 
 /// A minimal GGUF v3 writer, so the reader is tested against bytes rather than
 /// against itself. Every value below is appended in the wire form the format

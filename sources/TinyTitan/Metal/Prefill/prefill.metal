@@ -34,6 +34,12 @@ constant bool FC_PREFILL_EXPERT_NVFP4 [[function_constant(121)]];
 static inline bool prefill_expert_nvfp4() {
     return is_function_constant_defined(FC_PREFILL_EXPERT_NVFP4) && FC_PREFILL_EXPERT_NVFP4;
 }
+// Routed experts kept in a GGUF block format (gguf_blocks.metal's format
+// codes); 0 or undefined means affine or NVFP4.
+constant uint FC_PREFILL_EXPERT_GGUF [[function_constant(122)]];
+static inline uint prefill_expert_gguf() {
+    return is_function_constant_defined(FC_PREFILL_EXPERT_GGUF) ? FC_PREFILL_EXPERT_GGUF : 0u;
+}
 
 static inline uint prefill_affine_bits() {
     return is_function_constant_defined(FC_PREFILL_AFFINE_BITS)
@@ -723,6 +729,25 @@ static inline void prefill_routed_sgmm_load_weights_nvfp4(
     }
 }
 
+// 32 weight rows x one 64-wide group of a GGUF-block matrix, as half. Each
+// thread's sixteen weights are one chunk with a single scale.
+static inline void prefill_routed_sgmm_load_weights_gguf(
+    uint format,
+    device const uint8_t* W,
+    uint first_row,
+    uint K,
+    uint g,
+    threadgroup half* dst,
+    uint tid
+) {
+    const uint r = tid / 4u;
+    const uint col = g * kRoutedSgmmK + (tid % 4u) * 16u;
+    float w[16];
+    gguf_chunk16_any(format, W + (first_row + r) * gguf_row_bytes(format, K), col, w);
+    threadgroup half* out = dst + r * kRoutedSgmmK + (tid % 4u) * 16u;
+    for (uint i = 0u; i < 16u; ++i) out[i] = half(w[i]);
+}
+
 [[max_total_threads_per_threadgroup(128)]]
 kernel void prefill_routed_moe_sgmm_phase1(
     device const half*                                   hidden          [[buffer(0)]],
@@ -777,7 +802,10 @@ kernel void prefill_routed_moe_sgmm_phase1(
         } else {
             for (uint i = 0u; i < 16u; ++i) xdst[i] = 0.0h;
         }
-        if (prefill_expert_nvfp4()) {
+        if (prefill_expert_gguf() != 0u) {
+            prefill_routed_sgmm_load_weights_gguf(prefill_expert_gguf(), gate_W, f0, p.D, g, gw, tid);
+            prefill_routed_sgmm_load_weights_gguf(prefill_expert_gguf(), up_W, f0, p.D, g, uw, tid);
+        } else if (prefill_expert_nvfp4()) {
             prefill_routed_sgmm_load_weights_nvfp4(gate_W, expert + p.gate_s_off, f0, p.D, g, gw, tid);
             prefill_routed_sgmm_load_weights_nvfp4(up_W, expert + p.up_s_off, f0, p.D, g, uw, tid);
         } else {
@@ -871,7 +899,9 @@ kernel void prefill_routed_moe_sgmm_down(
         } else {
             for (uint i = 0u; i < 16u; ++i) xdst[i] = 0.0h;
         }
-        if (prefill_expert_nvfp4()) {
+        if (prefill_expert_gguf() != 0u) {
+            prefill_routed_sgmm_load_weights_gguf(prefill_expert_gguf(), down_W, d0, p.F, g, dw, tid);
+        } else if (prefill_expert_nvfp4()) {
             prefill_routed_sgmm_load_weights_nvfp4(down_W, expert + p.down_s_off, d0, p.F, g, dw, tid);
         } else {
             prefill_routed_sgmm_load_weights(down_W, down_s, down_b, d0, p.F, g, dw, tid);

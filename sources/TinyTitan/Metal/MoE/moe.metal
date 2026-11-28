@@ -1623,6 +1623,137 @@ kernel void moe_phase2_down_reduce_nvfp4(
     }
 }
 
+// ---------------------------------------------------------------------------
+// GGUF experts (K-quant or Q8_0 blocks kept as the GGUF ships them; see
+// gguf_blocks.metal). Each matrix is its rows' blocks back to back at
+// `*_W_off`; the scales live inside the blocks, so `*_s_off`/`*_b_off` are
+// unused. Same dispatch geometry as the NVFP4 pair above: phase 1 is 16 rows
+// per threadgroup, one simdgroup per row; phase 2 one threadgroup per output
+// row, one simdgroup per expert slot. A lane takes one sixteen-value chunk a
+// step.
+// ---------------------------------------------------------------------------
+
+template <uint FMT>
+static inline float gguf_moe_dot16(device const uchar* row, uint col, const threadgroup half* x) {
+    float w[16];
+    gguf_chunk16<FMT>(row, col, w);
+    float acc = 0.0f;
+    for (uint l = 0u; l < 16u; ++l) acc = fma(w[l], float(x[l]), acc);
+    return acc;
+}
+
+template <uint FMT>
+static inline float gguf_moe_dot16_device(device const uchar* row, uint col, device const half* x) {
+    float w[16];
+    gguf_chunk16<FMT>(row, col, w);
+    float acc = 0.0f;
+    for (uint l = 0u; l < 16u; ++l) acc = fma(w[l], float(x[l]), acc);
+    return acc;
+}
+
+template <uint FMT>
+kernel void moe_phase1_gate_up_act_gguf(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* x [[buffer(2)]],
+    device half* acts [[buffer(3)]],
+    constant uint& F [[buffer(4)]],
+    device const uint* active_slots [[buffer(5)]],
+    constant uint& active_count [[buffer(6)]],
+    device const uint* io_status [[buffer(7)]],
+    constant uint& D [[buffer(8)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint tid [[thread_index_in_threadgroup]]
+) {
+    if (!moe_io_ready(io_status)) return;
+    const uint DD = moe_fc_d(D);
+    const uint FF = moe_fc_f(F);
+
+    threadgroup half xt[kWideMaxD];
+    for (uint i = tid; i < DD; i += 512u) xt[i] = x[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint rowg = tg_idx * 16u + sg_idx;
+    if (rowg >= active_count * FF) return;
+    const uint slot = active_slots[rowg / FF];
+    const uint f = rowg % FF;
+    device const uint8_t* base = routed.blob[slot];
+    const uint row_bytes = gguf_row_bytes(FMT, DD);
+    device const uchar* g_row = base + re.gate_W_off + f * row_bytes;
+    device const uchar* u_row = base + re.up_W_off + f * row_bytes;
+
+    float g_acc = 0.0f;
+    float u_acc = 0.0f;
+    for (uint col = lane * 16u; col < DD; col += 512u) {
+        g_acc += gguf_moe_dot16<FMT>(g_row, col, xt + col);
+        u_acc += gguf_moe_dot16<FMT>(u_row, col, xt + col);
+    }
+    const float g = simd_sum(g_acc);
+    const float u = simd_sum(u_acc);
+    if (lane == 0) acts[slot * FF + f] = half(clamp(moe_gate_up_activation(g, u), -65504.0f, 65504.0f));
+}
+
+template <uint FMT>
+kernel void moe_phase2_down_reduce_gguf(
+    device const RoutedBlobs& routed [[buffer(0)]],
+    constant ExpertOffsets& re [[buffer(1)]],
+    device const half* acts [[buffer(2)]],
+    device const half* routing_w [[buffer(3)]],
+    device const half* residual [[buffer(4)]],
+    device half* y [[buffer(5)]],
+    constant uint& D [[buffer(6)]],
+    constant uint& F [[buffer(7)]],
+    device const uint* io_status [[buffer(8)]],
+    constant uint& top_k [[buffer(9)]],
+    uint d [[threadgroup_position_in_grid]],
+    uint sg_idx [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup float partial[kMaxStreamedExperts];
+    const uint DD = moe_fc_d(D);
+    const uint FF = moe_fc_f(F);
+    if (d >= DD) return;
+    if (!moe_io_ready(io_status)) {
+        if (sg_idx == 0 && lane == 0) y[d] = residual[d];
+        return;
+    }
+    device const uint8_t* base = routed.blob[sg_idx];
+    device const uchar* w_row = base + re.down_W_off + d * gguf_row_bytes(FMT, FF);
+    device const half* a = acts + sg_idx * FF;
+    float v = 0.0f;
+    for (uint col = lane * 16u; col < FF; col += 512u) {
+        v += gguf_moe_dot16_device<FMT>(w_row, col, a + col);
+    }
+    v = simd_sum(v);
+    if (lane == 0) partial[sg_idx] = float(routing_w[sg_idx]) * v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg_idx == 0 && lane == 0) {
+        float acc = float(residual[d]);
+        for (uint i = 0; i < top_k; ++i) acc += partial[i];
+        y[d] = half(clamp(acc, -65504.0f, 65504.0f));
+    }
+}
+
+#define GGUF_MOE_KERNELS(SUFFIX, FMT) \
+template [[host_name("moe_phase1_gate_up_act_gguf_" #SUFFIX)]] kernel void \
+moe_phase1_gate_up_act_gguf<FMT>( \
+    device const RoutedBlobs&, constant ExpertOffsets&, device const half*, device half*, \
+    constant uint&, device const uint*, constant uint&, device const uint*, constant uint&, \
+    uint, uint, uint, uint); \
+template [[host_name("moe_phase2_down_reduce_gguf_" #SUFFIX)]] kernel void \
+moe_phase2_down_reduce_gguf<FMT>( \
+    device const RoutedBlobs&, constant ExpertOffsets&, device const half*, device const half*, \
+    device const half*, device half*, constant uint&, constant uint&, device const uint*, \
+    constant uint&, uint, uint, uint);
+
+GGUF_MOE_KERNELS(q3_k, kGGUFFormatQ3K)
+GGUF_MOE_KERNELS(q4_k, kGGUFFormatQ4K)
+GGUF_MOE_KERNELS(q5_k, kGGUFFormatQ5K)
+GGUF_MOE_KERNELS(q6_k, kGGUFFormatQ6K)
+GGUF_MOE_KERNELS(q8_0, kGGUFFormatQ8_0)
+
 // Phase 1 (gate, up, activation) for `active_count` slots listed in
 // `active_slots` (the identity list for a full layer). 16 rows per
 // threadgroup, one simdgroup per row.

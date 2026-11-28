@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import TinyTitan
+@testable import TinyTitanFormat
 
 /// Opt-in: reads real GGUF files end to end. `TINYTITAN_GGUF_FILES` is a
 /// colon-separated list of paths; each file's directory must parse, every

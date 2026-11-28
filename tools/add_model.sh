@@ -7,6 +7,9 @@
 #   tools/add_model.sh <org>/<name> --dry-run            # stop before downloading
 #   stowaway add-model [...]                             # the same, via the launcher
 #
+# A GGUF repository (a name ending in -GGUF, or --gguf-file <file>) is handed
+# to tools/add_gguf.sh, which keeps the GGUF's own quantization.
+#
 # Without a terminal (a script, an app), every question is a flag, and --yes
 # answers each confirmation with its default:
 #
@@ -73,6 +76,7 @@ JSON=0
 OPT_NAME=""
 OPT_BITS=""
 OPT_TO=""
+OPT_GGUF_FILE=""
 LOG=""
 
 # --- output ------------------------------------------------------------------
@@ -205,9 +209,10 @@ while [[ $# -gt 0 ]]; do
     --list-locations)  LIST_LOCATIONS=1; shift ;;
     --keep-staging)    KEEP_STAGING=1; shift ;;
     --allow-low-space) ALLOW_LOW_SPACE=1; shift ;;
-    --name|--bits|--to|--progress)
+    --name|--bits|--to|--progress|--gguf-file)
       [[ $# -ge 2 ]] || fail ADD-USAGE "$1 needs a value" "see tools/add_model.sh --help"
       case "$1" in
+        --gguf-file) OPT_GGUF_FILE="$2" ;;
         --name)     OPT_NAME="$2" ;;
         --bits)     OPT_BITS="$2" ;;
         --to)       OPT_TO="$2" ;;
@@ -221,6 +226,19 @@ while [[ $# -gt 0 ]]; do
                SOURCE_ARG="$1"; shift ;;
   esac
 done
+
+# A GGUF repository (llama.cpp's format) has its own route: tools/add_gguf.sh
+# keeps the file's K-quant experts instead of quantizing from bf16. Anything
+# named *-GGUF, or given --gguf-file, goes there with the flags that apply.
+if [[ -n "$OPT_GGUF_FILE" || "$(printf '%s' "$SOURCE_ARG" | tr '[:upper:]' '[:lower:]')" == *-gguf ]]; then
+  gguf_args=("$SOURCE_ARG")
+  [[ -n "$OPT_GGUF_FILE" ]] && gguf_args+=(--file "$OPT_GGUF_FILE")
+  [[ -n "$OPT_TO" ]] && gguf_args+=(--to "$OPT_TO")
+  [[ -n "$OPT_NAME" ]] && gguf_args+=(--name "$OPT_NAME")
+  (( ASSUME_YES )) && gguf_args+=(--yes)
+  (( DRY_RUN )) && gguf_args+=(--dry-run)
+  exec "$ROOT/tools/add_gguf.sh" ${gguf_args[@]+"${gguf_args[@]}"}
+fi
 
 case "$OPT_BITS" in
   ""|4|8|both) ;;

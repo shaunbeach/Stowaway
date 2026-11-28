@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 
 /// MTP: the speculative checkpoint, the width-2 verify (pair schedule), and the one-layer draft adapter.
@@ -657,7 +658,9 @@ extension RealForwardRunner {
                 acts: verifyPairActs[row],
                 d: UInt32(D),
                 f: FmoE,
-                topK: topK)
+                topK: topK,
+                nvfp4: routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L],
+                gguf: routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil)
         }
         for row in 0..<t {
             try moe.encodeRoutedPersistentPhase2Reduce(
@@ -673,7 +676,9 @@ extension RealForwardRunner {
                 y: verifyPairY[row],
                 d: UInt32(D),
                 f: FmoE,
-                topK: topK)
+                topK: topK,
+                nvfp4: routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L],
+                gguf: routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil)
         }
         // Phase 2 already folded the shared branch (h1 rows as residual), so
         // the tail is the family's residual exit per row. A pre-norm family

@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 import Darwin
 
@@ -397,6 +398,12 @@ final class PrefillGroupedRoutedMoE {
     /// The same kernels reading NVFP4 experts (function constant 121).
     private var sgmmPhase1NVFP4PSO: MTLComputePipelineState?
     private var sgmmDownNVFP4PSO: MTLComputePipelineState?
+    /// The same kernels reading GGUF blocks (function constant 122), built on
+    /// first use per format.
+    private var sgmmGGUFPSOs: [String: MTLComputePipelineState] = [:]
+    private var sgmmPhase1Constants: [MetalFunctionConstant] = []
+    private var sgmmDownConstants: [MetalFunctionConstant] = []
+    private let sgmmContext: MetalContext
     private var sgmmActScratch: MTLBuffer?
     private let sgmmDevice: MTLDevice
     static let sgmmRows = 32
@@ -437,6 +444,30 @@ final class PrefillGroupedRoutedMoE {
         return entries
     }
 
+    /// The sgmm pair for a GGUF layer: phase 1 in the gate/up format, down in
+    /// the down format. A shape whose rows are not whole blocks is refused.
+    private func sgmmGGUFPipelines(_ formats: GGUFExpertFormats,
+                                   params: PrefillGroupedRoutedMoEStreamedParams) throws
+        -> (phase1: MTLComputePipelineState, down: MTLComputePipelineState) {
+        guard formats.gateUp.rowBytes(columns: Int(params.d)) != nil,
+              formats.down.rowBytes(columns: Int(params.routedIntermediate)) != nil else {
+            throw MetalError.invalidState(
+                "GGUF experts \(formats.gateUp.kernelSuffix)/\(formats.down.kernelSuffix): "
+                    + "d \(params.d), f \(params.routedIntermediate) are not whole blocks")
+        }
+        func pipeline(_ name: String, _ base: [MetalFunctionConstant],
+                      _ format: GGUFExpertBlockFormat) throws -> MTLComputePipelineState {
+            let key = name + "/" + format.kernelSuffix
+            if let pso = sgmmGGUFPSOs[key] { return pso }
+            let pso = try sgmmContext.pipeline(
+                name, constants: base + [MetalFunctionConstant(index: 122, value: .uint32(format.rawValue))])
+            sgmmGGUFPSOs[key] = pso
+            return pso
+        }
+        return (try pipeline("prefill_routed_moe_sgmm_phase1", sgmmPhase1Constants, formats.gateUp),
+                try pipeline("prefill_routed_moe_sgmm_down", sgmmDownConstants, formats.down))
+    }
+
     /// Encodes the tile on the simdgroup-matrix kernels. Returns false (and
     /// encodes nothing) when they are off or do not cover the shape.
     func encodeStreamedSgmm(commandBuffer: MTLCommandBuffer,
@@ -450,10 +481,12 @@ final class PrefillGroupedRoutedMoE {
                             argumentBuffer: PrefillStreamedTileArgumentBuffer,
                             binding: PrefillStreamedTileBinding,
                             params: PrefillGroupedRoutedMoEStreamedParams,
-                            nvfp4: Bool = false) throws -> Bool {
+                            nvfp4: Bool = false,
+                            gguf: GGUFExpertFormats? = nil) throws -> Bool {
+        let ggufPair = try gguf.map { try sgmmGGUFPipelines($0, params: params) }
         guard sgmmEnabled,
-              let phase1 = nvfp4 ? sgmmPhase1NVFP4PSO : sgmmPhase1PSO,
-              let down = nvfp4 ? sgmmDownNVFP4PSO : sgmmDownPSO,
+              let phase1 = ggufPair?.phase1 ?? (nvfp4 ? sgmmPhase1NVFP4PSO : sgmmPhase1PSO),
+              let down = ggufPair?.down ?? (nvfp4 ? sgmmDownNVFP4PSO : sgmmDownPSO),
               params.d % 64 == 0, params.routedIntermediate % 64 == 0,
               params.pairCount > 0,
               params.liveExpertCount == UInt32(binding.views.count),
@@ -539,6 +572,10 @@ final class PrefillGroupedRoutedMoE {
             constants: [MetalFunctionConstant(index: 78,
                                                value: .uint32(UInt32(weightBits)))])
         self.sgmmDevice = context.device
+        self.sgmmContext = context
+        self.sgmmPhase1Constants = activationConstants
+        self.sgmmDownConstants = [MetalFunctionConstant(index: 78,
+                                                        value: .uint32(UInt32(weightBits)))]
         self.sgmmPhase1PSO = try? context.pipeline(
             "prefill_routed_moe_sgmm_phase1", constants: activationConstants)
         self.sgmmDownPSO = try? context.pipeline(

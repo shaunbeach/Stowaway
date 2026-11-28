@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 
 /// Single-token decode: the layer loop, both attention encoders, and the hit/fixup routed-MoE stage.
@@ -1444,6 +1445,7 @@ extension RealForwardRunner {
         let phase1HitSlots = decodeHitSlotsScratch
         let phase1MissSlots = decodeMissSlotsScratch
         let layerNVFP4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
+        let layerGGUF = routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil
         func encodeRoutedPhase1Full(
             _ cb: MTLCommandBuffer,
             argBuf: MTLBuffer,
@@ -1462,7 +1464,8 @@ extension RealForwardRunner {
                                                     topK: topK,
                                                     ioStatus: ioStatus,
                                                     ioStatusOffset: ioStatusOffset,
-                                                    nvfp4: layerNVFP4)
+                                                    nvfp4: layerNVFP4,
+                                                    gguf: layerGGUF)
         }
 
         func encodeRoutedPhase1Subset(
@@ -1490,7 +1493,8 @@ extension RealForwardRunner {
                 topK: topK,
                 ioStatus: ioStatus,
                 ioStatusOffset: ioStatusOffset,
-                nvfp4: layerNVFP4)
+                nvfp4: layerNVFP4,
+                gguf: layerGGUF)
         }
 
         if let plan = plannedFetch,
@@ -1700,7 +1704,8 @@ extension RealForwardRunner {
                                                topK: topK,
                                                ioStatus: ioStatus?.0,
                                                ioStatusOffset: ioStatus?.1 ?? 0,
-                                               nvfp4: layerNVFP4)
+                                               nvfp4: layerNVFP4,
+                                               gguf: layerGGUF)
         try gTail(routedCB)
         routedCB.commit()
         if missCount > 0, let completed = completedStorageNanos, completed > 0 {

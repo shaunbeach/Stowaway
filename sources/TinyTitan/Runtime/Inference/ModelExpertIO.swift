@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 
 public struct RoutedExpertFetchPlan: Sendable {
@@ -73,6 +74,15 @@ extension Model {
             let suffix = ".layers.\(layer).mlp.switch_mlp.gate_proj"
             return schemes.contains { $0.key.hasSuffix(suffix) && $0.value == "nvfp4" }
         }
+    }
+
+    /// Per layer, the GGUF block formats its routed experts are kept in, or
+    /// nil for affine/NVFP4 layers. Validated at load
+    /// (`Model.ggufExpertLayers`).
+    public func routedExpertGGUFLayers() -> [GGUFExpertFormats?] {
+        let layers = (try? Self.ggufExpertLayers(schemes: manifest.quantOverrideSchemes ?? [:],
+                                                 config: config)) ?? [:]
+        return (0..<config.numLayers).map { layers[$0] }
     }
 
     public func routedExpertOffsets(layer: Int) throws -> MoEExpertOffsets {
