@@ -163,7 +163,7 @@ struct ChatMLTemplateTests {
 
     @Test("Text continuation bridges from im_end into the next user turn")
     func textContinuation() throws {
-        let ids = tok.encodeTextContinuation(userContent: " Next \n")
+        let ids = try tok.encodeTextContinuation(userContent: " Next \n")
         #expect(ids.first == tok.endOfTurnID)
         let text = tok.decode(ids, skipSpecialTokens: false)
         #expect(text == "<|im_end|>\n<|im_start|>user\nNext<|im_end|>\n"

@@ -18,6 +18,22 @@ struct OpenAIValidationTests {
         #expect(validated.generationConfig.presencePenalty == 0)
     }
 
+    /// min_p used to be dropped without a word; it now reaches the sampler,
+    /// and a value outside 0..<1 is refused.
+    @Test func minPReachesTheSampler() throws {
+        func minP(_ fields: String) throws -> Float {
+            let data = Data(#"{"model":"m","messages":[{"role":"user","content":"x"}]\#(fields)}"#.utf8)
+            let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: data)
+            let config = try OpenAIRequestValidator.validate(request, modelID: "m").generationConfig
+            try config.validate()
+            return config.minP
+        }
+        #expect(try minP("") == 0)
+        #expect(try minP(#","min_p":0.05"#) == 0.05)
+        #expect(throws: (any Error).self) { _ = try minP(#","min_p":1.0"#) }
+        #expect(throws: (any Error).self) { _ = try minP(#","min_p":-0.1"#) }
+    }
+
     /// 0 and -1 mean no top-k limit: the whole vocabulary without a top-p, the
     /// sampler's widest top-k with one.
     @Test func topKZeroOrMinusOneMeansNoLimit() throws {

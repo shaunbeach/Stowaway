@@ -214,6 +214,10 @@ public struct GFTokenizer: @unchecked Sendable {
     @usableFromInline
     let tokenizer: any Tokenizer
     let byteLevelDecoderConfiguration: GFByteLevelDecoderConfiguration
+    /// Every control token's spelling (added tokens marked special), longest
+    /// first: text in a message that spells one is kept as text, not turned
+    /// into the token (`encodeNeutralizingControlText`).
+    let controlTokens: [(text: String, id: Int32)]
     /// A chat template rendered instead of the tokenizer folder's own; see
     /// `load(from:thinkingMode:reasoningEffort:chatTemplate:)`.
     public let chatTemplateOverride: String?
@@ -376,6 +380,10 @@ public struct GFTokenizer: @unchecked Sendable {
          chatTemplate: String? = nil) throws {
         self.tokenizer = tokenizer
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
+        self.controlTokens = byteLevelDecoderConfiguration.addedTokens
+            .filter { $0.value.special && !$0.value.content.isEmpty }
+            .map { (text: $0.value.content, id: $0.key) }
+            .sorted { $0.text.count != $1.text.count ? $0.text.count > $1.text.count : $0.id < $1.id }
         self.chatTemplateOverride = chatTemplate.map(Self.sanitizeChatTemplate)
 
         let resolved: ResolvedSpecialTokens
@@ -860,11 +868,15 @@ public struct GFTokenizer: @unchecked Sendable {
     /// manual ChatML renderer for ChatML, the bundled Jinja template for
     /// Gemma (which has no manual renderer).
     public func encodeChat(_ messages: [Message]) throws -> [Int32] {
+        try encodeNeutralizingControlText(messages) { try encodeChatRendered($0) }
+    }
+
+    private func encodeChatRendered(_ messages: [Message]) throws -> [Int32] {
         switch dialect {
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
         case .gemma, .lfm, .flint, .maxwell, .inkling:
-            return try encodeToolChat(messages: messages, tools: [])
+            return try encodeToolChatRendered(messages: messages, tools: [])
         }
     }
 
@@ -1146,6 +1158,13 @@ public struct GFTokenizer: @unchecked Sendable {
 
     public func encodeToolChat(messages: [Message],
                                tools: [FunctionDefinition]) throws -> [Int32] {
+        try encodeNeutralizingControlText(messages) {
+            try encodeToolChatRendered(messages: $0, tools: tools)
+        }
+    }
+
+    private func encodeToolChatRendered(messages: [Message],
+                                        tools: [FunctionDefinition]) throws -> [Int32] {
         guard tokenizer.hasChatTemplate || chatTemplateOverride != nil else {
             throw GFTokenizerError.missingToolTemplate
         }
@@ -1197,7 +1216,22 @@ public struct GFTokenizer: @unchecked Sendable {
         ).map(Int32.init)
     }
 
-    public func encodeTextContinuation(userContent: String) -> [Int32] {
+    public func encodeTextContinuation(userContent: String) throws -> [Int32] {
+        try encodeNeutralizingControlText([Message(role: .user, content: userContent)]) {
+            encodeTextContinuationRendered(userContent: $0[0].content ?? "")
+        }
+    }
+
+    /// The ChatML tail after a cached assistant turn: `"\n"` plus the manual
+    /// render of `continuation`, encoded, with control spellings in its text
+    /// kept as text. The prompt cache's text-continuation bridge.
+    public func encodeChatTail(_ continuation: [Message]) throws -> [Int32] {
+        try encodeNeutralizingControlText(continuation) {
+            encode("\n" + (try applyChatTemplate($0)), addBOS: false)
+        }
+    }
+
+    private func encodeTextContinuationRendered(userContent: String) -> [Int32] {
         // The template trims user content (`render_content(...)|trim`), so the
         // continuation bridge mirrors it; see `chatMLChatTemplate`.
         let content = userContent.trimmingCharacters(in: .whitespacesAndNewlines)

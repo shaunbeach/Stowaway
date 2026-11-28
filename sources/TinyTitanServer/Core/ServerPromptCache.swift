@@ -346,14 +346,13 @@ struct ServerPromptCache: Sendable {
               }),
               entry.assistantTurn.rawStopReason == .endOfTurn
                 || entry.assistantTurn.rawStopReason == .maxTokens,
-              let renderedTail = try? tokenizer.applyChatTemplate(continuation)
+              let renderedTail = try? tokenizer.encodeChatTail(continuation)
         else {
             return nil
         }
         // The bridge begins with the cached turn's closing <|im_end|>, then
         // the rendered tail (which includes the generation suffix).
-        var bridge = [tokenizer.endOfTurnID]
-            + tokenizer.encode("\n" + renderedTail, addBOS: false)
+        var bridge = [tokenizer.endOfTurnID] + renderedTail
         if entry.assistantTurn.rawStopReason == .maxTokens {
             // S14: the uncommitted boundary token (the last generated token,
             // never committed to KV) must be replayed first — but apply the

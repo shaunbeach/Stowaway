@@ -11,9 +11,10 @@ public enum GenerationDefaults {
     public static let topK = 20
     public static let topP: Float = 0.95
     public static let presencePenalty: Float = 0
-    /// Min-p is zero in every shipped row, which means the filter is off. The
-    /// engine does not implement a min-p filter yet, so `validate` refuses a
-    /// non-zero value rather than silently sampling as if it were zero.
+    /// Min-p is zero in every shipped row, which means the filter is off. A
+    /// request may set it: the sampling kernels then drop candidates below
+    /// min_p x the top token's probability, after Top-P and before
+    /// temperature (llama.cpp's default order). Greedy decoding ignores it.
     public static let minP: Float = 0
 
     public struct Sampling: Sendable, Equatable {
@@ -103,8 +104,9 @@ public struct GenerationConfig: Sendable {
     /// OpenAI-compatible presence penalty: subtracted once from the logit of
     /// every id the history already contains. Zero is neutral.
     public var presencePenalty: Float = GenerationDefaults.presencePenalty
-    /// Min-p filter threshold. Zero means off, which is every shipped row; a
-    /// non-zero value is refused by `validate` until the filter is implemented.
+    /// Min-p filter threshold. Zero means off, which is every shipped row.
+    /// With Top-K off the generic kernel ranks at most 256 candidates, so the
+    /// filter applies within those.
     public var minP: Float = GenerationDefaults.minP
     public var repetitionPenalty: Float = 1.0
     public var seed: UInt64? = nil         // nil = nondeterministic
@@ -176,10 +178,6 @@ public struct GenerationConfig: Sendable {
         guard minP.isFinite, minP >= 0, minP < 1 else {
             throw GeneratorError.invalidGenerationConfig(
                 "minP must be at least zero and below one")
-        }
-        guard minP == 0 else {
-            throw GeneratorError.invalidGenerationConfig(
-                "minP is not implemented; every published row uses zero")
         }
         if temperature > 0, topK == nil, let topP, topP < 1 {
             throw GeneratorError.invalidGenerationConfig(
@@ -355,7 +353,8 @@ final class Sampler {
                                     temperature: config.temperature,
                                     topP: config.topP ?? 1.0,
                                     seed: seed,
-                                    topK: UInt32(requestedK))
+                                    topK: UInt32(requestedK),
+                                    minP: config.minP)
         } else {
             try sampleKernel.encode(commandBuffer: commandBuffer,
                                     probs: probs, outToken: outToken, v: v,
@@ -363,7 +362,8 @@ final class Sampler {
                                     topK: UInt32(config.topK ?? 0),
                                     topP: config.topP ?? 1.0,
                                     seed: seed,
-                                    position: UInt32(position))
+                                    position: UInt32(position),
+                                    minP: config.minP)
         }
 
         if appliedPenalty { return .hostPenalty }

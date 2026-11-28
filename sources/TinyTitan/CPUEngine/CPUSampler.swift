@@ -16,15 +16,19 @@ public struct CPUSampler: Sendable {
     public var temperature: Float
     public var topP: Float
     public var topK: Int
+    /// Drop candidates whose probability is below `minP` x the top one's
+    /// (untempered), as the GPU sampler does. Zero is off.
+    public var minP: Float
     /// Nil is deterministic: the same prompt gives the same answer, which is
     /// what makes a regression visible.
     public var seed: UInt64?
 
     public init(temperature: Float = 0, topP: Float = 1, topK: Int = 0,
-                seed: UInt64? = nil) {
+                minP: Float = 0, seed: UInt64? = nil) {
         self.temperature = temperature
         self.topP = topP
         self.topK = topK
+        self.minP = minP
         self.seed = seed
     }
 
@@ -79,6 +83,14 @@ public struct CPUSampler: Sendable {
             for position in weights.indices {
                 mass += weights[position] / total
                 if mass >= topP { cutoff = position + 1; break }
+            }
+        }
+        if minP > 0 {
+            // p_i / p_max = exp(logit_i - peak) on the untempered distribution.
+            let floor = logf(minP)
+            for position in 1..<max(1, cutoff) where logits[order[position]] - peak < floor {
+                cutoff = position
+                break
             }
         }
         var remaining: Float = 0

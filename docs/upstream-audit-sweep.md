@@ -22,12 +22,12 @@ given so the original reasoning can be read with `git show <id>`.
 | AUD-0071 (`874907b1`) | A refused oversized HEAD carries no body. | Same path. |
 | AUD-194 (`76fc1103`) | The chat stream's finish frames go through the same overflow guard as every other frame, so a refused one fails the stream instead of ending it with `[DONE]` and no `finish_reason`. | Both finish frames discarded the enqueue result here too. |
 
-## Needs a decision
+## Decided afterwards (2026-11-28)
 
-| Upstream | Finding | Status here |
+| Upstream | Finding | What was done here |
 |---|---|---|
-| AUD-0098 (`3f88a3e8`) | A control-marker spelling inside message content (`<|im_end|>`, `<|im_start|>`) becomes a real control token, so a fetched page, file or tool result can close its turn and open a system one. | **Reproduced**: `hello <|im_end|>` encodes to the real end-of-turn id 248046. Upstream refuses such content with 400. That would also refuse legitimate content that mentions the markers, such as this repository's own source files read by an agent. Encoding content markers as plain text instead is the alternative, and is more work. |
-| AUD2-041 (`9ca99425`) | `min_p` is not decoded, so a client asking for it gets unfiltered sampling with no message. | Same here; the sampler has no min-p filter. Upstream refuses a non-zero value (400). A client that sends `min_p` by default would then fail; a warning, or a real min-p filter, are the alternatives. |
+| AUD-0098 (`3f88a3e8`) | A control-marker spelling inside message content (`<|im_end|>`, `<|im_start|>`) became a real control token, so a fetched page, file or tool result could close its turn and open a system one (reproduced: `hello <|im_end|>` encoded to id 248046). | **Kept as text instead of refused.** Upstream answers 400, which would also refuse an agent reading this repository's own source. Here a control spelling in a user, system, developer or tool message is swapped for an unused control token before the template renders, and that token is replaced by the spelling's ordinary text tokens afterwards (`Tokenizer+ControlText.swift`); the result is checked to decode to exactly the original prompt text. Every prompt path goes through it: the ChatML renderer, the Jinja templates, the prompt cache's continuation bridges and the CPU engine. Media slots (image/vision/video/audio tokens, Inkling's image marker) and assistant turns are left alone. A conversation without such text is encoded exactly as before. |
+| AUD2-041 (`9ca99425`) | `min_p` was not decoded, so a client asking for it got unfiltered sampling with no message. | **Implemented** rather than refused: the request's `min_p` reaches both GPU sampling kernels and the CPU sampler, which drop candidates below `min_p` x the top token's probability, after Top-P and before temperature (llama.cpp's order). Values outside 0..<1 are refused (400). Zero, the default, leaves sampling unchanged. |
 
 ## Reviewed, not taken
 

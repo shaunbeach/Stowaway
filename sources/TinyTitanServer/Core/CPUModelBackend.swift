@@ -159,8 +159,7 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
                 param: "messages", code: "unsupported_content")
         }
         let renderTokenizer = try await resolvedTokenizer(for: request.reasoning)
-        let rendered = try renderTokenizer.applyChatTemplate(request.messages)
-        let promptIDs = renderTokenizer.encode(rendered, addBOS: false)
+        let promptIDs = try renderTokenizer.encodeChat(request.messages)
         let prompt = promptIDs.map(Int.init)
         guard prompt.count < context else {
             throw CPUBackendError.promptTooLong(prompt.count, context)
@@ -176,6 +175,7 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
             temperature: configuration.temperature,
             topP: configuration.topP ?? 1,
             topK: configuration.topK ?? 0,
+            minP: configuration.minP,
             // Deterministic unless the request asks for variety, so the same
             // prompt gives the same answer and a regression is visible.
             seed: configuration.temperature > 0 ? nil : 0)
@@ -283,7 +283,6 @@ extension CPUModelBackend: PromptTokenCounting {
     /// a CPU model that is not the one loaded.
     static func promptTokenCount(_ request: ValidatedChatRequest,
                                  tokenizer: GFTokenizer) throws -> Int {
-        let rendered = try tokenizer.applyChatTemplate(request.messages)
-        return tokenizer.encode(rendered, addBOS: false).count
+        try tokenizer.encodeChat(request.messages).count
     }
 }

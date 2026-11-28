@@ -357,6 +357,17 @@ inline float lmhead_gumbel_for(uint64_t seed, uint position, uint row) {
     return -log(-log(u));
 }
 
+/// Survivors of a min-p cut over `kept` candidates sorted by descending
+/// probability: those at or above `min_p` times the first. Never below one.
+static inline uint sample_min_p_cut(threadgroup const float* values, uint kept, float min_p) {
+    if (kept == 0u) return 0u;
+    const float floor_p = min_p * values[0];
+    for (uint i = 1u; i < kept; ++i) {
+        if (values[i] < floor_p) return i;
+    }
+    return kept;
+}
+
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void sample(
     device const half*    probs        [[buffer(0)]],   // [V] FP16
@@ -367,6 +378,7 @@ void sample(
     constant     float&   top_p        [[buffer(5)]],
     constant     uint64_t& seed        [[buffer(6)]],
     constant     uint&    position     [[buffer(7)]],
+    constant     float&   min_p        [[buffer(8)]],
     uint  lid              [[thread_position_in_threadgroup]],
     uint  lsize            [[threads_per_threadgroup]],
     uint  simd_lane_id     [[thread_index_in_simdgroup]],
@@ -433,7 +445,7 @@ void sample(
     // top_k is "disabled"), which measured at ~2.6 s/token at V=262144;
     // this path replaces it for the common plain-temperature case.
     // ------------------------------------------------------------------
-    if (top_k == 0u && (top_p <= 0.0f || top_p >= 1.0f)) {
+    if (top_k == 0u && (top_p <= 0.0f || top_p >= 1.0f) && !(min_p > 0.0f)) {
         float inv_t = 1.0f / temperature;
         float best_v = -INFINITY;
         uint  best_i = 0xFFFFFFFFu;
@@ -581,6 +593,12 @@ void sample(
                 if (cum >= top_p) { cut = i + 1; break; }
             }
             kept = cut;
+        }
+        // Min-p: drop candidates below min_p x the most likely token's
+        // probability (slot 0), on the untempered distribution, after Top-P
+        // -- llama.cpp's default sampler order. Zero, the default, is off.
+        if (min_p > 0.0f) {
+            kept = sample_min_p_cut(topk_val, kept, min_p);
         }
 
         // MLX applies temperature in categorical_sampling after both filters.
@@ -735,6 +753,7 @@ void sample_topk64_final(
     constant float& top_p [[buffer(5)]],
     constant uint64_t& seed [[buffer(6)]],
     constant uint& top_k [[buffer(7)]],
+    constant float& min_p [[buffer(8)]],
     uint lid [[thread_position_in_threadgroup]]) {
     threadgroup float values[1024];
     threadgroup uint indices[1024];
@@ -775,6 +794,9 @@ void sample_topk64_final(
                 }
             }
             kept = cut;
+        }
+        if (min_p > 0.0f) {
+            kept = sample_min_p_cut(values, kept, min_p);
         }
 
         float inv_temperature = 1.0f / temperature;

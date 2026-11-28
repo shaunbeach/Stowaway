@@ -18,10 +18,31 @@ import Testing
         try GenerationConfig(presencePenalty: 1.5).validate()
     }
 
-    @Test func aNonzeroMinPIsRefusedRatherThanIgnored() {
-        #expect(throws: GeneratorError.self) {
-            try GenerationConfig(minP: 0.1).validate()
+    @Test func minPValidatesInsideZeroToOne() throws {
+        try GenerationConfig(minP: 0.1).validate()
+        for bad: Float in [-0.1, 1, .nan] {
+            #expect(throws: GeneratorError.self) { try GenerationConfig(minP: bad).validate() }
         }
+    }
+
+    /// One token at 0.5, nine at 0.04, the rest tiny. Min-p 0.1 (floor 0.05)
+    /// leaves only the first; 0.05 (floor 0.025) leaves all ten. Both kernels
+    /// agree draw for draw, and min-p 0 is the old behaviour.
+    @Test func minPCutsBelowAFractionOfTheTopProbability() throws {
+        let rig = try Rig(vocab: 1_024)
+        rig.write { i in i == 0 ? 0.5 : (i < 10 ? 0.04 : 0.14 / 1_014) }
+        var seen = Set<UInt32>()
+        for seed in UInt64(1)...UInt64(40) {
+            let strict = try rig.draw(seed: seed, topP: 1.0, minP: 0.1)
+            #expect(strict.current == 0 && strict.candidate == 0, "seed \(seed): \(strict)")
+            let loose = try rig.draw(seed: seed, topP: 1.0, minP: 0.05)
+            #expect(loose.current == loose.candidate)
+            #expect(loose.current < 10)
+            seen.insert(loose.current)
+            let off = try rig.draw(seed: seed, topP: 1.0)
+            #expect(off.current == off.candidate)
+        }
+        #expect(seen.count > 3, "min-p 0.05 should leave several tokens drawable, saw \(seen)")
     }
 
     @Test func qwen38PublishesBothModeRows() {
@@ -114,7 +135,8 @@ import Testing
         func draw(seed: UInt64,
                   temperature: Float = 1.0,
                   topP: Float,
-                  topK: Int = 64) throws -> (current: UInt32, candidate: UInt32) {
+                  topK: Int = 64,
+                  minP: Float = 0) throws -> (current: UInt32, candidate: UInt32) {
             let cb = context.queue.makeCommandBuffer()!
             try current.encode(commandBuffer: cb,
                            probs: probs,
@@ -123,14 +145,16 @@ import Testing
                            temperature: temperature,
                            topK: UInt32(topK),
                            topP: topP,
-                           seed: seed)
+                           seed: seed,
+                           minP: minP)
             try candidate.encode(commandBuffer: cb,
                              probs: probs,
                              outToken: candidateOutput,
                              temperature: temperature,
                              topP: topP,
                              seed: seed,
-                             topK: UInt32(topK))
+                             topK: UInt32(topK),
+                             minP: minP)
             cb.commit()
             cb.waitUntilCompleted()
             return (currentOutput.contents().load(as: UInt32.self),

@@ -116,8 +116,11 @@ def main():
     blocks = meta.get("%s.block_count" % arch, 0)
     mtp = meta.get("%s.nextn_predict_layers" % arch, 0)
     layers = blocks - mtp if isinstance(blocks, int) and isinstance(mtp, int) else blocks
+    # A later shard of a split set carries no block_count; count every expert
+    # tensor there (the MTP layer is only ever in the set's last block).
+    limit = layers if isinstance(layers, int) and layers > 0 else 1 << 30
     expert_types = sorted({t for n, _, t in infos if "_exps." in n
-                           and int(n.split(".")[1]) < layers})
+                           and int(n.split(".")[1]) < limit})
     print("architecture=%s" % arch)
     print("name=%s" % meta.get("general.name", ""))
     print("base_model=%s" % meta.get("general.base_model.0.repo_url", ""))

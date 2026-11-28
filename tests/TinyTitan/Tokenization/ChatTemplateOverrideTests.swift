@@ -75,8 +75,8 @@ struct ChatTemplateOverrideTests {
     func generationSuffixFromOverride() async throws {
         let off = try await load(Self.marked, thinking: .off)
         let on = try await load(Self.marked, thinking: .on)
-        let offBridge = off.decode(off.encodeTextContinuation(userContent: "q"), skipSpecialTokens: false)
-        let onBridge = on.decode(on.encodeTextContinuation(userContent: "q"), skipSpecialTokens: false)
+        let offBridge = off.decode(try off.encodeTextContinuation(userContent: "q"), skipSpecialTokens: false)
+        let onBridge = on.decode(try on.encodeTextContinuation(userContent: "q"), skipSpecialTokens: false)
         #expect(offBridge.hasSuffix("<|im_start|>assistant\n<think>\n\n</think>\n\nOVR-GO\n"))
         #expect(onBridge.hasSuffix("<|im_start|>assistant\n<think>\nOVR-GO\n"))
         // Tool chat honours the same thinking switch.

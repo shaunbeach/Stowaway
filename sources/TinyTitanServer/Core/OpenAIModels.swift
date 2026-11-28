@@ -256,6 +256,9 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let toolChoice: JSONValue?
     public let parallelToolCalls: Bool?
     public let topK: Int?
+    /// Min-p (llama.cpp, vLLM, LM Studio): candidates below min_p x the top
+    /// token's probability are dropped. Zero or absent is off.
+    public let minP: Float?
     public let repetitionPenalty: Float?
     public let n: Int?
     public let logprobs: Bool?
@@ -298,6 +301,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
                 toolChoice: JSONValue? = nil,
                 parallelToolCalls: Bool? = nil,
                 topK: Int? = nil,
+                minP: Float? = nil,
                 repetitionPenalty: Float? = nil,
                 n: Int? = nil,
                 logprobs: Bool? = nil,
@@ -321,6 +325,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         self.toolChoice = toolChoice
         self.parallelToolCalls = parallelToolCalls
         self.topK = topK
+        self.minP = minP
         self.repetitionPenalty = repetitionPenalty
         self.n = n
         self.logprobs = logprobs
@@ -341,6 +346,7 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         case toolChoice = "tool_choice"
         case parallelToolCalls = "parallel_tool_calls"
         case topK = "top_k"
+        case minP = "min_p"
         case repetitionPenalty = "repetition_penalty"
         case presencePenalty = "presence_penalty"
         case frequencyPenalty = "frequency_penalty"
@@ -825,6 +831,10 @@ public enum OpenAIRequestValidator {
             throw invalid("top_k must be between 1 and 256, or 0 for no limit", "top_k", "invalid_value")
         }
         let topK = Self.samplerTopK(requestedTopK, topP: topP)
+        let minP = request.minP ?? effectiveSampling.minP
+        guard minP.isFinite, minP >= 0, minP < 1 else {
+            throw invalid("min_p must be at least 0 and below 1", "min_p", "invalid_value")
+        }
         // The family's row when the client says nothing: LFM2.5 is meant to
         // run at 1.05, every other family at 1 (off).
         let repetitionPenalty = request.repetitionPenalty ?? effectiveSampling.repetitionPenalty
@@ -901,7 +911,7 @@ public enum OpenAIRequestValidator {
                                       topP: topP,
                                       presencePenalty: request.presencePenalty
                                           ?? effectiveSampling.presencePenalty,
-                                      minP: effectiveSampling.minP,
+                                      minP: minP,
                                       repetitionPenalty: repetitionPenalty,
                                       seed: request.seed,
                                       stopStrings: stopStrings)
