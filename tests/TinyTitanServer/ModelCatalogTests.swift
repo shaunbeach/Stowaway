@@ -265,7 +265,7 @@ struct ModelCatalogTests {
                        "kat-coder-v2.5", "qwen3.8-flash-next",
                        "qwen3.5-2b", "qwen3.5-4b", "qwen3.5-9b",
                        "lfm2.5-24b-a2b", "lfm2.5-8b-a1b", "flint-40b-a2.5b", "groot-19b-a3b",
-                       "groot-65b-a6b"]
+                       "groot-65b-a6b", "maxwell-v1-flash", "inkling-2-mini"]
         for id in shipped {
             let name = ModelCatalog.displayNames[id]
             #expect(name?.isEmpty == false, "no display name for \(id)")
