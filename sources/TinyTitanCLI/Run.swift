@@ -160,7 +160,7 @@ public func run(args: Args,
             resolvedSlots = max(
                 RuntimeConfiguration.minimumExpertCacheSlots(topK: expectedArch.topKExperts),
                 RuntimeConfiguration.expertCacheSlots(
-                    expertStrideBytes: manifest.expertStride,
+                    expertStrideBytes: manifest.cacheExpertStride,
                     layers: manifest.arch.numLayers,
                     budgetBytes: RuntimeConfiguration.affordableExpertCacheBudget(
                         ModelProfile.resolve(identity: identity).expertCacheBudgetBytes)))

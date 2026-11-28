@@ -38,11 +38,24 @@ package struct GTurboLayerV1: Codable, Equatable, Sendable {
     package let layer: Int
     package let file: String
     package let experts: [GTurboExpertV1]
+    /// This layer's expert size, when it is narrower than the layout's
+    /// `expertStride` (the widest layer's). A GGUF import keeps each layer's
+    /// own block formats, and Q3_K_M or Unsloth's XL files widen only some
+    /// layers' down projection; padding every layer to the widest would read
+    /// up to a fifth more per expert. Absent: the layout's stride.
+    package let expertStride: UInt64?
 
-    package init(layer: Int, file: String, experts: [GTurboExpertV1]) {
+    package init(layer: Int, file: String, experts: [GTurboExpertV1],
+                 expertStride: UInt64? = nil) {
         self.layer = layer
         self.file = file
         self.experts = experts
+        self.expertStride = expertStride
+    }
+
+    /// The stride this layer's file is packed at.
+    package func stride(in layout: GTurboPackedExpertsLayoutV1) -> UInt64 {
+        expertStride ?? layout.expertStride
     }
 }
 
@@ -126,6 +139,12 @@ package enum GTurboV1StructuralValidator {
             // do. Its entry is valid empty; the runtime decides which layers
             // may be (`ArchConfig.numDenseLayers`) and refuses any other.
             if layer.experts.isEmpty { continue }
+            let stride = layer.stride(in: layout)
+            guard stride > 0, stride <= layout.expertStride,
+                  stride % GTurboFormatV1.alignmentBytes == 0 else {
+                throw TinyTitanFormatError.invalid(field: "layout.layers[\(layer.layer)].expertStride",
+                                                reason: "zero, unaligned, or wider than the layout's")
+            }
             guard layer.experts.count == layout.expertsPerLayer else {
                 throw TinyTitanFormatError.invalid(field: "layout.layers[\(layer.layer)].experts",
                                                 reason: "wrong expert count")
@@ -151,9 +170,9 @@ package enum GTurboV1StructuralValidator {
                     throw TinyTitanFormatError.invalid(field: "layout.layers[\(layer.layer)].experts",
                                                     reason: "duplicate or invalid expert mapping")
                 }
-                let expectedOffset = try gturboCheckedMultiply(UInt64(physical), layout.expertStride,
+                let expectedOffset = try gturboCheckedMultiply(UInt64(physical), stride,
                                                                field: "expert.offset")
-                guard expert.offset == expectedOffset, expert.size == layout.expertStride else {
+                guard expert.offset == expectedOffset, expert.size == stride else {
                     throw TinyTitanFormatError.invalid(field: "expert[\(logical)]",
                                                     reason: "offset or size does not match physical rank")
                 }
@@ -222,7 +241,10 @@ package enum GTurboV1StructuralValidator {
         guard expectedLayerSize > 0 else { return }
         for layer in layout.layers where !layer.experts.isEmpty {
             let path = "packed_experts/\(layer.file)"
-            guard manifestFileSizes[path] == expectedLayerSize else {
+            let layerSize = try gturboCheckedMultiply(UInt64(layout.expertsPerLayer),
+                                                      layer.stride(in: layout),
+                                                      field: "layout.layerSize")
+            guard manifestFileSizes[path] == layerSize else {
                 throw TinyTitanFormatError.invalid(field: "manifest.files.\(path)",
                                                 reason: "missing or wrong layer size")
             }

@@ -233,6 +233,9 @@ extension Model {
         return streamer.residentExperts()
     }
 
+    /// The widest layer's expert size: what a buffer serving every layer needs.
+    public var routedExpertMaxByteStride: Int { Int(packedExpertsLayout.expertStride) }
+
     public func routedExpertByteStride(layer: Int) throws -> Int {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }

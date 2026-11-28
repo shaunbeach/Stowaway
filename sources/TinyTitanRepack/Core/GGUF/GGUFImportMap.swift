@@ -58,8 +58,8 @@ enum GGUFImportError: Error, CustomStringConvertible {
         case .metadata(let detail): return "GGUF metadata: \(detail)"
         case .unknownTensor(let name): return "GGUF tensor \(name) has no place in the install"
         case .unsupportedExpertType(let tensor, let type):
-            return "\(tensor) is \(type); routed experts are read in Q3_K, Q4_K, Q5_K, Q6_K or Q8_0 "
-                + "(IQ formats are not supported yet)"
+            return "\(tensor) is \(type); routed experts are read in the K-quants (Q3_K-Q6_K), "
+                + "Q8_0, Q4_0/Q4_1/Q5_0/Q5_1, Q2_0, IQ2_XXS/XS/S, IQ3_XXS/S and IQ4_NL/XS"
         case .mismatch(let detail): return "GGUF and config.json disagree: \(detail)"
         }
     }

@@ -1753,6 +1753,18 @@ GGUF_MOE_KERNELS(q4_k, kGGUFFormatQ4K)
 GGUF_MOE_KERNELS(q5_k, kGGUFFormatQ5K)
 GGUF_MOE_KERNELS(q6_k, kGGUFFormatQ6K)
 GGUF_MOE_KERNELS(q8_0, kGGUFFormatQ8_0)
+GGUF_MOE_KERNELS(iq2_xxs, kGGUFFormatIQ2_XXS)
+GGUF_MOE_KERNELS(iq2_xs, kGGUFFormatIQ2_XS)
+GGUF_MOE_KERNELS(iq2_s, kGGUFFormatIQ2_S)
+GGUF_MOE_KERNELS(iq3_xxs, kGGUFFormatIQ3_XXS)
+GGUF_MOE_KERNELS(iq3_s, kGGUFFormatIQ3_S)
+GGUF_MOE_KERNELS(iq4_nl, kGGUFFormatIQ4_NL)
+GGUF_MOE_KERNELS(iq4_xs, kGGUFFormatIQ4_XS)
+GGUF_MOE_KERNELS(q4_0, kGGUFFormatQ4_0)
+GGUF_MOE_KERNELS(q4_1, kGGUFFormatQ4_1)
+GGUF_MOE_KERNELS(q5_0, kGGUFFormatQ5_0)
+GGUF_MOE_KERNELS(q5_1, kGGUFFormatQ5_1)
+GGUF_MOE_KERNELS(q2_0, kGGUFFormatQ2_0)
 
 // Phase 1 (gate, up, activation) for `active_count` slots listed in
 // `active_slots` (the identity list for a full layer). 16 rows per

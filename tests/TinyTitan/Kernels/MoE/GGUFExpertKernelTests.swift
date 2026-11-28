@@ -28,6 +28,18 @@ import TinyTitanFormat
         case .q5K: .q5K
         case .q6K: .q6K
         case .q8_0: .q8_0
+        case .iq2XXS: .iq2XXS
+        case .iq2XS: .iq2XS
+        case .iq2S: .iq2S
+        case .iq3XXS: .iq3XXS
+        case .iq3S: .iq3S
+        case .iq4NL: .iq4NL
+        case .iq4XS: .iq4XS
+        case .q4_0: .q4_0
+        case .q4_1: .q4_1
+        case .q5_0: .q5_0
+        case .q5_1: .q5_1
+        case .q2_0: .q2_0
         }
     }
 
@@ -38,7 +50,8 @@ import TinyTitanFormat
         case .q3K: [108]
         case .q4K, .q5K: [0, 2]
         case .q6K: [208]
-        case .q8_0: [0]
+        case .q4_1, .q5_1: [0, 2]
+        default: [0]
         }
     }
 
@@ -51,7 +64,16 @@ import TinyTitanFormat
         case .q4K: 63 * 15
         case .q5K: 63 * 31
         case .q6K: 128 * 32
-        case .q8_0: 127
+        case .q8_0, .iq4NL: 127
+        case .iq2XXS, .iq2XS, .iq2S: 43 * 3.875
+        case .iq3XXS: 62 * 7.75
+        case .iq3S: 15 * 31
+        case .iq4XS: 127 * 32
+        case .q4_0: 8
+        case .q4_1: 15
+        case .q5_0: 16
+        case .q5_1: 31
+        case .q2_0: 2
         }
     }
 
@@ -153,6 +175,14 @@ import TinyTitanFormat
         GGUFExpertFormats(gateUp: .q5K, down: .q8_0),
         GGUFExpertFormats(gateUp: .q6K, down: .q5K),
         GGUFExpertFormats(gateUp: .q8_0, down: .q4K),
+        // Unsloth's Qwen 3.6 and Qwen3.8 mixes.
+        GGUFExpertFormats(gateUp: .iq3XXS, down: .iq4XS),
+        GGUFExpertFormats(gateUp: .iq3XXS, down: .iq4NL),
+        GGUFExpertFormats(gateUp: .iq2S, down: .q5_0),
+        GGUFExpertFormats(gateUp: .iq3S, down: .q6K),
+        GGUFExpertFormats(gateUp: .iq2XXS, down: .q2_0),
+        GGUFExpertFormats(gateUp: .iq2XS, down: .q4_1),
+        GGUFExpertFormats(gateUp: .q4_0, down: .q5_1),
     ]
 
     @Test(arguments: layerFormats)

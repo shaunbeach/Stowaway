@@ -9,6 +9,18 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
     case q5K = 3
     case q6K = 4
     case q8_0 = 5
+    case iq2XXS = 6
+    case iq2XS = 7
+    case iq2S = 8
+    case iq3XXS = 9
+    case iq3S = 10
+    case iq4NL = 11
+    case iq4XS = 12
+    case q4_0 = 13
+    case q4_1 = 14
+    case q5_0 = 15
+    case q5_1 = 16
+    case q2_0 = 17
 
     /// The manifest's scheme name for a matrix in this format.
     public var scheme: String { "gguf_" + kernelSuffix }
@@ -21,6 +33,18 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
         case .q5K: "q5_k"
         case .q6K: "q6_k"
         case .q8_0: "q8_0"
+        case .iq2XXS: "iq2_xxs"
+        case .iq2XS: "iq2_xs"
+        case .iq2S: "iq2_s"
+        case .iq3XXS: "iq3_xxs"
+        case .iq3S: "iq3_s"
+        case .iq4NL: "iq4_nl"
+        case .iq4XS: "iq4_xs"
+        case .q4_0: "q4_0"
+        case .q4_1: "q4_1"
+        case .q5_0: "q5_0"
+        case .q5_1: "q5_1"
+        case .q2_0: "q2_0"
         }
     }
 
@@ -31,18 +55,20 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
 
     /// The GGML type with the same block layout.
     public init?(ggmlTypeName name: String) {
-        switch name.uppercased() {
-        case "Q3_K": self = .q3K
-        case "Q4_K": self = .q4K
-        case "Q5_K": self = .q5K
-        case "Q6_K": self = .q6K
-        case "Q8_0": self = .q8_0
-        default: return nil
+        guard let format = Self.allCases.first(where: { $0.kernelSuffix == name.lowercased() }) else {
+            return nil
         }
+        self = format
     }
 
     /// Values per block.
-    public var blockValues: Int { self == .q8_0 ? 32 : 256 }
+    public var blockValues: Int {
+        switch self {
+        case .q8_0, .iq4NL, .q4_0, .q4_1, .q5_0, .q5_1: 32
+        case .q2_0: 64
+        default: 256
+        }
+    }
 
     /// Bytes per block.
     public var blockBytes: Int {
@@ -52,6 +78,29 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
         case .q5K: 176
         case .q6K: 210
         case .q8_0: 34
+        case .iq2XXS: 66
+        case .iq2XS: 74
+        case .iq2S: 82
+        case .iq3XXS: 98
+        case .iq3S: 110
+        case .iq4NL, .q4_0, .q2_0: 18
+        case .iq4XS: 136
+        case .q4_1: 20
+        case .q5_0: 22
+        case .q5_1: 24
+        }
+    }
+
+    /// Nominal bits per weight a file names this format by (Q3_K -> 3), as
+    /// recorded in the manifest.
+    public var nominalBits: Int {
+        switch self {
+        case .iq2XXS, .iq2XS, .iq2S, .q2_0: 2
+        case .q3K, .iq3XXS, .iq3S: 3
+        case .q4K, .iq4NL, .iq4XS, .q4_0, .q4_1: 4
+        case .q5K, .q5_0, .q5_1: 5
+        case .q6K: 6
+        case .q8_0: 8
         }
     }
 

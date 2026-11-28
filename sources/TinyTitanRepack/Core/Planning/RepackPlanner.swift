@@ -370,17 +370,9 @@ enum RepackPlanner {
                 expertSchemeBits[stem] = spec.bits
             }
         }
-        // GGUF imports can widen some layers' down projection (Q3_K_M puts
-        // Q4_K on half of them), so layers differ in size; the format keeps
-        // one stride, so every layer is padded to the widest.
-        let widest = layerPlans.map(\.expertStride).max() ?? 0
-        if !expertSchemes.isEmpty, layerPlans.contains(where: { $0.expertsPerLayer > 0 && $0.expertStride != widest }) {
-            layerPlans = layerPlans.map { plan in
-                plan.expertsPerLayer == 0 ? plan : LayerFilePlan(
-                    layerIndex: plan.layerIndex, path: plan.path, expertsPerLayer: plan.expertsPerLayer,
-                    expertStride: widest, subTensors: plan.subTensors)
-            }
-        }
+        // A GGUF import keeps each layer's formats, so layers can differ in
+        // size (Q3_K_M widens half the down projections); each keeps its own
+        // stride and the layout records it (`GTurboLayerV1.expertStride`).
 
         return RepackPlan(arch: arch,
                           baseMode: meta.baseMode,

@@ -609,9 +609,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.predictivePrefetch = rawPrefetchEnabled
             ? try ExpertPrefetchRing(
                 device: context.device,
-                // The first routed layer: LFM2's leading dense layers have no
-                // expert file to read a stride from.
-                expertStride: model.routedExpertByteStride(layer: cfg.numDenseLayers),
+                // The widest layer's stride: the ring serves every layer, and
+                // a GGUF import packs layers at different strides.
+                expertStride: model.routedExpertMaxByteStride,
                 slotCount: ringDepth)
             : nil
         // Track A: the ANE prefill sidecar, opt-in. Only the qwen36 target

@@ -102,9 +102,48 @@ import TinyTitanFormat
         #expect(IndexLoader.quantSpec(forTensor: stem + ".weight", meta: meta) == QuantSpec(bits: 3, mode: "gguf_q3_k"))
 
         for bad in [["bits": 3, "group_size": 64, "mode": "gguf_q3_k"],
-                    ["bits": 3, "group_size": 256, "mode": "gguf_iq3_xxs"]] as [[String: Any]] {
+                    ["bits": 1, "group_size": 256, "mode": "gguf_iq1_m"]] as [[String: Any]] {
             let dir = try snapshot(quantization: ["bits": 4, "group_size": 64, stem: bad])
             #expect(throws: RepackError.self) { try IndexLoader.load(snapshotDir: dir) }
+        }
+    }
+}
+
+/// A GGUF import packs each layer at its own stride; the layout's
+/// `expertStride` is the widest layer's.
+@Suite struct PerLayerStrideTests {
+    private func layout(strides: [UInt64?], widest: UInt64) -> GTurboPackedExpertsLayoutV1 {
+        let layers = strides.enumerated().map { index, override -> GTurboLayerV1 in
+            let stride = override ?? widest
+            let experts = (0..<2).map { e in
+                GTurboExpertV1(expert: e, physicalRank: e, offset: UInt64(e) * stride, size: stride,
+                               tensors: ["gate": GTurboSubTensorV1(offset: 0, size: 16, dtype: "U32",
+                                                                  shape: [4, 256], bits: nil)])
+            }
+            return GTurboLayerV1(layer: index, file: "layer_\(index).bin", experts: experts,
+                                 expertStride: override)
+        }
+        return GTurboPackedExpertsLayoutV1(expertStride: widest, numLayers: strides.count,
+                                           expertsPerLayer: 2, layers: layers)
+    }
+
+    @Test func aNarrowerLayerValidatesAtItsOwnStride() throws {
+        let page = GTurboFormatV1.alignmentBytes
+        let ok = layout(strides: [nil, 2 * page], widest: 3 * page)
+        try GTurboV1StructuralValidator.validate(ok)
+        try GTurboV1StructuralValidator.crossValidate(
+            manifestNumLayers: 2, manifestExpertsPerLayer: 2, manifestExpertStride: 3 * page,
+            manifestFileSizes: ["packed_experts/layer_0.bin": 6 * page, "packed_experts/layer_1.bin": 4 * page],
+            layout: ok)
+        #expect(throws: TinyTitanFormatError.self) {
+            try GTurboV1StructuralValidator.crossValidate(
+                manifestNumLayers: 2, manifestExpertsPerLayer: 2, manifestExpertStride: 3 * page,
+                manifestFileSizes: ["packed_experts/layer_0.bin": 6 * page, "packed_experts/layer_1.bin": 6 * page],
+                layout: ok)
+        }
+        for bad in [layout(strides: [nil, 4 * page], widest: 3 * page),
+                    layout(strides: [nil, page + 16], widest: 3 * page)] {
+            #expect(throws: TinyTitanFormatError.self) { try GTurboV1StructuralValidator.validate(bad) }
         }
     }
 }

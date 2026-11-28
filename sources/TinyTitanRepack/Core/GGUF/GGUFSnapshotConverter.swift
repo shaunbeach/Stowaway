@@ -17,17 +17,6 @@ public enum GGUFSnapshotConverter {
         public let skippedTensors: [String]
     }
 
-    /// Nominal bits a format is named for, recorded in the manifest.
-    static func nominalBits(_ format: GGUFExpertBlockFormat) -> Int {
-        switch format {
-        case .q3K: 3
-        case .q4K: 4
-        case .q5K: 5
-        case .q6K: 6
-        case .q8_0: 8
-        }
-    }
-
     public static func convert(gguf: String, configDir: String, stagingDir: String,
                                log: (String) -> Void = { print($0) }) throws -> Result {
         let model = try GGUFModelReader.read(modelAt: URL(fileURLWithPath: gguf))
@@ -216,7 +205,7 @@ public enum GGUFSnapshotConverter {
             case .affine8:
                 table[stem] = ["group_size": 64, "bits": 8]
             case .experts(let format, _, _, _):
-                table[stem] = ["group_size": format.blockValues, "bits": nominalBits(format),
+                table[stem] = ["group_size": format.blockValues, "bits": format.nominalBits,
                                "mode": format.scheme]
                 if let layer = tensor.layer {
                     let role = tensor.name.contains("down_proj") ? "down" : "gate/up"

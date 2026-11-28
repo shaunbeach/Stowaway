@@ -13,6 +13,8 @@ extension PrefillGroupedRoutedMoETests {
   @Test(arguments: [
     GGUFExpertFormats(gateUp: .q3K, down: .q4K),
     GGUFExpertFormats(gateUp: .q6K, down: .q8_0),
+    GGUFExpertFormats(gateUp: .iq3XXS, down: .iq4XS),
+    GGUFExpertFormats(gateUp: .iq2S, down: .iq4NL),
   ])
   func sgmmGGUFMatchesReference(formats: GGUFExpertFormats) throws {
     let d = 512

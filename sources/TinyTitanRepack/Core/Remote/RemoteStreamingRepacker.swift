@@ -464,7 +464,8 @@ public final class RemoteStreamingRepacker {
         let layoutPath = ((paths.partialDirectory as NSString)
             .appendingPathComponent("packed_experts") as NSString)
             .appendingPathComponent("layout.json")
-        let expertStride = plan.layers.first(where: { $0.expertsPerLayer > 0 })?.expertStride ?? 0
+        // The widest layer's: GGUF imports can pack layers at different strides.
+        let expertStride = plan.layers.filter { $0.expertsPerLayer > 0 }.map(\.expertStride).max() ?? 0
         let layoutData = try GTurboJSON.encodeLayout(plan: plan, expertStride: expertStride)
         try writeSmall(path: layoutPath, data: layoutData)
         try GTurboLayoutValidator.validate(path: layoutPath, plan: plan)
@@ -1068,9 +1069,8 @@ public extension RemoteStreamingRepacker {
         let layoutPath = ((paths.partialDirectory as NSString)
             .appendingPathComponent("packed_experts") as NSString)
             .appendingPathComponent("layout.json")
-        let expertStride = plan.layers.first(where: {
-            $0.expertsPerLayer > 0
-        })?.expertStride ?? 0
+        // The widest layer's: GGUF imports can pack layers at different strides.
+        let expertStride = plan.layers.filter { $0.expertsPerLayer > 0 }.map(\.expertStride).max() ?? 0
         let layoutData = try GTurboJSON.encodeLayout(
             plan: plan,
             expertStride: expertStride)

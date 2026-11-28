@@ -89,6 +89,7 @@ public final class MetalContext: @unchecked Sendable {
         "dequant_affine",
         "kv_cache_quantize",
         // Before moe and prefill, whose GGUF expert kernels call its decoders.
+        "gguf_iq_tables",
         "gguf_blocks",
         "rmsnorm",
         "rope",
@@ -118,6 +119,7 @@ public final class MetalContext: @unchecked Sendable {
         "bf16_gemv": "Metal/Quant",
         "kv_cache_quantize": "Metal/Quant",
         "gguf_blocks": "Metal/Quant",
+        "gguf_iq_tables": "Metal/Quant",
         "fused": "Metal/Fusions",
         "gdn": "Metal/GDN",
         "shortconv": "Metal/ShortConv",

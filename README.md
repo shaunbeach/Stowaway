@@ -56,8 +56,8 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   Hugging Face repo from its metadata alone, then downloads, converts,
   installs and verifies it on the drive you choose. See [Models](#models).
 - **GGUFs from Hugging Face.** `tools/add_gguf.sh` installs a llama.cpp GGUF
-  of Qwen 3.5/3.6 35B-A3B (Q3_K_S/M/L, Q4_K_S/M, Q5_K_S/M, Q6_K, Q8_0) and
-  keeps its K-quant experts as they are. See [GGUFs](#ggufs).
+  of Qwen 3.5/3.6 35B-A3B, K-quant, legacy or IQ (Unsloth's UD files
+  included), and keeps its experts' blocks as they are. See [GGUFs](#ggufs).
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
   deletes installs between an internal drive and an external one, re-verifying
   each move so the model still loads.
@@ -186,10 +186,12 @@ paths.
 ### GGUFs
 
 A llama.cpp GGUF of the same Qwen3.5-MoE 35B-A3B architecture installs with
-its own quantization: the routed experts keep the file's K-quant blocks
-(Q3_K, Q4_K, Q5_K, Q6_K or Q8_0, which covers the Q3_K_S/M/L, Q4_K_S/M,
-Q5_K_S/M, Q6_K and Q8_0 files most uploaders publish), and the rest of the
-model is requantized to 8-bit. The tokenizer and chat template come from the
+its own quantization: the routed experts keep the file's blocks (the
+K-quants Q3_K-Q6_K, Q8_0, the legacy Q4_0/Q4_1/Q5_0/Q5_1, Q2_0, and the IQ
+formats IQ2_XXS/XS/S, IQ3_XXS/S and IQ4_NL/XS -- every Q2-Q8 file most
+uploaders publish, Unsloth's "UD" ones included), and the rest of the model
+is requantized to 8-bit. Each layer keeps its own expert size, so a file that
+widens only a few layers costs nothing on the others. The tokenizer and chat template come from the
 original model's repository.
 
 ```bash
@@ -199,8 +201,8 @@ python3 tools/gguf_check.py <file or resolve URL>                # the check alo
 ```
 
 The check reads the chosen file's header with a range request and refuses
-anything else before downloading: Unsloth's "UD" files use IQ formats for
-their experts (IQ3_XXS, IQ4_XS), which are not supported yet. Allow about three
+anything else before downloading (the 1-bit IQ1 files are not supported).
+Allow about three
 times the file's size free while it installs. Measured on Qwen 3.6 (bartowski's
 Q3_K_M, KLD against Q8 over 8k tokens): 0.053, against 0.018 for the
 calibrated 4-bit and 0.073 for the plain MLX 4-bit, with experts 84% of the
