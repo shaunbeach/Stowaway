@@ -203,13 +203,14 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         if tokenID == tokenizer.toolResponseID || tokenID == tokenizer.toolResponseEndID {
             return events
         }
-        if var tokens = toolTokens {
-            tokens.append(tokenID)
-            guard tokens.count * MemoryLayout<Int32>.size <= GemmaToolCallParser.maximumBytes else {
+        if toolTokens != nil {
+            // In place, for the same reason as the ChatML path below.
+            toolTokens?.append(tokenID)
+            guard (toolTokens?.count ?? 0) * MemoryLayout<Int32>.size
+                    <= GemmaToolCallParser.maximumBytes else {
                 failed = true
                 throw ToolCallParserError.oversized
             }
-            toolTokens = tokens
             return []
         }
         return gemmaRoute(delta)
@@ -294,15 +295,17 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 throw error
             }
         }
-        guard var tokens = toolTokens else { return nil }
-        tokens.append(tokenID)
-        guard tokens.count * MemoryLayout<Int32>.size <= max(QwenToolCallParser.maximumBytes,
-                                                              max(LFMToolCallParser.maximumBytes,
-                                                                  FlintToolCallParser.maximumBytes)) else {
+        // Appended in place: a local copy (`var tokens = toolTokens`) left the
+        // stored array sharing its storage, so every append copied the whole
+        // body -- quadratic in a long tool call (upstream AUD-0100).
+        guard toolTokens != nil else { return nil }
+        toolTokens?.append(tokenID)
+        guard (toolTokens?.count ?? 0) * MemoryLayout<Int32>.size
+                <= max(QwenToolCallParser.maximumBytes,
+                       max(LFMToolCallParser.maximumBytes, FlintToolCallParser.maximumBytes)) else {
             failed = true
             throw ToolCallParserError.oversized
         }
-        toolTokens = tokens
         return []
     }
 

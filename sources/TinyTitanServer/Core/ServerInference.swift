@@ -187,7 +187,7 @@ public final class GenerationSignal: @unchecked Sendable {
 public actor ServerCoordinator {
     private struct Waiter {
         let id: UUID
-        let continuation: CheckedContinuation<Void, Error>
+        let slot: SuspensionSlot
     }
 
     private let queueLimit: Int
@@ -256,13 +256,16 @@ public actor ServerCoordinator {
         guard waiters.count < queueLimit else { throw ServerRequestError.queueFull }
         onQueued()
         let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                waiters.append(Waiter(id: id, continuation: continuation))
-            }
+        // Registered here, on the actor, before suspending: the continuation
+        // closure touches only the slot (upstream AUD-143).
+        let slot = SuspensionSlot()
+        waiters.append(Waiter(id: id, slot: slot))
+        await withTaskCancellationHandler {
+            await slot.wait()
         } onCancel: {
             Task { await self.cancelWaiter(id) }
         }
+        if slot.received == .cancel { throw CancellationError() }
         if Task.isCancelled {
             release()
             throw CancellationError()
@@ -271,15 +274,14 @@ public actor ServerCoordinator {
 
     private func cancelWaiter(_ id: UUID) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        let waiter = waiters.remove(at: index)
-        waiter.continuation.resume(throwing: CancellationError())
+        waiters.remove(at: index).slot.signal(.cancel)
     }
 
     private func release() {
         if waiters.isEmpty {
             activeCount = max(0, activeCount - 1)
         } else {
-            waiters.removeFirst().continuation.resume()
+            waiters.removeFirst().slot.signal(.wake)
         }
     }
 
@@ -288,7 +290,7 @@ public actor ServerCoordinator {
         let queued = waiters
         waiters.removeAll()
         for waiter in queued {
-            waiter.continuation.resume(throwing: CancellationError())
+            waiter.slot.signal(.cancel)
         }
     }
 
@@ -452,7 +454,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
 
     private struct SlotWaiter {
         let id: UUID
-        let continuation: CheckedContinuation<Void, Error>
+        let slot: SuspensionSlot
     }
 
     /// A pure function of its arguments, so a caller can reproduce the
@@ -804,6 +806,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         let scratches = try (0..<effectiveSlots).map { _ in
             try RawCompletionScratch(context: context, vocab: model.config.unpaddedVocabSize,
+                                     samplingVocab: tokenizer.decodableVocabSize,
                                      logitSoftcap: Float(model.config.finalLogitSoftcap))
         }
         let vision = try ServerVision.resolve(options: visionOptions,
@@ -1022,14 +1025,23 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func acquireSlot() async throws -> Int {
         if let slot = freeSlots.popLast() { return slot }
         let id = UUID()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                slotWaiters.append(SlotWaiter(id: id, continuation: continuation))
-            }
+        // Registered on the actor before suspending (upstream AUD-143).
+        let suspension = SuspensionSlot()
+        slotWaiters.append(SlotWaiter(id: id, slot: suspension))
+        await withTaskCancellationHandler {
+            await suspension.wait()
         } onCancel: {
             Task { await self.cancelSlotWaiter(id) }
         }
-        if Task.isCancelled { throw CancellationError() }
+        if suspension.received == .cancel || Task.isCancelled {
+            // A wake that raced the cancellation leaves a free slot behind
+            // for the next waiter.
+            if suspension.received == .wake, let next = slotWaiters.first {
+                slotWaiters.removeFirst()
+                next.slot.signal(.wake)
+            }
+            throw CancellationError()
+        }
         guard let slot = freeSlots.popLast() else {
             throw ServerRequestError.queueFull
         }
@@ -1038,13 +1050,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
 
     private func cancelSlotWaiter(_ id: UUID) {
         guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
-        slotWaiters.remove(at: index).continuation.resume(throwing: CancellationError())
+        slotWaiters.remove(at: index).slot.signal(.cancel)
     }
 
     private func releaseSlot(_ slot: Int) {
         freeSlots.append(slot)
         if !slotWaiters.isEmpty {
-            slotWaiters.removeFirst().continuation.resume()
+            slotWaiters.removeFirst().slot.signal(.wake)
         }
     }
 

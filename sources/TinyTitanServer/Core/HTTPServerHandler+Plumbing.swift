@@ -289,19 +289,21 @@ extension ServerHTTPHandler {
         var last = chunk(id: id, created: created, delta: [:],
                          finishReason: completion.finishReason)
         if let timings { last["timings"] = timings.jsonObject }
-        if let frame = streamFrame(last) {
-            _ = outbox.enqueue(frame)
-        }
-        if includeUsage,
-           let frame = streamFrame([
-               "id": id,
-               "object": "chat.completion.chunk",
-               "created": created,
-               "model": responseModelID,
-               "choices": [],
-               "usage": usageObject(completion.usage),
-           ]) {
-            _ = outbox.enqueue(frame)
+        // Through the same guard as every other frame: a refused finish frame
+        // fails the stream, where a discarded one ended it with [DONE] and no
+        // finish_reason or usage -- a stream that reads as complete and is not
+        // (upstream AUD-194). `failStream` closes the outbox, so nothing below
+        // is delivered after a failure.
+        enqueueStreamChunk(last, outbox: outbox, context: context)
+        if includeUsage {
+            enqueueStreamChunk([
+                "id": id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": responseModelID,
+                "choices": [],
+                "usage": usageObject(completion.usage),
+            ], outbox: outbox, context: context)
         }
         outbox.enqueueTerminal([Self.doneFrame()], closeWhenDrained: false)
     }
@@ -418,9 +420,13 @@ extension ServerHTTPHandler {
             }
         }
         let close = outbox.closeWhenDrained
+        // An abandoned outbox's request was ended by the error writer, which
+        // already took it off the count; taking it again here stole a
+        // pipelined neighbour's (upstream AUD-0066).
+        let completesRequest = !outbox.isAbandoned
         let contextBox = SendableContext(context)
         context.eventLoop.execute {
-            if self.inFlightRequests > 0 { self.inFlightRequests -= 1 }
+            if completesRequest, self.inFlightRequests > 0 { self.inFlightRequests -= 1 }
             self.resetIdleDeadline(contextBox.value)
             if close || endWriteFailed {
                 contextBox.value.close(promise: nil)
@@ -536,16 +542,22 @@ extension ServerHTTPHandler {
     }
 
     /// S1: (re)arm the per-connection idle close deadline. Fires after
-    /// `idleReadTimeout` without read activity; the connection is closed only
-    /// when no request is in flight (idle keep-alive or a stalled slowloris
-    /// request), never in the middle of a generation.
+    /// `idleReadTimeout` without read activity. An idle keep-alive connection
+    /// is closed, and so is a request whose head arrived but whose body never
+    /// completed (`head` is still held): it counts as in flight, yet nothing
+    /// will ever finish it. A generation (head consumed) is never closed
+    /// mid-flight; its deadline re-arms instead of disarming for good, which
+    /// is what let a stalled upload hold its connection and body buffer
+    /// forever (upstream AUD2-034).
     func resetIdleDeadline(_ context: ChannelHandlerContext) {
         idleCloseTask?.cancel()
         let contextBox = SendableContext(context)
         idleCloseTask = context.eventLoop.scheduleTask(
             in: TinyTitanHTTPServer.idleReadTimeout) {
-            if self.inFlightRequests == 0 {
+            if self.inFlightRequests == 0 || self.head != nil {
                 contextBox.value.close(promise: nil)
+            } else {
+                self.resetIdleDeadline(contextBox.value)
             }
         }
     }

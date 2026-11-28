@@ -142,6 +142,11 @@ public struct GFTokenizer: @unchecked Sendable {
     public let thinkEndID: Int32?
     public let stopTokenIDs: Set<Int32>
     public let vocabSize: Int
+    /// Ids the detokenizer can turn into text: the tokenizer's own count,
+    /// which can be smaller than `vocabSize` (the head's padded rows; Qwen's
+    /// is 248,320 rows for 248,077 tokens). A sampled id past it has no token,
+    /// so the sampler is held to this width (upstream AUD-0101).
+    public let decodableVocabSize: Int
 
     /// Tokens that stand for a control marker rather than for text: the ChatML
     /// turn and tool barriers, the channel markers, and every stop token.
@@ -427,6 +432,8 @@ public struct GFTokenizer: @unchecked Sendable {
         self.thinkEndID = resolved.thinkEndID
         self.stopTokenIDs = resolved.stopTokenIDs
         self.vocabSize = resolved.vocabSize
+        self.decodableVocabSize = Self.highestDecodableID(tokenizer, below: resolved.vocabSize)
+            .map { $0 + 1 } ?? resolved.vocabSize
         self.thinkingMode = thinkingMode
         // Every supported template ignores effort while thinking is off, so
         // an off-mode tokenizer stores none rather than an inert value.
@@ -557,6 +564,19 @@ public struct GFTokenizer: @unchecked Sendable {
     /// the first invalid id. Standard vocab files keep ids dense from 0, so
     /// the first nil is the vocab count. Bounded so a pathological tokenizer
     /// cannot make init scan forever; nil means "no reliable derivation".
+    /// The highest id below `limit` that has a token, scanning down from the
+    /// top: the padded head rows past the tokenizer's end are the only ids it
+    /// excludes, so a hole lower in the vocabulary (a synthetic fixture has
+    /// one) cannot shrink it.
+    private static func highestDecodableID(_ tokenizer: any Tokenizer, below limit: Int) -> Int? {
+        var id = limit - 1
+        while id >= 0 {
+            if tokenizer.convertIdToToken(id) != nil { return id }
+            id -= 1
+        }
+        return nil
+    }
+
     private static func derivedVocabSize(_ tokenizer: any Tokenizer) -> Int? {
         // 2,097,152 — far above any shipping vocab.
         let upperBound = 1 << 21

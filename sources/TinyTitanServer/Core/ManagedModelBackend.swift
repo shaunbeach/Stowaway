@@ -60,7 +60,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
 
     private struct UnloadWaiter {
         let id: UUID
-        let continuation: CheckedContinuation<Void, Never>
+        let slot: SuspensionSlot
     }
 
     public init(plan: ModelSessionPlan,
@@ -134,10 +134,11 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
                 return true
             }
             let id = UUID()
+            // Registered on the actor before suspending (upstream AUD-143).
+            let slot = SuspensionSlot()
+            unloadWaiters.append(UnloadWaiter(id: id, slot: slot))
             await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    unloadWaiters.append(UnloadWaiter(id: id, continuation: continuation))
-                }
+                await slot.wait()
             } onCancel: {
                 Task { await self.cancelUnloadWaiter(id) }
             }
@@ -147,7 +148,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
 
     private func cancelUnloadWaiter(_ id: UUID) {
         guard let index = unloadWaiters.firstIndex(where: { $0.id == id }) else { return }
-        unloadWaiters.remove(at: index).continuation.resume()
+        unloadWaiters.remove(at: index).slot.signal(.cancel)
     }
 
     // MARK: - Residency
@@ -180,7 +181,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
         let waiters = unloadWaiters
         unloadWaiters.removeAll()
         for waiter in waiters {
-            waiter.continuation.resume()
+            waiter.slot.signal(.wake)
         }
     }
 

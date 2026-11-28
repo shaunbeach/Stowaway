@@ -66,7 +66,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
     /// own, takes this gate first. A person never waits behind more than one
     /// consolidation, and a consolidation only starts in a pause.
     private var innerBusy = false
-    private var innerWaiters: [CheckedContinuation<Void, Never>] = []
+    private var innerWaiters: [SuspensionSlot] = []
 
     public init(wrapping inner: any ServerInferenceBackend,
                 service: MemoryService,
@@ -272,7 +272,10 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
 
     private func acquireInner() async {
         while innerBusy {
-            await withCheckedContinuation { innerWaiters.append($0) }
+            // Registered on the actor before suspending (upstream AUD-143).
+            let slot = SuspensionSlot()
+            innerWaiters.append(slot)
+            await slot.wait()
         }
         innerBusy = true
     }
@@ -281,7 +284,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
         innerBusy = false
         let waiting = innerWaiters
         innerWaiters.removeAll()
-        for waiter in waiting { waiter.resume() }
+        for waiter in waiting { waiter.signal(.wake) }
     }
 
     /// Runs one inner generation under the gate.
