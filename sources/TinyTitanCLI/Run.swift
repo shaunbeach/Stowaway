@@ -157,11 +157,13 @@ public func run(args: Args,
             resolvedSlots = requested
         } else if let manifest = try? ManifestReader.load(directoryURL: modelURL,
                                                           expecting: expectedArch) {
-            resolvedSlots = RuntimeConfiguration.expertCacheSlots(
-                expertStrideBytes: manifest.expertStride,
-                layers: manifest.arch.numLayers,
-                budgetBytes: RuntimeConfiguration.affordableExpertCacheBudget(
-                    ModelProfile.resolve(identity: identity).expertCacheBudgetBytes))
+            resolvedSlots = max(
+                RuntimeConfiguration.minimumExpertCacheSlots(topK: expectedArch.topKExperts),
+                RuntimeConfiguration.expertCacheSlots(
+                    expertStrideBytes: manifest.expertStride,
+                    layers: manifest.arch.numLayers,
+                    budgetBytes: RuntimeConfiguration.affordableExpertCacheBudget(
+                        ModelProfile.resolve(identity: identity).expertCacheBudgetBytes)))
         } else {
             resolvedSlots = 64
         }
@@ -178,6 +180,14 @@ public func run(args: Args,
 
         guard MTLCreateSystemDefaultDevice() != nil else {
             return errored(stderr, "no Metal device", 1)
+        }
+        let minimumSlots = RuntimeConfiguration.minimumExpertCacheSlots(
+            topK: expectedArch.topKExperts)
+        guard loadRuntime.expertCacheSlots >= minimumSlots else {
+            return errored(stderr, "--expert-cache-slots \(loadRuntime.expertCacheSlots) is "
+                           + "below this model's smallest cache: it routes each token to "
+                           + "\(expectedArch.topKExperts) experts a layer, so it needs at "
+                           + "least \(minimumSlots) slots", 2)
         }
         let context = try MetalContext()
         let model = try Model.load(

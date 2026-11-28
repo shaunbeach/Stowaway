@@ -115,6 +115,8 @@ public struct ModelSessionPlan: Sendable {
     /// The conversation length a `--ram-budget` target holds K/V for: the
     /// explicit `--max-context`, else `RuntimeConfiguration.ramCoveredContextTokens`.
     public let ramCoveredContext: Int?
+    /// The prompt cache's RAM size may shrink under a small `--ram` target.
+    public let promptCacheRAMIsAdjustable: Bool
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -138,7 +140,8 @@ public struct ModelSessionPlan: Sendable {
                 hotrod: Bool = false,
                 hotrodMinRank: Int? = nil,
                 hotrodBudget: Float? = nil,
-                ramCoveredContext: Int? = nil) {
+                ramCoveredContext: Int? = nil,
+                promptCacheRAMIsAdjustable: Bool = false) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -162,6 +165,7 @@ public struct ModelSessionPlan: Sendable {
         self.hotrodMinRank = hotrodMinRank
         self.hotrodBudget = hotrodBudget
         self.ramCoveredContext = ramCoveredContext
+        self.promptCacheRAMIsAdjustable = promptCacheRAMIsAdjustable
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -208,7 +212,8 @@ public struct ModelSessionPlan: Sendable {
             hotrod: arguments.hotrod,
             hotrodMinRank: arguments.hotrodMinRank,
             hotrodBudget: arguments.hotrodBudget,
-            ramCoveredContext: arguments.ramCoveredContext)
+            ramCoveredContext: arguments.ramCoveredContext,
+            promptCacheRAMIsAdjustable: arguments.promptCacheRAMIsAdjustable)
     }
 
     public func makeSession(
@@ -238,6 +243,7 @@ public struct ModelSessionPlan: Sendable {
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget,
             ramCoveredContext: ramCoveredContext,
+            promptCacheRAMIsAdjustable: promptCacheRAMIsAdjustable,
             reusingContext: reusingContext)
     }
 

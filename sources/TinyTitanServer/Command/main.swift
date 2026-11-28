@@ -243,7 +243,7 @@ do {
     let diskCache = facts.promptCacheMode == .off
         ? "off" : arguments.promptCacheDiskDirectory ?? "off"
     let cacheMemoryMiB = facts.promptCacheMode == .off
-        ? 0 : arguments.promptCacheMemoryMiB
+        ? 0 : plannedPromptCacheMemoryMiB() ?? arguments.promptCacheMemoryMiB
     let mtp = arguments.mtpModel == nil ? "off" : "on:\(arguments.mtpMemoryMiB)MiB"
     let residencyBanner = arguments.managesResidency
         ? " lazy_load=on idle_unload=\(arguments.idleUnloadSeconds > 0 ? "\(arguments.idleUnloadSeconds)s" : "off")"

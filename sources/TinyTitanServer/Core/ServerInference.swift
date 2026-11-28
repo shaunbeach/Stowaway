@@ -520,6 +520,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             hotrodMinRank: Int? = nil,
                             hotrodBudget: Float? = nil,
                             ramCoveredContext: Int? = nil,
+                            promptCacheRAMIsAdjustable: Bool = false,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         try GFTokenizer.requireModelDirectory(modelDirectory)
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
@@ -615,38 +616,68 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         ledger.promptCacheRAMLimitBytes = promptCacheMode == .off ? 0 : promptCacheMemoryLimitBytes
         ledger.visionBytes = ServerVision.plannedResidentBytes(
             options: visionOptions, modelID: loadedManifest?.modelID ?? "", install: modelDirectory)
+        let minimumSlots = RuntimeConfiguration.minimumExpertCacheSlots(
+            topK: expectedArch.topKExperts)
+        var plannedPromptCacheRAM = promptCacheMemoryLimitBytes
+        var plannedPrefillChunk: Int?
         if let explicitTarget = expertCacheBudgetBytes {
             // The flag is a target for the whole process, not just the cache:
             // the weights, the runtime, the K/V of the conversation it covers
             // and the prompt cache's RAM tier are resident either way, so the
             // cache is what is left, and the slot count steps down to stay
             // inside the number the user named.
-            let covered = min(maxContext, ramCoveredContext ?? RuntimeConfiguration.ramCoveredContextTokens)
             let identity = try? ManifestReader.peekIdentity(directoryURL: modelDirectory)
             let planChunk = requestedPrefillChunkTokens
                 ?? identity.flatMap { ModelProfile.resolve(identity: $0).prefillChunkTokens }
-                ?? RuntimeConfiguration.qwenLongPrefillChunkTokens
+                ?? defaultPrefillChunkTokens(family: expectedArch.family,
+                                             fallback: loadRuntime.prefillChunkTokens)
+            let precision = KVCachePrecision.effective(requested: kvCachePrecision,
+                                                       family: expectedArch.family)
+            let plan = try Self.planRAMTarget(RAMTargetPlan.Inputs(
+                targetBytes: explicitTarget,
+                residentFloorBytes: residentFloor,
+                visionBytes: ledger.visionBytes,
+                cachePerSlotBytes: cachePerSlotBytes,
+                minimumSlots: minimumSlots,
+                coveredContextTokens: min(maxContext, ramCoveredContext
+                    ?? RuntimeConfiguration.ramCoveredContextTokens),
+                coveredContextIsExplicit: ramCoveredContext != nil,
+                promptCacheRAMBytes: ledger.promptCacheRAMLimitBytes,
+                promptCacheRAMIsAdjustable: promptCacheRAMIsAdjustable,
+                prefillChunkTokens: planChunk,
+                prefillChunkIsExplicit: requestedPrefillChunkTokens != nil,
+                prefillScratchBytes: { chunk in
+                    PrefillScratchEstimate.bytes(config: expectedArch, chunkTokens: chunk)
+                },
+                kvBytes: { tokens, chunk in
+                    BatchedMemoryBudget.perSlotBytes(
+                        config: expectedArch, maxContext: tokens, precision: precision,
+                        fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
+                        maxPrefillChunkTokens: chunk, vocab: expectedArch.vocabSize)
+                }), modelID: loadedManifest?.modelID ?? modelDirectory.lastPathComponent)
+            if plan.prefillChunkTokens != planChunk { plannedPrefillChunk = plan.prefillChunkTokens }
+            ledger.runtimeReserveBytes += plan.prefillScratchBytes
             ledger.targetBytes = explicitTarget
-            ledger.coveredContextTokens = covered
-            ledger.kvAllowanceBytes = BatchedMemoryBudget.perSlotBytes(
-                config: expectedArch, maxContext: covered,
-                precision: KVCachePrecision.effective(requested: kvCachePrecision,
-                                                      family: expectedArch.family),
-                fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
-                maxPrefillChunkTokens: planChunk, vocab: expectedArch.vocabSize)
+            ledger.coveredContextTokens = plan.coveredContextTokens
+            ledger.kvAllowanceBytes = plan.kvAllowanceBytes
+            ledger.promptCacheRAMLimitBytes = plan.promptCacheRAMBytes
+            if promptCacheMode != .off { plannedPromptCacheRAM = plan.promptCacheRAMBytes }
             derivedSlots = RuntimeConfiguration.expertCacheSlotsFitting(
                 expertStrideBytes: loadedManifest?.expertStride ?? 0,
                 layers: loadedManifest.map(routedLayers) ?? 0,
-                cacheBytes: explicitTarget - residentFloor - ledger.kvAllowanceBytes
-                    - ledger.promptCacheRAMLimitBytes - ledger.visionBytes)
-            Self.printRAMTarget(ledger, residentFloor: residentFloor,
+                cacheBytes: plan.cacheBytes,
+                minimumSlots: minimumSlots)
+            Self.printRAMTarget(ledger, residentFloor: residentFloor + plan.prefillScratchBytes,
                                 cacheBytes: Int(Double(derivedSlots) * cachePerSlotBytes),
                                 slots: derivedSlots)
+            for adjustment in plan.adjustments {
+                print("Stowaway ram low target: \(adjustment)")
+            }
         } else if let manifest = loadedManifest {
-            derivedSlots = RuntimeConfiguration.expertCacheSlots(
+            derivedSlots = max(minimumSlots, RuntimeConfiguration.expertCacheSlots(
                 expertStrideBytes: manifest.expertStride,
                 layers: routedLayers(manifest),
-                budgetBytes: tunedBudget)
+                budgetBytes: tunedBudget))
             let floorGib = gib(Double(residentFloor))
             print(String(format: "Stowaway ram profile cache=%.2fG slots=%d "
                          + "resident_floor=%.2fG estimate=%.2fG (cache budget, not a "
@@ -656,9 +687,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         } else {
             // Unreadable manifest means the load below will fail with a better
             // message than anything this could throw, so pick the safe small end.
-            derivedSlots = RuntimeConfiguration.allowedExpertCacheSlots.first ?? 8
+            derivedSlots = minimumSlots
         }
         let loadSlots = requestedExpertCacheSlots ?? slotOverride ?? derivedSlots
+        guard loadSlots >= minimumSlots else {
+            throw ServerInferenceError.unsupportedModel(
+                "--expert-cache-slots \(loadSlots) is below this model's smallest cache: it "
+                + "routes each token to \(expectedArch.topKExperts) experts a layer, so it "
+                + "needs at least \(minimumSlots) slots")
+        }
         let model = try Model.load(
             directoryURL: modelDirectory,
             device: context.device,
@@ -679,7 +716,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             rdadvisePolicy: ProcessInfo.processInfo.environment["TINYTITAN_RDADVISE_POLICY"]
                 .map(RDAdvicePolicyMode.parse)
                 ?? loadRuntime.rdadvisePolicy,
-            prefillChunkTokens: requestedPrefillChunkTokens
+            prefillChunkTokens: requestedPrefillChunkTokens ?? plannedPrefillChunk
                 ?? ModelProfile.resolve(modelID: model.modelID, family: model.config.family,
                                         weightBits: model.routedExpertWeightBits).prefillChunkTokens
                 ?? defaultPrefillChunkTokens(family: model.config.family,
@@ -813,7 +850,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if effectivePromptCacheMode == .multiPrefix {
             let store = try ServerPromptStateStore(
                 configuration: ServerPromptCacheStorageConfiguration(
-                    memoryLimitBytes: promptCacheMemoryLimitBytes,
+                    memoryLimitBytes: plannedPromptCacheRAM,
                     diskDirectory: promptCacheDiskDirectory,
                     diskLimitBytes: promptCacheDiskLimitBytes))
             let persisted = store.loadEntries(domain: promptCacheDomain)
@@ -1890,6 +1927,34 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         promptCache.remove(entryIDs: [previous])
         promptStateStore?.removeAfterPendingSaves(entryIDs: [previous])
+    }
+
+    /// The split of a `--ram-budget` target, or an error naming this model's
+    /// floor when the target is below it.
+    static func planRAMTarget(_ inputs: RAMTargetPlan.Inputs, modelID: String) throws
+        -> RAMTargetPlan {
+        if let plan = RAMTargetPlan.plan(inputs) { return plan }
+        let gib = { (bytes: Int) in String(format: "%.2f", Double(bytes) / 1_073_741_824) }
+        let floor = RAMTargetPlan.floorBytes(inputs)
+        let minimumCache = Int(Double(inputs.minimumSlots) * inputs.cachePerSlotBytes)
+        let context = inputs.coveredContextIsExplicit
+            ? inputs.coveredContextTokens
+            : min(inputs.coveredContextTokens, RAMTargetPlan.minimumCoveredContextTokens)
+        let chunk = RAMTargetPlan.smallestChunk(inputs)
+        var parts = ["\(gib(inputs.residentFloorBytes + inputs.prefillScratchBytes(chunk)))G "
+                     + "weights and runtime",
+                     "\(gib(minimumCache))G for the \(inputs.minimumSlots)-slot minimum cache",
+                     "\(gib(inputs.kvBytes(context, chunk)))G of K/V for \(context) tokens"]
+        if inputs.visionBytes > 0 { parts.append("\(gib(inputs.visionBytes))G vision encoder") }
+        if !inputs.promptCacheRAMIsAdjustable, inputs.promptCacheRAMBytes > 0 {
+            parts.append("\(gib(inputs.promptCacheRAMBytes))G prompt-cache RAM you set")
+        }
+        let wholeGB = Int((Double(floor) / 1_073_741_824 * 10).rounded(.up))
+        throw ServerInferenceError.unsupportedModel(
+            "--ram-budget \(gib(inputs.targetBytes))G is below \(modelID)'s floor of "
+            + "\(gib(floor))G (\(parts.joined(separator: ", "))). Use at least "
+            + "\(wholeGB / 10).\(wholeGB % 10)G"
+            + (inputs.visionBytes > 0 ? ", or start without the vision encoder (--no-mmproj)." : "."))
     }
 
     /// The `--ram-budget` plan, one line: what the target holds, and a warning

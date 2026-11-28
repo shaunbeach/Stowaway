@@ -27,7 +27,7 @@
 #              (minimal, low, medium, high, xhigh, max). The dense Qwen 3.5
 #              models define the binary thinking switch, so their levels are
 #              exactly off|on -- off for a direct answer, on to reason first.
-#   <ram>      resident-memory target for the server: 4, 8, 16 or 32 (GB).
+#   <ram>      resident-memory target for the server in GB, e.g. 2.5, 4, 8 or 16.
 #              Anything over 30% of this Mac's physical memory is warned about
 #              in red and used anyway. Omit it to use the install's own measured
 #              profile, whose cache budget the runtime holds to a third of
@@ -52,10 +52,11 @@
 #   --mode <fast|full>       fast strips CLI boilerplate; full keeps tools
 #   --answers <default|concise>
 #   --thinking <level>
-#   --ram <4|8|16|32>   resident-memory target for the server in GB (GPU
-#              models only); the expert cache gets what is left after the
-#              resident weights and the runtime. 4 GB is the floor (the weights
-#              plus a minimum cache are ~4.7 GB on the 125B install); over 30% of
+#   --ram <GB>   resident-memory target for the server in GB, whole or with one
+#              decimal such as 2.5 (GPU models only); the expert cache gets what
+#              is left after the resident weights and the runtime. Each model has
+#              its own floor, checked by the server (about 1.9 GB for LFM2.5 8B,
+#              2.6 GB for Ornith without vision, 6.2 GB for the 125B install); over 30% of
 #              this Mac's physical memory is warned about, not refused
 #   --context <n|native|max> native 262144, or 524288/1048576 with --yarn
 #   --kv <4|8|16>   KV-cache precision (default 8)
@@ -104,8 +105,10 @@
 # --ram is a **process target**, not a cache size: the runtime subtracts the
 # resident weights and a measured runtime reserve and gives the routed-expert
 # cache what is left, stepping down the slot ladder so the server stays under
-# the number. On a Qwen3.8 4-bit install the floor is about 3.7 GB, so --ram 4
-# lands at the 8-slot minimum (~4.7 GB) and anything below 4 is refused. Past 30% of physical
+# the number. Each model has its own floor -- its weights plus the smallest
+# cache that holds one token's experts -- and the server refuses a target below
+# it with that model's number; a small target above it first gives up the
+# prompt cache's RAM tier, then plans K/V for a shorter chat. Past 30% of physical
 # memory the server starts competing with the rest of the machine -- the cache
 # is wired and cannot be paged out -- so this launcher warns above that line and
 # passes the size on as asked; the runtime separately holds the *profile's* own
@@ -198,20 +201,27 @@ WEB=0
 # slot rungs. The runtime derives slots from the budget and the model's own
 # expert stride, so the same tier means fewer slots on a wider model.
 ram_tier() {
-  # A whole number of GB, with or without the "G" suffix, from 4 up. The
-  # runtime's --ram-budget enforces the same floor and the benchmark profile
-  # passes its own value through TINYTITAN_BENCH_RAM_BUDGET. The interactive
-  # question offers 4/8/16/32 or the install's own profile.
+  # GB, whole or with one decimal (2.5), with or without the "G" suffix, from
+  # 1 up. Each model's real floor depends on its weights and its smallest
+  # cache, so the server checks it at load and refuses a target below it with
+  # that model's number; this only turns away what no install can meet. The
+  # benchmark profile passes its own value through TINYTITAN_BENCH_RAM_BUDGET.
   local value="${1%[Gg]}"
-  case "$value" in
-    *[!0-9]*|"") return 1 ;;
-  esac
-  # 4 GB is the floor: a streaming install holds its weight file (2.5-4.5 GB)
-  # plus an 8-slot minimum expert cache, which is about 4.7 GB on Qwen3.8 4-bit.
-  # A smaller target cannot be honoured, so it is refused here rather than
-  # silently overshot -- the runtime refuses it too.
-  (( 10#$value >= 4 )) || return 1
-  echo "$(( 10#$value ))"
+  [[ "$value" =~ ^[0-9]+(\.[0-9])?$ ]] || return 1
+  (( $(ram_tenths "$value") >= 10 )) || return 1
+  # Drop a trailing ".0" and leading zeros so 4.0 and 04 read as 4.
+  local whole="${value%%.*}" tenth=""
+  [[ "$value" == *.* ]] && tenth="${value##*.}"
+  whole="$(( 10#$whole ))"
+  if [[ -n "$tenth" && "$tenth" != "0" ]]; then echo "$whole.$tenth"; else echo "$whole"; fi
+}
+
+# A RAM value (whole or one decimal) in tenths of a GB, for comparing.
+ram_tenths() {
+  local value="$1" whole tenth=0
+  whole="${value%%.*}"
+  [[ "$value" == *.* ]] && tenth="${value##*.}"
+  echo "$(( 10#$whole * 10 + 10#$tenth ))"
 }
 
 positional=()
@@ -320,8 +330,8 @@ for value in "${positional[@]:$pos}"; do
     # instead of ignoring it the way an unrecognised word is ignored: silently
     # dropping a positional `2` is how a person ends up running the model
     # default while believing they set a limit.
-    if [[ "$value" =~ ^[0-9]+[Gg]?$ ]]; then
-      echo "unknown RAM target: $value (minimum 4 GB; the weights plus a minimum expert cache are ~4.7 GB on a 125B install, so a smaller target cannot be honoured)" >&2
+    if [[ "$value" =~ ^[0-9]+(\.[0-9]+)?[Gg]?$ ]]; then
+      echo "unknown RAM target: $value (GB from 1, whole or with one decimal such as 2.5; each model's own floor is checked when it loads)" >&2
       exit 2
     fi
   fi
@@ -783,13 +793,18 @@ case "$physical_ram_bytes" in
   *[!0-9]*|"") physical_ram_bytes=0 ;;
 esac
 physical_ram_gb=$(( (physical_ram_bytes + 1073741823) / 1073741824 ))
-# Three tenths, floored to whole GB -- 2 on an 8 GB Mac, 4 on 16, 7 on 24, 9 on
-# 32, 19 on 64 -- because `--ram` names whole gigabytes.
-ram_rule_gb=$(( physical_ram_bytes * 3 / 10 / 1073741824 ))
+# Three tenths, floored to a tenth of a GB -- 2.4 on an 8 GB Mac, 4.8 on 16,
+# 7.2 on 24 -- because `--ram` takes one decimal.
+ram_rule_tenths=$(( physical_ram_bytes * 3 / 1073741824 ))
+if (( ram_rule_tenths % 10 )); then
+  ram_rule_gb="$(( ram_rule_tenths / 10 )).$(( ram_rule_tenths % 10 ))"
+else
+  ram_rule_gb="$(( ram_rule_tenths / 10 ))"
+fi
 # An unreadable size means no warning rather than a warning at 1 GB: the same
 # thing the runtime's own guard does, and the launcher must not invent a limit
 # it cannot justify.
-(( physical_ram_bytes > 0 )) || ram_rule_gb=0
+(( physical_ram_bytes > 0 )) || { ram_rule_gb=0; ram_rule_tenths=0; }
 
 ram_over_rule=0
 warn_ram_over_rule() {
@@ -797,8 +812,8 @@ warn_ram_over_rule() {
   # reduced: the runtime takes an explicit --ram-budget verbatim, and this is
   # the operator's trade to make. What the warning has to be is unmissable and
   # specific -- swapping costs far more throughput than the extra slots buy.
-  (( ram_rule_gb > 0 )) || return 0
-  (( ram_gb > ram_rule_gb )) || return 0
+  (( ram_rule_tenths > 0 )) || return 0
+  (( $(ram_tenths "$ram_gb") > ram_rule_tenths )) || return 0
   ram_over_rule=1
   warn_red "WARNING: the server would hold about ${ram_gb} GB, more than the ${ram_rule_gb} GB"
   warn_red "         this launcher recommends (30% of this Mac's ${physical_ram_gb} GB). The"
@@ -813,7 +828,7 @@ warn_ram_over_rule() {
 
 if [[ -n "$RAM_ARG" ]]; then
   if ! ram_gb="$(ram_tier "$RAM_ARG")"; then
-    echo "unknown RAM target: $RAM_ARG (minimum 4 GB; the weights plus a minimum expert cache are ~4.7 GB on a 125B install, so a smaller target cannot be honoured)" >&2
+    echo "unknown RAM target: $RAM_ARG (GB from 1, whole or with one decimal such as 2.5; each model's own floor is checked when it loads)" >&2
     exit 2
   fi
   if [[ "$ENGINE" != "cpu" ]]; then warn_ram_over_rule; fi
@@ -833,7 +848,7 @@ else
   echo "  This is what the whole server may hold, weights and runtime included;"
   echo "  the expert cache gets the remainder. More cache means fewer SSD reads"
   echo "  and faster answers, and less left for everything else on the Mac."
-  if (( ram_rule_gb > 0 )); then
+  if (( ram_rule_tenths > 0 )); then
     echo "  It is wired, so it cannot be paged out. This launcher recommends"
     echo "  at most 30% of this Mac's ${physical_ram_gb} GB (${ram_rule_gb} GB): asking for"
     echo "  more is allowed and warned about, because past that point the"
@@ -843,8 +858,8 @@ else
     rule_hint="recommended"
   fi
   echo "  1) 4 GB    2) 8 GB    3) 16 GB   4) 32 GB"
-  echo "  (1 and 2 GB are not offered: the weights plus the minimum expert"
-  echo "   cache are about 4.7 GB on a 125B install, so they cannot be met)"
+  echo "  (smaller targets such as --ram 2.5 work from the command line; each"
+  echo "   model has its own floor, about 2.6 GB for Ornith without vision)"
   echo "  5) Model default (measured per install; ${rule_hint})"
   printf "Choice [1-5] (default 5): "
   read -r ram_choice || exit 1
@@ -855,7 +870,7 @@ else
   esac
   if [[ -n "$ram_gb" ]]; then warn_ram_over_rule; fi
 fi
-if (( ram_rule_gb > 0 )); then
+if (( ram_rule_tenths > 0 )); then
   ram_note="model default (measured; 30% of this Mac is ${ram_rule_gb} GB)"
 else
   ram_note="model default (measured)"

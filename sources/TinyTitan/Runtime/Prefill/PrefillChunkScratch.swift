@@ -222,3 +222,21 @@ struct PrefillChunkScratchBuffers {
                                                 label: "prefill.sharedScalarGate"))
     }
 }
+
+public enum PrefillScratchEstimate {
+    /// Bytes of prefill activation scratch a chunk of `chunkTokens` allocates
+    /// for this architecture -- the part of a running server's memory that
+    /// grows with the chunk size. Measured on Ornith at a 2.5 GiB target:
+    /// 4,096-token chunks held 392 MiB more than 1,024-token ones, and this
+    /// predicts 403 MiB.
+    /// Inkling 2 reads prompts through its own buffers, sized the same way.
+    public static func bytes(config: ArchConfig, chunkTokens: Int) -> Int {
+        if config.family == .inkling2 {
+            return RealForwardRunner.inkling2PrefillBufferElements(
+                cap: max(chunkTokens, 128), hidden: config.hiddenSize)
+                * MemoryLayout<Float16>.stride
+        }
+        return PrefillChunkScratchLayout(config: config, chunkTokens: chunkTokens)
+            .totalPersistentBytes
+    }
+}

@@ -789,6 +789,14 @@ extension RealForwardRunner {
         var activeExperts: UInt64 = 0
     }
 
+    /// fp16 elements `ensureInkling2PrefillBuffers` allocates for a chunk
+    /// capacity of `cap` tokens: 22 hidden-wide rows a token plus the
+    /// controller, router, gate, sink and tap rows. Keep in step with the
+    /// buffers below; the `--ram-budget` plan counts it.
+    static func inkling2PrefillBufferElements(cap: Int, hidden D: Int) -> Int {
+        cap * (22 * D + 64 + 384 + 3_072 + 24 + 32)
+    }
+
     func ensureInkling2PrefillBuffers(chunkTokens: Int) throws {
         if inklingPrefillChunkCapacity >= chunkTokens, inklingPrefillBlocks != nil {
             return
