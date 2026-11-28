@@ -1,6 +1,32 @@
 #include <metal_stdlib>
 using namespace metal;
 
+// K/V cache storage for the attention kernels. A row is one token across the
+// 8 KV heads x 128 = 1,024 values. 16-bit (the default, and what every
+// pipeline built without the constant reads): 1,024 halfs. 8-bit:
+// KVCacheManager's affine layout with groups of 64 -- 1,024 uint8 values,
+// then 16 half scales and 16 half biases, 1,088 bytes a row.
+constant uint FC_INKLING_KV_BITS [[function_constant(130)]];
+constant constexpr uint kInklingKVRowElements = 1024u;
+constant constexpr uint kInklingKVGroup = 64u;
+constant constexpr uint kInklingKVGroups = kInklingKVRowElements / kInklingKVGroup;
+constant constexpr uint kInklingKVRowBytes8 = kInklingKVRowElements + kInklingKVGroups * 4u;
+
+static inline bool inkling2_kv_is_8bit() {
+    return is_function_constant_defined(FC_INKLING_KV_BITS) && FC_INKLING_KV_BITS == 8u;
+}
+
+// Value `elem` (0..<1024) of physical row `phys`, as attn_load_kv dequantizes.
+static inline float inkling2_kv_load(device const uchar* cache, uint phys, uint elem) {
+    if (inkling2_kv_is_8bit()) {
+        device const uchar* row = cache + phys * kInklingKVRowBytes8;
+        device const half* scales = reinterpret_cast<device const half*>(row + kInklingKVRowElements);
+        const uint group = elem / kInklingKVGroup;
+        return float(row[elem]) * float(scales[group]) + float(scales[kInklingKVGroups + group]);
+    }
+    return float(reinterpret_cast<device const half*>(cache)[phys * kInklingKVRowElements + elem]);
+}
+
 // AttnRes (block attention residual) single-token decode kernel.
 // Each threadgroup handles one query vector in `queries`.
 // Candidates are `num_blocks` completed block vectors plus the running `cur` vector (total K = num_blocks + 1 <= 8).
@@ -495,8 +521,8 @@ kernel void inkling2_sink_proj(
 // Complete fused relative attention decode with relative bias table, attention sinks, online softmax, and sigmoid gating
 kernel void inkling2_attn_rel_decode(
     device const half*   q         [[buffer(0)]], // [24, 128]
-    device const half*   k_cache   [[buffer(1)]], // [N, 8, 128]
-    device const half*   v_cache   [[buffer(2)]], // [N, 8, 128]
+    device const uchar*  k_cache   [[buffer(1)]], // [N, 8, 128], FC_INKLING_KV_BITS layout
+    device const uchar*  v_cache   [[buffer(2)]], // [N, 8, 128]
     device const half*   r         [[buffer(3)]], // [24, 16]
     device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
     device const half*   sinks     [[buffer(5)]], // [24]
@@ -541,8 +567,7 @@ kernel void inkling2_attn_rel_decode(
 
     for (uint j = j_start; j < N; ++j) {
         const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
-        device const half* kj = k_cache + phys_j * 1024u + kv_head * 128u;
-        float elem = q_val * float(kj[tid]);
+        float elem = q_val * inkling2_kv_load(k_cache, phys_j, kv_head * 128u + tid);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
         uint lane = tid % 32u;
@@ -554,12 +579,12 @@ kernel void inkling2_attn_rel_decode(
         float rel_b = delta < 1024u ? shared_rel_bias[delta] : 0.0f;
         float score = dot * 0.08838834764831845f + rel_b;
 
-        device const half* vj = v_cache + phys_j * 1024u + kv_head * 128u;
         float new_m = max(m_run, score);
         float factor_old = exp(m_run - new_m);
         float factor_new = exp(score - new_m);
         d_run = fma(d_run, factor_old, factor_new);
-        acc = fma(acc, factor_old, factor_new * float(vj[tid]));
+        acc = fma(acc, factor_old,
+                  factor_new * inkling2_kv_load(v_cache, phys_j, kv_head * 128u + tid));
         m_run = new_m;
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -901,8 +926,8 @@ kernel void inkling2_sink_proj_prefill(
 // Complete fused relative attention prefill with relative bias table, attention sinks, online softmax, and sigmoid gating
 kernel void inkling2_attn_rel_prefill(
     device const half*   q         [[buffer(0)]], // [T, 24, 128]
-    device const half*   k_cache   [[buffer(1)]], // [validKeys, 8, 128]
-    device const half*   v_cache   [[buffer(2)]], // [validKeys, 8, 128]
+    device const uchar*  k_cache   [[buffer(1)]], // [validKeys, 8, 128], FC_INKLING_KV_BITS layout
+    device const uchar*  v_cache   [[buffer(2)]], // [validKeys, 8, 128]
     device const half*   r         [[buffer(3)]], // [T, 24, 16]
     device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
     device const half*   sinks     [[buffer(5)]], // [T, 24]
@@ -953,8 +978,7 @@ kernel void inkling2_attn_rel_prefill(
 
     for (uint j = j_start; j < N; ++j) {
         const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
-        device const half* kj = k_cache + phys_j * 1024u + kv_head * 128u;
-        float elem = q_val * float(kj[tid]);
+        float elem = q_val * inkling2_kv_load(k_cache, phys_j, kv_head * 128u + tid);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
         uint lane = tid % 32u;
@@ -966,12 +990,12 @@ kernel void inkling2_attn_rel_prefill(
         float rel_b = delta < 1024u ? shared_rel_bias[delta] : 0.0f;
         float score = dot * 0.08838834764831845f + rel_b;
 
-        device const half* vj = v_cache + phys_j * 1024u + kv_head * 128u;
         float new_m = max(m_run, score);
         float factor_old = exp(m_run - new_m);
         float factor_new = exp(score - new_m);
         d_run = fma(d_run, factor_old, factor_new);
-        acc = fma(acc, factor_old, factor_new * float(vj[tid]));
+        acc = fma(acc, factor_old,
+                  factor_new * inkling2_kv_load(v_cache, phys_j, kv_head * 128u + tid));
         m_run = new_m;
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1157,7 +1181,7 @@ constant constexpr uint kInklingFlashQ = 8u;
 constant constexpr uint kInklingFlashBK = 16u;
 constant constexpr uint kInklingHD = 128u;
 
-static inline void inkling2_flash_load_tile(device const half* cache,
+static inline void inkling2_flash_load_tile(device const uchar* cache,
                                             threadgroup half* tile,
                                             uint block_start, uint key_end,
                                             uint kvh, uint ring_cap,
@@ -1172,8 +1196,17 @@ static inline void inkling2_flash_load_tile(device const half* cache,
         // their P is zero, and 0 * NaN would still poison the row.
         if (key < key_end) {
             const uint phys = ring_cap != 0u ? key % ring_cap : key;
-            device const half* src = cache + phys * 1024u + kvh * kInklingHD + d;
-            value = half4(src[0], src[1], src[2], src[3]);
+            if (inkling2_kv_is_8bit()) {
+                const uint e = kvh * kInklingHD + d;
+                value = half4(half(inkling2_kv_load(cache, phys, e)),
+                              half(inkling2_kv_load(cache, phys, e + 1u)),
+                              half(inkling2_kv_load(cache, phys, e + 2u)),
+                              half(inkling2_kv_load(cache, phys, e + 3u)));
+            } else {
+                device const half* src = reinterpret_cast<device const half*>(cache)
+                    + phys * 1024u + kvh * kInklingHD + d;
+                value = half4(src[0], src[1], src[2], src[3]);
+            }
         }
         threadgroup half* dst = tile + row * kInklingHD + d;
         dst[0] = value.x; dst[1] = value.y; dst[2] = value.z; dst[3] = value.w;
@@ -1183,8 +1216,8 @@ static inline void inkling2_flash_load_tile(device const half* cache,
 [[max_total_threads_per_threadgroup(96)]]
 kernel void inkling2_attn_rel_prefill_flash(
     device const half*   q         [[buffer(0)]], // [T, 24, 128]
-    device const half*   k_cache   [[buffer(1)]], // [keys, 8, 128] (ring when ring_cap != 0)
-    device const half*   v_cache   [[buffer(2)]], // [keys, 8, 128]
+    device const uchar*  k_cache   [[buffer(1)]], // [keys, 8, 128] (ring when ring_cap != 0), FC_INKLING_KV_BITS layout
+    device const uchar*  v_cache   [[buffer(2)]], // [keys, 8, 128]
     device const half*   r         [[buffer(3)]], // [T, 24, 16]
     device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
     device const half*   sinks     [[buffer(5)]], // [T, 24]
@@ -1429,8 +1462,8 @@ constant constexpr uint kInklingMaxChunk = 256u;
 
 kernel void inkling2_attn_rel_decode_split(
     device const half*   q         [[buffer(0)]], // [24, 128]
-    device const half*   k_cache   [[buffer(1)]], // [keys, 8, 128]
-    device const half*   v_cache   [[buffer(2)]], // [keys, 8, 128]
+    device const uchar*  k_cache   [[buffer(1)]], // [keys, 8, 128], FC_INKLING_KV_BITS layout
+    device const uchar*  v_cache   [[buffer(2)]], // [keys, 8, 128]
     device const half*   r         [[buffer(3)]], // [24, 16]
     device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
     device float*        partials  [[buffer(5)]], // [24, kInklingMaxSplits, 130]
@@ -1477,15 +1510,20 @@ kernel void inkling2_attn_rel_decode_split(
     float4 acc = float4(0.0f);
     for (uint j = c0 + sg; j < c1; j += 4u) {
         const uint phys = ring_cap != 0u ? j % ring_cap : j;
-        device const half* kj = k_cache + phys * 1024u + kv_head * 128u + d0;
-        device const half* vj = v_cache + phys * 1024u + kv_head * 128u + d0;
-        const float4 kv = float4(float(kj[0]), float(kj[1]), float(kj[2]), float(kj[3]));
+        const uint e = kv_head * 128u + d0;
+        const float4 kv = float4(inkling2_kv_load(k_cache, phys, e),
+                                 inkling2_kv_load(k_cache, phys, e + 1u),
+                                 inkling2_kv_load(k_cache, phys, e + 2u),
+                                 inkling2_kv_load(k_cache, phys, e + 3u));
         const float dot = simd_sum(qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w);
         const float score = dot * 0.08838834764831845f + bias[j - c0];
         const float new_m = max(m_run, score);
         const float f_old = exp(m_run - new_m);   // 0 on the first key (m_run = -inf)
         const float f_new = exp(score - new_m);
-        const float4 vv = float4(float(vj[0]), float(vj[1]), float(vj[2]), float(vj[3]));
+        const float4 vv = float4(inkling2_kv_load(v_cache, phys, e),
+                                 inkling2_kv_load(v_cache, phys, e + 1u),
+                                 inkling2_kv_load(v_cache, phys, e + 2u),
+                                 inkling2_kv_load(v_cache, phys, e + 3u));
         d_run = d_run * f_old + f_new;
         acc = acc * f_old + f_new * vv;
         m_run = new_m;

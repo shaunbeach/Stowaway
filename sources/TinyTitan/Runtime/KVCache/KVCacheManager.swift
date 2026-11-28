@@ -65,6 +65,18 @@ public final class KVCacheManager {
     /// Whether a snapshot of a ring layer holds only its sliding window.
     private let snapshotsKeepWindowOnly: Bool
     private let slidingWindowRows: Int
+    /// Whether sliding-window rings hold only the window (plus
+    /// `compactRingMarginRows`) between prompt chunks, with one shared
+    /// `prefillRing` standing in while a chunk is read. See `compactRings`
+    /// on `init`.
+    public let usesCompactRings: Bool
+    /// Rows of the shared prompt-reading ring: the window plus one prefill
+    /// chunk, which is what every ring held before compact rings. Zero when
+    /// `usesCompactRings` is false.
+    public let prefillRingCapacity: Int
+    private let prefillRingK: MTLBuffer?
+    private let prefillRingV: MTLBuffer?
+    private let prefillRingStride: Int
     public let precision: KVCachePrecision
     /// Retained so `reserve` can allocate; init-only allocation was the previous
     /// invariant and growth deliberately relaxes it.
@@ -110,7 +122,8 @@ public final class KVCacheManager {
                 precision: KVCachePrecision = .fp16,
                 slidingWindow: Int? = nil,
                 maxPrefillChunkTokens: Int = 128,
-                snapshotsKeepWindowOnly: Bool = false) throws {
+                snapshotsKeepWindowOnly: Bool = false,
+                compactRings: Bool = false) throws {
         precondition(maxContext > 0, "maxContext must be positive")
         precondition(maxPrefillChunkTokens > 0, "maxPrefillChunkTokens must be positive")
         precondition(slots > 0 && slots <= Self.maximumSlots,
@@ -128,8 +141,13 @@ public final class KVCacheManager {
 
         let swaStride  = config.numKVHeads     * config.headDim     * Self.fp16Size
         let fullStride = config.numFullKVHeads * config.fullHeadDim  * Self.fp16Size
-        let swaCapacity = min(maxContext,
-                              max(1, (slidingWindow ?? config.slidingWindow) + maxPrefillChunkTokens))
+        let window = slidingWindow ?? config.slidingWindow
+        let swaCapacity = min(maxContext, max(1, window + maxPrefillChunkTokens))
+        // Compact rings pay only when they are smaller than the window plus a
+        // chunk; a tiny context or chunk leaves them as they were.
+        let compactCapacity = min(maxContext, max(1, window + Self.compactRingMarginRows))
+        let compact = compactRings && ringEnabled && compactCapacity < swaCapacity
+        self.usesCompactRings = compact
 
         var ks: [MTLBuffer] = []
         var vs: [MTLBuffer] = []
@@ -187,7 +205,7 @@ public final class KVCacheManager {
             // Growing keeps a short conversation at a short conversation's cost
             // while leaving the advertised limit reachable.
             let capacity = ringEnabled && !isFull
-                ? swaCapacity
+                ? (compact ? compactCapacity : swaCapacity)
                 : min(maxContext, Self.initialCapacityTokens)
             let length = slots * capacity * stride
 
@@ -215,7 +233,51 @@ public final class KVCacheManager {
         self.kinds    = kd
         self.capacityTokens = caps
         self.valueBytes = valueByteCounts
+
+        // One shared prompt-reading ring, sized as every ring used to be. A
+        // layer copies its window in before reading a chunk and the window back
+        // out after, so all ring layers share one chunk's worth of room instead
+        // of each keeping its own.
+        let ringStride = zip(kd, st).filter { $0.0 == .swa }.map(\.1).max() ?? 0
+        if compact, ringStride > 0 {
+            let length = slots * swaCapacity * ringStride
+            guard let k = device.makeBuffer(length: length, options: .storageModeShared),
+                  let v = device.makeBuffer(length: length, options: .storageModeShared) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            k.label = "kv.K.prefill-ring"
+            v.label = "kv.V.prefill-ring"
+            self.prefillRingK = k
+            self.prefillRingV = v
+            self.prefillRingCapacity = swaCapacity
+            self.prefillRingStride = ringStride
+        } else {
+            self.prefillRingK = nil
+            self.prefillRingV = nil
+            self.prefillRingCapacity = 0
+            self.prefillRingStride = 0
+        }
     }
+
+    /// Whether `family` runs with compact rings. Inkling 2's 40 sliding-window
+    /// visits keep only their 1,024-row window (plus a small margin) between
+    /// prompt chunks and read each chunk against one shared ring, instead of
+    /// a window + 4,096-row ring each: about 600 MiB less once a conversation
+    /// passes ~5,000 tokens, output identical. `TINYTITAN_COMPACT_RINGS=0`
+    /// restores a full ring per visit. Gemma 4's rings share this code but
+    /// its prompt path has not been moved to the shared ring, so it stays off.
+    public static func usesCompactRings(
+        family: ModelFamily,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        family == .inkling2 && environment["TINYTITAN_COMPACT_RINGS"] != "0"
+    }
+
+    /// Rows a compact ring keeps beyond the sliding window. Decode writes a
+    /// token before attending to it and reads at most `window` keys counting
+    /// that one, so the window alone is exact; the margin keeps a short rewind
+    /// from reading a row that was already overwritten.
+    public static let compactRingMarginRows = 64
 
     /// Tokens each linear layer is sized for before any growth.
     ///
@@ -237,9 +299,15 @@ public final class KVCacheManager {
                                       slots: Int = 1,
                                       fp16RingEnabled: Bool = false,
                                       slidingWindow: Int? = nil,
-                                      maxPrefillChunkTokens: Int = 128) -> Int {
+                                      maxPrefillChunkTokens: Int = 128,
+                                      compactRings: Bool = false) -> Int {
         precondition(maxContext > 0, "maxContext must be positive")
         precondition(slots > 0, "slots must be positive")
+        let window = slidingWindow ?? config.slidingWindow
+        let swaCapacity = min(maxContext, max(1, window + maxPrefillChunkTokens))
+        let compactCapacity = min(maxContext, max(1, window + compactRingMarginRows))
+        let compact = compactRings && fp16RingEnabled && compactCapacity < swaCapacity
+        var ringStride = 0
         var total = 0
         for layer in 0..<config.kvLayersCount {
             let maskValue = config.maskForKVLayer(layer)
@@ -251,14 +319,17 @@ public final class KVCacheManager {
             let stride = rowLayout(elements: elements, precision: precision).stride
             let capacity: Int
             if fp16RingEnabled && !isFull {
-                capacity = min(maxContext,
-                               max(1, (slidingWindow ?? config.slidingWindow)
-                                   + maxPrefillChunkTokens))
+                capacity = compact ? compactCapacity : swaCapacity
+                ringStride = max(ringStride, stride)
             } else {
                 capacity = maxContext
             }
             // One K buffer and one V buffer per layer.
             total += slots * capacity * stride * 2
+        }
+        if compact, ringStride > 0 {
+            // The shared prompt-reading ring, K and V.
+            total += slots * swaCapacity * ringStride * 2
         }
         return total
     }
@@ -329,6 +400,105 @@ public final class KVCacheManager {
     public func ringCapacity(layer: Int) -> Int {
         guard fp16RingEnabled, kinds[layer] == .swa else { return 0 }
         return capacityTokens[layer]
+    }
+
+    /// Bytes of the shared prompt-reading ring's K buffer (V is the same);
+    /// zero without compact rings.
+    public var prefillRingBufferLength: Int { prefillRingK?.length ?? 0 }
+
+    /// Rows a sliding-window layer can read back: the window itself.
+    public var layerSlidingWindowRows: Int { slidingWindowRows }
+
+    /// The shared prompt-reading ring's K and V regions for `slot`, laid out
+    /// as `layer`'s ring would be at `prefillRingCapacity` rows. Only for ring
+    /// layers while `usesCompactRings`.
+    public func prefillRingViews(layer: Int, slot: Int,
+                                 validTokenCount: Int) -> (key: KVView, value: KVView) {
+        precondition(usesCompactRings && kinds[layer] == .swa,
+                     "layer \(layer) has no compact ring")
+        precondition(strides[layer] <= prefillRingStride, "ring stride exceeds the shared ring's")
+        validateSlot(slot)
+        validateValidTokenCount(validTokenCount)
+        let offset = slot * prefillRingCapacity * strides[layer]
+        // `usesCompactRings` with a ring layer means both buffers exist.
+        guard let k = prefillRingK, let v = prefillRingV else {
+            preconditionFailure("compact rings without a prefill ring")
+        }
+        return (makeView(buffer: k, layer: layer, offset: offset,
+                         validTokenCount: validTokenCount),
+                makeView(buffer: v, layer: layer, offset: offset,
+                         validTokenCount: validTokenCount))
+    }
+
+    /// `prefillRingRange` as K and V views of `count` rows, for a writer that
+    /// needs the row layout (the 8-bit quantizer).
+    public func prefillRingRangeViews(layer: Int, start: Int, count: Int,
+                                      slot: Int = 0) -> (key: KVView, value: KVView) {
+        let range = prefillRingRange(layer: layer, start: start, count: count, slot: slot)
+        return (makeView(buffer: range.k, layer: layer, offset: range.offset, validTokenCount: count),
+                makeView(buffer: range.v, layer: layer, offset: range.offset, validTokenCount: count))
+    }
+
+    /// Where logical rows `start..<start+count` of `layer` land in the shared
+    /// prompt-reading ring for `slot`. The range must not wrap the ring.
+    public func prefillRingRange(layer: Int, start: Int, count: Int,
+                                 slot: Int = 0) -> (k: MTLBuffer, v: MTLBuffer, offset: Int) {
+        precondition(usesCompactRings && kinds[layer] == .swa,
+                     "layer \(layer) has no compact ring")
+        validateSlot(slot)
+        validateRange(start: start, count: count)
+        let physicalStart = start % prefillRingCapacity
+        precondition(physicalStart + count <= prefillRingCapacity,
+                     "range \(start)..<\(start + count) wraps the prefill ring")
+        guard let k = prefillRingK, let v = prefillRingV else {
+            preconditionFailure("compact rings without a prefill ring")
+        }
+        let token = slot * prefillRingCapacity + physicalStart
+        return (k, v, token * strides[layer])
+    }
+
+    /// Copies logical rows `keys` of `layer` (K and V) between its compact ring
+    /// and the shared prompt-reading ring, each row to its own position modulo
+    /// that ring's capacity. Encoded into `commandBuffer`, so it orders with
+    /// the kernels around it: a layer stages its window in before a chunk
+    /// (`toPrefillRing: true`) and copies the window back out after.
+    public func encodeRingTransfer(commandBuffer: MTLCommandBuffer,
+                                   layer: Int, slot: Int, keys: Range<Int>,
+                                   toPrefillRing: Bool) throws {
+        precondition(usesCompactRings && kinds[layer] == .swa,
+                     "layer \(layer) has no compact ring")
+        validateSlot(slot)
+        guard !keys.isEmpty else { return }
+        let ringCap = capacityTokens[layer]
+        let sharedCap = prefillRingCapacity
+        precondition(keys.count <= ringCap, "transfer of \(keys.count) rows exceeds the ring")
+        guard let sharedK = prefillRingK, let sharedV = prefillRingV,
+              let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        blit.label = toPrefillRing ? "kv.ring-stage" : "kv.ring-unstage"
+        let stride = strides[layer]
+        let ringBase = slot * ringCap
+        let sharedBase = slot * sharedCap
+        var key = keys.lowerBound
+        while key < keys.upperBound {
+            let ringRow = key % ringCap
+            let sharedRow = key % sharedCap
+            let run = min(keys.upperBound - key, ringCap - ringRow, sharedCap - sharedRow)
+            let ringOffset = (ringBase + ringRow) * stride
+            let sharedOffset = (sharedBase + sharedRow) * stride
+            for (ring, shared) in [(kBuffers[layer], sharedK), (vBuffers[layer], sharedV)] {
+                if toPrefillRing {
+                    blit.copy(from: ring, sourceOffset: ringOffset,
+                              to: shared, destinationOffset: sharedOffset, size: run * stride)
+                } else {
+                    blit.copy(from: shared, sourceOffset: sharedOffset,
+                              to: ring, destinationOffset: ringOffset, size: run * stride)
+                }
+            }
+            key += run
+        }
+        blit.endEncoding()
     }
 
     /// Total bytes of the K buffer for `layer`, across all slots.

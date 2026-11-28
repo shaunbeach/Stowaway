@@ -60,7 +60,8 @@ enum BatchedMemoryBudget {
             config: config, maxContext: maxContext, precision: precision,
             slots: 1, fp16RingEnabled: fp16RingEnabled,
             slidingWindow: slidingWindow,
-            maxPrefillChunkTokens: maxPrefillChunkTokens)
+            maxPrefillChunkTokens: maxPrefillChunkTokens,
+            compactRings: KVCacheManager.usesCompactRings(family: config.family))
         let gdn = GDNStateManager.worstCaseBytes(config: config, slots: 1)
         let scratch = 2 * vocab * MemoryLayout<Float16>.size
             + MemoryLayout<UInt32>.size

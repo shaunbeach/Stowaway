@@ -28,6 +28,20 @@ extension RealForwardRunner {
         }
     }
 
+    /// Quantizes `tokenCount` staged 16-bit K or V rows (1,024 values each,
+    /// starting `sourceOffset` bytes into `source`) into an 8-bit cache view.
+    func encodeInklingKVQuantize(commandBuffer: MTLCommandBuffer, source: MTLBuffer,
+                                 sourceOffset: Int, destination: KVView,
+                                 tokenCount: Int) throws {
+        guard let kvQuantizer else {
+            throw ModelError.internalInconsistency(detail: "quantized KV cache has no quantizer")
+        }
+        try kvQuantizer.encode(commandBuffer: commandBuffer, source: source,
+                               sourceOffset: sourceOffset, sourceTokenStrideElements: 1024,
+                               destination: destination, tokenCount: tokenCount,
+                               elementCount: 1024)
+    }
+
     /// `TINYTITAN_INKLING_STAGED_COMMITS=0` encodes each layer's attention
     /// side into one command buffer, as before.
     static let inklingStagedCommits =
@@ -318,10 +332,22 @@ extension RealForwardRunner {
         }
         try inklingAttn.encodeKVPrep(commandBuffer: cb, k: kStage, v: vStage)
 
-        let kSlot = kv.kSlot(layer: kvLayer, position: position, slot: slot)
-        let vSlot = kv.vSlot(layer: kvLayer, position: position, slot: slot)
-        blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
-        blitCopy(commandBuffer: cb, from: vStage, to: vSlot.buffer, toOffset: vSlot.offset, byteCount: 1024 * 2)
+        if kv.precision.isQuantized {
+            // 8-bit K/V: the row is quantized into the cache instead of copied.
+            try encodeInklingKVQuantize(commandBuffer: cb, source: kStage, sourceOffset: 0,
+                                        destination: kv.keyRangeView(layer: kvLayer, start: position,
+                                                                     count: 1, slot: slot),
+                                        tokenCount: 1)
+            try encodeInklingKVQuantize(commandBuffer: cb, source: vStage, sourceOffset: 0,
+                                        destination: kv.valueRangeView(layer: kvLayer, start: position,
+                                                                       count: 1, slot: slot),
+                                        tokenCount: 1)
+        } else {
+            let kSlot = kv.kSlot(layer: kvLayer, position: position, slot: slot)
+            let vSlot = kv.vSlot(layer: kvLayer, position: position, slot: slot)
+            blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
+            blitCopy(commandBuffer: cb, from: vStage, to: vSlot.buffer, toOffset: vSlot.offset, byteCount: 1024 * 2)
+        }
         try commitInklingStage(&cb, role: "inkling_sconv_kv", staged: &staged)
 
         // 3. Attention Execution
@@ -994,29 +1020,67 @@ extension RealForwardRunner {
         }
         try inklingAttn.encodeKVPrepPrefill(commandBuffer: cb, k: scratch.kStage, v: scratch.vStage, t: UInt32(t))
 
-        let capacity = kv.capacity(layer: kvLayer)
-        let ringCap = kv.ringCapacity(layer: kvLayer)
+        // Compact rings: a sliding layer keeps only its window between chunks,
+        // so the chunk is read against the shared prompt-reading ring, laid out
+        // exactly as this layer's own ring used to be (window + chunk rows,
+        // each key at key % capacity). The window is staged in first and copied
+        // back after attention; the kernels see the same rows at the same
+        // places, so the output is unchanged.
+        let compactRing = kv.usesCompactRings && !isFull
+        let ringWindow = kv.layerSlidingWindowRows
+        if compactRing {
+            try kv.encodeRingTransfer(commandBuffer: cb, layer: kvLayer, slot: slot,
+                                      keys: max(0, startPosition - ringWindow)..<startPosition,
+                                      toPrefillRing: true)
+        }
+        let capacity = compactRing ? kv.prefillRingCapacity : kv.capacity(layer: kvLayer)
+        let ringCap = compactRing ? kv.prefillRingCapacity : kv.ringCapacity(layer: kvLayer)
         let physicalStart = startPosition % capacity
         let firstSpan = min(t, capacity - physicalStart)
-        let kTarget = kv.kRange(layer: kvLayer, start: startPosition, count: firstSpan, slot: slot)
-        let vTarget = kv.vRange(layer: kvLayer, start: startPosition, count: firstSpan, slot: slot)
-        blitCopy(commandBuffer: cb, from: scratch.kStage, to: kTarget.buffer, toOffset: kTarget.offset, byteCount: firstSpan * 1024 * 2)
-        blitCopy(commandBuffer: cb, from: scratch.vStage, to: vTarget.buffer, toOffset: vTarget.offset, byteCount: firstSpan * 1024 * 2)
-
+        // Where the chunk's rows `start..<start+count` go: this layer's own
+        // store, or the shared ring while a compact ring reads the chunk.
+        func chunkTarget(start: Int, count: Int) -> (key: KVView, value: KVView) {
+            if compactRing {
+                return kv.prefillRingRangeViews(layer: kvLayer, start: start, count: count, slot: slot)
+            }
+            return (kv.keyRangeView(layer: kvLayer, start: start, count: count, slot: slot),
+                    kv.valueRangeView(layer: kvLayer, start: start, count: count, slot: slot))
+        }
+        // Copies (16-bit) or quantizes (8-bit) `count` staged rows from
+        // `sourceRow` into `target`.
+        func storeChunk(_ target: (key: KVView, value: KVView), sourceRow: Int, count: Int) throws {
+            let sourceOffset = sourceRow * 1024 * 2
+            if kv.precision.isQuantized {
+                try encodeInklingKVQuantize(commandBuffer: cb, source: scratch.kStage,
+                                            sourceOffset: sourceOffset, destination: target.key,
+                                            tokenCount: count)
+                try encodeInklingKVQuantize(commandBuffer: cb, source: scratch.vStage,
+                                            sourceOffset: sourceOffset, destination: target.value,
+                                            tokenCount: count)
+            } else {
+                blitCopy(commandBuffer: cb, from: scratch.kStage, fromOffset: sourceOffset,
+                         to: target.key.buffer, toOffset: target.key.offset, byteCount: count * 1024 * 2)
+                blitCopy(commandBuffer: cb, from: scratch.vStage, fromOffset: sourceOffset,
+                         to: target.value.buffer, toOffset: target.value.offset, byteCount: count * 1024 * 2)
+            }
+        }
+        try storeChunk(chunkTarget(start: startPosition, count: firstSpan), sourceRow: 0, count: firstSpan)
         if firstSpan < t {
             let secondCount = t - firstSpan
-            let secondStart = startPosition + firstSpan
-            let kTarget2 = kv.kRange(layer: kvLayer, start: secondStart, count: secondCount, slot: slot)
-            let vTarget2 = kv.vRange(layer: kvLayer, start: secondStart, count: secondCount, slot: slot)
-            blitCopy(commandBuffer: cb, from: scratch.kStage, fromOffset: firstSpan * 1024 * 2,
-                     to: kTarget2.buffer, toOffset: kTarget2.offset, byteCount: secondCount * 1024 * 2)
-            blitCopy(commandBuffer: cb, from: scratch.vStage, fromOffset: firstSpan * 1024 * 2,
-                     to: vTarget2.buffer, toOffset: vTarget2.offset, byteCount: secondCount * 1024 * 2)
+            try storeChunk(chunkTarget(start: startPosition + firstSpan, count: secondCount),
+                           sourceRow: firstSpan, count: secondCount)
         }
 
         // 3. Attention Execution
-        let keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
-        let valueView = kv.valueView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
+        let keyView: KVView
+        let valueView: KVView
+        if compactRing {
+            (keyView, valueView) = kv.prefillRingViews(layer: kvLayer, slot: slot,
+                                                       validTokenCount: startPosition + t)
+        } else {
+            keyView = kv.keyView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
+            valueView = kv.valueView(layer: kvLayer, slot: slot, validTokenCount: startPosition + t)
+        }
         let relProjW = try model.relLogitsProj(layer: L)
         let window: UInt32 = isFull ? UInt32(startPosition + t) : 1024
         try inklingAttn.encodeAttnPrefill(commandBuffer: cb, q: scratch.q,
@@ -1031,6 +1095,13 @@ extension RealForwardRunner {
                                           window: window,
                                           t: UInt32(t),
                                           ringCap: UInt32(ringCap))
+        if compactRing {
+            // The window this chunk leaves behind goes back to the layer's ring.
+            let end = startPosition + t
+            try kv.encodeRingTransfer(commandBuffer: cb, layer: kvLayer, slot: slot,
+                                      keys: max(0, end - ringWindow)..<end,
+                                      toPrefillRing: false)
+        }
 
         // 4. Output projection & Attn SConv
         let o = try model.oProj(layer: L)

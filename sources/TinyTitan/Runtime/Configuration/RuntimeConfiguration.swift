@@ -87,8 +87,11 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
     public var isQuantized: Bool { self != .fp16 }
 
     /// The precision `family` actually stores its KV cache at when `requested`
-    /// is asked for. Inkling 2's attention kernels read 16-bit K/V only, so it
-    /// keeps 16-bit whatever `--kv-bits` says.
+    /// is asked for. Inkling 2 keeps 16-bit unless `TINYTITAN_INKLING_KV8=1`
+    /// opts it in to 8-bit: its attention kernels read 16- and 8-bit rows, but
+    /// 8-bit changes output and stays opt-in until its long-context quality
+    /// check is accepted. A quantized request on that opt-in gets 8-bit (there
+    /// is no 4-bit Inkling path).
     ///
     /// Everything that describes the cache has to use this rather than the
     /// request: the runner's allocation, the server's memory budget, the
@@ -96,9 +99,14 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
     /// over a 16-bit payload would let a later 8-bit Inkling build restore an
     /// old 16-bit snapshot, and a budget that counted 8-bit would size
     /// concurrent sequences against half the real KV.
-    public static func effective(requested: KVCachePrecision,
-                                 family: ModelFamily) -> KVCachePrecision {
-        family == .inkling2 ? .fp16 : requested
+    public static func effective(
+        requested: KVCachePrecision,
+        family: ModelFamily,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> KVCachePrecision {
+        guard family == .inkling2 else { return requested }
+        let optedIn = environment["TINYTITAN_INKLING_KV8"] == "1"
+        return optedIn && requested.isQuantized ? .int8 : .fp16
     }
 }
 

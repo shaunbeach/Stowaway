@@ -387,20 +387,26 @@ final class Inkling2AttentionDecode: Sendable {
     private let psoAttnRelDecodeSplit: MTLComputePipelineState
     private let psoAttnRelDecodeCombine: MTLComputePipelineState
 
-    init(context: MetalContext) throws {
+    /// `kvBits` is the K/V cache's storage width, 16 or 8. The four kernels
+    /// that read the cache are built for it; at 16 they are built exactly as
+    /// before (no constant), so the 16-bit path is unchanged.
+    init(context: MetalContext, kvBits: Int = 16) throws {
+        precondition(kvBits == 16 || kvBits == 8, "Inkling 2 K/V is 16- or 8-bit")
+        let kvConstants = kvBits == 8
+            ? [MetalFunctionConstant(index: 130, value: .uint32(8))] : []
         self.psoQClip = try context.pipeline("inkling2_q_clip")
         self.psoRClip = try context.pipeline("inkling2_r_clip")
         self.psoKVPrep = try context.pipeline("inkling2_kv_prep")
         self.psoSinkProj = try context.pipeline("inkling2_sink_proj")
-        self.psoAttnRel = try context.pipeline("inkling2_attn_rel_decode")
+        self.psoAttnRel = try context.pipeline("inkling2_attn_rel_decode", constants: kvConstants)
 
         self.psoQClipPrefill = try context.pipeline("inkling2_q_clip_prefill")
         self.psoRClipPrefill = try context.pipeline("inkling2_r_clip_prefill")
         self.psoKVPrepPrefill = try context.pipeline("inkling2_kv_prep_prefill")
         self.psoSinkProjPrefill = try context.pipeline("inkling2_sink_proj_prefill")
-        self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill")
-        self.psoAttnRelPrefillFlash = try context.pipeline("inkling2_attn_rel_prefill_flash")
-        self.psoAttnRelDecodeSplit = try context.pipeline("inkling2_attn_rel_decode_split")
+        self.psoAttnRelPrefill = try context.pipeline("inkling2_attn_rel_prefill", constants: kvConstants)
+        self.psoAttnRelPrefillFlash = try context.pipeline("inkling2_attn_rel_prefill_flash", constants: kvConstants)
+        self.psoAttnRelDecodeSplit = try context.pipeline("inkling2_attn_rel_decode_split", constants: kvConstants)
         self.psoAttnRelDecodeCombine = try context.pipeline("inkling2_attn_rel_decode_combine")
     }
 

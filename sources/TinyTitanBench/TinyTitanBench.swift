@@ -20,10 +20,13 @@ import TinyTitan
 ///   qkv family: baseline (default), bandwidth, unroll2, ulong2
 ///   moe family: moe_phase1, moe_phase2, moe
 ///   gdn family: gdn_inproj (baseline), gdn_inproj_xsh, gdn_inproj_r16
+///   kvdump / kvscore: a teacher-forced comparison of two runtime settings of
+///   one install (see KVCompare)
 @main
 struct TinyTitanBench {
 
     static func main() throws {
+        if try KVCompare.runCommand(CommandLine.arguments) { return }
         let kernelName = CommandLine.arguments.count > 1
             ? CommandLine.arguments[1] : "baseline"
         let iterations = CommandLine.arguments.count > 2

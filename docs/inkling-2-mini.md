@@ -147,6 +147,35 @@ and command submission. The large weight readers already run at roughly
 on a CPU-signalled event starts no sooner than a fresh commit (185 vs 192 µs),
 so removing the per-visit CPU step needs expert selection on the GPU.
 
+## Memory
+
+Measured 2026-11-28 on the M4 Air, NVFP4 install, `--ram-budget 7G --hotrod`,
+a conversation grown to 5k, 10k, 18k and 34k tokens, the server's own
+footprint figure after each reply (`GET /metrics`), two interleaved rounds.
+
+- **Compact rings** (on by default, `TINYTITAN_COMPACT_RINGS=0` restores the
+  old rings). The 40 sliding-window visits used to keep a ring of the 1,024-row
+  window plus room for a 4,096-token prompt chunk each: 5,120 rows, ~800 MiB in
+  all. They now keep the window plus 64 rows, and a chunk is read against one
+  shared ring laid out as each ring used to be (its window copied in before,
+  the new window copied back after), so the kernels see the same rows in the
+  same places. Footprint 610-620 MiB lower at every length (8,910 -> 8,298 MiB
+  at 5k, 10,398 -> 9,759 at 34k), prefill and decode unchanged (34k turn:
+  167.9 vs 169.3 s prefill, 10.5 vs 10.7 tok/s), golden byte-identical.
+  Snapshots hold the same rows as before, so saved prompt-cache entries stay
+  valid.
+- **8-bit K/V** (opt-in, `TINYTITAN_INKLING_KV8=1` with `--kv-bits 8`). The
+  attention kernels read 16- or 8-bit rows (KVCacheManager's group-64 affine
+  layout); the 16-bit path is unchanged. It halves the 8 full-attention
+  visits' growth (32 -> ~17 KiB a token) and the rings, but it changes
+  output. Teacher-forced against the 16-bit cache over the last 1,024
+  positions of the docs corpus (`TinyTitanBench kvdump`/`kvscore`, noise floor
+  exactly 0): mean KLD 0.044 ± 0.010 and 96.6% same top at 16k tokens, 0.029
+  ± 0.005 and 97.2% at 32k -- most positions identical (median ~0), a few far
+  apart (p99 0.56-0.75). That is about what HotRod at budget 2 costs, so it
+  stays opt-in. Upstream's finer groups (32 values) did not help: 0.044 and
+  0.036.
+
 ## Tried and left out
 
 **Speculative decoding (the bundled DSpark draft).** The 3-layer draft was

@@ -2,14 +2,21 @@ import Testing
 @testable import TinyTitan
 
 @Suite struct RuntimeConfigurationTests {
-    /// Inkling 2 stores 16-bit K/V whatever is asked for, and everything that
-    /// describes its cache reads this, so a 16-bit snapshot is never filed
+    /// Inkling 2 stores 16-bit K/V unless 8-bit is opted in, and everything
+    /// that describes its cache reads this, so a 16-bit snapshot is never filed
     /// under an 8-bit prompt-cache domain. Other families keep the request.
-    @Test func effectiveKVPrecisionPinsInklingTo16Bit() {
+    @Test func effectiveKVPrecisionPinsInklingTo16BitUnlessOptedIn() {
+        let optIn = ["TINYTITAN_INKLING_KV8": "1"]
         for requested in KVCachePrecision.allCases {
-            #expect(KVCachePrecision.effective(requested: requested, family: .inkling2) == .fp16)
-            #expect(KVCachePrecision.effective(requested: requested, family: .qwen36) == requested)
-            #expect(KVCachePrecision.effective(requested: requested, family: .gemma4) == requested)
+            #expect(KVCachePrecision.effective(requested: requested, family: .inkling2,
+                                               environment: [:]) == .fp16)
+            #expect(KVCachePrecision.effective(requested: requested, family: .inkling2,
+                                               environment: optIn)
+                    == (requested == .fp16 ? .fp16 : .int8))
+            #expect(KVCachePrecision.effective(requested: requested, family: .qwen36,
+                                               environment: optIn) == requested)
+            #expect(KVCachePrecision.effective(requested: requested, family: .gemma4,
+                                               environment: [:]) == requested)
         }
     }
 

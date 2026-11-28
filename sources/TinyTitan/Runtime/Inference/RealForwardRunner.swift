@@ -678,7 +678,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      slidingWindow: cfg.slidingWindow,
                                      maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens,
                                      // 40 of Inkling's 48 layer visits are rings.
-                                     snapshotsKeepWindowOnly: cfg.family == .inkling2)
+                                     snapshotsKeepWindowOnly: cfg.family == .inkling2,
+                                     compactRings: KVCacheManager.usesCompactRings(
+                                         family: cfg.family))
 
         let silu = cfg.hiddenActivation == "silu" && cfg.family != .inkling2
         let situ = cfg.family == .inkling2
@@ -1072,7 +1074,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 msgQueries.append(b)
             }
             self.inklingMsgQueries = msgQueries
-            self.inklingAttn = try Inkling2AttentionDecode(context: ctx)
+            self.inklingAttn = try Inkling2AttentionDecode(
+                context: ctx, kvBits: kv?.precision == .int8 ? 8 : 16)
             self.inklingSConv = try Inkling2SConv(context: ctx)
             self.inklingR = try buf(384, label: "inkling.r")
             self.inklingSinks = try buf(24, label: "inkling.sinks")
