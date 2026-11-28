@@ -148,6 +148,36 @@ final class ServerVision: @unchecked Sendable {
             && FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path)
     }
 
+    /// Bytes the vision weights `options` would load take, read from the files
+    /// before anything is loaded: the encoder is loaded at launch and copied
+    /// into memory, so a `--ram-budget` target has to set it aside. Zero when
+    /// there is no vision source, or discovery would find nothing.
+    static func plannedResidentBytes(options: ServerVisionOptions?, modelID: String,
+                                     install: URL) -> Int {
+        guard let options else { return 0 }
+        let url: URL
+        switch options.source {
+        case .file(let file):
+            url = file
+        case .discover(let directory):
+            guard let found = discoveryCandidates(modelID: modelID, in: directory, install: install)
+                .first(where: { FileManager.default.isReadableFile(atPath: $0.path) }) else { return 0 }
+            url = found
+        }
+        let resolved = url.resolvingSymlinksInPath()
+        let fileManager = FileManager.default
+        if isGemmaPack(resolved) {
+            let files = fileManager.enumerator(at: resolved, includingPropertiesForKeys: [.fileSizeKey])
+            var total = 0
+            while let file = files?.nextObject() as? URL {
+                total += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            }
+            return total
+        }
+        return ((try? fileManager.attributesOfItem(atPath: resolved.path)[.size]) as? NSNumber)?
+            .intValue ?? 0
+    }
+
     /// Resolve `options` for one session: load a named file (errors
     /// propagate), or discover one (errors become a warning). Nil is text-only.
     static func resolve(options: ServerVisionOptions?,

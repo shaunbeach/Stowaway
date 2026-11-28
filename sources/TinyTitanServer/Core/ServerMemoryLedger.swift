@@ -14,6 +14,8 @@ struct ServerMemoryLedger: Sendable, Equatable {
     var expertCacheBytes = 0
     /// The fixed runtime allowance (Metal, pipelines, scratch, tokenizer).
     var runtimeReserveBytes = 0
+    /// The vision encoder's weights, loaded at launch when a pack is found.
+    var visionBytes = 0
     /// K/V planned for `coveredContextTokens` of conversation.
     var kvAllowanceBytes = 0
     var coveredContextTokens = 0
@@ -49,8 +51,10 @@ struct ServerMemoryLedger: Sendable, Equatable {
             "kv_mib": mib(kvBytes),
             "prompt_cache_ram_mib": mib(promptCacheRAMBytes),
             "prompt_cache_ram_limit_mib": mib(promptCacheRAMLimitBytes),
+            "vision_mib": mib(visionBytes),
         ]
         let accounted = residentWeightBytes + expertCacheBytes + kvBytes + promptCacheRAMBytes
+            + visionBytes
         fields["other_mib"] = ((footprintMiB - Double(accounted) / 1_048_576) * 10).rounded() / 10
         if let targetBytes {
             fields["target_mib"] = mib(targetBytes)

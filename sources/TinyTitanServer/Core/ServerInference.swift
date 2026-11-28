@@ -613,6 +613,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         ledger.residentWeightBytes = loadedManifest?.files["model_weights.bin"].map { Int($0.size) } ?? 0
         ledger.runtimeReserveBytes = RuntimeConfiguration.residentRuntimeReserveBytes
         ledger.promptCacheRAMLimitBytes = promptCacheMode == .off ? 0 : promptCacheMemoryLimitBytes
+        ledger.visionBytes = ServerVision.plannedResidentBytes(
+            options: visionOptions, modelID: loadedManifest?.modelID ?? "", install: modelDirectory)
         if let explicitTarget = expertCacheBudgetBytes {
             // The flag is a target for the whole process, not just the cache:
             // the weights, the runtime, the K/V of the conversation it covers
@@ -636,7 +638,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 expertStrideBytes: loadedManifest?.expertStride ?? 0,
                 layers: loadedManifest.map(routedLayers) ?? 0,
                 cacheBytes: explicitTarget - residentFloor - ledger.kvAllowanceBytes
-                    - ledger.promptCacheRAMLimitBytes)
+                    - ledger.promptCacheRAMLimitBytes - ledger.visionBytes)
             Self.printRAMTarget(ledger, residentFloor: residentFloor,
                                 cacheBytes: Int(Double(derivedSlots) * cachePerSlotBytes),
                                 slots: derivedSlots)
@@ -1897,12 +1899,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let gib = { (bytes: Int) in Double(bytes) / 1_073_741_824 }
         let target = ledger.targetBytes ?? 0
         let estimate = residentFloor + cacheBytes + ledger.kvAllowanceBytes
-            + ledger.promptCacheRAMLimitBytes
+            + ledger.promptCacheRAMLimitBytes + ledger.visionBytes
         print(String(format: "Stowaway ram target=%.2fG cache=%.2fG slots=%d "
-                     + "resident_floor=%.2fG estimate=%.2fG kv=%.2fG@%d prompt_cache_ram=%.2fG",
+                     + "resident_floor=%.2fG estimate=%.2fG kv=%.2fG@%d prompt_cache_ram=%.2fG "
+                     + "vision=%.2fG",
                      gib(target), gib(cacheBytes), slots, gib(residentFloor), gib(estimate),
                      gib(ledger.kvAllowanceBytes), ledger.coveredContextTokens,
-                     gib(ledger.promptCacheRAMLimitBytes)))
+                     gib(ledger.promptCacheRAMLimitBytes), gib(ledger.visionBytes)))
         if target < estimate {
             print(String(format: "Stowaway ram warning: %.2fG is below this install's "
                          + "%.2fG floor (%.2fG resident, %.2fG of K/V for %d tokens, "
