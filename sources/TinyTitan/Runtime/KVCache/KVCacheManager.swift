@@ -402,6 +402,18 @@ public final class KVCacheManager {
         return capacityTokens[layer]
     }
 
+    /// Bytes the K/V stores hold right now: every layer's K and V buffers
+    /// (linear layers grow, so this rises with the conversation) and the
+    /// shared prompt-reading ring.
+    public var allocatedBytes: Int {
+        var seen = Set<ObjectIdentifier>()
+        var total = 2 * prefillRingBufferLength
+        for buffer in kBuffers + vBuffers where seen.insert(ObjectIdentifier(buffer)).inserted {
+            total += buffer.length
+        }
+        return total
+    }
+
     /// Bytes of the shared prompt-reading ring's K buffer (V is the same);
     /// zero without compact rings.
     public var prefillRingBufferLength: Int { prefillRingK?.length ?? 0 }

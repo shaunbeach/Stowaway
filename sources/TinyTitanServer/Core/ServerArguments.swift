@@ -75,6 +75,10 @@ public struct ServerArguments: Equatable, Sendable {
     /// model's own expert stride, so this is the knob and the slot count is the
     /// outcome. `--expert-cache-slots` still wins if both are given.
     public let expertCacheBudgetBytes: Int?
+    /// With `--ram-budget`: the conversation length its target holds K/V for,
+    /// when `--max-context` was given (the session otherwise plans for
+    /// `RuntimeConfiguration.ramCoveredContextTokens`).
+    public var ramCoveredContext: Int? = nil
     /// Defer the model load to the first inference request.
     public let lazyLoad: Bool
     /// Release the weights after this many idle seconds; 0 disables unloading.
@@ -226,11 +230,15 @@ public struct ServerArguments: Equatable, Sendable {
                              TINYTITAN_EXPERT_CACHE_SLOTS.
       --ram-budget <size>    Resident-memory target for the whole server, e.g.
                              4G, 8G, 16G. Minimum 4G. The routed-expert cache
-                             gets what is left after the resident weights and
-                             the runtime (about 3.7G on a Qwen3.8 4-bit
-                             install), and the slot count is the largest
+                             gets what is left after the resident weights, the
+                             runtime, the K/V of a conversation as long as
+                             --max-context (32768 tokens when it is not given)
+                             and the prompt cache's RAM tier (512 MiB under a
+                             target unless --prompt-cache-memory-mib says
+                             otherwise), and the slot count is the largest
                              supported rung that fits, so the process stays
-                             under the number given. Below 4G the target cannot
+                             under the number given; a longer conversation
+                             grows past it, and the server says so. Below 4G the target cannot
                              be honoured at all -- the weights plus the 8-slot
                              minimum cache are already about 4.7G -- so it is
                              refused rather than silently overshot.
@@ -267,6 +275,10 @@ public struct ServerArguments: Equatable, Sendable {
     /// spills to `defaultPromptCacheDiskDirectory` instead of being dropped
     /// and re-read from scratch; `--prompt-cache-disk off` keeps it RAM-only.
     public static let defaultPromptCacheMemoryMiB = 1_024
+    /// The prompt cache's RAM tier under `--ram-budget` when no size is
+    /// given: the target counts it, and snapshots that do not fit go to the
+    /// SSD tier instead, so half the usual tier leaves more for the experts.
+    public static let ramTargetPromptCacheMemoryMiB = 512
 
     /// Where prompt-cache snapshots spill when they leave RAM. Beside the
     /// models, binaries and mmproj files the install already keeps there.
@@ -302,6 +314,7 @@ public struct ServerArguments: Equatable, Sendable {
         var promptCacheMode: ServerPromptCacheMode = .multiPrefix
         var promptCacheMaximumEntries = 4
         var promptCacheMemoryMiB = Self.defaultPromptCacheMemoryMiB
+        var promptCacheMemoryWasSet = false
         var promptCacheDiskDirectory: String? = Self.defaultPromptCacheDiskDirectory
         var promptCacheDiskMiB = 8_192
         var prefillChunkTokens: Int?
@@ -464,6 +477,7 @@ public struct ServerArguments: Equatable, Sendable {
                         "--prompt-cache-memory-mib must be between 0 and 4096")
                 }
                 promptCacheMemoryMiB = parsed
+                promptCacheMemoryWasSet = true
             case "--prompt-cache-disk":
                 guard !value.isEmpty else {
                     throw ServerArgumentError.invalid(
@@ -617,7 +631,10 @@ public struct ServerArguments: Equatable, Sendable {
                 "--reasoning-effort \(effort.rawValue) requires --thinking on; "
                 + "the chat template ignores effort while thinking is off")
         }
-        return ServerArguments(model: model,
+        if expertCacheBudgetBytes != nil, !promptCacheMemoryWasSet {
+            promptCacheMemoryMiB = Self.ramTargetPromptCacheMemoryMiB
+        }
+        var arguments = ServerArguments(model: model,
                                mtpModel: mtpModel,
                                mtpMemoryMiB: mtpMemoryMiB,
                                port: port,
@@ -656,6 +673,10 @@ public struct ServerArguments: Equatable, Sendable {
                                hotrodMinRank: hotrodMinRank,
                                hotrodBudget: hotrodBudget,
                                reasoningLevel: reasoningLevel)
+        if expertCacheBudgetBytes != nil, maxContextWasSet {
+            arguments.ramCoveredContext = maxContext
+        }
+        return arguments
     }
 }
 

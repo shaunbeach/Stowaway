@@ -119,8 +119,14 @@ your own at `~/.local/bin/stowaway` is left alone.
 ### Memory
 
 `--ram <GB>` is a target for the whole server process: the expert cache gets
-what is left after the resident weights. 10 suits a 16 GB Mac with little else
-running; 8 leaves room for a browser. Without `--ram`, the cache uses the
+what is left after the resident weights, the runtime, the K/V of a conversation
+as long as `--context` (32k tokens when it is not given) and the prompt cache's
+RAM tier (512 MiB under a target). A longer conversation grows past the target,
+and the server logs `ram over target`; `GET /metrics` shows the parts under
+`memory`. Measured on Inkling 2 at `--ram 7`: 6.2 GB at 5k tokens, 6.8 at 18k,
+7.3 at 35k (it was 8.5, 9.5 and 10.5 GB when only the weights were counted),
+with 24 expert slots instead of 48; `--ram 9` gives back the 48. 10 suits a
+16 GB Mac with little else running; 8 leaves room for a browser. Without `--ram`, the cache uses the
 install's measured profile (`ModelProfile.swift`: 9 GiB for the 35B-A3B models
 at 4-bit, 10 GiB at 8-bit), held to a third of physical memory and rounded down to
 whole cache slots: on a 16 GB Mac, Ornith 4-bit gets 4.2 GB (64 slots).

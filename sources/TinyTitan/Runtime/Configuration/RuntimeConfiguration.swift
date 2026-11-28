@@ -425,6 +425,11 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     /// is what takes the estimate past the target.
     public static let residentRuntimeReserveBytes = 512 << 20
 
+    /// The conversation length a `--ram-budget` target holds K/V for when no
+    /// `--max-context` is given: beyond it the K/V keeps growing past the
+    /// target, and the server says so.
+    public static let ramCoveredContextTokens = 32_768
+
     public static func residentFloorBytes(residentWeightBytes: Int) -> Int {
         max(0, residentWeightBytes) + residentRuntimeReserveBytes
     }

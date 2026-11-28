@@ -1064,19 +1064,26 @@ fi
 # 8) The server command
 # ============================================================
 
-# Pinned for GPU models; per-install tuning comes from the profile.
+# Pinned for GPU models; per-install tuning comes from the profile. The
+# prompt cache's RAM tier is left to the server unless the cache is off: under
+# a --ram target the server counts that tier and sizes it itself (512 MiB),
+# and without one it keeps its 1 GiB default.
 prompt_cache_mode="multi-prefix"
-prompt_cache_mib=1024
+prompt_cache_mib=""
 case "$CACHE_ARG" in
   ""|multi-prefix) ;;
   off) prompt_cache_mode="off"; prompt_cache_mib=0 ;;
   *) echo "unknown --prompt-cache: $CACHE_ARG (multi-prefix or off)" >&2; exit 2 ;;
 esac
-gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" --prompt-cache-memory-mib "$prompt_cache_mib" --kv-bits "$kv_bits")
+gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" --kv-bits "$kv_bits")
+if [[ -n "$prompt_cache_mib" ]]; then
+  gpu_runtime+=(--prompt-cache-memory-mib "$prompt_cache_mib")
+fi
+# --max-context only when --context or --yarn named one: a --ram target plans
+# K/V for an explicit context, and the server's own default (262144, with K/V
+# planned for 32768 under a target) is what the launcher used to pin anyway.
 if [[ -n "$max_context" ]]; then
   gpu_runtime+=(--max-context "$max_context" --rope-scaling "$rope_scaling")
-elif [[ "$rope_scaling" == "none" ]]; then
-  gpu_runtime+=(--max-context 262144 --rope-scaling none)
 fi
 if [[ -n "$ram_gb" && "$MODEL_BACKEND" != "cpu" ]]; then
   gpu_runtime+=(--ram-budget "${ram_gb}G")

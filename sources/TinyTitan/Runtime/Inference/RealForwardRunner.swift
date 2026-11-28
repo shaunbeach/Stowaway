@@ -1459,6 +1459,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// reply to disk.
     public var snapshotsAreLarge: Bool { cfg.family == .inkling2 }
 
+    /// Bytes the K/V cache holds now (it grows with the conversation).
+    public var kvAllocatedBytes: Int { kv?.allocatedBytes ?? 0 }
+
     public func captureInferenceState(
         maximumBytes: Int? = nil
     ) throws -> InferenceStateSnapshot {

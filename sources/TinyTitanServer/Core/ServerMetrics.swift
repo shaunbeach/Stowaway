@@ -121,6 +121,15 @@ public final class ServerMetrics: Sendable {
         if recent.count > recentLimit { recent.removeFirst(recent.count - recentLimit) }
     }
 
+    /// The measured footprint and the ledger's parts beside it.
+    private static func memoryFields() -> [String: Any] {
+        let footprint = ProcessMemory.physFootprintMiB()
+        var fields = ServerMemoryLedger.current.metricsFields(footprintMiB: footprint)
+        fields["footprint_mib"] = (footprint * 10).rounded() / 10
+        fields["physical_mib"] = Int(ProcessInfo.processInfo.physicalMemory / 1_048_576)
+        return fields
+    }
+
     /// The `/metrics` document. `running` and `queued` come from the
     /// coordinator, which the caller has already asked.
     func snapshot(modelID: String, servedModels: [String], imageInput: Bool,
@@ -189,10 +198,7 @@ public final class ServerMetrics: Sendable {
                     : (Double(t.expertHits - t.expertStandIns) / Double(lookups) * 10000).rounded() / 10000,
                 "ssd_read_mib": (Double(t.expertBytesRead) / 1_048_576 * 10).rounded() / 10,
             ] as [String: Any],
-            "memory": [
-                "footprint_mib": (ProcessMemory.physFootprintMiB() * 10).rounded() / 10,
-                "physical_mib": Int(ProcessInfo.processInfo.physicalMemory / 1_048_576),
-            ],
+            "memory": Self.memoryFields(),
         ]
         let recent = t.recent.map(Self.object(for:))
         object["recent_requests"] = recent

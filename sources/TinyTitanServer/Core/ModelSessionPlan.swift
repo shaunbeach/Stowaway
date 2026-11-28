@@ -112,6 +112,9 @@ public struct ModelSessionPlan: Sendable {
     public let hotrod: Bool
     public let hotrodMinRank: Int?
     public let hotrodBudget: Float?
+    /// The conversation length a `--ram-budget` target holds K/V for: the
+    /// explicit `--max-context`, else `RuntimeConfiguration.ramCoveredContextTokens`.
+    public let ramCoveredContext: Int?
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -134,7 +137,8 @@ public struct ModelSessionPlan: Sendable {
                 vision: ServerVisionOptions? = nil,
                 hotrod: Bool = false,
                 hotrodMinRank: Int? = nil,
-                hotrodBudget: Float? = nil) {
+                hotrodBudget: Float? = nil,
+                ramCoveredContext: Int? = nil) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -157,6 +161,7 @@ public struct ModelSessionPlan: Sendable {
         self.hotrod = hotrod
         self.hotrodMinRank = hotrodMinRank
         self.hotrodBudget = hotrodBudget
+        self.ramCoveredContext = ramCoveredContext
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -202,7 +207,8 @@ public struct ModelSessionPlan: Sendable {
             },
             hotrod: arguments.hotrod,
             hotrodMinRank: arguments.hotrodMinRank,
-            hotrodBudget: arguments.hotrodBudget)
+            hotrodBudget: arguments.hotrodBudget,
+            ramCoveredContext: arguments.ramCoveredContext)
     }
 
     public func makeSession(
@@ -231,6 +237,7 @@ public struct ModelSessionPlan: Sendable {
             hotrod: hotrod,
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget,
+            ramCoveredContext: ramCoveredContext,
             reusingContext: reusingContext)
     }
 

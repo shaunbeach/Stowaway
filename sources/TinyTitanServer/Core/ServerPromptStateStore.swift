@@ -209,6 +209,9 @@ final class ServerPromptStateStore: @unchecked Sendable {
 
     var memoryLimitBytes: Int { configuration.memoryLimitBytes }
 
+    /// Bytes of snapshots held in RAM now.
+    var memoryBytesInUse: Int { state.withLock { $0.memoryBytes } }
+
     /// `save`, on the calling thread: for a session that is going away.
     func saveNow(entry: ServerPromptCacheEntry, snapshot: InferenceStateSnapshot) {
         _ = diskQueue.sync { saveSync(entry: entry, snapshot: snapshot) }

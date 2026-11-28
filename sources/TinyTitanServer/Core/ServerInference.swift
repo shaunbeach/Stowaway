@@ -519,6 +519,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             hotrod: Bool = false,
                             hotrodMinRank: Int? = nil,
                             hotrodBudget: Float? = nil,
+                            ramCoveredContext: Int? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         try GFTokenizer.requireModelDirectory(modelDirectory)
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
@@ -608,28 +609,37 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 .map { Int($0.size) } ?? 0)
         let gib = { (bytes: Double) in bytes / 1_073_741_824 }
         let slotsGib = { (slots: Int) in gib(Double(slots) * cachePerSlotBytes) }
+        var ledger = ServerMemoryLedger()
+        ledger.residentWeightBytes = loadedManifest?.files["model_weights.bin"].map { Int($0.size) } ?? 0
+        ledger.runtimeReserveBytes = RuntimeConfiguration.residentRuntimeReserveBytes
+        ledger.promptCacheRAMLimitBytes = promptCacheMode == .off ? 0 : promptCacheMemoryLimitBytes
         if let explicitTarget = expertCacheBudgetBytes {
             // The flag is a target for the whole process, not just the cache:
-            // the weights and the runtime are resident either way, so the cache
-            // is what is left, and the slot count steps down to stay inside the
-            // number the user named.
+            // the weights, the runtime, the K/V of the conversation it covers
+            // and the prompt cache's RAM tier are resident either way, so the
+            // cache is what is left, and the slot count steps down to stay
+            // inside the number the user named.
+            let covered = min(maxContext, ramCoveredContext ?? RuntimeConfiguration.ramCoveredContextTokens)
+            let identity = try? ManifestReader.peekIdentity(directoryURL: modelDirectory)
+            let planChunk = requestedPrefillChunkTokens
+                ?? identity.flatMap { ModelProfile.resolve(identity: $0).prefillChunkTokens }
+                ?? RuntimeConfiguration.qwenLongPrefillChunkTokens
+            ledger.targetBytes = explicitTarget
+            ledger.coveredContextTokens = covered
+            ledger.kvAllowanceBytes = BatchedMemoryBudget.perSlotBytes(
+                config: expectedArch, maxContext: covered,
+                precision: KVCachePrecision.effective(requested: kvCachePrecision,
+                                                      family: expectedArch.family),
+                fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
+                maxPrefillChunkTokens: planChunk, vocab: expectedArch.vocabSize)
             derivedSlots = RuntimeConfiguration.expertCacheSlotsFitting(
                 expertStrideBytes: loadedManifest?.expertStride ?? 0,
                 layers: loadedManifest.map(routedLayers) ?? 0,
-                cacheBytes: explicitTarget - residentFloor)
-            let targetGib = gib(Double(explicitTarget))
-            let floorGib = gib(Double(residentFloor))
-            let cacheGib = slotsGib(derivedSlots)
-            print(String(format: "Stowaway ram target=%.2fG cache=%.2fG slots=%d "
-                         + "resident_floor=%.2fG estimate=%.2fG",
-                         targetGib, cacheGib, derivedSlots, floorGib,
-                         floorGib + cacheGib))
-            if targetGib < floorGib + cacheGib {
-                print(String(format: "Stowaway ram warning: %.2fG is below this install's "
-                             + "%.2fG floor (%.2fG resident + the %d-slot minimum cache); "
-                             + "the cache is already at its smallest.",
-                             targetGib, floorGib + cacheGib, floorGib, derivedSlots))
-            }
+                cacheBytes: explicitTarget - residentFloor - ledger.kvAllowanceBytes
+                    - ledger.promptCacheRAMLimitBytes)
+            Self.printRAMTarget(ledger, residentFloor: residentFloor,
+                                cacheBytes: Int(Double(derivedSlots) * cachePerSlotBytes),
+                                slots: derivedSlots)
         } else if let manifest = loadedManifest {
             derivedSlots = RuntimeConfiguration.expertCacheSlots(
                 expertStrideBytes: manifest.expertStride,
@@ -866,7 +876,32 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                            read, seconds, control.isStopped ? " (stopped by a request)" : ""))
             }
         }
+        ledger.expertCacheBytes = Int(Double(loadSlots) * cachePerSlotBytes)
+        ledger.kvBytes = runner.kvAllocatedBytes
+        ServerMemoryLedger.publish(ledger)
         return session
+    }
+
+    /// Refreshes the parts of the memory ledger that move (the K/V cache and
+    /// the prompt cache's RAM tier) and says so when the process has gone
+    /// past its `--ram-budget` target.
+    private func updateMemoryLedger() {
+        let kv = runner.kvAllocatedBytes
+        let promptRAM = promptStateStore?.memoryBytesInUse ?? 0
+        let ledger = ServerMemoryLedger.update { ledger in
+            ledger.kvBytes = kv
+            ledger.promptCacheRAMBytes = promptRAM
+        }
+        guard let target = ledger.targetBytes else { return }
+        let footprint = ProcessMemory.physFootprintMiB() * 1_048_576
+        if footprint > Double(target) * 1.05 {
+            print(String(format: "Stowaway ram over target: footprint %.2fG against %.2fG "
+                         + "(K/V %.2fG of %.2fG planned, prompt-cache RAM %.2fG)",
+                         footprint / 1_073_741_824, Double(target) / 1_073_741_824,
+                         Double(kv) / 1_073_741_824,
+                         Double(ledger.kvAllowanceBytes) / 1_073_741_824,
+                         Double(promptRAM) / 1_073_741_824))
+        }
     }
 
     /// Saves the warm-start list as the model is released, and stops a
@@ -1572,6 +1607,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             .subtracting(runnerSnapshot.expertStreaming)
         let standIns = runner.totalHotRodSubstitutions &- runnerSnapshot.hotRodSubstitutions
         let mtpStatistics = (activeProducer as? StreamingMTPDecoder)?.statistics
+        updateMemoryLedger()
         let timings = GenerationTimings(
             sessionStartedAt: sessionStartedAt,
             generationStartedAt: generationStartedAt,
@@ -1852,6 +1888,30 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         promptCache.remove(entryIDs: [previous])
         promptStateStore?.removeAfterPendingSaves(entryIDs: [previous])
+    }
+
+    /// The `--ram-budget` plan, one line: what the target holds, and a warning
+    /// when even the smallest cache leaves it short.
+    private static func printRAMTarget(_ ledger: ServerMemoryLedger, residentFloor: Int,
+                                       cacheBytes: Int, slots: Int) {
+        let gib = { (bytes: Int) in Double(bytes) / 1_073_741_824 }
+        let target = ledger.targetBytes ?? 0
+        let estimate = residentFloor + cacheBytes + ledger.kvAllowanceBytes
+            + ledger.promptCacheRAMLimitBytes
+        print(String(format: "Stowaway ram target=%.2fG cache=%.2fG slots=%d "
+                     + "resident_floor=%.2fG estimate=%.2fG kv=%.2fG@%d prompt_cache_ram=%.2fG",
+                     gib(target), gib(cacheBytes), slots, gib(residentFloor), gib(estimate),
+                     gib(ledger.kvAllowanceBytes), ledger.coveredContextTokens,
+                     gib(ledger.promptCacheRAMLimitBytes)))
+        if target < estimate {
+            print(String(format: "Stowaway ram warning: %.2fG is below this install's "
+                         + "%.2fG floor (%.2fG resident, %.2fG of K/V for %d tokens, "
+                         + "%.2fG of prompt-cache RAM and the %d-slot minimum cache); "
+                         + "the cache is already at its smallest.",
+                         gib(target), gib(estimate), gib(residentFloor),
+                         gib(ledger.kvAllowanceBytes), ledger.coveredContextTokens,
+                         gib(ledger.promptCacheRAMLimitBytes), slots))
+        }
     }
 
     /// Where the system part of a prompt ends: the tokens its leading

@@ -28,6 +28,26 @@ import Testing
         }
     }
 
+    /// Under a target the prompt cache's RAM tier is counted, so its default
+    /// halves unless named; and the K/V the target plans for covers an explicit
+    /// --max-context (else the session's 32k default).
+    @Test func aTargetCountsThePromptCacheAndTheNamedContext() throws {
+        let plain = try ServerArguments.parse(["--model", "/m"], environment: [:])
+        #expect(plain.promptCacheMemoryMiB == ServerArguments.defaultPromptCacheMemoryMiB)
+        #expect(plain.ramCoveredContext == nil)
+
+        let target = try ServerArguments.parse(["--model", "/m", "--ram-budget", "7G"],
+                                               environment: [:])
+        #expect(target.promptCacheMemoryMiB == ServerArguments.ramTargetPromptCacheMemoryMiB)
+        #expect(target.ramCoveredContext == nil)
+
+        let named = try ServerArguments.parse(
+            ["--model", "/m", "--ram-budget", "7G", "--prompt-cache-memory-mib", "1024",
+             "--max-context", "131072"], environment: [:])
+        #expect(named.promptCacheMemoryMiB == 1_024)
+        #expect(named.ramCoveredContext == 131_072)
+    }
+
     /// The message has to name the real reason, not just that the value is small.
     @Test func theRefusalNamesTheFloor() {
         do {

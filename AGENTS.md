@@ -219,7 +219,8 @@ proxy, tunnel or expose it (the user's own SSH tunnel is theirs to run). A tool
 call from the local model never bypasses the client's permission policy. Stop
 only a server you started.
 
-The prompt cache keeps 1 GiB of conversation snapshots in RAM and spills to
+The prompt cache keeps 1 GiB of conversation snapshots in RAM (512 MiB under a
+`--ram` target, which counts it) and spills to
 `~/.tinytitan/prompt-cache` (8 GiB) only when a snapshot is pushed out of RAM,
 is too large for it, or is still in RAM when the server stops; a snapshot is
 ~64 MB plus ~11 KB a token. `--prompt-cache-disk off` makes it RAM-only.
