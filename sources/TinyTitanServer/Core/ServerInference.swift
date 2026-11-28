@@ -337,6 +337,7 @@ private struct RunnerCounterSnapshot {
     let gpuClassifiedMisses: UInt64
     let gpuAllHitLayers: UInt64
     let expertStreaming: ExpertStreamingStatistics
+    let hotRodSubstitutions: UInt64
 }
 
 /// Per-generation decode state that `runRawCompletion`'s progress closure
@@ -1370,7 +1371,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             gpuClassifiedHits: runner.totalGPUClassifiedHits,
             gpuClassifiedMisses: runner.totalGPUClassifiedMisses,
             gpuAllHitLayers: runner.totalGPUResidencyAllHitLayers,
-            expertStreaming: runner.expertStreamingStatistics())
+            expertStreaming: runner.expertStreamingStatistics(),
+            hotRodSubstitutions: runner.totalHotRodSubstitutions)
         runner.resetKernelGPUTimings()
         var completed = false
         defer {
@@ -1568,6 +1570,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                   snapshot: runnerSnapshot)
         let experts = runner.expertStreamingStatistics()
             .subtracting(runnerSnapshot.expertStreaming)
+        let standIns = runner.totalHotRodSubstitutions &- runnerSnapshot.hotRodSubstitutions
         let mtpStatistics = (activeProducer as? StreamingMTPDecoder)?.statistics
         let timings = GenerationTimings(
             sessionStartedAt: sessionStartedAt,
@@ -1590,6 +1593,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             expertHits: experts.hits,
             expertMisses: experts.misses,
             expertBytesRead: experts.bytesRead,
+            expertStandIns: standIns,
             draftedTokens: mtpStatistics?.draftedTokens,
             acceptedDraftTokens: mtpStatistics?.acceptedTokens)
         func structuredFailure(

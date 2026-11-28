@@ -355,8 +355,12 @@ public func run(args: Args,
             report += String(format: "  1. Attn+Router (48 layers): %8.2f ms/token (GPU exec: %.2f ms/token)\n", ms(runner.totalInklingAttnWaitNanos), ms(runner.totalInklingAttnGPUNanos))
             report += String(format: "  2. MoE Expert SSD I/O:      %8.2f ms/token (%.2f MiB/token)\n", ms(runner.totalIoNanos), bytes / (1048576.0 * n))
             report += String(format: "     - Cache Lookups:         %8.1f / token (out of 384)\n", totalLookups / n)
-            report += String(format: "     - RAM Cache Hits:        %8.1f / token (%5.1f%%)\n", hits / n, totalLookups > 0 ? (hits / totalLookups) * 100.0 : 0)
-            report += String(format: "     - HotRod Stand-ins:      %8.1f / token (%5.1f%%)\n", hotrod / n, totalLookups > 0 ? (hotrod / totalLookups) * 100.0 : 0)
+            // A stand-in is resident, so the streamer counts it as a hit:
+            // the exact hits are what is left.
+            let exact = max(0, hits - hotrod)
+            report += String(format: "     - RAM Cache Hits:        %8.1f / token (%5.1f%%, stand-ins included)\n", hits / n, totalLookups > 0 ? (hits / totalLookups) * 100.0 : 0)
+            report += String(format: "       - Exact (router's own): %7.1f / token (%5.1f%%)\n", exact / n, totalLookups > 0 ? (exact / totalLookups) * 100.0 : 0)
+            report += String(format: "       - HotRod Stand-ins:    %7.1f / token (%5.1f%%)\n", hotrod / n, totalLookups > 0 ? (hotrod / totalLookups) * 100.0 : 0)
             report += String(format: "     - SSD Misses:            %8.1f / token (%5.1f%%)\n", misses / n, totalLookups > 0 ? (misses / totalLookups) * 100.0 : 0)
             report += String(format: "     - Prefetches Issued:     %8.1f / token\n", Double(runner.totalPrefetchIssued) / n)
             report += String(format: "     - Prefetches Adopted:    %8.1f / token\n", Double(runner.totalPrefetchAdopted) / n)

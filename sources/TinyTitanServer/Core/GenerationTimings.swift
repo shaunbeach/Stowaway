@@ -53,9 +53,14 @@ public struct GenerationTimings: Equatable, Sendable {
 
     /// Routed-expert lookups this request made that were already resident,
     /// that had to be read from the SSD, and the bytes those reads moved.
+    /// A HotRod stand-in is resident, so it is one of the hits; the exact
+    /// hits are `expertHits - expertStandIns`.
     public var expertHits: UInt64
     public var expertMisses: UInt64
     public var expertBytesRead: UInt64
+    /// Lookups HotRod served with a resident stand-in instead of the expert
+    /// the router chose. Zero without HotRod.
+    public var expertStandIns: UInt64
 
     /// MTP speculative decoding, when it ran: tokens drafted and accepted.
     public var draftedTokens: Int?
@@ -79,6 +84,7 @@ public struct GenerationTimings: Equatable, Sendable {
                 expertHits: UInt64 = 0,
                 expertMisses: UInt64 = 0,
                 expertBytesRead: UInt64 = 0,
+                expertStandIns: UInt64 = 0,
                 draftedTokens: Int? = nil,
                 acceptedDraftTokens: Int? = nil) {
         self.sessionStartedAt = sessionStartedAt
@@ -99,6 +105,7 @@ public struct GenerationTimings: Equatable, Sendable {
         self.expertHits = expertHits
         self.expertMisses = expertMisses
         self.expertBytesRead = expertBytesRead
+        self.expertStandIns = expertStandIns
         self.draftedTokens = draftedTokens
         self.acceptedDraftTokens = acceptedDraftTokens
     }
@@ -233,6 +240,13 @@ public struct RequestTimings: Equatable, Sendable {
         object["expert_misses"] = g.expertMisses
         object["expert_hit_rate"] = lookups == 0 ? 0
             : (Double(g.expertHits) / Double(lookups) * 10000).rounded() / 10000
+        // The hit rate counts a HotRod stand-in as a hit (it is resident);
+        // these say how many were stand-ins and how often the router's own
+        // choice was there.
+        let standIns = min(g.expertStandIns, g.expertHits)
+        object["expert_stand_ins"] = standIns
+        object["expert_exact_hit_rate"] = lookups == 0 ? 0
+            : (Double(g.expertHits - standIns) / Double(lookups) * 10000).rounded() / 10000
         object["ssd_read_mib"] = (Double(g.expertBytesRead) / 1_048_576 * 10).rounded() / 10
         if let drafted = g.draftedTokens, let accepted = g.acceptedDraftTokens {
             object["draft_n"] = drafted
@@ -255,6 +269,15 @@ public struct RequestTimings: Equatable, Sendable {
                          g.prefilledTokens, Self.rate(g.prefilledTokens, g.prefillSeconds),
                          g.generatedTokens, Self.rate(g.generatedTokens, g.decodeSeconds))
         fields += " cache=\(g.cacheTier ?? "miss")"
+        let lookups = g.expertHits + g.expertMisses
+        if lookups > 0 {
+            let standIns = min(g.expertStandIns, g.expertHits)
+            fields += String(format: " experts=%.1f%%", 100 * Double(g.expertHits) / Double(lookups))
+            if standIns > 0 {
+                fields += String(format: "(exact %.1f%%)",
+                                 100 * Double(g.expertHits - standIns) / Double(lookups))
+            }
+        }
         if g.expertBytesRead > 0 {
             fields += String(format: " ssd=%.0fMiB", Double(g.expertBytesRead) / 1_048_576)
         }

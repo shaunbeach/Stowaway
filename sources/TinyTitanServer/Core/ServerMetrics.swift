@@ -53,6 +53,7 @@ public final class ServerMetrics: Sendable {
         var cacheMisses = 0
         var expertHits: UInt64 = 0
         var expertMisses: UInt64 = 0
+        var expertStandIns: UInt64 = 0
         var expertBytesRead: UInt64 = 0
         var recent: [Record] = []
     }
@@ -94,6 +95,7 @@ public final class ServerMetrics: Sendable {
                 }
                 t.expertHits += g.expertHits
                 t.expertMisses += g.expertMisses
+                t.expertStandIns += min(g.expertStandIns, g.expertHits)
                 t.expertBytesRead += g.expertBytesRead
             }
             Self.append(record, to: &t.recent)
@@ -181,6 +183,10 @@ public final class ServerMetrics: Sendable {
                 "misses": t.expertMisses,
                 "hit_rate": lookups == 0 ? 0
                     : (Double(t.expertHits) / Double(lookups) * 10000).rounded() / 10000,
+                // HotRod stand-ins are resident, so `hit_rate` includes them.
+                "stand_ins": t.expertStandIns,
+                "exact_hit_rate": lookups == 0 ? 0
+                    : (Double(t.expertHits - t.expertStandIns) / Double(lookups) * 10000).rounded() / 10000,
                 "ssd_read_mib": (Double(t.expertBytesRead) / 1_048_576 * 10).rounded() / 10,
             ] as [String: Any],
             "memory": [

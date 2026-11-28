@@ -47,7 +47,8 @@ private struct TimedBackend: ServerInferenceBackend {
                 cacheTier: "ram",
                 expertHits: 900,
                 expertMisses: 100,
-                expertBytesRead: 50 * 1_048_576))
+                expertBytesRead: 50 * 1_048_576,
+                expertStandIns: 200))
     }
 }
 
@@ -77,7 +78,7 @@ struct RequestTimingsTests {
             prefillSeconds: 0.5, decodeSeconds: 2.4,
             promptTokens: 1200, cachedTokens: 1000, prefilledTokens: 200,
             generatedTokens: 48, cacheTier: "disk",
-            expertHits: 3, expertMisses: 1, expertBytesRead: 1_048_576,
+            expertHits: 3, expertMisses: 1, expertBytesRead: 1_048_576, expertStandIns: 1,
             draftedTokens: 30, acceptedDraftTokens: 21)
         return RequestTimings(arrivedAt: arrived, admittedAt: admitted,
                               completedAt: session + .milliseconds(3010),
@@ -117,6 +118,9 @@ struct RequestTimingsTests {
         #expect(json["setup_ms"] as? Double == 50)
         #expect(json["cache_tier"] as? String == "disk")
         #expect(json["expert_hit_rate"] as? Double == 0.75)
+        // One of the three hits was a HotRod stand-in.
+        #expect(json["expert_stand_ins"] as? UInt64 == 1)
+        #expect(json["expert_exact_hit_rate"] as? Double == 0.5)
         #expect(json["ssd_read_mib"] as? Double == 1)
     }
 
@@ -297,6 +301,8 @@ struct ServerMetricsHTTPTests {
         #expect(cache["by_tier"] as? [String: Int] == ["ram": 2])
         let experts = try #require(snapshot["experts"] as? [String: Any])
         #expect(experts["hit_rate"] as? Double == 0.9)
+        #expect(experts["stand_ins"] as? Int == 400)
+        #expect(experts["exact_hit_rate"] as? Double == 0.7)
         #expect(experts["ssd_read_mib"] as? Double == 100)
         let requests = try #require(snapshot["requests"] as? [String: Any])
         #expect(requests["running"] as? Int == 0)
