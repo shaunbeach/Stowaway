@@ -118,16 +118,30 @@ your own at `~/.local/bin/stowaway` is left alone.
 
 ### Memory
 
-`--ram <GB>` is a target for the whole server process: the expert cache gets
-what is left after the resident weights, the runtime, the K/V of a conversation
+`--ram <GB>` is a target for the whole server process (whole or one decimal,
+such as `--ram 2.5`): the expert cache gets what is left after the resident
+weights, the runtime and its prompt-reading scratch, the K/V of a conversation
 as long as `--context` (32k tokens when it is not given) and the prompt cache's
 RAM tier (512 MiB under a target). A longer conversation grows past the target,
 and the server logs `ram over target`; `GET /metrics` shows the parts under
-`memory`. Measured on Inkling 2 at `--ram 7`: 6.2 GB at 5k tokens, 6.8 at 18k,
-7.3 at 35k (it was 8.5, 9.5 and 10.5 GB when only the weights were counted),
-with 24 expert slots instead of 48; `--ram 9` gives back the 48. 10 suits a
-16 GB Mac with little else running; 8 leaves room for a browser. Without `--ram`, the cache uses the
-install's measured profile (`ModelProfile.swift`: 9 GiB for the 35B-A3B models
+`memory`. Inkling 2 plans 16 expert slots at `--ram 7`, 24 at 7.5, 40 at 9 and
+48 at 10. Measured at 24 slots: 6.2 GB at 5k tokens, 6.8 at 18k, 7.3 at 35k
+(it was 8.5, 9.5 and 10.5 GB when only the weights were counted). 10 suits a
+16 GB Mac with little else running; 8 leaves room for a browser.
+
+**Small Macs.** Each model has a floor: its weights, runtime and scratch plus
+the smallest cache that holds one token's experts. Below it the server refuses
+the target and names the number. Above it, a small target first turns off the
+prompt cache's RAM tier (snapshots still go to disk), then reads prompts in
+1,024-token chunks, then plans K/V for a shorter chat, unless you set those
+yourself. Floors here: LFM2.5 8B-A1B 1.9 GB, Ornith 2.6 GB (3.5 with its
+vision encoder; `--no-mmproj` leaves it out), Gemma 4 2.9, Inkling 3.5,
+Qwen3.8 6.2. Measured: LFM2.5 at `--ram 2` peaked at 1.6 GB; Ornith at
+`--ram 2.7` peaked at 2.6 GB and wrote 4-6 tok/s, since almost every expert is
+read from the SSD. LFM2.5 holds all 32 experts a layer from `--ram 6.3`, so it
+never reads the SSD after warming up.
+
+Without `--ram`, the cache uses the install's measured profile (`ModelProfile.swift`: 9 GiB for the 35B-A3B models
 at 4-bit, 10 GiB at 8-bit), held to a third of physical memory and rounded down to
 whole cache slots: on a 16 GB Mac, Ornith 4-bit gets 4.2 GB (64 slots).
 

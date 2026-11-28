@@ -16,11 +16,12 @@ extension ServerHTTPHandler {
     func route(head: HTTPRequestHead,
                        body: ByteBuffer,
                        context: ChannelHandlerContext) {
-        // S27: HTTP/1.1 requires a Host header; reject requests without one.
-        if head.version == .http1_1, head.headers.first(name: "host") == nil {
-            writeError(context, status: .badRequest,
-                       OpenAIErrorEnvelope(message: "missing Host header",
-                                           code: "missing_host"))
+        // S27: HTTP/1.1 requires a Host header, and it must name the loopback
+        // interface (a DNS-rebinding page carries its own name; upstream
+        // AUD-0019).
+        if let refusal = LoopbackHostPolicy.refusal(for: head) {
+            writeError(context, status: refusal.status,
+                       OpenAIErrorEnvelope(message: refusal.message, code: refusal.code))
             return
         }
         let path = head.uri.split(separator: "?", maxSplits: 1,
@@ -116,7 +117,7 @@ extension ServerHTTPHandler {
             }
             handleCountTokens(body: body, context: context)
         case (.POST, "/v1/models/unload"):
-            handleUnload(context: context)
+            routeUnload(head: head, anthropic: anthropic, context: context)
         case (_, "/health"), (_, "/metrics"), (_, "/v1/models"), (_, "/v1/chat/completions"),
              (_, "/v1/responses"),
              (_, "/v1/responses/compact"),
@@ -162,6 +163,18 @@ extension ServerHTTPHandler {
         guard head.method == .HEAD, path != "/health", path != "/v1/models" else { return false }
         writeHeadOnly(context, status: .methodNotAllowed)
         return true
+    }
+
+    /// `POST /v1/models/unload` reads no body, but a browser form or text post
+    /// must not reach a route that unloads the model; a bare `curl -X POST`
+    /// (no content-type) still works (upstream AUD-167).
+    func routeUnload(head: HTTPRequestHead, anthropic: Bool, context: ChannelHandlerContext) {
+        if let type = head.headers.first(name: "content-type")?.lowercased(), !type.isEmpty,
+           !type.hasPrefix("application/json") {
+            writeUnsupportedMediaType(context, surface: anthropic ? .anthropic : .chat)
+            return
+        }
+        handleUnload(context: context)
     }
 
     func writeUnsupportedMediaType(_ context: ChannelHandlerContext, surface: APISurface) {

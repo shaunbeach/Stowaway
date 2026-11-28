@@ -79,6 +79,9 @@ public struct ServerArguments: Equatable, Sendable {
     /// when `--max-context` was given (the session otherwise plans for
     /// `RuntimeConfiguration.ramCoveredContextTokens`).
     public var ramCoveredContext: Int? = nil
+    /// The prompt cache's RAM size came from the `--ram` default, so a small
+    /// target may shrink it; a size the user named is kept.
+    public var promptCacheRAMIsAdjustable = false
     /// Defer the model load to the first inference request.
     public let lazyLoad: Bool
     /// Release the weights after this many idle seconds; 0 disables unloading.
@@ -229,19 +232,27 @@ public struct ServerArguments: Equatable, Sendable {
                              Environment override:
                              TINYTITAN_EXPERT_CACHE_SLOTS.
       --ram-budget <size>    Resident-memory target for the whole server, e.g.
-                             4G, 8G, 16G. Minimum 4G. The routed-expert cache
-                             gets what is left after the resident weights, the
-                             runtime, the K/V of a conversation as long as
+                             2.5G, 4G, 8G. The routed-expert cache gets what
+                             is left after the resident weights, the runtime,
+                             the K/V of a conversation as long as
                              --max-context (32768 tokens when it is not given)
                              and the prompt cache's RAM tier (512 MiB under a
                              target unless --prompt-cache-memory-mib says
                              otherwise), and the slot count is the largest
                              supported rung that fits, so the process stays
                              under the number given; a longer conversation
-                             grows past it, and the server says so. Below 4G the target cannot
-                             be honoured at all -- the weights plus the 8-slot
-                             minimum cache are already about 4.7G -- so it is
-                             refused rather than silently overshot.
+                             grows past it, and the server says so. A small
+                             target first gives up the prompt cache's RAM tier
+                             (snapshots still go to disk), then plans K/V for a
+                             shorter conversation (down to 8192 tokens), unless
+                             you named those sizes, and the prefill chunk steps
+                             down to 1024 before the planned context shrinks.
+                             Each model has a floor -- its weights, runtime and
+                             prefill scratch plus the smallest cache that holds
+                             one token's experts: about 1.9G for LFM2.5 8B,
+                             2.6G for Ornith without its vision encoder, 6.2G
+                             for Qwen3.8 -- and a target below it is refused
+                             with that number.
                              With no flag the install's profile names the *cache*
                              budget instead -- the measured optimum, which is not
                              a process target. --expert-cache-slots overrides
@@ -539,16 +550,15 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid(
                         "--ram-budget must be a positive size such as 4G, 512M or a byte count")
                 }
-                // Below 4 GiB the process cannot honour the number: the resident
-                // weights plus the 8-slot minimum cache are already ~4.7 GiB on a
-                // Qwen3.8 4-bit install. Refuse rather than accept a target that
-                // silently overshoots by 2x.
+                // Each model's own floor is checked at load, where its weights
+                // and minimum cache are known; this only refuses what no install
+                // can meet.
                 guard parsed >= RuntimeConfiguration.minimumProcessTargetBytes else {
                     throw ServerArgumentError.invalid(
                         "--ram-budget must be at least "
                         + "\(RuntimeConfiguration.minimumProcessTargetBytes >> 30)G: a "
                         + "streaming install holds its weights plus a minimum expert cache "
-                        + "beside them, which is about 4.7G for Qwen3.8 4-bit")
+                        + "beside them, about 1.9G for the smallest model")
                 }
                 expertCacheBudgetBytes = parsed
             case "--idle-unload-seconds":
@@ -676,6 +686,8 @@ public struct ServerArguments: Equatable, Sendable {
         if expertCacheBudgetBytes != nil, maxContextWasSet {
             arguments.ramCoveredContext = maxContext
         }
+        arguments.promptCacheRAMIsAdjustable = expertCacheBudgetBytes != nil
+            && !promptCacheMemoryWasSet
         return arguments
     }
 }

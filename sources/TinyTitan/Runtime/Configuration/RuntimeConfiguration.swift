@@ -170,7 +170,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     // 192 is 12 GiB, +8%, and pushed 1.5 GB to swap on a 24 GB machine.
     public static let tunedExpertCacheSlots = [8, 16, 24, 32, 40, 48, 64, 96, 112, 128, 160, 192, 256]
 
-    /// Every slot count the runtime accepts: the tuned rungs plus 72, 80 and 88.
+    /// Every slot count the runtime accepts: the tuned rungs plus 72, 80 and
+    /// 88, and 4 for models that route to at most four experts (LFM2), whose
+    /// smallest cache is half the size of a top-8 model's.
     ///
     /// The tuned list jumps from 64 to 96, a third of the cache in one step.
     /// A process target (`--ram-budget`) takes the largest count that fits, so
@@ -186,7 +188,15 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     /// was 96 and would become 88), which is a silent slowdown. Only the
     /// fitting path, which can only move up with finer steps, uses this one.
     public static let allowedExpertCacheSlots =
-        (tunedExpertCacheSlots + [72, 80, 88]).sorted()
+        ([4] + tunedExpertCacheSlots + [72, 80, 88]).sorted()
+
+    /// The smallest cache a model can run on: the first rung that holds one
+    /// token's experts in a layer. Fewer slots than the top-K cannot place a
+    /// token's experts at all, so this is a hard floor, not a tuning choice.
+    public static func minimumExpertCacheSlots(topK: Int) -> Int {
+        allowedExpertCacheSlots.first { $0 >= max(1, topK) }
+            ?? allowedExpertCacheSlots.last ?? 8
+    }
 
     /// Target bytes for the routed-expert slot cache when no count is given.
     ///
@@ -434,16 +444,14 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         max(0, residentWeightBytes) + residentRuntimeReserveBytes
     }
 
-    /// The smallest `--ram-budget` the server accepts.
+    /// The smallest `--ram-budget` the argument parser accepts.
     ///
-    /// A streaming install cannot stay under less. The resident weight file is
-    /// 2.5-4.5 GiB depending on family and width and the expert cache has an
-    /// 8-slot floor, so the smallest real footprint is about 4.7 GiB on
-    /// Qwen3.8 4-bit. The flag used to accept 1G and 2G and quietly land on that
-    /// floor; it now refuses, because a number the process cannot stay under is
-    /// worse than an error naming the floor. Values at or above this one are
-    /// honoured; values below it are an argument error.
-    public static let minimumProcessTargetBytes = 4 << 30
+    /// The real floor depends on the model (its resident weights and its
+    /// smallest expert cache: about 1.9 GiB for LFM2.5 8B, 2.6 GiB for Ornith,
+    /// 6.2 GiB for Qwen3.8), so the server checks it at load, once the
+    /// manifest is known, and refuses a target below it with the model's own
+    /// number. This bound only turns away values no install can meet.
+    public static let minimumProcessTargetBytes = 1 << 30
 
     /// The largest supported slot count whose cache fits `cacheBytes`, never
     /// below the smallest rung.
@@ -455,16 +463,15 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     /// because a cache smaller than a layer's top-k cannot place its experts.
     public static func expertCacheSlotsFitting(expertStrideBytes: UInt64,
                                                layers: Int,
-                                               cacheBytes: Int) -> Int {
-        guard expertStrideBytes > 0, layers > 0 else {
-            return allowedExpertCacheSlots.first ?? 8
-        }
-        guard cacheBytes > 0 else { return allowedExpertCacheSlots.first ?? 8 }
+                                               cacheBytes: Int,
+                                               minimumSlots: Int = 8) -> Int {
+        let floor = allowedExpertCacheSlots.first { $0 >= minimumSlots } ?? minimumSlots
+        guard expertStrideBytes > 0, layers > 0, cacheBytes > 0 else { return floor }
         let perSlot = Double(expertStrideBytes) * Double(layers)
         let fitting = allowedExpertCacheSlots.filter {
-            Double($0) * perSlot <= Double(cacheBytes)
+            $0 >= floor && Double($0) * perSlot <= Double(cacheBytes)
         }
-        return fitting.last ?? allowedExpertCacheSlots.first ?? 8
+        return fitting.last ?? floor
     }
 
     public static let allowedPrefillChunkTokens = [

@@ -142,10 +142,20 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             // in order rather than mid-upload.
             if Self.headerBlockExceedsLimits(head.headers) {
                 rejected = true
-                writeError(context, status: .requestHeaderFieldsTooLarge,
-                           OpenAIErrorEnvelope(
-                               message: "request headers are too large",
-                               code: "request_headers_too_large"))
+                // Counted before it is answered: every response writer
+                // decrements, and an uncounted refusal took a pipelined
+                // neighbour's count instead, which let the idle deadline close
+                // that request mid-generation (upstream AUD-0066). A HEAD gets
+                // its status with no body (upstream AUD-0071).
+                inFlightRequests += 1
+                if head.method == .HEAD {
+                    writeHeadOnly(context, status: .requestHeaderFieldsTooLarge)
+                } else {
+                    writeError(context, status: .requestHeaderFieldsTooLarge,
+                               OpenAIErrorEnvelope(
+                                   message: "request headers are too large",
+                                   code: "request_headers_too_large"))
+                }
                 return
             }
             // S10/S25: reset per-request phase state and drop the reference to

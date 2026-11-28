@@ -152,7 +152,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
 
     private struct Waiter {
         let id: UUID
-        let continuation: CheckedContinuation<Void, Never>
+        let slot: SuspensionSlot
     }
 
     private var resident: Resident?
@@ -449,17 +449,17 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
     }
 
     private func waitForTurn() async {
+        // A cancellation that landed before this waiter was queued must not
+        // leave it asleep.
+        if Task.isCancelled { return }
         let id = UUID()
+        // Registered here, on the actor, in the same step as the caller's
+        // check; the continuation closure touches only the slot (upstream
+        // AUD-143).
+        let slot = SuspensionSlot()
+        waiters.append(Waiter(id: id, slot: slot))
         await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                // Checked here, on the actor, so a cancellation that landed
-                // before this waiter was queued cannot leave it asleep.
-                if Task.isCancelled {
-                    continuation.resume()
-                } else {
-                    waiters.append(Waiter(id: id, continuation: continuation))
-                }
-            }
+            await slot.wait()
         } onCancel: {
             Task { await self.cancelWaiter(id) }
         }
@@ -467,7 +467,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
 
     private func cancelWaiter(_ id: UUID) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
-        waiters.remove(at: index).continuation.resume()
+        waiters.remove(at: index).slot.signal(.cancel)
     }
 
     /// Every waiter re-checks its own condition, so waking all of them is
@@ -476,7 +476,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         let woken = waiters
         waiters.removeAll()
         for waiter in woken {
-            waiter.continuation.resume()
+            waiter.slot.signal(.wake)
         }
     }
 
