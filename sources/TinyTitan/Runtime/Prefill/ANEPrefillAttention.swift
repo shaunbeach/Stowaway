@@ -12,16 +12,18 @@ import Metal
 /// an fp32 reference) — and it engages only once a prefill reaches one full
 /// chunk, so shorter prompts never reach it.
 ///
-/// **On by default** since v4.6: `environmentValue` returns `.on` when
-/// `TINYTITAN_PREFILL_ANE` is unset, and a model with no sidecar falls back to the
-/// GPU quietly, which is the normal case. `TINYTITAN_PREFILL_ANE=off` opts out.
-/// The asymmetry is deliberate and lives in `wasRequestedExplicitly`: someone
-/// who asked for `on` and has no sidecar is told, because they meant it; the
-/// default must not fail a load over an optional experiment.
+/// **Off by default.** `environmentValue` returns `.off` when
+/// `TINYTITAN_PREFILL_ANE` is unset, because a path that changes output must be
+/// asked for: the project's quality rule keeps the default byte-identical to the
+/// GPU, and upstream TinyTitan measured its own Ornith sidecar diverging from
+/// the GPU's greedy output (TT-099) and withdrew it. It was on by default from
+/// upstream's v4.6, which meant exporting a sidecar silently changed what the
+/// server wrote. `TINYTITAN_PREFILL_ANE=on` opts in; someone who asked for `on`
+/// and has no sidecar is told so (`wasRequestedExplicitly`), with the export
+/// command.
 ///
-/// Anything that must be byte-reproducible has to pin this rather than follow
-/// the default — `tools/golden-baseline.sh` exports `TINYTITAN_PREFILL_ANE=off` for
-/// exactly that reason.
+/// `tools/golden-baseline.sh` still exports `TINYTITAN_PREFILL_ANE=off`, so a
+/// golden check stays pinned whatever the environment says.
 public enum RuntimePrefillANE: String, Codable, Sendable {
     case off
     case on
@@ -31,9 +33,9 @@ public enum RuntimePrefillANE: String, Codable, Sendable {
     ///
     /// The two want different failure behaviour. Someone who wrote
     /// `TINYTITAN_PREFILL_ANE=on` and has no sidecar should be told so, with the
-    /// export command; a default-on runtime meeting a model that has no
-    /// sidecar should quietly use the GPU, because most models do not have
-    /// one and failing to load would be absurd.
+    /// export command. The default is off, so it never meets a missing
+    /// sidecar; the distinction stays for callers that read the value
+    /// without the environment.
     public static func wasRequestedExplicitly(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
@@ -43,7 +45,7 @@ public enum RuntimePrefillANE: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimePrefillANE {
-        guard let raw = environment["TINYTITAN_PREFILL_ANE"] else { return .on }
+        guard let raw = environment["TINYTITAN_PREFILL_ANE"] else { return .off }
         guard let value = RuntimePrefillANE(rawValue: raw) else {
             throw PrefillError.chunkedUnsupported(
                 "unsupported TINYTITAN_PREFILL_ANE '\(raw)'; allowed: off, on")

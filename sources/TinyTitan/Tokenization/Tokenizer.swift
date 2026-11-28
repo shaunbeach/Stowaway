@@ -6,6 +6,9 @@ public enum GFTokenizerError: Error, CustomStringConvertible {
     case invalidChatTemplate(String)
     case missingToolTemplate
     case unsupportedForDialect(String)
+    /// The model path does not exist at all: a typo or a moved install, which
+    /// used to be reported as a damaged tokenizer.
+    case modelDirectoryNotFound(String)
 
     public var description: String {
         switch self {
@@ -15,6 +18,8 @@ public enum GFTokenizerError: Error, CustomStringConvertible {
             return "installed tokenizer is missing chat_template.jinja; reinstall the model"
         case .unsupportedForDialect(let operation):
             return "operation is not supported for this tokenizer's chat dialect: \(operation)"
+        case .modelDirectoryNotFound(let path):
+            return "model directory not found: \(path)"
         }
     }
 }
@@ -227,12 +232,27 @@ public struct GFTokenizer: @unchecked Sendable {
                             thinkingMode: ModelThinkingMode = .off,
                             reasoningEffort: ModelReasoningEffort? = nil,
                             environment: [String: String] = ProcessInfo.processInfo.environment) async throws -> GFTokenizer {
+        try requireModelDirectory(modelDirectory)
         guard let folder = tokenizerFolder(forModelDirectory: modelDirectory, environment: environment) else {
             throw GFTokenizerError.missingToolTemplate
         }
         return try await load(from: folder,
                               thinkingMode: thinkingMode,
                               reasoningEffort: reasoningEffort)
+    }
+
+    /// Throws `modelDirectoryNotFound` when nothing exists at `modelDirectory`.
+    ///
+    /// A path that does not exist is a typo or a moved install, not a damaged
+    /// tokenizer, and the user needs to be told which. Call it before looking
+    /// for the tokenizer inside the directory. It checks existence only: a
+    /// Gemma 4 install is passed as its `.gturbo` path.
+    public static func requireModelDirectory(_ modelDirectory: URL,
+                                             fileManager: FileManager = .default) throws {
+        let resolved = modelDirectory.standardizedFileURL
+        guard fileManager.fileExists(atPath: resolved.path) else {
+            throw GFTokenizerError.modelDirectoryNotFound(resolved.path)
+        }
     }
 
     public static func tokenizerFolder(forModelDirectory modelDirectory: URL,

@@ -324,6 +324,31 @@ struct TokenizerFolderResolutionTests {
         #expect(GFTokenizer.resolvedTokenizerFolder(forModelDirectory: empty) == nil)
     }
 
+    /// A model path that does not exist names itself instead of blaming the
+    /// tokenizer: `--model` with a typo used to print "installed tokenizer is
+    /// missing chat_template.jinja; reinstall the model".
+    @Test func missingModelDirectoryIsNamed() async throws {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("no-such-model-\(UUID().uuidString)")
+        do {
+            _ = try await GFTokenizer.load(forModelDirectory: missing)
+            Issue.record("loading a missing directory succeeded")
+        } catch let error as GFTokenizerError {
+            guard case .modelDirectoryNotFound(let path) = error else {
+                Issue.record("wrong error: \(error)")
+                return
+            }
+            #expect(path == missing.standardizedFileURL.path)
+            #expect(error.description.hasPrefix("model directory not found: "))
+        }
+        // An existing directory without a tokenizer keeps the template error.
+        let empty = FileManager.default.temporaryDirectory
+            .appendingPathComponent("empty-model-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: empty) }
+        #expect(throws: Never.self) { try GFTokenizer.requireModelDirectory(empty) }
+    }
+
     @Test("Sanitizes unsupported Jinja tojson filter kwargs")
     func sanitizeChatTemplateTojson() {
         let input = """

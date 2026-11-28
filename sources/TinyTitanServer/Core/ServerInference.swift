@@ -505,6 +505,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             hotrodMinRank: Int? = nil,
                             hotrodBudget: Float? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
+        try GFTokenizer.requireModelDirectory(modelDirectory)
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
         guard let tokenizerFolder else {
             throw GFTokenizerError.missingToolTemplate
@@ -638,6 +639,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             streamingMode: .pread(slotCount: loadSlots),
             expertCachePolicy: loadRuntime.modelExpertCachePolicy,
             integrityPolicy: .resolved(directoryURL: modelDirectory))
+        let effectiveKVPrecision = KVCachePrecision.effective(
+            requested: kvCachePrecision, family: model.config.family)
+        if effectiveKVPrecision != kvCachePrecision {
+            print("Stowaway kv: \(model.config.family.rawValue) stores its KV cache at "
+                  + "\(effectiveKVPrecision.label); --kv-bits \(kvCachePrecision.rawValue) "
+                  + "does not apply to it.")
+        }
         let runtime = try RuntimeConfiguration(
             expertCacheSlots: loadSlots,
             expertCachePolicy: loadRuntime.expertCachePolicy,
@@ -654,7 +662,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             decodeExpertExecution: loadRuntime.decodeExpertExecution,
             expertIOSynchronization: loadRuntime.expertIOSynchronization,
             expertIOSubmission: loadRuntime.expertIOSubmission,
-            kvCachePrecision: kvCachePrecision,
+            // The precision the runner will actually allocate, so the memory
+            // budget, the runtime digest and the prompt-cache domain below all
+            // describe the cache that exists.
+            kvCachePrecision: effectiveKVPrecision,
             ropeScalingMode: ropeScalingMode,
             yarnContextTokens: ropeScalingMode == .yarn
                 ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens,

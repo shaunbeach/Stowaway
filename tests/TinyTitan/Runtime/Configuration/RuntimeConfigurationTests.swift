@@ -2,6 +2,17 @@ import Testing
 @testable import TinyTitan
 
 @Suite struct RuntimeConfigurationTests {
+    /// Inkling 2 stores 16-bit K/V whatever is asked for, and everything that
+    /// describes its cache reads this, so a 16-bit snapshot is never filed
+    /// under an 8-bit prompt-cache domain. Other families keep the request.
+    @Test func effectiveKVPrecisionPinsInklingTo16Bit() {
+        for requested in KVCachePrecision.allCases {
+            #expect(KVCachePrecision.effective(requested: requested, family: .inkling2) == .fp16)
+            #expect(KVCachePrecision.effective(requested: requested, family: .qwen36) == requested)
+            #expect(KVCachePrecision.effective(requested: requested, family: .gemma4) == requested)
+        }
+    }
+
     @Test func publicContextChoicesReachQwenMaximum() {
         #expect(RuntimeConfiguration.supportedContextTokens
             == [4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144])

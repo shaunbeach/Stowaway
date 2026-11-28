@@ -91,11 +91,11 @@ private func makeSelection(device: MTLDevice, rows: Int, maskStride: Int,
 }
 
 @Suite struct ANEPrefillAttentionTests {
-    @Test func environmentSwitchDefaultsOnAndFailsClosed() throws {        // Default-on since the deferred-pin A/Bs qualified it on an idle
-        // machine: 3.14x end to end at 4-bit, 1.91x at 8-bit. A model with no
-        // sidecar still loads -- the runner degrades to the GPU unless the
-        // setting was named explicitly.
-        #expect(try RuntimePrefillANE.environmentValue([:]) == .on)
+    @Test func environmentSwitchDefaultsOffAndFailsClosed() throws {
+        // Off unless asked for: the sidecar's output is not byte-identical to
+        // the GPU's, and the default has to be. Naming the setting is what
+        // makes a missing sidecar an error.
+        #expect(try RuntimePrefillANE.environmentValue([:]) == .off)
         #expect(!RuntimePrefillANE.wasRequestedExplicitly([:]))
         #expect(RuntimePrefillANE.wasRequestedExplicitly(
             ["TINYTITAN_PREFILL_ANE": "off"]))

@@ -20,7 +20,7 @@ private final class PrefetchDestinations: @unchecked Sendable {
 
 /// SSD-backed routed-expert streamer with a fixed per-layer slot cache.
 /// unchecked-invariant: the expert cache bookkeeping is guarded by `cacheLock`,
-/// which is what lets `DispatchQueue.concurrentPerform` fan the misses out
+/// which is what lets `parallelFor` fan the misses out
 /// across threads. Slot state is published only after all direct reads finish,
 /// so concurrent planners never treat partial bytes as resident.
 public final class PreadExpertStreamer: @unchecked Sendable {
@@ -835,7 +835,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      parallel: Bool) throws {
         if parallel {
             let firstError = Mutex<Error?>(nil)
-            DispatchQueue.concurrentPerform(iterations: plan.misses.count) { offset in
+            // Not `concurrentPerform`: this runs on ExpertIOScheduler's fixed
+            // worker threads, where a blocking fan-out can starve GCD.
+            parallelFor(iterations: plan.misses.count) { offset in
                 do {
                     try readPlanMiss(plan, index: plan.misses[offset])
                 } catch {

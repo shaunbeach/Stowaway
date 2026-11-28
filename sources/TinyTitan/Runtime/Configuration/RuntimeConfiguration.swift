@@ -85,6 +85,21 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
 
     public var label: String { "\(rawValue)-bit" }
     public var isQuantized: Bool { self != .fp16 }
+
+    /// The precision `family` actually stores its KV cache at when `requested`
+    /// is asked for. Inkling 2's attention kernels read 16-bit K/V only, so it
+    /// keeps 16-bit whatever `--kv-bits` says.
+    ///
+    /// Everything that describes the cache has to use this rather than the
+    /// request: the runner's allocation, the server's memory budget, the
+    /// runtime digest and the prompt-cache domain. A domain that said 8-bit
+    /// over a 16-bit payload would let a later 8-bit Inkling build restore an
+    /// old 16-bit snapshot, and a budget that counted 8-bit would size
+    /// concurrent sequences against half the real KV.
+    public static func effective(requested: KVCachePrecision,
+                                 family: ModelFamily) -> KVCachePrecision {
+        family == .inkling2 ? .fp16 : requested
+    }
 }
 
 public enum RuntimeRoPEScalingMode: String, Codable, CaseIterable, Sendable {

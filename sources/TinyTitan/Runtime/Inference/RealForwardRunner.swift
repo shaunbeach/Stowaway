@@ -672,7 +672,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      maxContext: maxContext,
                                      slots: slots,
                                      fp16RingEnabled: useFP16Ring,
-                                     precision: cfg.family == .inkling2 ? .fp16 : runtimeConfiguration.kvCachePrecision,
+                                     precision: KVCachePrecision.effective(
+                                         requested: runtimeConfiguration.kvCachePrecision,
+                                         family: cfg.family),
                                      slidingWindow: cfg.slidingWindow,
                                      maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens,
                                      // 40 of Inkling's 48 layer visits are rings.
@@ -721,7 +723,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                   weightBits: model.lmHeadWeightBits)
         self.attention = try Attention(context: context)
         self.attention.simdPartialOverride = profile.attentionSimdPartial
-        self.kvQuantizer = runtimeConfiguration.kvCachePrecision.isQuantized
+        self.kvQuantizer = KVCachePrecision.effective(
+            requested: runtimeConfiguration.kvCachePrecision,
+            family: cfg.family).isQuantized
             ? try KVCacheQuantizer(context: context) : nil
         self.shared    = try SharedExpertRuntime(context: context,
                                                   weightBits: model.ffnWeightBits,
