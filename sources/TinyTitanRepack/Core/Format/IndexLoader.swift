@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 
 /// Parses `model.safetensors.index.json` and `config.json -> quantization`.
 enum IndexLoader {
@@ -95,6 +96,17 @@ enum IndexLoader {
                 guard let entry = v as? [String: Any] else { continue }
                 let bits = (entry["bits"] as? Int) ?? baseBits
                 let g    = (entry["group_size"] as? Int) ?? baseGroup
+                if let mode = entry["mode"] as? String, mode.hasPrefix("gguf_") {
+                    // Routed experts kept in a GGUF's own blocks (written by
+                    // the GGUF importer); the group is the format's block.
+                    guard let format = GGUFExpertBlockFormat(scheme: mode), g == format.blockValues else {
+                        throw RepackError.configJsonInvalid(
+                            path: configPath,
+                            detail: "quantization override \(k): mode \(mode) group_size \(g) is not a GGUF block format this build reads")
+                    }
+                    overrides[k] = QuantSpec(bits: bits, mode: mode)
+                    continue
+                }
                 if let mode = entry["mode"] as? String, mode != "affine" {
                     // NVFP4 routed experts carried as the checkpoint ships
                     // them; nothing else is accepted in another mode.

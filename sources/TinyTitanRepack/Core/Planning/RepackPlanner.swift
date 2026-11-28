@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 
 /// On-disk page alignment unit for `.gturbo` files. Fixed at 16 KB regardless
 /// of host page size — the format is the contract, not the kernel.
@@ -108,6 +109,8 @@ struct RepackPlan: Sendable {
     /// Routed-expert tensor stems stored in a scheme other than affine
     /// ("…mlp.switch_mlp.gate_proj" -> "nvfp4"), for the manifest.
     var expertSchemes: [String: String] = [:]
+    /// Their nominal widths (`gguf_q3_k` -> 3), for the manifest slot.
+    var expertSchemeBits: [String: Int] = [:]
 }
 
 extension RepackPlanner {
@@ -357,12 +360,25 @@ enum RepackPlanner {
         let matched = SourceFingerprint.modelID(forIndexSha256: meta.indexSha256Hex)
 
         var expertSchemes: [String: String] = [:]
+        var expertSchemeBits: [String: Int] = [:]
         for byRole in routedByLayerAndRole.values {
             for name in byRole.values {
                 let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
                 guard spec.mode != "affine" else { continue }
                 let stem = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
                 expertSchemes[stem] = spec.mode
+                expertSchemeBits[stem] = spec.bits
+            }
+        }
+        // GGUF imports can widen some layers' down projection (Q3_K_M puts
+        // Q4_K on half of them), so layers differ in size; the format keeps
+        // one stride, so every layer is padded to the widest.
+        let widest = layerPlans.map(\.expertStride).max() ?? 0
+        if !expertSchemes.isEmpty, layerPlans.contains(where: { $0.expertsPerLayer > 0 && $0.expertStride != widest }) {
+            layerPlans = layerPlans.map { plan in
+                plan.expertsPerLayer == 0 ? plan : LayerFilePlan(
+                    layerIndex: plan.layerIndex, path: plan.path, expertsPerLayer: plan.expertsPerLayer,
+                    expertStride: widest, subTensors: plan.subTensors)
             }
         }
 
@@ -375,7 +391,8 @@ enum RepackPlanner {
                           matchedModelID: matched,
                           excludedMultimodalTensorNames: excludedMultimodalNames,
                           passthroughFiles: passthroughFiles,
-                          expertSchemes: expertSchemes)
+                          expertSchemes: expertSchemes,
+                          expertSchemeBits: expertSchemeBits)
     }
 
     private static func isMultimodalTensorName(_ name: String) -> Bool {
@@ -506,6 +523,13 @@ enum RepackPlanner {
                     detail: "expected U32 rank-3 with leading \(expertCount), got \(w.dtype) \(w.shape)")
             }
             let base = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
+            let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
+            if let format = GGUFExpertBlockFormat(scheme: spec.mode) {
+                subs.append(try ggufExpertSlice(role: role, name: name, tensor: w, format: format,
+                                                expertCount: expertCount, arch: arch,
+                                                blobCursor: &blobCursor))
+                continue
+            }
             guard let s = registry[base + ".scales"] else { throw RepackError.missingScalesCompanion(name: name) }
             guard let b = registry[base + ".biases"] else { throw RepackError.missingBiasesCompanion(name: name) }
             if s.dtype != .bf16 || b.dtype != .bf16 {
@@ -523,7 +547,6 @@ enum RepackPlanner {
                     detail: "source bytes not evenly divisible by \(expertCount) experts")
             }
 
-            let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
             let perExpertSourceShape = Array(w.shape.dropFirst())
             let scalesLogical = Array(s.shape.dropFirst())
             let biasesLogical = Array(b.shape.dropFirst())
@@ -567,6 +590,33 @@ enum RepackPlanner {
                              expertsPerLayer: expertCount,
                              expertStride: expertStride,
                              subTensors: subs)
+    }
+
+    /// One routed matrix kept in a GGUF's blocks: a single weight slice (the
+    /// scales are inside the blocks) at a 16-byte-aligned offset, with the
+    /// logical [rows, columns] the architecture implies.
+    private static func ggufExpertSlice(role: String, name: String, tensor: SourceTensor,
+                                        format: GGUFExpertBlockFormat, expertCount: Int,
+                                        arch: ArchInfo, blobCursor: inout UInt64) throws -> PerExpertTensorSlice {
+        let (rows, columns) = role == "down"
+            ? (arch.hiddenSize, arch.moeIntermediateSize)
+            : (arch.moeIntermediateSize, arch.hiddenSize)
+        guard let rowBytes = format.rowBytes(columns: columns),
+              tensor.sizeBytes == UInt64(expertCount * rows * rowBytes) else {
+            throw RepackError.shapeMismatch(name: name,
+                detail: "\(format.scheme) expert matrix of \(rows)x\(columns) needs "
+                    + "\(expertCount) x \(rows) rows of \(format.rowBytes(columns: columns) ?? 0) bytes, got \(tensor.sizeBytes)")
+        }
+        blobCursor = (blobCursor + 15) / 16 * 16
+        let perExpert = UInt64(rows * rowBytes)
+        let slice = PerExpertTensorSlice(
+            role: role, component: "weights", dtype: 0,
+            logicalShape: [UInt64(rows), UInt64(columns)],
+            offsetInExpertBlob: blobCursor, sizeInExpertBlob: perExpert,
+            sourceOffsetPerExpert: perExpert, sourceTensor: tensor,
+            bitsForWeights: nil)
+        blobCursor += perExpert
+        return slice
     }
 
     // MARK: - Helpers

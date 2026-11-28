@@ -2,6 +2,7 @@ import Foundation
 import Testing
 
 @testable import TinyTitan
+@testable import TinyTitanFormat
 
 @Suite struct GGUFDequantTests {
     private struct Vector {

@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 
 /// JSON encoders for `manifest.json` and `packed_experts/layout.json`. The
 /// files are small (kilobytes), so we use Foundation's `JSONSerialization`
@@ -176,6 +177,13 @@ enum GTurboJSON {
         // Routed experts in another scheme: the runtime picks its kernels per
         // layer from these (Model.routedExpertNVFP4Layers).
         for (stem, scheme) in plan.expertSchemes where dict[stem] == nil {
+            if let format = GGUFExpertBlockFormat(scheme: scheme) {
+                // Scales live inside the blocks; the slot records the format.
+                dict[stem] = ["weightBits": plan.expertSchemeBits[stem] ?? 4, "scheme": scheme,
+                              "scaleType": "F16", "biasType": "F16",
+                              "groupSize": format.blockValues]
+                continue
+            }
             precondition(scheme == "nvfp4", "unexpected expert scheme \(scheme)")
             dict[stem] = ["weightBits": 4, "scheme": scheme, "scaleType": "E4M3",
                           "biasType": "F32", "groupSize": 16]

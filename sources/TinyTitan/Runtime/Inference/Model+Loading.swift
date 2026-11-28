@@ -370,7 +370,8 @@ extension Model {
             count: finalNormWidth)
 
         try validateLayerSchema(checks: checks, layout: layout, config: config,
-                                quant: quant, overrides: manifest.quantOverrides)
+                                quant: quant, overrides: manifest.quantOverrides,
+                                schemes: manifest.quantOverrideSchemes ?? [:])
 
     }
 
@@ -748,7 +749,8 @@ extension Model {
         layout: PackedExpertsLayout,
         config: ArchConfig,
         quant: ManifestQuant,
-        overrides: [String: Int]
+        overrides: [String: Int],
+        schemes: [String: String] = [:]
     ) throws {
         // Qwen 3.6 schema, verified against the installed checkpoints:
         // every layer carries the layer norms, the router and the gated
@@ -771,7 +773,9 @@ extension Model {
         // and would divide by zero experts.
         if config.numExperts > 0 {
             try validateRoutedExpertLayout(checks: checks, layout: layout,
-                                           config: config, quant: quant)
+                                           config: config, quant: quant,
+                                           ggufLayers: try ggufExpertLayers(schemes: schemes,
+                                                                            config: config))
         }
     }
 
@@ -1031,6 +1035,40 @@ extension Model {
         return layers
     }
 
+    /// The layers whose routed experts the manifest declares in GGUF blocks
+    /// (`gguf_q3_k`, ...), with their formats. Gate and up must share one (the
+    /// phase-1 kernel reads both), and a layer must declare all three or none.
+    static func ggufExpertLayers(schemes: [String: String],
+                                 config: ArchConfig) throws -> [Int: GGUFExpertFormats] {
+        let ggufSchemes = schemes.filter { $0.value.hasPrefix("gguf_") }
+        guard !ggufSchemes.isEmpty else { return [:] }
+        var layers: [Int: GGUFExpertFormats] = [:]
+        for layer in 0..<config.numLayers {
+            let declared = try ["gate_proj", "up_proj", "down_proj"].map { role -> GGUFExpertBlockFormat? in
+                guard let scheme = ggufSchemes.first(where: {
+                    $0.key.hasSuffix(".layers.\(layer).mlp.switch_mlp.\(role)")
+                })?.value else { return nil }
+                guard let format = GGUFExpertBlockFormat(scheme: scheme) else {
+                    throw ModelError.unsupportedArchitecture(
+                        detail: "routed layer \(layer) \(role) is \(scheme), which no kernel here reads")
+                }
+                return format
+            }
+            if let gate = declared[0], let up = declared[1], let down = declared[2] {
+                guard gate == up else {
+                    throw ModelError.unsupportedArchitecture(
+                        detail: "routed layer \(layer): gate is \(gate.scheme) and up \(up.scheme); "
+                            + "the kernels need them alike")
+                }
+                layers[layer] = GGUFExpertFormats(gateUp: gate, down: down)
+            } else if declared.contains(where: { $0 != nil }) {
+                throw ModelError.indexCorrupt(
+                    detail: "routed layer \(layer) declares GGUF blocks for only some of gate, up and down")
+            }
+        }
+        return layers
+    }
+
     /// Routed-expert tensor shapes cross-checked against the packed layout.
     /// Layers in `nvfp4Layers` hold the checkpoint's NVFP4 instead of affine:
     /// E2M1 codes (U32 words, 16-byte aligned for the wide kernels), the E4M3
@@ -1041,7 +1079,8 @@ extension Model {
         layout: PackedExpertsLayout,
         config: ArchConfig,
         quant: ManifestQuant,
-        nvfp4Layers: Set<Int> = []
+        nvfp4Layers: Set<Int> = [],
+        ggufLayers: [Int: GGUFExpertFormats] = [:]
     ) throws {
         let routedShapes: [(String, Int, Int)] = [
             ("gate", config.moeIntermediateSize, config.hiddenSize),
@@ -1064,7 +1103,24 @@ extension Model {
             }
             for (role, rows, columns) in routedShapes {
                 let expectedRoles: [(String, String, [UInt32], Int?, UInt64, UInt64)]
-                if nvfp4Layers.contains(layer.layer) {
+                if let formats = ggufLayers[layer.layer] {
+                    // The GGUF's blocks, rows back to back; scales live inside
+                    // the blocks, so the role has no companions. Offsets are
+                    // 16-byte aligned like every expert region.
+                    let format = role == "down" ? formats.down : formats.gateUp
+                    guard let rowBytes = format.rowBytes(columns: columns) else {
+                        throw ModelError.indexCorrupt(
+                            detail: "routed layer \(layer.layer) \(role): \(columns) columns "
+                                + "are not whole \(format.scheme) blocks")
+                    }
+                    expectedRoles = [(role, "U32", [UInt32(rows), UInt32(columns)], nil,
+                                      UInt64(rows * rowBytes), 16)]
+                    for extra in ["\(role)_scales", "\(role)_biases"]
+                    where reference.subTensors[extra] != nil {
+                        throw ModelError.indexCorrupt(
+                            detail: "routed layer \(layer.layer) \(extra): GGUF experts carry no companions")
+                    }
+                } else if nvfp4Layers.contains(layer.layer) {
                     guard columns % 64 == 0 else {
                         throw ModelError.indexCorrupt(
                             detail: "routed layer \(layer.layer) \(role): NVFP4 needs columns in 64s")

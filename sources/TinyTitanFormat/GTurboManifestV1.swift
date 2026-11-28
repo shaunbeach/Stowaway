@@ -246,7 +246,11 @@ package struct GTurboManifestQuantV1: Codable, Equatable, Sendable {
             // assumes 4 or 8 bits per value (`32 / bits` lanes, `columns / 8`
             // packed words). Refusing here is the difference between a load
             // error and fluent nonsense.
-            guard GTurboManifestQuantSlotV1.supportedWeightBits.contains(slot.weightBits) else {
+            // A routed matrix kept in a GGUF's blocks names its format in
+            // `scheme`; the width is nominal there, and the kernel is chosen
+            // by the format, so any format this build reads is accepted.
+            guard GTurboManifestQuantSlotV1.supportedWeightBits.contains(slot.weightBits)
+                    || GGUFExpertBlockFormat(scheme: slot.scheme) != nil else {
                 throw DecodingError.dataCorruptedError(
                     forKey: key, in: dynamic,
                     debugDescription: "quant override for \(key.stringValue) declares "

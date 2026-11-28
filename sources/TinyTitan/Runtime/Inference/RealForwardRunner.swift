@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitanFormat
 import Metal
 
 public enum RDAdvicePolicyMode: String, Codable, Sendable, Equatable {
@@ -354,6 +355,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Per layer: routed experts stored as NVFP4 (read by the NVFP4 kernels)
     /// rather than affine. From the manifest's per-tensor schemes.
     let routedExpertNVFP4: [Bool]
+    /// Per layer: the GGUF block formats of routed experts installed from a
+    /// GGUF (read by the `*_gguf_*` kernels), nil elsewhere.
+    let routedExpertGGUF: [GGUFExpertFormats?]
     /// Buffers waited on through `inklingSpinner`, whose timestamps and error
     /// state are read once they are certainly complete.
     var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
@@ -565,6 +569,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
         let nvfp4Layers = model.routedExpertNVFP4Layers()
         self.routedExpertNVFP4 = nvfp4Layers
+        self.routedExpertGGUF = model.routedExpertGGUFLayers()
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
             ?? Self.defaultHotRodBudget(for: model.config.family,
                                         attentionBits: model.qoProjectionWeightBits,

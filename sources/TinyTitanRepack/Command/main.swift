@@ -7,6 +7,7 @@ private let usage = """
 Usage:
   TinyTitanRepack [--model <\(supportedModelNames)>] --output <model.gturbo> [--overwrite] [--resume]
   TinyTitanRepack --input-snapshot <affine-safetensors-dir> --model-id <id> --output <model.gturbo> [--overwrite]
+  TinyTitanRepack --input-gguf <model.gguf> --config-dir <original-repo-dir> --model-id <id> --output <model.gturbo> [--overwrite]
   TinyTitanRepack --discard-partial --output <model.gturbo>
   TinyTitanRepack --verify-install --input-gturbo <model.gturbo>
   TinyTitanRepack --help
@@ -20,6 +21,12 @@ authentication. A cancelled or interrupted download can be continued with
 --input-snapshot imports a completed local MLX-affine safetensors snapshot.
 It is intended for reproducibly derived sidecars such as Ornith's native MTP
 draft and does not support --resume because no network payload is involved.
+
+--input-gguf installs a llama.cpp GGUF of a supported architecture (qwen35moe:
+Qwen 3.5/3.6 35B-A3B, Ornith). Routed experts keep the GGUF's own blocks
+(Q3_K, Q4_K, Q5_K, Q6_K, Q8_0); the other weights are requantized to 8-bit.
+--config-dir holds the original model's config.json, tokenizer and chat
+template. A split GGUF is named by any of its shards.
 """
 
 private struct Arguments {
@@ -35,6 +42,8 @@ private struct Arguments {
     var localModelID: String?
     var draftHead = false
     var shareNgramTable = false
+    var inputGGUF: String?
+    var configDir: String?
 
     static func parse(_ values: [String]) throws -> Arguments {
         var parsed = Arguments()
@@ -74,11 +83,16 @@ private struct Arguments {
             case "--share-ngram-table":
                 parsed.shareNgramTable = true
                 index += 1
-            case "--output", "--input-gturbo", "--input-snapshot", "--model-id":
+            case "--output", "--input-gturbo", "--input-snapshot", "--model-id",
+                 "--input-gguf", "--config-dir":
                 guard index + 1 < values.count else {
                     throw ParseError.missingValue(flag)
                 }
-                if flag == "--output" {
+                if flag == "--input-gguf" {
+                    parsed.inputGGUF = values[index + 1]
+                } else if flag == "--config-dir" {
+                    parsed.configDir = values[index + 1]
+                } else if flag == "--output" {
                     parsed.output = values[index + 1]
                 } else if flag == "--input-gturbo" {
                     parsed.inputGTurbo = values[index + 1]
@@ -108,6 +122,10 @@ private struct Arguments {
                   !parsed.verifyInstall else {
                 throw ParseError.invalidMode("--discard-partial only accepts --output")
             }
+            return parsed
+        }
+        if parsed.inputGGUF != nil || parsed.configDir != nil {
+            try parsed.validateGGUFImport()
             return parsed
         }
         if parsed.inputSnapshot != nil || parsed.localModelID != nil {
@@ -146,6 +164,50 @@ private struct Arguments {
             }
         }
         return parsed
+    }
+}
+
+extension Arguments {
+    func validateGGUFImport() throws {
+        guard inputGGUF != nil else { throw ParseError.missingRequired("--input-gguf") }
+        guard configDir != nil else { throw ParseError.missingRequired("--config-dir") }
+        guard localModelID != nil else { throw ParseError.missingRequired("--model-id") }
+        guard output != nil else { throw ParseError.missingRequired("--output") }
+        guard inputSnapshot == nil, inputGTurbo == nil, !modelExplicit, !resume,
+              !discardPartial, !verifyInstall, !draftHead, !shareNgramTable else {
+            throw ParseError.invalidMode(
+                "GGUF import accepts only --input-gguf, --config-dir, --model-id, --output and --overwrite")
+        }
+    }
+}
+
+/// Converts the GGUF into a staged snapshot beside the output, imports that,
+/// and removes the staging directory once the install is complete.
+private func runGGUFImport(_ arguments: Arguments) async -> Int32 {
+    guard let gguf = arguments.inputGGUF, let configDir = arguments.configDir,
+          let modelID = arguments.localModelID, let output = arguments.output else { return 2 }
+    let staging = output + ".gguf-staging"
+    do {
+        let started = Date()
+        let converted = try GGUFSnapshotConverter.convert(gguf: gguf, configDir: configDir,
+                                                          stagingDir: staging)
+        print("Converted \(converted.tensorCount) tensors in \(Int(Date().timeIntervalSince(started))) s")
+        for layer in converted.expertLayers.keys.sorted() {
+            print("  layer \(layer) experts: \(converted.expertLayers[layer]!)")
+        }
+        if !converted.skippedTensors.isEmpty {
+            print("Left out \(converted.skippedTensors.count) tensors past the last layer (the MTP head)")
+        }
+        let result = try await RemoteStreamingRepacker.runLocalSnapshot(
+            options: LocalSnapshotRepackOptions(inputSnapshotDir: staging, outputDir: output,
+                                                modelID: modelID, overwrite: arguments.overwrite))
+        try? FileManager.default.removeItem(atPath: staging)
+        print("Installed GGUF")
+        print("Model: \(result.outputDir)")
+        return 0
+    } catch {
+        printError("GGUF import failed: \(error)\n(the staged snapshot is kept at \(staging))")
+        return 1
     }
 }
 
@@ -205,6 +267,10 @@ private func run(_ values: [String]) async -> Int32 {
             printError("verification failed: \(error)")
             return 1
         }
+    }
+
+    if arguments.inputGGUF != nil {
+        return await runGGUFImport(arguments)
     }
 
     if let input = arguments.inputSnapshot,

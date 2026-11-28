@@ -55,6 +55,9 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
 - **Any compatible checkpoint from a URL.** `tools/add_model.sh` checks a
   Hugging Face repo from its metadata alone, then downloads, converts,
   installs and verifies it on the drive you choose. See [Models](#models).
+- **GGUFs from Hugging Face.** `tools/add_gguf.sh` installs a llama.cpp GGUF
+  of Qwen 3.5/3.6 35B-A3B (Q3_K_S/M/L, Q4_K_S/M, Q5_K_S/M, Q6_K, Q8_0) and
+  keeps its K-quant experts as they are. See [GGUFs](#ggufs).
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
   deletes installs between an internal drive and an external one, re-verifying
   each move so the model still loads.
@@ -179,6 +182,30 @@ are not supported; Gemma 4 has its own path, below. An added model runs on the f
 without the golden baseline, profile row and ANE sidecar that the catalogue
 models have. [docs/adding-a-model.md](docs/adding-a-model.md) covers both
 paths.
+
+### GGUFs
+
+A llama.cpp GGUF of the same Qwen3.5-MoE 35B-A3B architecture installs with
+its own quantization: the routed experts keep the file's K-quant blocks
+(Q3_K, Q4_K, Q5_K, Q6_K or Q8_0, which covers the Q3_K_S/M/L, Q4_K_S/M,
+Q5_K_S/M, Q6_K and Q8_0 files most uploaders publish), and the rest of the
+model is requantized to 8-bit. The tokenizer and chat template come from the
+original model's repository.
+
+```bash
+tools/add_gguf.sh https://huggingface.co/<org>/<name>-GGUF       # lists the files, asks
+tools/add_model.sh <org>/<name>-GGUF --gguf-file <file>.gguf     # the same, via add-model
+python3 tools/gguf_check.py <file or resolve URL>                # the check alone
+```
+
+The check reads the chosen file's header with a range request and refuses
+anything else before downloading: Unsloth's "UD" files use IQ formats for
+their experts (IQ3_XXS, IQ4_XS), which are not supported yet. Allow about three
+times the file's size free while it installs. Measured on Qwen 3.6 (bartowski's
+Q3_K_M, KLD against Q8 over 8k tokens): 0.053, against 0.018 for the
+calibrated 4-bit and 0.073 for the plain MLX 4-bit, with experts 84% of the
+4-bit size. [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the
+details and what is still open.
 
 ### MiniCPM-V 4.7 and LFM2.5
 

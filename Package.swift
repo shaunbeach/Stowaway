@@ -199,7 +199,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TinyTitanTests",
-            dependencies: ["TinyTitan", "TinyTitanValidationSupport", "TinyTitanRepackCore", "TinyTitanCLICore"],
+            dependencies: ["TinyTitan", "TinyTitanFormat", "TinyTitanValidationSupport", "TinyTitanRepackCore", "TinyTitanCLICore"],
             path: "tests/TinyTitan",
             resources: [.copy("Tokenization/Fixtures"),
                         .copy("Runtime/qwen38_tensor_names.txt"),
