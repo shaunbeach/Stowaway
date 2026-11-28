@@ -178,6 +178,23 @@ footprint figure after each reply (`GET /metrics`), two interleaved rounds.
 
 ## Tried and left out
 
+**Shaving the CPU's part of each layer visit. Measured 2026-11-28, nothing
+worth changing.** NVFP4, `--hotrod`, 48 slots, a 4.2k-token prompt, 256
+tokens (~12 tok/s, 83 ms a token, ~59 ms of it GPU). Of the ~0.29 ms the GPU
+idles between each router and its experts (12.7 ms a token), temporary
+per-step timers put ~1.9 ms a token on the CPU (cache plan 0.56, `F_RDADVISE`
+0.53, the HotRod rule 0.30, encoding ~0.4) and ~10 ms on the SSD: 8.5 ms of
+synchronous reads for experts HotRod will not stand in for (rank 0), 1.5 ms
+waiting on prefetches. The attention side's encoding (~210 us a visit) runs
+while the GPU works through the stages already committed; the GPU waits on it
+~0.45 ms a token. The read hints pay for themselves: with
+`TINYTITAN_RDADVISE_POLICY=off` the SSD wait rose ~2 ms a token and decode
+fell in both interleaved rounds (11.71 -> 11.47, 12.06 -> 11.65 tok/s). What
+CPU is left (~1.3 ms) is below run-to-run noise (~3%). It also means expert
+selection on the GPU would save only that CPU share unless it stands in for
+the missing rank-0 experts too; the lever is fewer misses (more slots, better
+prefetch) or more stand-ins (a quality cost).
+
 **One command buffer per token (upstream TinyTitan's event routing,
 `fd29609c`). Skipped 2026-11-28, measured, not built.** Upstream encodes a
 whole decode token as one command buffer: at each router the GPU signals an
