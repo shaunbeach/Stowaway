@@ -36,6 +36,18 @@ struct ServerPromptCacheEntry: Codable, Sendable, Equatable {
     /// token -- so an entry matches only a request that starts with the same
     /// images. Nil for a text-only entry.
     var imageDigests: [String]? = nil
+    /// Nil for a finished turn. `.systemPrefix` is a save point taken while a
+    /// prompt was read, at the end of its system/developer messages and
+    /// tools: its KV holds `kvBackedTokenIDs` exactly, with nothing left
+    /// uncommitted, and it matches any later prompt that starts with those
+    /// tokens -- a new conversation with the same system prompt and tools.
+    var kind: ServerPromptCacheEntryKind? = nil
+
+    var isSystemPrefix: Bool { kind == .systemPrefix }
+}
+
+enum ServerPromptCacheEntryKind: String, Codable, Sendable, Equatable {
+    case systemPrefix = "system-prefix"
 }
 
 enum ServerPromptCacheMatch: Sendable, Equatable {
@@ -56,7 +68,64 @@ struct ServerPromptCache: Sendable {
          entries: [ServerPromptCacheEntry] = []) {
         precondition(maximumEntries > 0, "maximumEntries must be positive")
         self.maximumEntries = maximumEntries
-        self.entries = Array(entries.suffix(maximumEntries))
+        // System-prefix save points are kept beside the turns, not counted
+        // against them: a few turns of one conversation must not push out the
+        // prefix every new conversation starts from.
+        let turns = entries.filter { !$0.isSystemPrefix }.suffix(maximumEntries)
+        let prefixes = entries.filter(\.isSystemPrefix).suffix(Self.maximumSystemPrefixEntries)
+        self.entries = entries.filter { entry in
+            turns.contains { $0.id == entry.id } || prefixes.contains { $0.id == entry.id }
+        }
+    }
+
+    /// System-prefix save points kept at once, oldest out first.
+    static let maximumSystemPrefixEntries = 2
+
+    /// Whether a system-prefix save point for exactly `tokenIDs` is held.
+    func hasSystemPrefix(domain: ServerPromptCacheDomain,
+                         tools: [GFTokenizer.FunctionDefinition],
+                         tokenIDs: [Int32]) -> Bool {
+        entries.contains {
+            $0.isSystemPrefix && $0.domain == domain && $0.tools == tools
+                && $0.kvBackedTokenIDs == tokenIDs
+        }
+    }
+
+    /// Records a system-prefix save point for a prompt whose first
+    /// `tokenIDs.count` tokens are `leadingMessages` (its system/developer
+    /// messages) rendered with `tools`. Nil when one is already held.
+    @discardableResult
+    mutating func publishSystemPrefix(
+        domain: ServerPromptCacheDomain,
+        leadingMessages: [GFTokenizer.Message],
+        tools: [GFTokenizer.FunctionDefinition],
+        tokenIDs: [Int32]
+    ) -> ServerPromptCachePublication? {
+        guard !tokenIDs.isEmpty,
+              !hasSystemPrefix(domain: domain, tools: tools, tokenIDs: tokenIDs) else {
+            return nil
+        }
+        let entry = ServerPromptCacheEntry(
+            id: UUID(),
+            domain: domain,
+            inputMessages: leadingMessages,
+            tools: tools,
+            // No turn was generated; the empty turn is never compared, because
+            // a system prefix matches by its tokens alone.
+            assistantTurn: CachedAssistantTurn(
+                message: GFTokenizer.Message(role: .assistant, content: ""),
+                rawStopReason: .endOfTurn),
+            kvBackedTokenIDs: tokenIDs,
+            uncommittedBoundaryTokenIDs: [],
+            kvPosition: tokenIDs.count,
+            kind: .systemPrefix)
+        entries.append(entry)
+        var evicted: [UUID] = []
+        while entries.filter(\.isSystemPrefix).count > Self.maximumSystemPrefixEntries,
+              let oldest = entries.firstIndex(where: \.isSystemPrefix) {
+            evicted.append(entries.remove(at: oldest).id)
+        }
+        return ServerPromptCachePublication(entry: entry, evictedEntryIDs: evicted)
     }
 
     mutating func invalidate() {
@@ -124,8 +193,9 @@ struct ServerPromptCache: Sendable {
         }.map(\.id)
         entries.removeAll { evicted.contains($0.id) }
         entries.append(entry)
-        while entries.count > maximumEntries {
-            evicted.append(entries.removeFirst().id)
+        while entries.filter({ !$0.isSystemPrefix }).count > maximumEntries,
+              let oldest = entries.firstIndex(where: { !$0.isSystemPrefix }) {
+            evicted.append(entries.remove(at: oldest).id)
         }
         return ServerPromptCachePublication(
             entry: entry,
@@ -137,17 +207,19 @@ struct ServerPromptCache: Sendable {
         request: ValidatedChatRequest,
         renderedPromptIDs: [Int32],
         tokenizer: GFTokenizer,
-        imageDigests: [String] = []
+        imageDigests: [String] = [],
+        isUsable: (ServerPromptCacheEntry) -> Bool = { _ in true }
     ) -> ServerPromptCacheMatch {
         var best: (index: Int, effective: [Int32], cached: Int)?
         for (index, entry) in entries.enumerated() {
             let entryImages = entry.imageDigests ?? []
-            guard entry.domain == domain,
+            guard isUsable(entry),
+                  entry.domain == domain,
                   entry.tools == request.tools,
                   imageDigests.starts(with: entryImages),
                   entry.kvPosition == entry.kvBackedTokenIDs.count,
                   entry.kvPosition > 0,
-                  entry.uncommittedBoundaryTokenIDs.count == 1,
+                  entry.isSystemPrefix || entry.uncommittedBoundaryTokenIDs.count == 1,
                   let candidate = match(
                     entry: entry,
                     request: request,
@@ -172,6 +244,18 @@ struct ServerPromptCache: Sendable {
         renderedPromptIDs: [Int32],
         tokenizer: GFTokenizer
     ) -> (effective: [Int32], cached: Int)? {
+        if entry.isSystemPrefix {
+            // A save point inside a prompt: every token of it is in the KV, so
+            // a prompt that starts with it resumes there -- and must go past
+            // it, since nothing would be left to read for the next token.
+            guard entry.kvPosition == entry.kvBackedTokenIDs.count,
+                  entry.kvPosition > 0,
+                  renderedPromptIDs.count > entry.kvPosition,
+                  renderedPromptIDs.starts(with: entry.kvBackedTokenIDs) else {
+                return nil
+            }
+            return (renderedPromptIDs, entry.kvPosition)
+        }
         guard entry.kvPosition == entry.kvBackedTokenIDs.count,
               entry.kvPosition > 0,
               entry.uncommittedBoundaryTokenIDs.count == 1 else {

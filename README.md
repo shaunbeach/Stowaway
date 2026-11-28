@@ -40,6 +40,18 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   collapses as the conversation grows.
 - **Fewer re-reads in agent use.** The prompt cache resumes after tool calls
   for ChatML models instead of re-reading the whole conversation.
+- **Save points in the prompt cache.** A fresh prompt with a long system part
+  (1,024 tokens or more, tools included) is read in two steps and the state
+  at the end of the system part is kept, so a new conversation with the same
+  system prompt and tools reads only its own messages (Inkling 2: 37.8 s ->
+  1.4 s for a 4,353-token prompt). On Inkling 2 the turn before the newest is
+  kept as well when its snapshot already exists, so an edited or regenerated
+  last message resumes there instead of re-reading the conversation; it is
+  dropped rather than written to the SSD if RAM pushes it out. Restoring is
+  exact; on Inkling the request that takes the system save point writes what
+  a cached continuation would (its prompt is read in two parts), on Ornith
+  exactly what an uncached read writes. `TINYTITAN_SYSTEM_CHECKPOINT=0` and
+  `TINYTITAN_EDIT_CHECKPOINT=0` turn them off.
 - **Any compatible checkpoint from a URL.** `tools/add_model.sh` checks a
   Hugging Face repo from its metadata alone, then downloads, converts,
   installs and verifies it on the drive you choose. See [Models](#models).

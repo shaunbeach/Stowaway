@@ -114,6 +114,35 @@ struct ServerPromptStateStoreTests {
         #expect(restored.snapshot == firstSnapshot)
     }
 
+    /// A snapshot marked to discard on eviction (the edit save point) is
+    /// dropped, not written to disk, when RAM pushes it out; an unmarked one
+    /// still spills.
+    @Test func aDiscardMarkedSnapshotIsDroppedNotSpilled() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = ServerPromptCacheStorageConfiguration(
+            memoryLimitBytes: 10, diskDirectory: root, diskLimitBytes: 1_024)
+        let store = try ServerPromptStateStore(configuration: configuration)
+        let kept = makeEntry(tokens: [1])
+        _ = await store.save(entry: kept, snapshot: makeSnapshot(
+            position: 1, payload: Data(repeating: 1, count: 6)))
+        store.markDiscardOnEviction(kept.id)
+        let next = makeEntry(tokens: [2])
+        let saved = await store.save(entry: next, snapshot: makeSnapshot(
+            position: 1, payload: Data(repeating: 2, count: 6)))
+        #expect(saved.diskBytes == 0, "the marked snapshot was not written")
+        #expect(!store.contains(kept.id))
+        #expect(store.contains(next.id))
+
+        // Unmarked, the same push spills as before.
+        let third = makeEntry(tokens: [3])
+        let spilled = await store.save(entry: third, snapshot: makeSnapshot(
+            position: 1, payload: Data(repeating: 3, count: 6)))
+        #expect(spilled.diskBytes == 6)
+        #expect(store.contains(next.id))
+        #expect(store.contains(third.id))
+    }
+
     /// What is only in RAM is written out when the store goes away (server
     /// shutdown, model unload), so the next store finds it on disk.
     @Test func memoryOnlySnapshotIsFlushedToDiskOnRelease() async throws {

@@ -86,6 +86,9 @@ final class ServerPromptStateStore: @unchecked Sendable {
         var disk: [UUID: DiskRecord] = [:]
         var diskLRU: [UUID] = []
         var diskBytes = 0
+        /// RAM snapshots that are dropped, not written to disk, when they are
+        /// pushed out of RAM or the store goes away (`markDiscardOnEviction`).
+        var discardOnEviction: Set<UUID> = []
     }
 
     private let configuration: ServerPromptCacheStorageConfiguration
@@ -209,6 +212,18 @@ final class ServerPromptStateStore: @unchecked Sendable {
     /// `save`, on the calling thread: for a session that is going away.
     func saveNow(entry: ServerPromptCacheEntry, snapshot: InferenceStateSnapshot) {
         _ = diskQueue.sync { saveSync(entry: entry, snapshot: snapshot) }
+    }
+
+    /// Marks `entryID`'s RAM snapshot to be dropped rather than written to
+    /// disk when it is pushed out of RAM. For a snapshot kept only while it
+    /// costs nothing: the turn before the newest one, held so an edited or
+    /// regenerated last message can resume, never adds an SSD write. A
+    /// snapshot already on disk is left alone.
+    func markDiscardOnEviction(_ entryID: UUID) {
+        state.withLock { state in
+            guard state.memory[entryID] != nil, state.disk[entryID] == nil else { return }
+            state.discardOnEviction.insert(entryID)
+        }
     }
 
     /// Drops `entryIDs` after every save queued so far, so one still being
@@ -352,6 +367,7 @@ final class ServerPromptStateStore: @unchecked Sendable {
                 }
                 state.memoryEntries.removeValue(forKey: id)
                 state.memoryLRU.removeAll { $0 == id }
+                state.discardOnEviction.remove(id)
                 if let record = state.disk.removeValue(forKey: id) {
                     state.diskBytes -= record.metadata.descriptor.payloadBytes
                     directories.append(record.directory)
@@ -396,7 +412,8 @@ final class ServerPromptStateStore: @unchecked Sendable {
     private func spill(_ evicted: [EvictedSnapshot], touch: Bool = true) -> String? {
         var firstError: String?
         for item in evicted {
-            guard let entry = item.entry,
+            let discard = state.withLock { $0.discardOnEviction.remove(item.id) != nil }
+            guard !discard, let entry = item.entry,
                   fitsDisk(item.snapshot),
                   state.withLock({ $0.disk[item.id] == nil }) else { continue }
             do {
@@ -414,7 +431,8 @@ final class ServerPromptStateStore: @unchecked Sendable {
     deinit {
         let pending = state.withLock { state in
             state.memoryLRU.compactMap { id -> EvictedSnapshot? in
-                guard state.disk[id] == nil, let snapshot = state.memory[id] else {
+                guard state.disk[id] == nil, !state.discardOnEviction.contains(id),
+                      let snapshot = state.memory[id] else {
                     return nil
                 }
                 return EvictedSnapshot(id: id, entry: state.memoryEntries[id],

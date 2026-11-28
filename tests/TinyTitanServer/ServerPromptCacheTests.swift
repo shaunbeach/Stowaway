@@ -512,6 +512,117 @@ struct ServerPromptCacheTests {
     /// The post-strip view swaps only the messages and tools; every other
     /// validated field must survive, or the cached turn would silently change
     /// sampling or streaming behavior.
+    /// A system-prefix save point matches by its tokens: any prompt that
+    /// starts with them and goes past them resumes there, whatever comes
+    /// after; one that stops at them, or differs inside them, does not.
+    @Test func aSystemPrefixMatchesAnyLongerPromptThatStartsWithIt() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let system = [GFTokenizer.Message(role: .system, content: "rules")]
+        let prefix: [Int32] = Array(1...40)
+        var cache = ServerPromptCache(maximumEntries: 4)
+        let published = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                                  tools: [], tokenIDs: prefix)
+        #expect(published != nil)
+        #expect(cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                          tools: [], tokenIDs: prefix) == nil,
+                "the same prefix is not saved twice")
+        #expect(cache.hasSystemPrefix(domain: domain, tools: [], tokenIDs: prefix))
+
+        let newChat = request(messages: system + [GFTokenizer.Message(role: .user, content: "hi")])
+        let longer = prefix + [500, 501, 502]
+        guard case .hit(let id, let effective, let cached) = cache.match(
+            domain: domain, request: newChat, renderedPromptIDs: longer,
+            tokenizer: tokenizer) else {
+            Issue.record("expected a system-prefix hit")
+            return
+        }
+        #expect(id == published?.entry.id)
+        #expect(cached == prefix.count)
+        #expect(effective == longer)
+
+        // Exactly the prefix leaves nothing to read; a change inside it misses;
+        // different tools miss.
+        #expect(cache.match(domain: domain, request: newChat, renderedPromptIDs: prefix,
+                            tokenizer: tokenizer) == .miss)
+        var changed = longer
+        changed[10] = 999
+        #expect(cache.match(domain: domain, request: newChat, renderedPromptIDs: changed,
+                            tokenizer: tokenizer) == .miss)
+        let tool = GFTokenizer.FunctionDefinition(name: "t", description: "d",
+                                                  parameters: .object([:]))
+        #expect(cache.match(domain: domain, request: request(messages: newChat.messages, tools: [tool]),
+                            renderedPromptIDs: longer,
+                            tokenizer: tokenizer) == .miss)
+    }
+
+    /// An entry the caller cannot resume (no snapshot, not live) is passed
+    /// over for the next best one instead of being chosen and failing.
+    @Test func anUnusableEntryFallsThroughToTheNextBest() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let system = [GFTokenizer.Message(role: .system, content: "rules")]
+        var cache = ServerPromptCache(maximumEntries: 4)
+        let short = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                              tools: [], tokenIDs: [1, 2, 3])
+        let long = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                             tools: [], tokenIDs: [1, 2, 3, 4, 5])
+        let newChat = request(messages: system + [GFTokenizer.Message(role: .user, content: "hi")])
+        let prompt: [Int32] = [1, 2, 3, 4, 5, 6, 7]
+        guard case .hit(let first, _, 5) = cache.match(
+            domain: domain, request: newChat, renderedPromptIDs: prompt, tokenizer: tokenizer) else {
+            Issue.record("expected the longer prefix"); return
+        }
+        #expect(first == long?.entry.id)
+        guard case .hit(let second, _, 3) = cache.match(
+            domain: domain, request: newChat, renderedPromptIDs: prompt, tokenizer: tokenizer,
+            isUsable: { $0.id != long?.entry.id }) else {
+            Issue.record("expected the shorter prefix"); return
+        }
+        #expect(second == short?.entry.id)
+    }
+
+    /// Turns of one conversation do not push out the system prefixes, and the
+    /// prefixes keep their own small limit.
+    @Test func systemPrefixesAreKeptApartFromTurns() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        var cache = ServerPromptCache(maximumEntries: 2)
+        let system = [GFTokenizer.Message(role: .system, content: "rules")]
+        let first = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                              tools: [], tokenIDs: [1, 2, 3])
+        for turn in 0..<5 {
+            let turnRequest = request(messages: [GFTokenizer.Message(role: .user, content: "q\(turn)")])
+            let prompt = tokenizer.encode(try tokenizer.applyChatTemplate(turnRequest.messages),
+                                          addBOS: false)
+            cache.publish(domain: domain, request: turnRequest, content: "a", calls: [],
+                          result: rawResult(prompt: prompt, kvBacked: prompt + [7],
+                                            boundary: tokenizer.endOfTurnID, reason: .endOfTurn))
+        }
+        #expect(cache.entries.filter { !$0.isSystemPrefix }.count == 2)
+        #expect(cache.entries.contains { $0.id == first?.entry.id })
+
+        _ = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                      tools: [], tokenIDs: [4, 5, 6])
+        let third = cache.publishSystemPrefix(domain: domain, leadingMessages: system,
+                                              tools: [], tokenIDs: [7, 8, 9])
+        #expect(third?.evictedEntryIDs == [first!.entry.id])
+        #expect(cache.entries.filter(\.isSystemPrefix).count
+                == ServerPromptCache.maximumSystemPrefixEntries)
+    }
+
+    /// The new field decodes as a turn from records written before it.
+    @Test func anEntryWithoutAKindDecodesAsATurn() throws {
+        var cache = ServerPromptCache(maximumEntries: 2)
+        let publication = cache.publishSystemPrefix(
+            domain: domain, leadingMessages: [], tools: [], tokenIDs: [1, 2])
+        let published = try #require(publication)
+        let data = try JSONEncoder().encode(published.entry)
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["kind"] as? String == "system-prefix")
+        object.removeValue(forKey: "kind")
+        let old = try JSONDecoder().decode(ServerPromptCacheEntry.self,
+                                           from: JSONSerialization.data(withJSONObject: object))
+        #expect(old.kind == nil && !old.isSystemPrefix)
+    }
+
     @Test func replacingMessagesPreservesTheRestOfTheRequest() {
         let original = request(
             messages: [GFTokenizer.Message(role: .user, content: "hi")],

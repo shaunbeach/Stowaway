@@ -426,6 +426,20 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// saved once the session has been quiet, or as it is released, instead of
     /// after every reply (see `deferSnapshot`).
     private var deferredSnapshot: ServerPromptCacheEntry?
+    /// The turn before the newest one in the active conversation, kept as a
+    /// save point so an edited or regenerated last message resumes there
+    /// instead of re-reading the conversation (`dropSuperseded`).
+    private var editCheckpointEntryID: UUID?
+    /// `TINYTITAN_EDIT_CHECKPOINT=0` drops the turn before the newest, as
+    /// before; `TINYTITAN_SYSTEM_CHECKPOINT=0` takes no system-prefix save
+    /// points.
+    private static let editCheckpointsEnabled =
+        ProcessInfo.processInfo.environment["TINYTITAN_EDIT_CHECKPOINT"] != "0"
+    private static let systemCheckpointsEnabled =
+        ProcessInfo.processInfo.environment["TINYTITAN_SYSTEM_CHECKPOINT"] != "0"
+    /// A system prefix shorter than this costs little to read again, so no
+    /// save point is taken for it.
+    static let systemCheckpointMinimumTokens = 1_024
     private static let deferredSnapshotDelay: Duration = .seconds(20)
     /// Concise-mode system prompt injected into every completion, or nil when
     /// concise mode is off. Selected per quantization (see ConcisePrompt).
@@ -993,7 +1007,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         renderTokenizer: GFTokenizer
     ) throws -> (promptIDs: [Int32],
                  cacheRequest: ValidatedChatRequest,
-                 needsToolTemplate: Bool) {
+                 needsToolTemplate: Bool,
+                 renderMessages: [GFTokenizer.Message],
+                 renderTools: [GFTokenizer.FunctionDefinition]) {
         let filteredMessages: [GFTokenizer.Message]
         let filteredTools: [GFTokenizer.FunctionDefinition]
         var stripStats: CLIStrip.Stats?
@@ -1038,7 +1054,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 param: "messages",
                 code: "context_length_exceeded")
         }
-        return (promptIDs, cacheRequest, needsToolTemplate)
+        return (promptIDs, cacheRequest, needsToolTemplate, effectiveMessages, filteredTools)
     }
 
     /// The request validator writes Qwen's image placeholder; a Gemma 4
@@ -1228,7 +1244,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
                 tokenizer: tokenizer,
-                imageDigests: imageDigests) {
+                imageDigests: imageDigests,
+                isUsable: resumableEntryFilter()) {
             case .miss:
                 activePromptCacheEntryID = nil
                 effectivePromptIDs = promptIDs
@@ -1501,6 +1518,19 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if let visionInput {
             try runner.attachVision(visionInput)
         }
+        // A fresh read of a prompt with a long system part stops at its end
+        // once, so a later conversation with the same system prompt and tools
+        // starts from there.
+        let systemCheckpoint = planSystemCheckpoint(
+            start: activeStart,
+            producer: activeProducer,
+            promptIDs: activePromptIDs,
+            renderTokenizer: renderTokenizer,
+            renderMessages: prepared.renderMessages,
+            renderTools: prepared.renderTools,
+            usesToolTemplate: needsToolTemplate,
+            cacheRequest: cacheRequest,
+            hasImages: !request.images.isEmpty)
         let generationStartedAt = ContinuousClock.now
         let result = try await runRawCompletion(
             producer: activeProducer,
@@ -1512,6 +1542,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             prefillConfig: prefillConfig,
             start: activeStart,
             slot: slot,
+            checkpoint: systemCheckpoint,
             // A watchdog stop is polled here, between tokens, alongside the
             // stop-string matcher's own flag.
             shouldStop: { @Sendable in state.shouldStop || watchdogs.wantsStop }) { @Sendable progress in
@@ -1772,13 +1803,157 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
     }
 
+    /// Which entries a multi-prefix lookup may choose: the live one, or one
+    /// whose snapshot the store still holds. An entry whose snapshot was
+    /// dropped (the edit save point pushed out of RAM, or any snapshot a
+    /// RAM-only store evicted) would fail its restore and cost a full read,
+    /// when a shorter usable entry was there.
+    private func resumableEntryFilter() -> (ServerPromptCacheEntry) -> Bool {
+        let liveEntryID = activePromptCacheEntryID
+        let livePosition = runner.continuationPosition
+        let store = promptStateStore
+        return { entry in
+            (entry.id == liveEntryID && entry.kvPosition == livePosition)
+                || store?.contains(entry.id) == true
+        }
+    }
+
+    /// Called when `entry` (a new turn) continues `previous`. A model with
+    /// large snapshots keeps only the newest state of a conversation, so the
+    /// older one goes -- except the turn just before the newest, when its
+    /// snapshot already exists: that is the state an edited or regenerated
+    /// last message resumes from. Keeping it adds no SSD write: one already on
+    /// disk stays there, and one in RAM is dropped rather than written out if
+    /// it is pushed out of RAM. Whichever save point it replaces goes.
     private func dropSuperseded(by entry: ServerPromptCacheEntry, previous: UUID?) {
         guard let previous, previous != entry.id,
               let older = promptCache.entry(id: previous),
+              !older.isSystemPrefix,
               older.domain == entry.domain,
               entry.kvBackedTokenIDs.starts(with: older.kvBackedTokenIDs) else { return }
+        // The save point two turns back is no longer what an edit needs.
+        if let earlier = editCheckpointEntryID, earlier != previous,
+           let earlierEntry = promptCache.entry(id: earlier),
+           older.kvBackedTokenIDs.starts(with: earlierEntry.kvBackedTokenIDs) {
+            promptCache.remove(entryIDs: [earlier])
+            promptStateStore?.removeAfterPendingSaves(entryIDs: [earlier])
+            editCheckpointEntryID = nil
+        }
+        if Self.editCheckpointsEnabled, let promptStateStore, promptStateStore.contains(previous) {
+            promptStateStore.markDiscardOnEviction(previous)
+            editCheckpointEntryID = previous
+            print("Stowaway prompt_cache edit_checkpoint tokens=\(older.kvPosition) "
+                  + "entry=\(previous.uuidString.lowercased())")
+            return
+        }
         promptCache.remove(entryIDs: [previous])
         promptStateStore?.removeAfterPendingSaves(entryIDs: [previous])
+    }
+
+    /// Where the system part of a prompt ends: the tokens its leading
+    /// system/developer messages and tools render to, up to where the first
+    /// other message's content begins. Found by rendering that prefix with two
+    /// different stand-in user messages and taking the tokens they share, so
+    /// it holds for any chat template; then checked against `promptIDs`. Nil
+    /// when the prompt has no message after its system part or the shared
+    /// part is shorter than `systemCheckpointMinimumTokens`.
+    private func systemPrefixLength(
+        renderTokenizer: GFTokenizer,
+        messages: [GFTokenizer.Message],
+        tools: [GFTokenizer.FunctionDefinition],
+        usesToolTemplate: Bool,
+        promptIDs: [Int32]
+    ) -> Int? {
+        let leading = Array(messages.prefix { $0.role == .system || $0.role == .developer })
+        guard leading.count < messages.count else { return nil }
+        func probe(_ text: String) -> [Int32]? {
+            try? encodePrompt(with: renderTokenizer,
+                              messages: leading + [GFTokenizer.Message(role: .user, content: text)],
+                              tools: tools,
+                              usesToolTemplate: usesToolTemplate)
+        }
+        guard let first = probe("a"), let second = probe("b") else { return nil }
+        var shared = 0
+        let limit = min(first.count, second.count, promptIDs.count)
+        while shared < limit, first[shared] == second[shared], first[shared] == promptIDs[shared] {
+            shared += 1
+        }
+        guard shared >= Self.systemCheckpointMinimumTokens, shared < promptIDs.count else { return nil }
+        return shared
+    }
+
+    /// The system-prefix save point a request should take while its prompt is
+    /// read, or nil: only on a fresh read (nothing restored) by the runner, of
+    /// a text prompt, with the multi-prefix cache and a store to keep it in,
+    /// when the system part is long enough and not already saved.
+    private func planSystemCheckpoint(
+        start: RawCompletionStart,
+        producer: any LogitProducer,
+        promptIDs: [Int32],
+        renderTokenizer: GFTokenizer,
+        renderMessages: [GFTokenizer.Message],
+        renderTools: [GFTokenizer.FunctionDefinition],
+        usesToolTemplate: Bool,
+        cacheRequest: ValidatedChatRequest,
+        hasImages: Bool
+    ) -> RawCompletionCheckpoint? {
+        guard Self.systemCheckpointsEnabled, start == .reset, !hasImages,
+              producer is RealForwardRunner, mtpDecoder == nil,
+              promptCacheMode == .multiPrefix, promptStateStore != nil,
+              let length = systemPrefixLength(renderTokenizer: renderTokenizer,
+                                              messages: renderMessages,
+                                              tools: renderTools,
+                                              usesToolTemplate: usesToolTemplate,
+                                              promptIDs: promptIDs) else { return nil }
+        let tokens = Array(promptIDs.prefix(length))
+        let tools = cacheRequest.tools
+        guard !promptCache.hasSystemPrefix(domain: promptCacheDomain, tools: tools,
+                                           tokenIDs: tokens) else { return nil }
+        let leading = Array(cacheRequest.messages.prefix {
+            $0.role == .system || $0.role == .developer
+        })
+        return RawCompletionCheckpoint(position: length) { [weak self] in
+            await self?.storeSystemPrefixCheckpoint(tokenIDs: tokens,
+                                                    leadingMessages: leading,
+                                                    tools: tools)
+        }
+    }
+
+    /// Captures the runner's state, which holds exactly `tokenIDs` (the system
+    /// part of the prompt being read), as a system-prefix save point.
+    private func storeSystemPrefixCheckpoint(
+        tokenIDs: [Int32],
+        leadingMessages: [GFTokenizer.Message],
+        tools: [GFTokenizer.FunctionDefinition]
+    ) {
+        guard let promptStateStore,
+              runner.continuationPosition == tokenIDs.count,
+              let publication = promptCache.publishSystemPrefix(
+                domain: promptCacheDomain,
+                leadingMessages: leadingMessages,
+                tools: tools,
+                tokenIDs: tokenIDs) else { return }
+        promptStateStore.remove(entryIDs: publication.evictedEntryIDs)
+        let entry = publication.entry
+        do {
+            let snapshot = try runner.captureInferenceState(
+                maximumBytes: promptStateStore.maximumSnapshotBytes)
+            guard snapshot.descriptor.position == entry.kvPosition else {
+                throw InferenceStateSnapshotError.invalidPosition(snapshot.descriptor.position)
+            }
+            PromptCacheWrites.shared.enter()
+            Task.detached(priority: .utility) { [promptStateStore] in
+                defer { PromptCacheWrites.shared.leave() }
+                let saved = await promptStateStore.save(entry: entry, snapshot: snapshot)
+                print("Stowaway prompt_cache system_checkpoint tokens=\(entry.kvPosition) "
+                      + "state_bytes=\(snapshot.payload.count) ram_bytes=\(saved.memoryBytes) "
+                      + "disk_bytes=\(saved.diskBytes) entry=\(entry.id.uuidString.lowercased())")
+            }
+        } catch {
+            FileHandle.standardError.write(Data(
+                ("Stowaway prompt_cache system_checkpoint_failed error=\(error)\n").utf8))
+            promptCache.remove(entryIDs: [entry.id])
+        }
     }
 
     /// Saves `entry`'s snapshot once nothing has run for a while. Until then

@@ -17,6 +17,21 @@ public enum RawCompletionStart: Sendable, Equatable {
     case resume(cachedPromptTokens: Int)
 }
 
+/// A point inside the prompt where the caller wants the state: prefill stops
+/// after token `position - 1`, awaits `capture` (which may snapshot the
+/// producer's state, now holding exactly the first `position` tokens), then
+/// reads the rest. Honoured only by the chunked prefill of slot 0, and only
+/// when the position lies strictly inside the tokens still to be read.
+public struct RawCompletionCheckpoint: Sendable {
+    public let position: Int
+    public let capture: @Sendable () async -> Void
+
+    public init(position: Int, capture: @escaping @Sendable () async -> Void) {
+        self.position = position
+        self.capture = capture
+    }
+}
+
 public struct RawDecodeResult: Sendable {
     public let prefillTokens: Int
     public let cachedPromptTokens: Int
@@ -96,6 +111,7 @@ public func runRawCompletion(producer: any LogitProducer,
                              prefillConfig: PrefillRuntimeConfig = .defaultChunked,
                              start: RawCompletionStart = .reset,
                              slot: Int = 0,
+                             checkpoint: RawCompletionCheckpoint? = nil,
                              shouldStop: () -> Bool = { false },
                              onProgress: (RawDecodeProgress) -> Void) async throws -> RawDecodeResult {
     if let mtp = producer as? StreamingMTPDecoder {
@@ -205,13 +221,36 @@ public func runRawCompletion(producer: any LogitProducer,
         // producer without the conformance falls through to plain `.chunked`.
         let chunked = producer as! any ChunkedPrefillRunner
         let mode: PrefillOutputMode = fusedGreedy ? .greedyIfAvailable : .logits
-        let result = try await chunked.prefillChunked(tokens: prefillTokens,
+        if let checkpoint, slot == 0,
+           checkpoint.position > position, checkpoint.position < promptIds.count {
+            // Read up to the checkpoint, hand the state over, then go on. The
+            // head's output (logits or a greedy token for its last row) is
+            // never used: the rest of the prompt writes the one that counts.
+            let headStart = position
+            let head = try await chunked.prefillChunked(
+                tokens: promptIds[position..<checkpoint.position],
+                startPosition: position,
+                slot: slot,
+                outputMode: mode,
+                config: prefillConfig,
+                into: scratch.logits) { done in
+                    onProgress(.prefill(done: headStart + done, total: promptIds.count))
+                }
+            guard head.newPosition == checkpoint.position else {
+                throw PrefillError.prefillCursorMismatch(
+                    "checkpoint prefill ended at \(head.newPosition), expected \(checkpoint.position)")
+            }
+            position = head.newPosition
+            await checkpoint.capture()
+        }
+        let restStart = position
+        let result = try await chunked.prefillChunked(tokens: promptIds[position...],
                                                       startPosition: position,
                                                       slot: slot,
                                                       outputMode: mode,
                                                       config: prefillConfig,
                                                       into: scratch.logits) { done in
-            onProgress(.prefill(done: cachedPromptTokens + done, total: promptIds.count))
+            onProgress(.prefill(done: restStart + done, total: promptIds.count))
         }
         if mode == .logits, result.seed != .logitsWritten {
             throw PrefillError.unsupportedPrefillSeed(
