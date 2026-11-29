@@ -336,7 +336,8 @@ What differs from upstream's server (the audit record is
   reports `thinking_tokens=` and `budget_hit=`, so a budget can be chosen from
   how long a model really thinks: keep a log (`stowaway 2>&1 | tee -a
   ~/.tinytitan/server.log`) and `python3 tools/thinking_report.py <log>` prints
-  the spread.
+  the spread. [docs/reasoning-budget.md](docs/reasoning-budget.md) has the
+  details and how to choose one.
 
 ### Timings and metrics
 
