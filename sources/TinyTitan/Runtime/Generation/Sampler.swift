@@ -120,6 +120,9 @@ public struct GenerationConfig: Sendable {
     /// The constraint is stateful and is advanced by the decode loop, once per
     /// generated token; see `JSONConstraint`.
     public var constraint: JSONConstraint? = nil
+    /// A hard cap on thinking tokens (`ReasoningBudget`); nil or -1 is none.
+    /// Ignored under a JSON constraint, whose grammar owns every token.
+    public var reasoningBudget: ReasoningBudget? = nil
 
     public init(maxNewTokens: Int = 256,
                 temperature: Float = GenerationDefaults.temperature,
@@ -146,6 +149,16 @@ public struct GenerationConfig: Sendable {
     }
 
     public func validate() throws {
+        if let reasoningBudget {
+            guard reasoningBudget.tokens >= -1 else {
+                throw GeneratorError.invalidGenerationConfig(
+                    "the reasoning budget must be -1 (no limit), 0 or a positive token count")
+            }
+            guard (reasoningBudget.message?.count ?? 0) <= ReasoningBudget.maximumMessageCharacters else {
+                throw GeneratorError.invalidGenerationConfig(
+                    "the reasoning budget message is longer than \(ReasoningBudget.maximumMessageCharacters) characters")
+            }
+        }
         guard maxNewTokens > 0 else {
             throw GeneratorError.invalidGenerationConfig(
                 "maxNewTokens must be greater than zero")

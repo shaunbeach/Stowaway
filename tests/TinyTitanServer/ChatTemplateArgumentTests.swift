@@ -18,6 +18,19 @@ struct ChatTemplateArgumentTests {
         #expect(try ServerArguments.parse(["--model", "/m"], environment: [:]).chatTemplatePath == nil)
     }
 
+    @Test func parsesTheReasoningBudget() throws {
+        let arguments = try ServerArguments.parse(
+            ["--model", "/m", "--reasoning-budget", "8192", "--reasoning-budget-message", "Answer now."],
+            environment: [:])
+        #expect(arguments.reasoningBudget == ReasoningBudget(tokens: 8192, message: "Answer now."))
+        #expect(try ServerArguments.parse(["--model", "/m"], environment: [:]).reasoningBudget == nil)
+        #expect(try ServerArguments.parse(["--model", "/m", "--reasoning-budget", "-1"],
+                                          environment: [:]).reasoningBudget == nil)
+        #expect(throws: ServerArgumentError.self) {
+            try ServerArguments.parse(["--model", "/m", "--reasoning-budget", "-5"], environment: [:])
+        }
+    }
+
     @Test func refusesWhereItCannotMeanOneModel() {
         let cases: [[String]] = [
             ["--model", "/m", "--models-dir", "/d", "--chat-template", "/t"],

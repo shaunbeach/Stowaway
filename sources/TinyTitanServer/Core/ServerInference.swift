@@ -402,6 +402,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private nonisolated let warmStartControl = ServerWarmStartControl()
     private nonisolated let warmIdentity: (id: String, hash: String?)
     private let mtpDecoder: StreamingMTPDecoder?
+    /// `--reasoning-budget` and its message: what a request that names no
+    /// budget of its own is held to. Nil is no limit.
+    private nonisolated let defaultReasoningBudget: ReasoningBudget?
     /// One raw-completion scratch per slot: its own logits/probs/token buffers
     /// and its own sampler, so concurrent slots cannot sample from each other's
     /// logits.
@@ -521,6 +524,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             hotrod: Bool = false,
                             hotrodMinRank: Int? = nil,
                             hotrodBudget: Float? = nil,
+                            reasoningBudget: ReasoningBudget? = nil,
                             ramCoveredContext: Int? = nil,
                             promptCacheRAMIsAdjustable: Bool = false,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
@@ -902,7 +906,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                     ? ConcisePrompt.standard : nil,
                                   vision: vision,
                                   warmStartURL: warmStartURL,
-                                  warmIdentity: warmIdentity)
+                                  warmIdentity: warmIdentity,
+                                  defaultReasoningBudget: reasoningBudget)
         // Warm start: read back what the last session had cached while the
         // user is still on their way to the first message. A request that
         // triggered this load stops it at once (`generate`), so an on-demand
@@ -984,7 +989,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                  concisePrompt: String?,
                  vision: ServerVision?,
                  warmStartURL: URL? = nil,
-                 warmIdentity: (id: String, hash: String?) = ("", nil)) {
+                 warmIdentity: (id: String, hash: String?) = ("", nil),
+                 defaultReasoningBudget: ReasoningBudget? = nil) {
+        self.defaultReasoningBudget = defaultReasoningBudget
         self.warmStartURL = warmStartURL
         self.warmIdentity = warmIdentity
         self.context = context
@@ -1538,6 +1545,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             request.maximumCompletionTokens,
             maxContext - effectivePromptIDs.count)
         config.stopStrings = []
+        // The request's own budget and message win over the server's, each
+        // on its own, as in llama.cpp; -1 from either side is no limit.
+        let budgetTokens = request.reasoningBudgetTokens ?? defaultReasoningBudget?.tokens ?? -1
+        config.reasoningBudget = budgetTokens >= 0
+            ? ReasoningBudget(tokens: budgetTokens,
+                              message: request.reasoningBudgetMessage ?? defaultReasoningBudget?.message)
+            : nil
         // Structured output is a per-request grammar: a fresh constraint per
         // request (its state is the document parsed so far), over a table that
         // is built once per model.
@@ -1574,8 +1588,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // (`runRawCompletion` refuses the MTP producer outright).
         // Images go through the runner's chunked prefill; the MTP decoder
         // prefills its own way and never sees them.
+        // A reasoning budget replaces tokens as it closes a thought, which a
+        // draft decoder running several tokens ahead cannot honour either.
         let activeProducer: any LogitProducer = if config.isPureGreedy,
                                                    config.constraint == nil,
+                                                   config.reasoningBudget == nil,
                                                    request.images.isEmpty,
                                                    let mtpDecoder,
                                                    promptIDs.count + config.maxNewTokens
@@ -1653,6 +1670,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let finishedAt = ContinuousClock.now
         emitGenerationDiagnostics(activeProducer: activeProducer,
                                   result: result,
+                                  reasoningBudget: config.reasoningBudget,
                                   snapshot: runnerSnapshot)
         let experts = runner.expertStreamingStatistics()
             .subtracting(runnerSnapshot.expertStreaming)
@@ -2273,6 +2291,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func emitGenerationDiagnostics(
         activeProducer: any LogitProducer,
         result: RawDecodeResult,
+        reasoningBudget: ReasoningBudget?,
         snapshot runnerSnapshot: RunnerCounterSnapshot
     ) {
         if let activeMTP = activeProducer as? StreamingMTPDecoder {
@@ -2283,7 +2302,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 "Stowaway mtp drafted=%d accepted=%d acceptance=%.1f%% "
                     + "target_passes=%d emitted_per_pass=%.3f "
                     + "prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f "
-                    + "memory_required_mib=%.1f memory_budget_mib=%.1f",
+                    + "memory_required_mib=%.1f memory_budget_mib=%.1f "
+                    + "new_tokens=%d thinking_tokens=%d",
                 stats.draftedTokens,
                 stats.acceptedTokens,
                 stats.acceptanceRate * 100,
@@ -2293,7 +2313,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 result.decodeSeconds,
                 decodeRate,
                 Double(activeMTP.memoryPlan.requiredBytes) / 1_048_576,
-                Double(activeMTP.memoryPlan.budgetBytes) / 1_048_576))
+                Double(activeMTP.memoryPlan.budgetBytes) / 1_048_576,
+                result.newTokens,
+                result.thinkingTokens))
             if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil,
                stats.targetBackbonePasses > 0 {
                 // Per-pass phase attribution for the Track B1 investigation:
@@ -2319,10 +2341,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             let decodeRate = result.decodeSeconds > 0
                 ? Double(result.newTokens) / result.decodeSeconds : 0
             print(String(format:
-                "Stowaway generation prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f",
+                "Stowaway generation prefill_s=%.3f decode_s=%.3f decode_tok_s=%.3f "
+                    + "new_tokens=%d thinking_tokens=%d reasoning_budget=%d budget_hit=%d",
                 result.prefillSeconds,
                 result.decodeSeconds,
-                decodeRate))
+                decodeRate,
+                result.newTokens,
+                result.thinkingTokens,
+                reasoningBudget?.tokens ?? -1,
+                result.reasoningBudgetHit ? 1 : 0))
         }
         if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil {
             emitRunnerDiagnostics(result: result, snapshot: runnerSnapshot)

@@ -112,6 +112,8 @@ public struct ModelSessionPlan: Sendable {
     public let hotrod: Bool
     public let hotrodMinRank: Int?
     public let hotrodBudget: Float?
+    /// The thinking cap a request gets when it names none.
+    public let reasoningBudget: ReasoningBudget?
     /// The conversation length a `--ram-budget` target holds K/V for: the
     /// explicit `--max-context`, else `RuntimeConfiguration.ramCoveredContextTokens`.
     public let ramCoveredContext: Int?
@@ -140,6 +142,7 @@ public struct ModelSessionPlan: Sendable {
                 hotrod: Bool = false,
                 hotrodMinRank: Int? = nil,
                 hotrodBudget: Float? = nil,
+                reasoningBudget: ReasoningBudget? = nil,
                 ramCoveredContext: Int? = nil,
                 promptCacheRAMIsAdjustable: Bool = false) {
         self.modelDirectory = modelDirectory
@@ -164,6 +167,7 @@ public struct ModelSessionPlan: Sendable {
         self.hotrod = hotrod
         self.hotrodMinRank = hotrodMinRank
         self.hotrodBudget = hotrodBudget
+        self.reasoningBudget = reasoningBudget
         self.ramCoveredContext = ramCoveredContext
         self.promptCacheRAMIsAdjustable = promptCacheRAMIsAdjustable
     }
@@ -212,6 +216,7 @@ public struct ModelSessionPlan: Sendable {
             hotrod: arguments.hotrod,
             hotrodMinRank: arguments.hotrodMinRank,
             hotrodBudget: arguments.hotrodBudget,
+            reasoningBudget: arguments.reasoningBudget,
             ramCoveredContext: arguments.ramCoveredContext,
             promptCacheRAMIsAdjustable: arguments.promptCacheRAMIsAdjustable)
     }
@@ -242,6 +247,7 @@ public struct ModelSessionPlan: Sendable {
             hotrod: hotrod,
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget,
+            reasoningBudget: reasoningBudget,
             ramCoveredContext: ramCoveredContext,
             promptCacheRAMIsAdjustable: promptCacheRAMIsAdjustable,
             reusingContext: reusingContext)

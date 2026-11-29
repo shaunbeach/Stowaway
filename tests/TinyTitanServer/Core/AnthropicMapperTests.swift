@@ -264,6 +264,19 @@ import Testing
         }
     }
 
+    /// `budget_tokens` is a hard cap in Anthropic's API, so it is enforced as
+    /// one (beside the effort rung); other blocks set no budget.
+    @Test func enabledThinkingCarriesItsBudget() throws {
+        #expect(try map("""
+        {"model":"m","max_tokens":65536,"thinking":{"type":"enabled","budget_tokens":8192},
+         "messages":[{"role":"user","content":"hi"}]}
+        """).reasoningBudgetTokens == 8192)
+        #expect(try map("""
+        {"model":"m","max_tokens":4096,"thinking":{"type":"adaptive"},
+         "messages":[{"role":"user","content":"hi"}]}
+        """).reasoningBudgetTokens == nil)
+    }
+
     @Test func prefillIsRefused() throws {
         #expect(throws: ServerRequestError.self) {
             try map("""

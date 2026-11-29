@@ -325,6 +325,18 @@ What differs from upstream's server (the audit record is
   are dropped); upstream refuses a non-zero value.
 - A busy `--port` is reported before the model loads, and a crash risk in the
   request queue (upstream's AUD-143) is fixed.
+- A thinking budget, off by default, as llama.cpp has it:
+  `--reasoning-budget N` caps each request's thinking at N tokens (-1 no
+  limit, 0 no thinking), and `--reasoning-budget-message "..."` is forced on
+  its own line before the end-of-thinking tag when it runs out; the model then
+  answers. A request overrides both with `reasoning_budget_tokens` (or
+  `thinking_budget_tokens`) and `reasoning_budget_message`, and an Anthropic
+  `thinking.budget_tokens` is enforced the same way. The launcher takes the
+  same two flags (`stowaway --reasoning-budget 8192`). Every request's log line
+  reports `thinking_tokens=` and `budget_hit=`, so a budget can be chosen from
+  how long a model really thinks: keep a log (`stowaway 2>&1 | tee -a
+  ~/.tinytitan/server.log`) and `python3 tools/thinking_report.py <log>` prints
+  the spread.
 
 ### Timings and metrics
 
