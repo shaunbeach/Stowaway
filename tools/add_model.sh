@@ -7,14 +7,20 @@
 #   tools/add_model.sh <org>/<name> --dry-run            # stop before downloading
 #   stowaway add-model [...]                             # the same, via the launcher
 #
-# A GGUF repository (a name ending in -GGUF, or --gguf-file <file>) is handed
-# to tools/add_gguf.sh, which keeps the GGUF's own quantization.
+# Two routes. A model page with BF16 safetensors is downloaded and quantized
+# here (below). A GGUF repository (llama.cpp's format: a name ending in -GGUF,
+# a link to one .gguf file, --gguf or --gguf-file) installs with the GGUF's own
+# quantization: it lists the files, checks the chosen one's header before
+# downloading, and takes the tokenizer from the original model's repository.
+# A repository with no usable safetensors but GGUF files takes that route too.
 #
 # Without a terminal (a script, an app), every question is a flag, and --yes
 # answers each confirmation with its default:
 #
 #   tools/add_model.sh <url> --bits 4|8|both --to <location|/full/path> --yes
 #       [--name <id>] [--keep-staging] [--allow-low-space] [--progress json]
+#   tools/add_model.sh <org>/<name>-GGUF --gguf-file <file>.gguf --to <...> --yes
+#       [--gguf-base <org>/<original>] [--name <id>] [--keep-staging] [--progress json]
 #   tools/add_model.sh <url> --check-only [--progress json]    # the check alone
 #   tools/add_model.sh --list-locations [--progress json]      # where it can go
 #
@@ -25,8 +31,10 @@
 #
 # What it can install is what the runtime serves: a Qwen3.5-MoE checkpoint at
 # the 35B-A3B geometry (Qwen 3.6, Ornith 1.5, KAT-Coder, AgentWorld and their
-# fine-tunes). tools/model_check.py decides that from the repo's metadata before
-# a byte of weights is fetched, and says why when the answer is no.
+# fine-tunes), a Gemma 4 26B-A4B, or a GGUF of the Qwen 3.5/3.6 35B-A3B family
+# or of Inkling 2 Mini. tools/model_check.py (safetensors) and
+# tools/gguf_check.py (GGUF) decide that before a byte of weights is fetched,
+# and say why when the answer is no.
 #
 # The pipeline is the one tools/install_models.sh runs for the shipped models --
 # tools/prepare_agentworld.py (one ~70 GB download, one shard on disk at a
@@ -51,6 +59,8 @@ ERRORS_DOC="$ROOT/docs/add-model-errors.md"
 # for a 70 GB download; a person has no reason to set these.
 CHECK_SCRIPT="${TINYTITAN_MODEL_CHECK:-$ROOT/tools/model_check.py}"
 CONVERTER="${TINYTITAN_ADD_MODEL_CONVERTER:-$ROOT/tools/prepare_agentworld.py}"
+GGUF_CHECK_SCRIPT="${TINYTITAN_GGUF_CHECK:-$ROOT/tools/gguf_check.py}"
+HF_BASE="${TINYTITAN_HF_BASE:-https://huggingface.co}"
 
 # shellcheck source=tools/lib/python.sh
 source "$ROOT/tools/lib/python.sh"
@@ -77,6 +87,8 @@ OPT_NAME=""
 OPT_BITS=""
 OPT_TO=""
 OPT_GGUF_FILE=""
+OPT_GGUF_BASE=""
+GGUF_ROUTE=0
 LOG=""
 
 # --- output ------------------------------------------------------------------
@@ -209,10 +221,12 @@ while [[ $# -gt 0 ]]; do
     --list-locations)  LIST_LOCATIONS=1; shift ;;
     --keep-staging)    KEEP_STAGING=1; shift ;;
     --allow-low-space) ALLOW_LOW_SPACE=1; shift ;;
-    --name|--bits|--to|--progress|--gguf-file)
+    --gguf)            GGUF_ROUTE=1; shift ;;
+    --name|--bits|--to|--progress|--gguf-file|--gguf-base)
       [[ $# -ge 2 ]] || fail ADD-USAGE "$1 needs a value" "see tools/add_model.sh --help"
       case "$1" in
-        --gguf-file) OPT_GGUF_FILE="$2" ;;
+        --gguf-file) OPT_GGUF_FILE="$2"; GGUF_ROUTE=1 ;;
+        --gguf-base) OPT_GGUF_BASE="$2"; GGUF_ROUTE=1 ;;
         --name)     OPT_NAME="$2" ;;
         --bits)     OPT_BITS="$2" ;;
         --to)       OPT_TO="$2" ;;
@@ -226,19 +240,6 @@ while [[ $# -gt 0 ]]; do
                SOURCE_ARG="$1"; shift ;;
   esac
 done
-
-# A GGUF repository (llama.cpp's format) has its own route: tools/add_gguf.sh
-# keeps the file's K-quant experts instead of quantizing from bf16. Anything
-# named *-GGUF, or given --gguf-file, goes there with the flags that apply.
-if [[ -n "$OPT_GGUF_FILE" || "$(printf '%s' "$SOURCE_ARG" | tr '[:upper:]' '[:lower:]')" == *-gguf ]]; then
-  gguf_args=("$SOURCE_ARG")
-  [[ -n "$OPT_GGUF_FILE" ]] && gguf_args+=(--file "$OPT_GGUF_FILE")
-  [[ -n "$OPT_TO" ]] && gguf_args+=(--to "$OPT_TO")
-  [[ -n "$OPT_NAME" ]] && gguf_args+=(--name "$OPT_NAME")
-  (( ASSUME_YES )) && gguf_args+=(--yes)
-  (( DRY_RUN )) && gguf_args+=(--dry-run)
-  exec "$ROOT/tools/add_gguf.sh" ${gguf_args[@]+"${gguf_args[@]}"}
-fi
 
 case "$OPT_BITS" in
   ""|4|8|both) ;;
@@ -255,7 +256,6 @@ if (( ! asks_nothing && ! ASSUME_YES )); then
 fi
 if (( ASSUME_YES && ! asks_nothing )); then
   [[ -n "$SOURCE_ARG" ]] || fail ADD-USAGE "--yes needs the model URL" "pass it as the first argument"
-  [[ -n "$OPT_BITS" ]] || fail ADD-USAGE "--yes needs --bits (4, 8 or both)" "add --bits 4 for the usual build"
   [[ -n "$OPT_TO" ]] || fail ADD-USAGE "--yes needs --to (a location such as internal, or a full path)" \
     "tools/add_model.sh --list-locations shows the choices"
 fi
@@ -276,6 +276,7 @@ disk_starts=()
 disk_named=()
 find_disks() {
   local i vol covered
+  disk_labels=() disk_models=() disk_starts=() disk_named=()
   tinytitan_load_locations "$ROOT"
   for (( i = 0; i < ${#LOC_LABELS[@]}; i++ )); do
     tinytitan_location_online "${LOC_PATHS[$i]}" || continue
@@ -298,6 +299,105 @@ find_disks() {
   done
 }
 
+# choose_disk: the destination for an install needing $need GB at its peak,
+# from --to or a menu. Sets models_dir, start_cmd, disk_label and gb.
+choose_disk() {
+  # Staging goes beside the models folder, never inside it, so a half-converted
+  # snapshot can never be mistaken for an install; model_manager.sh's `clean`
+  # knows the name.
+  find_disks
+  models_dir=""
+  start_cmd=""
+  disk_label=""
+  if [[ -n "$OPT_TO" && "$OPT_TO" != /* && "$OPT_TO" != "~"* ]]; then
+    # A location by label. One that exists but is not mounted gets its own
+    # message: "not found" would send a person looking for a typo.
+    for (( i = 0; i < ${#disk_labels[@]}; i++ )); do
+      if [[ "${disk_labels[$i]}" == "$OPT_TO" ]]; then
+        models_dir="${disk_models[$i]}"
+        start_cmd="${disk_starts[$i]}"
+        disk_label="$OPT_TO"
+      fi
+    done
+    if [[ -z "$models_dir" ]]; then
+      if tinytitan_location_index "$OPT_TO" >/dev/null; then
+        fail ADD-LOCATION "the drive for location $OPT_TO is not connected" \
+          "connect it, or choose another location"
+      fi
+      fail ADD-LOCATION "no location named $OPT_TO (known: ${LOC_LABELS[*]+"${LOC_LABELS[*]}"})" \
+        "use one of the known names, or a full path starting with /"
+    fi
+  elif [[ -n "$OPT_TO" ]]; then
+    models_dir="$OPT_TO"
+  else
+    echo
+    say "Where should it be stored? (needs ~${need} GB free while converting)"
+    # Enter takes the first disk with room, not merely the first disk: offering a
+    # default that fails the space check an hour into the download helps no one.
+    default_disk=0
+    for (( i = 0; i < ${#disk_labels[@]}; i++ )); do
+      gb="$(free_gb "${disk_models[$i]}" "${disk_labels[$i]}")"
+      mark="ok"
+      if [[ -n "$gb" ]] && (( gb < need )); then
+        mark="NOT ENOUGH SPACE"
+      elif (( default_disk == 0 )); then
+        default_disk=$(( i + 1 ))
+      fi
+      printf '  %d) %-24s %6s GB free  %-16s %s\n' "$((i + 1))" "${disk_labels[$i]}" \
+        "${gb:-?}" "$mark" "${disk_models[$i]}"
+    done
+    other=$(( ${#disk_labels[@]} + 1 ))
+    printf '  %d) another folder...\n' "$other"
+    (( default_disk > 0 )) || default_disk=$other
+    printf 'Choice [1-%d] (Enter for %d): ' "$other" "$default_disk"
+    read -r reply || reply=""
+    reply="${reply:-$default_disk}"
+    [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= other )) \
+      || fail ADD-USAGE "not a choice: $reply" "answer with one of the numbers listed"
+    if (( reply == other )); then
+      printf 'Folder for the models (a full path, e.g. /Volumes/Disk/models): '
+      read -r models_dir || models_dir=""
+      [[ -n "$models_dir" ]] || fail ADD-USAGE "no folder given" "type a full path, e.g. /Volumes/Disk/models"
+    else
+      models_dir="${disk_models[$((reply - 1))]}"
+      start_cmd="${disk_starts[$((reply - 1))]}"
+      disk_label="${disk_labels[$((reply - 1))]}"
+    fi
+  fi
+  if [[ -z "$disk_label" ]]; then
+    # A folder given by path, from --to or the menu's last entry.
+    models_dir="${models_dir/#\~/$HOME}"
+    # A relative answer is almost always a menu number typed at the wrong
+    # prompt, and it would quietly create a folder under the current directory.
+    [[ "$models_dir" == /* ]] || fail ADD-FOLDER "$models_dir is not a full path" \
+      "give a full path starting with / or ~"
+    models_dir="${models_dir%/}"
+    parent="$models_dir"
+    while [[ ! -e "$parent" ]]; do parent="$(dirname "$parent")"; done
+    [[ -d "$parent" && -w "$parent" ]] || fail ADD-FOLDER "cannot write under $parent" \
+      "choose a folder you own, on a drive that is connected and not read-only"
+    if [[ ! -d "$models_dir" ]]; then
+      confirm "$models_dir does not exist. Create it?" y || exit 1
+    fi
+    # A path that is one of the named locations still gets its start command.
+    for (( i = 0; i < ${#disk_models[@]}; i++ )); do
+      [[ "${disk_models[$i]}" == "$models_dir" ]] && start_cmd="${disk_starts[$i]}"
+    done
+  fi
+  gb="$(free_gb "$models_dir" "$disk_label")"
+  if [[ -n "$gb" ]] && (( gb < need )); then
+    if (( ALLOW_LOW_SPACE )); then
+      say "Only ${gb} GB free there (about ${need} GB needed); continuing as asked."
+    elif (( ASSUME_YES )); then
+      fail ADD-DISK-SPACE "only ${gb} GB free in $models_dir; this build needs about ${need} GB while converting" \
+        "free some space, choose another drive, or a smaller build; add --allow-low-space when resuming a run whose download is already on that disk"
+    else
+      say "Only ${gb} GB free there; this needs about ${need} GB."
+      confirm "Continue anyway?" n || exit 1
+    fi
+  fi
+}
+
 if (( LIST_LOCATIONS )); then
   find_disks
   for (( i = 0; i < ${#disk_labels[@]}; i++ )); do
@@ -315,20 +415,583 @@ fi
 command -v curl >/dev/null || fail ADD-PREREQ "curl is not installed" \
   "curl ships with macOS; check that /usr/bin is on PATH"
 
+# How to start an install, by the name the server serves it under.
+start_line_for() {
+  if [[ -n "$start_cmd" ]]; then
+    printf '%s --model %s' "$start_cmd" "$1"
+  elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
+    printf 'stowaway --model %s' "$1"
+  else
+    printf 'TINYTITAN_MODELS_DIR="%s" stowaway --model %s' "$models_dir" "$1"
+  fi
+}
+
+# --- the GGUF route ------------------------------------------------------------
+#
+# A GGUF keeps the quantization it was made with: the routed experts stay in
+# its blocks byte for byte and the rest is requantized to 8-bit by
+# TinyTitanRepack --input-gguf. There is no width to choose and no Python
+# converter; what a person picks is the file. docs/gguf-import-plan.md has the
+# format details.
+
+start_cmd=""
+models_dir=""
+
+# <org>/<name> from a pasted address: a model page, a /tree/ or /blob/ view, or
+# a /resolve/ download link.
+hf_repo() {
+  local r="$1"
+  r="${r#https://}"; r="${r#http://}"; r="${r#huggingface.co/}"; r="${r%%\?*}"
+  printf '%s' "$r" | awk -F/ '{ if (NF >= 2) print $1 "/" $2; else print $0 }'
+}
+# The file inside a link to one .gguf file (/blob/<rev>/<path> or
+# /resolve/<rev>/<path>), else nothing.
+hf_link_file() {
+  local r="${1%%\?*}"
+  case "$r" in
+    */blob/*/*.gguf|*/resolve/*/*.gguf)
+      r="${r#*/blob/}"; r="${r#*/resolve/}"; printf '%s' "${r#*/}" ;;
+  esac
+}
+looks_like_gguf() {
+  local r
+  r="$(printf '%s' "${1%/}" | tr '[:upper:]' '[:lower:]')"
+  r="${r%%\?*}"; r="${r%%/tree/*}"
+  [[ "$r" == *-gguf || "$r" == *.gguf ]]
+}
+hf_api() {
+  curl -sfL --connect-timeout 15 -H "User-Agent: stowaway-add-model" \
+    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$@"
+}
+# A resumable download: curl's progress bar for a person, quiet for an app.
+hf_download() {  # <url> <destination>
+  local progress=(-#)
+  (( JSON )) && progress=(-sS)
+  curl -fL -C - --retry 5 --retry-delay 5 ${progress[@]+"${progress[@]}"} -H "User-Agent: stowaway-add-model" \
+    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1"
+}
+file_bytes() { stat -f %z "$1" 2>/dev/null || echo 0; }
+gb1() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e9 }'; }
+
+# One line per installable file in a repository listing (JSON on stdin), the
+# smallest first: first file, total bytes, part count, quant label, why it
+# cannot be read ("-" when it can), and "path=bytes;..." for every part. A
+# split set (-00001-of-00003) is one line, named by its first part. Files
+# that ride beside the model are left out: vision projectors (mmproj-), MTP
+# heads (mtp-), speculative drafts (Unsloth's dspark-) and importance matrices.
+GGUF_LIST_PY='
+import json, re, sys
+rows = {}
+for f in json.load(sys.stdin):
+    p = f.get("path", "")
+    if f.get("type") != "file" or not p.lower().endswith(".gguf"):
+        continue
+    low = p.lower()
+    base = low.split("/")[-1]
+    if (base.startswith(("mmproj", "mtp-", "dspark", "draft-")) or "imatrix" in base
+            or "/dspark" in "/" + low):
+        continue
+    m = re.match(r"(.*)-(\d{5})-of-(\d{5})\.gguf$", p, re.I)
+    key = m.group(1) if m else p[:-5]
+    size = f.get("size") or (f.get("lfs") or {}).get("size") or 0
+    row = rows.setdefault(key, {"first": None, "size": 0, "parts": []})
+    row["size"] += size
+    row["parts"].append("%s=%d" % (p, size))
+    if m is None or m.group(2) == "00001":
+        row["first"] = p
+quant = re.compile(r"((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?|NVFP4|TQ\d_\d))$", re.I)
+for key, row in sorted(rows.items(), key=lambda kv: kv[1]["size"]):
+    if not row["first"]:
+        continue
+    stem = key.split("/")[-1]
+    m = quant.search(stem)
+    label = m.group(1) if m else stem
+    q = label.upper().replace("UD-", "")
+    why = "-"
+    if q.startswith("IQ1") or q.startswith("TQ"):
+        why = "1-bit experts"
+    elif q.startswith("MXFP4"):
+        why = "MXFP4 experts"
+    elif q in ("BF16", "F16", "F32"):
+        why = "16-bit experts"
+    print("\t".join([row["first"], str(row["size"]), str(len(row["parts"])), label, why,
+                     ";".join(sorted(row["parts"]))]))
+'
+
+gguf_repo_has_files() {  # <org>/<name>
+  [[ "$1" == */* ]] || return 1
+  local listing
+  listing="$(hf_api --max-time 30 "$HF_BASE/api/models/$1/tree/main?recursive=true" 2>/dev/null)" || return 1
+  [[ -n "$(printf '%s' "$listing" | "$CHECK_PY" -c "$GGUF_LIST_PY" 2>/dev/null)" ]]
+}
+
+# The install name a file suggests: its name in lowercase, without the part
+# number, and without the organisation bartowski's files lead with
+# (Qwen_Qwen3.6-35B-A3B-Q3_K_M). Unsloth's names have underscores only in the
+# quant (Inkling-2-Mini-UD-Q4_K_XL), which stays.
+gguf_default_name() {
+  local stem lead
+  stem="$(basename "$1")"; stem="${stem%.gguf}"; stem="${stem%-00001-of-*}"
+  stem="$(printf '%s' "$stem" | tr '[:upper:]' '[:lower:]')"
+  lead="${stem%%_*}"
+  [[ "$lead" != "$stem" && "$lead" != *-* ]] && stem="${stem#*_}"
+  printf '%s' "$stem"
+}
+
+# Read one file's header with tools/gguf_check.py (a range request of a few MB).
+# Sets GH_ARCH, GH_BASE, GH_EXPERTS and GH_REASON; returns the checker's status:
+# 0 installable, 1 not installable, 2 header unreadable.
+gguf_header() {
+  local out line status
+  out="$("$CHECK_PY" "$GGUF_CHECK_SCRIPT" "$1" 2>&1)"
+  status=$?
+  GH_ARCH="" GH_BASE="" GH_EXPERTS="" GH_REASON=""
+  while IFS= read -r line; do
+    case "$line" in
+      architecture=*)  GH_ARCH="${line#*=}" ;;
+      base_model=*)    GH_BASE="${line#*=}" ;;
+      # F32 there is an NVFP4 matrix's separate scale, not an expert format.
+      expert_types=*)  GH_EXPERTS="$(printf '%s' "${line#*=}" | tr ',' '\n' | grep -vx F32 | paste -sd, -)" ;;
+      reason=*)        GH_REASON="${line#*=}" ;;
+    esac
+  done <<<"$out"
+  [[ $status -eq 0 || -n "$GH_REASON" ]] || GH_REASON="$(printf '%s' "$out" | tail -1)"
+  return $status
+}
+gguf_arch_label() {
+  case "$1" in
+    qwen35moe)     echo "Qwen 3.5/3.6 35B-A3B family (qwen35moe)" ;;
+    inkling2_loop) echo "Inkling 2 Mini (inkling2_loop)" ;;
+    *)             echo "$1" ;;
+  esac
+}
+gguf_header_failed() {  # <status> <file>: stops with the right code
+  if [[ "$1" -eq 2 ]]; then
+    case "$GH_REASON" in
+      *"HTTP Error 4"*) fail ADD-ACCESS "could not read $2: $GH_REASON" \
+                          "check the name; a gated or private repository needs HF_TOKEN set" ;;
+      *) fail ADD-NETWORK "could not read the header of $2: $GH_REASON" \
+           "check the internet connection, then try again" ;;
+    esac
+  fi
+  case "$GH_ARCH" in
+    qwen35moe|inkling2_loop)
+      fail ADD-GGUF-FILE "$2 cannot be installed: $GH_REASON" \
+        "choose another file from the same repository (tools/add_model.sh <repo> --check-only lists them)" ;;
+    *)
+      fail ADD-UNSUPPORTED "$GH_REASON" \
+        "a GGUF installs for the Qwen 3.5/3.6 35B-A3B family (Ornith included) and Inkling 2 Mini" ;;
+  esac
+}
+
+# The id the server gives an install (it adds the width from the manifest),
+# from its own catalog; empty when the server is not installed.
+served_id_for() {  # <models dir> <install dir>
+  local server="$BIN_DIR/TinyTitanServer" json
+  [[ -x "$server" ]] || return 0
+  json="$("$server" --catalog --models-dir "$1" 2>/dev/null)" || return 0
+  printf '%s' "$json" | "$CHECK_PY" -c '
+import json, sys
+d = json.load(sys.stdin)
+for m in (d if isinstance(d, list) else d.get("models", [])):
+    if str(m.get("path", "")).rstrip("/") == sys.argv[1].rstrip("/"):
+        print(m.get("id", "")); break' "$2" 2>/dev/null
+}
+
+# The last word of a GGUF install: where it is, the name it is served under
+# (from the server's catalog, which adds the width) and how to start it.
+gguf_finish() {  # <name> <install dir>
+  local name="$1" dest="$2" served bits=null start_line
+  served="$(served_id_for "$models_dir" "$dest")"
+  [[ -n "$served" ]] || served="$name"
+  [[ "$served" =~ _([0-9]+)-Bit$ ]] && bits="${BASH_REMATCH[1]}"
+  start_line="$(start_line_for "$served")"
+  if (( JSON )); then
+    emit done "$(jstr name "$name")$(jraw installs "[{\"bits\":$bits$(jstr path "$dest")$(jstr serve_as "$served")}]")$(jstr start "$start_line")"
+    exit 0
+  fi
+  echo
+  bold "Done: $name"
+  say "  $dest   (served as $served)"
+  echo
+  say "Start it:"
+  say "  $start_line"
+  if [[ -z "$start_cmd" && "$models_dir" != "$DEFAULT_MODELS" ]]; then
+    say "(the launcher reads one models folder; put that export in ~/.zshrc to make it stick)"
+  fi
+  say "First check: ask it to complete \"The capital of France is\" and expect Paris."
+  exit 0
+}
+
+gguf_route() {
+  local repo listing rows status f b p q w spec i n pick probe base name dest
+  local link_file
+  link_file="$(hf_link_file "$SOURCE_ARG")"
+  [[ -n "$link_file" && -z "$OPT_GGUF_FILE" ]] && OPT_GGUF_FILE="$link_file"
+  repo="$(hf_repo "$SOURCE_ARG")"
+  [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail ADD-BAD-URL \
+    "expected <org>/<name> or a huggingface.co address, got $SOURCE_ARG" \
+    "paste the GGUF repository's address, https://huggingface.co/<org>/<name>-GGUF"
+  [[ -z "$OPT_BITS" ]] || say "A GGUF keeps the quantization it was made with; --bits does not apply and is ignored."
+  if (( ASSUME_YES && ! CHECK_ONLY )); then
+    [[ -n "$OPT_GGUF_FILE" ]] || fail ADD-USAGE "--yes with a GGUF repository needs --gguf-file <file>" \
+      "tools/add_model.sh $repo --check-only lists the files"
+    [[ -n "$OPT_TO" ]] || fail ADD-USAGE "--yes needs --to (a location such as internal, or a full path)" \
+      "tools/add_model.sh --list-locations shows the choices"
+  fi
+
+  # --- 1. the files
+  say "Listing the GGUF files in $repo ..."
+  listing="$(hf_api --max-time 60 "$HF_BASE/api/models/$repo/tree/main?recursive=true")"
+  status=$?
+  if (( status == 22 )); then
+    fail ADD-ACCESS "Hugging Face has no repository $repo that this Mac can read" \
+      "check the spelling; if the page opens in a browser, the repository is gated or private (set HF_TOKEN)"
+  elif (( status != 0 )); then
+    fail ADD-NETWORK "could not reach Hugging Face to list $repo (curl exit $status)" \
+      "check the internet connection, then try again"
+  fi
+  rows="$(printf '%s' "$listing" | "$CHECK_PY" -c "$GGUF_LIST_PY")" \
+    || fail ADD-CHECK-FAILED "could not read Hugging Face's file list for $repo" \
+      "run the same command again; if it keeps failing, report it with the repository name"
+  [[ -n "$rows" ]] || fail ADD-GGUF-FILE "$repo has no GGUF model files (a vision projector alone is not a model)" \
+    "open the repository page and pick the one that holds the model's .gguf files"
+  g_file=() g_bytes=() g_parts=() g_quant=() g_why=() g_spec=()
+  while IFS=$'\t' read -r f b p q w spec; do
+    g_file+=("$f"); g_bytes+=("$b"); g_parts+=("$p"); g_quant+=("$q"); g_why+=("$w"); g_spec+=("$spec")
+  done <<<"$rows"
+  n=${#g_file[@]}
+
+  # The file asked for, if any; else the smallest readable one stands in for
+  # the repository when checking what model it is.
+  pick=-1 probe=-1
+  if [[ -n "$OPT_GGUF_FILE" ]]; then
+    for (( i = 0; i < n; i++ )); do
+      f="${g_file[$i]}"
+      if [[ "$f" == "$OPT_GGUF_FILE" || "$f" == */"$OPT_GGUF_FILE" || "$(basename "$f")" == "$(basename "$OPT_GGUF_FILE")" ]]; then
+        pick=$i
+      fi
+    done
+    (( pick >= 0 )) || fail ADD-GGUF-FILE "$OPT_GGUF_FILE is not one of the GGUF files in $repo" \
+      "tools/add_model.sh $repo --check-only lists them (a split set is named by its -00001-of- part)"
+    [[ "${g_why[$pick]}" == - ]] || fail ADD-GGUF-FILE \
+      "$(basename "${g_file[$pick]}") cannot be installed: ${g_why[$pick]} are not supported" \
+      "choose a Q2-Q8 file from the same repository"
+    probe=$pick
+    say "Reading the header of $(basename "${g_file[$probe]}") (a few MB, not the weights) ..."
+    gguf_header "$HF_BASE/$repo/resolve/main/${g_file[$probe]}"
+    status=$?
+  else
+    # The smallest readable file stands in for the repository. A file of
+    # another architecture (a sidecar the name did not give away) is skipped
+    # for the next one, up to three.
+    local tried=0
+    for (( i = 0; i < n && tried < 3; i++ )); do
+      [[ "${g_why[$i]}" == - ]] || continue
+      probe=$i tried=$((tried + 1))
+      say "Reading the header of $(basename "${g_file[$i]}") (a few MB, not the weights) ..."
+      gguf_header "$HF_BASE/$repo/resolve/main/${g_file[$i]}"
+      status=$?
+      (( status == 1 )) && [[ "$GH_ARCH" != qwen35moe && "$GH_ARCH" != inkling2_loop ]] || break
+      g_why[$i]="a $GH_ARCH model, not one Stowaway serves"
+    done
+    (( probe >= 0 )) || fail ADD-GGUF-FILE "none of the files in $repo is in a format Stowaway reads (${g_why[0]})" \
+      "look for another upload of the same model with Q2-Q8 files"
+  fi
+  if (( status != 0 )); then
+    # The stand-in's experts are only that file's; another file may still do.
+    if (( status == 1 && pick < 0 )) && [[ "$GH_ARCH" == qwen35moe || "$GH_ARCH" == inkling2_loop ]]; then
+      :
+    else
+      gguf_header_failed "$status" "$(basename "${g_file[$probe]}")"
+    fi
+  fi
+  local arch="$GH_ARCH" experts="$GH_EXPERTS"
+  (( status == 0 )) || experts=""
+
+  base="$OPT_GGUF_BASE"
+  [[ -z "$base" && -n "$GH_BASE" ]] && base="$(hf_repo "$GH_BASE")"
+  if [[ -z "$base" ]]; then
+    base="$(hf_api --max-time 30 "$HF_BASE/api/models/$repo" 2>/dev/null | "$CHECK_PY" -c '
+import json, sys
+card = json.load(sys.stdin).get("cardData") or {}
+b = card.get("base_model")
+print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
+  fi
+  # Last, the same name without -GGUF (ornith-ai/Ornith-1.5-35B-A3B-GGUF ->
+  # ornith-ai/Ornith-1.5-35B-A3B), when that repository has a config.json.
+  local base_note=""
+  if [[ -z "$base" ]]; then
+    local guess="${repo%-[Gg][Gg][Uu][Ff]}"
+    if [[ "$guess" != "$repo" ]] \
+       && hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$guess/resolve/main/config.json" 2>/dev/null; then
+      base="$guess" base_note=" (by its name: the GGUF does not say; --gguf-base overrides)"
+    fi
+  fi
+
+  # Is any of these already installed? Same name on any connected location.
+  find_disks
+  g_installed=()
+  for (( i = 0; i < n; i++ )); do
+    local where="" d
+    for (( d = 0; d < ${#disk_models[@]}; d++ )); do
+      [[ -f "${disk_models[$d]}/$(gguf_default_name "${g_file[$i]}")/verified-install.json" ]] \
+        && where="${where:+$where, }${disk_labels[$d]}"
+    done
+    g_installed+=("${where:--}")
+  done
+
+  if (( JSON )); then
+    local files="" sup
+    for (( i = 0; i < n; i++ )); do
+      sup=true; [[ "${g_why[$i]}" == - ]] || sup=false
+      files="$files${files:+,}{\"file\":$(json_str "${g_file[$i]}"),\"quant\":$(json_str "${g_quant[$i]}"),\"size_gb\":$(gb1 "${g_bytes[$i]}"),\"parts\":${g_parts[$i]},\"supported\":$sup,\"reason\":$(json_str "${g_why[$i]/#-/}"),\"installed\":$(json_str "${g_installed[$i]/#-/}")}"
+    done
+    emit check "$(jstr verdict ready)$(jstr route gguf)$(jstr repo "$repo")$(jstr architecture "$arch")$(jstr base "$base")$(jraw files "[$files]")"
+  else
+    echo
+    bold "GGUF repository: $repo"
+    say "  model      $(gguf_arch_label "$arch")"
+    say "  tokenizer  ${base:-not named in the file or the model card}$base_note"
+  fi
+
+  if (( pick < 0 )) || (( CHECK_ONLY )); then
+    if (( ! JSON )); then
+      echo
+      say "A GGUF keeps the quantization it was made with: a bigger file is closer to"
+      say "the original, a smaller one streams faster from the SSD."
+      echo
+      printf '  %3s  %-18s %9s  %11s  %s\n' "#" "quant" "size" "disk needed" ""
+      for (( i = 0; i < n; i++ )); do
+        local note="" need_i=$(( (g_bytes[i] + 999999999) / 1000000000 * 3 + 2 ))
+        (( g_parts[i] > 1 )) && note="${g_parts[$i]} parts"
+        [[ "${g_installed[$i]}" == - ]] || note="${note:+$note; }installed on ${g_installed[$i]}"
+        if [[ "${g_why[$i]}" == - ]]; then
+          printf '  %3d  %-18s %6s GB  %8d GB  %s\n' "$((i + 1))" "${g_quant[$i]}" \
+            "$(gb1 "${g_bytes[$i]}")" "$need_i" "$note"
+        else
+          printf '  %3d  %-18s %6s GB  %11s  not supported: %s\n' "$((i + 1))" "${g_quant[$i]}" \
+            "$(gb1 "${g_bytes[$i]}")" "" "${g_why[$i]}"
+        fi
+      done
+    fi
+    if (( CHECK_ONLY )); then
+      (( pick >= 0 && ! JSON )) && { echo; say "Checked $(basename "${g_file[$pick]}"): experts in ${experts//,/, }."; }
+      exit 0
+    fi
+    echo
+    local reply
+    while :; do
+      printf 'Which file? [1-%d]: ' "$n"
+      read -r reply || fail ADD-USAGE "no file chosen" "run it again and answer with a number from the list"
+      if [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= n )); then
+        if [[ "${g_why[$((reply - 1))]}" == - ]]; then pick=$((reply - 1)); break; fi
+        say "That one has ${g_why[$((reply - 1))]}, which Stowaway does not read; pick another."
+      else
+        say "Answer with one of the numbers listed."
+      fi
+    done
+  fi
+  local file="${g_file[$pick]}" bytes="${g_bytes[$pick]}" parts="${g_parts[$pick]}"
+  if (( pick != probe )) || [[ -z "$experts" ]]; then
+    say "Reading the header of $(basename "$file") ..."
+    gguf_header "$HF_BASE/$repo/resolve/main/$file" || gguf_header_failed "$?" "$(basename "$file")"
+    experts="$GH_EXPERTS"
+  fi
+  (( JSON )) || say "  experts    ${experts//,/, }"
+
+  # --- 2. the original model, which supplies the tokenizer and chat template
+  if [[ -z "$base" ]]; then
+    (( ASSUME_YES )) && fail ADD-GGUF-BASE "neither the GGUF nor its model card names the model it was made from" \
+      "pass --gguf-base <org>/<name>, the original model's repository (it supplies the tokenizer)"
+    echo
+    say "The GGUF does not say which model it was made from; the tokenizer and chat"
+    say "template come from that model's repository."
+    printf 'Original model (<org>/<name>): '
+    read -r base || base=""
+    base="$(hf_repo "$base")"
+  fi
+  [[ "$base" == */* ]] || fail ADD-GGUF-BASE "no original model given" \
+    "pass --gguf-base <org>/<name>, the repository the GGUF was made from"
+  local needed
+  for needed in config.json tokenizer.json tokenizer_config.json; do
+    hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/$needed" \
+      || fail ADD-GGUF-BASE "$base has no $needed that this Mac can read" \
+        "pass --gguf-base with the original (non-GGUF) model's repository; a gated one needs HF_TOKEN"
+  done
+
+  # --- 3. the name
+  name="${OPT_NAME:-$(gguf_default_name "$file")}"
+  if [[ -z "$OPT_NAME" ]] && (( ! ASSUME_YES )); then
+    echo
+    say "Keep the original model's name at the front: it picks that model's tuning."
+    printf 'Name for this install [%s]: ' "$name"
+    read -r reply || reply=""
+    [[ -n "$reply" ]] && name="$reply"
+  fi
+  [[ "$name" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail ADD-BAD-NAME "\"$name\" is not a usable name" \
+    "use lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit"
+  model_id="$name"
+
+  # --- 4. the disk: the download, the repacker's staged copy and the install
+  # all exist at once near the end
+  need=$(( (bytes + 999999999) / 1000000000 * 3 + 2 ))
+  choose_disk
+  dest="$models_dir/$name"
+  staging_root="$(dirname "$models_dir")/add-model-staging"
+  staging="$staging_root/$name"
+  local already=0
+  [[ -f "$dest/manifest.json" && -f "$dest/verified-install.json" ]] && already=1
+  local need_build=0
+  [[ -x "$REPACK" ]] || need_build=1
+  if (( need_build )); then
+    command -v swift >/dev/null || fail ADD-BUILD "TinyTitanRepack is not built and swift is not installed" \
+      "install Apple's command-line tools (xcode-select --install), or run tools/install_optimized.sh"
+  fi
+
+  # --- 5. confirm
+  local first_local="$staging/$(basename "$file")"
+  if (( JSON )); then
+    emit plan "$(jstr route gguf)$(jstr name "$name")$(jstr repo "$repo")$(jstr file "$file")$(jstr base "$base")$(jstr experts "$experts")$(jstr models_dir "$models_dir")$(jstr staging "$staging")$(jraw need_gb "$need")$(jraw free_gb "${gb:-null}")$(jraw download_gb "$(gb1 "$bytes")")$(jraw parts "$parts")$(jraw build_repack "$( (( need_build )) && echo true || echo false)")$(jraw already_installed "$( (( already )) && echo true || echo false)")"
+  else
+    echo
+    bold "Ready to add $(basename "$file")"
+    say "  from        $repo"
+    say "  model       $(gguf_arch_label "$arch"), experts ${experts//,/, }"
+    say "  tokenizer   $base"
+    say "  name        $name"
+    say "  models in   $models_dir"
+    say "  staging in  $staging (deleted at the end if you choose)"
+    say "  download    $(gb1 "$bytes") GB$( (( parts > 1 )) && echo " in $parts parts"); about $need GB needed at the peak, ${gb:-?} GB free"
+    (( already )) && say "  note        $dest is already installed; only the download would be repeated"
+    (( need_build )) && say "  first       build TinyTitanRepack (swift build -c release, a few minutes)"
+    echo
+  fi
+  if (( DRY_RUN )); then
+    local commands=("curl -fL -C - -o $first_local $HF_BASE/$repo/resolve/main/$file"
+                    "$REPACK --input-gguf $first_local --config-dir $staging/config --model-id $name --output $dest")
+    if (( JSON )); then
+      emit dry_run "$(jraw commands "$(json_arr ${commands[@]+"${commands[@]}"})")"
+    else
+      say "Dry run: this is where it would start. Commands:"
+      for c in ${commands[@]+"${commands[@]}"}; do say "  $c"; done
+    fi
+    exit 0
+  fi
+  if (( already )); then
+    say "$dest is already installed."
+    confirm "Download and install it again anyway?" n || gguf_finish "$name" "$dest"
+  fi
+  confirm "Start?" y || exit 1
+
+  # --- 6. run
+  mkdir -p "$staging/config" "$models_dir" || fail ADD-FOLDER "cannot create $staging or $models_dir" \
+    "check the drive is connected and writable"
+  printf '%s\n' "$$" > "$staging/.in-use"
+  trap 'rm -f "$staging/.in-use"' EXIT
+  LOG="$staging/add-model.log"
+  say "Logging to $LOG"
+  caffeinate -i -w $$ >/dev/null 2>&1 &
+
+  if (( need_build )); then
+    phase build start
+    say "Building TinyTitanRepack ..."
+    ( cd "$ROOT" && run_logged swift build -c release --product TinyTitanRepack ) \
+      || fail ADD-BUILD "building TinyTitanRepack failed" \
+        "run swift build -c release in $ROOT to see the compiler error"
+    phase build done
+  fi
+
+  phase download start
+  local cfg
+  for cfg in config.json tokenizer.json tokenizer_config.json chat_template.jinja \
+             generation_config.json special_tokens_map.json; do
+    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$cfg"; then
+      rm -f "$staging/config/$cfg"
+      case "$cfg" in
+        config.json|tokenizer.json|tokenizer_config.json)
+          fail ADD-NETWORK "could not download $cfg from $base" "check the internet connection, then try again" ;;
+      esac
+    fi
+  done
+  local part_spec part_path part_bytes k=0 local_path
+  local IFS_SAVE="$IFS"
+  IFS=';'
+  local part_list=(${g_spec[$pick]})
+  IFS="$IFS_SAVE"
+  for part_spec in ${part_list[@]+"${part_list[@]}"}; do
+    k=$((k + 1))
+    part_path="${part_spec%=*}"
+    part_bytes="${part_spec##*=}"
+    local_path="$staging/$(basename "$part_path")"
+    if [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" == "$part_bytes" ]]; then
+      say "Already downloaded: $(basename "$part_path")"
+      continue
+    fi
+    bold "Downloading $(basename "$part_path")$( (( parts > 1 )) && echo " ($k of $parts)") -- $(gb1 "$part_bytes") GB"
+    printf 'download %s\n' "$part_path" >> "$LOG"
+    hf_download "$HF_BASE/$repo/resolve/main/$part_path" "$local_path" \
+      || fail ADD-NETWORK "the download of $(basename "$part_path") stopped" \
+        "run the same command again; the download resumes where it stopped"
+    if [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" != "$part_bytes" ]]; then
+      fail ADD-NETWORK "$(basename "$part_path") is $(file_bytes "$local_path") bytes, not $part_bytes" \
+        "run the same command again; the download resumes where it stopped"
+    fi
+  done
+  phase download done
+
+  local overwrite=()
+  if [[ -e "$dest" ]]; then
+    (( already )) || say "$dest exists but is not a complete install."
+    confirm "Replace it?" y || exit 1
+    overwrite=(--overwrite)
+  fi
+  phase install start
+  bold "Installing -> $dest"
+  run_logged "$REPACK" --input-gguf "$first_local" --config-dir "$staging/config" --model-id "$name" \
+      --output "$dest" ${overwrite[@]+"${overwrite[@]}"} \
+    || fail ADD-INSTALL "TinyTitanRepack could not install $(basename "$file") into $dest" \
+      "the log's last lines name the problem; the download is kept, so the same command again goes straight to the install"
+  if [[ ! -f "$dest/verified-install.json" ]]; then
+    say "Issuing the install receipt ..."
+    run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
+      || fail ADD-VERIFY "the install at $dest did not verify" \
+        "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+  fi
+  phase install done
+
+  # --- 7. clean up and say how to run it
+  (( JSON )) || echo
+  if (( KEEP_STAGING )); then
+    say "Keeping the download in $staging."
+  elif confirm "Delete the downloaded GGUF in $staging ($(gb1 "$bytes") GB)?" y; then
+    phase cleanup start
+    rm -rf "$staging"
+    rmdir "$staging_root" 2>/dev/null || true
+    phase cleanup done
+  fi
+  gguf_finish "$name" "$dest"
+}
+
+# The checkers are standard-library Python, so any python3 runs them --
+# including the stock 3.9 that cannot run the converter itself.
+CHECK_PY="$(command -v python3 || echo /usr/bin/python3)"
+
 (( JSON )) || { echo; bold "Stowaway: add a model from Hugging Face"; echo; }
 
 # --- 1. the model ------------------------------------------------------------
 
 if [[ -z "$SOURCE_ARG" ]]; then
   (( ASSUME_YES || asks_nothing )) && fail ADD-USAGE "no model given" "pass the Hugging Face URL"
+  say "Paste a model page (safetensors), a GGUF repository (<name>-GGUF) or a link"
+  say "to one .gguf file."
   printf 'Model URL (or <org>/<name>): '
   read -r SOURCE_ARG || SOURCE_ARG=""
 fi
 [[ -n "$SOURCE_ARG" ]] || fail ADD-USAGE "no model given" "pass the Hugging Face URL"
+looks_like_gguf "$SOURCE_ARG" && GGUF_ROUTE=1
+(( GGUF_ROUTE )) && gguf_route
 
-# The checker is standard-library Python, so any python3 runs it -- including
-# the stock 3.9 that cannot run the converter itself.
-CHECK_PY="$(command -v python3 || echo /usr/bin/python3)"
 say "Checking $SOURCE_ARG (metadata only, no weights) ..."
 check_out="$("$CHECK_PY" "$CHECK_SCRIPT" "$SOURCE_ARG" --kv 2>&1)"
 
@@ -351,6 +1014,16 @@ while IFS= read -r line; do
     note)        notes+=("$value") ;;
   esac
 done <<<"$check_out"
+
+# No checkpoint the converter takes, but GGUF files in the same repository
+# (an upload that ships only GGUFs): take those instead of stopping.
+if [[ "$verdict" == blocked || "$verdict" == unsupported ]] \
+   && gguf_repo_has_files "$(hf_repo "${repo:-$SOURCE_ARG}")"; then
+  say "No checkpoint here that the converter takes, but the repository holds GGUF files;"
+  say "installing from those instead."
+  SOURCE_ARG="$(hf_repo "${repo:-$SOURCE_ARG}")"
+  gguf_route
+fi
 
 if (( JSON )); then
   emit check "$(jstr verdict "${verdict:-error}")$(jstr repo "$repo")$(jstr revision "$revision")$(jstr model_id "$model_id")$(jraw download_gb "${download_gb:-0}")$(jstr template "$template")$(jraw reasons "$(json_arr ${reasons[@]+"${reasons[@]}"})")$(jraw notes "$(json_arr ${notes[@]+"${notes[@]}"})")"
@@ -384,7 +1057,7 @@ case "$verdict" in
       "look for another upload of the same model with complete BF16 safetensors and a tokenizer" ;;
   unsupported)
     fail ADD-UNSUPPORTED "$first_reason" \
-      "only Qwen3.5-MoE checkpoints at the 35B-A3B size install this way (README, Models)" ;;
+      "only Qwen3.5-MoE checkpoints at the 35B-A3B size and Gemma 4 26B-A4B install this way; so does a GGUF repository of Qwen 3.5/3.6 35B-A3B or Inkling 2 Mini (README, Models)" ;;
   error)
     case "$error_kind" in
       input)  fail ADD-BAD-URL "$first_reason" \
@@ -431,6 +1104,7 @@ if [[ "$model_type" == "gemma4" ]]; then
   widths=(4)
   need=65
 elif [[ -z "$OPT_BITS" ]]; then
+  (( ASSUME_YES )) && fail ADD-USAGE "--yes needs --bits (4, 8 or both)" "add --bits 4 for the usual build"
   echo
   say "Which build?"
   say "  1) 4-bit   ~20 GB installed   smaller, faster to stream  (peak disk ~${NEED_4} GB)"
@@ -453,103 +1127,11 @@ esac
 
 # --- 3. the disk -------------------------------------------------------------
 
-# Staging goes beside the models folder, never inside it, so a half-converted
-# snapshot can never be mistaken for an install; model_manager.sh's `clean`
-# knows the name.
-find_disks
-models_dir=""
-start_cmd=""
-disk_label=""
-if [[ -n "$OPT_TO" && "$OPT_TO" != /* && "$OPT_TO" != "~"* ]]; then
-  # A location by label. One that exists but is not mounted gets its own
-  # message: "not found" would send a person looking for a typo.
-  for (( i = 0; i < ${#disk_labels[@]}; i++ )); do
-    if [[ "${disk_labels[$i]}" == "$OPT_TO" ]]; then
-      models_dir="${disk_models[$i]}"
-      start_cmd="${disk_starts[$i]}"
-      disk_label="$OPT_TO"
-    fi
-  done
-  if [[ -z "$models_dir" ]]; then
-    if tinytitan_location_index "$OPT_TO" >/dev/null; then
-      fail ADD-LOCATION "the drive for location $OPT_TO is not connected" \
-        "connect it, or choose another location"
-    fi
-    fail ADD-LOCATION "no location named $OPT_TO (known: ${LOC_LABELS[*]+"${LOC_LABELS[*]}"})" \
-      "use one of the known names, or a full path starting with /"
-  fi
-elif [[ -n "$OPT_TO" ]]; then
-  models_dir="$OPT_TO"
-else
-  echo
-  say "Where should it be stored? (needs ~${need} GB free while converting)"
-  # Enter takes the first disk with room, not merely the first disk: offering a
-  # default that fails the space check an hour into the download helps no one.
-  default_disk=0
-  for (( i = 0; i < ${#disk_labels[@]}; i++ )); do
-    gb="$(free_gb "${disk_models[$i]}" "${disk_labels[$i]}")"
-    mark="ok"
-    if [[ -n "$gb" ]] && (( gb < need )); then
-      mark="NOT ENOUGH SPACE"
-    elif (( default_disk == 0 )); then
-      default_disk=$(( i + 1 ))
-    fi
-    printf '  %d) %-24s %6s GB free  %-16s %s\n' "$((i + 1))" "${disk_labels[$i]}" \
-      "${gb:-?}" "$mark" "${disk_models[$i]}"
-  done
-  other=$(( ${#disk_labels[@]} + 1 ))
-  printf '  %d) another folder...\n' "$other"
-  (( default_disk > 0 )) || default_disk=$other
-  printf 'Choice [1-%d] (Enter for %d): ' "$other" "$default_disk"
-  read -r reply || reply=""
-  reply="${reply:-$default_disk}"
-  [[ "$reply" =~ ^[0-9]+$ ]] && (( reply >= 1 && reply <= other )) \
-    || fail ADD-USAGE "not a choice: $reply" "answer with one of the numbers listed"
-  if (( reply == other )); then
-    printf 'Folder for the models (a full path, e.g. /Volumes/Disk/models): '
-    read -r models_dir || models_dir=""
-    [[ -n "$models_dir" ]] || fail ADD-USAGE "no folder given" "type a full path, e.g. /Volumes/Disk/models"
-  else
-    models_dir="${disk_models[$((reply - 1))]}"
-    start_cmd="${disk_starts[$((reply - 1))]}"
-    disk_label="${disk_labels[$((reply - 1))]}"
-  fi
-fi
-if [[ -z "$disk_label" ]]; then
-  # A folder given by path, from --to or the menu's last entry.
-  models_dir="${models_dir/#\~/$HOME}"
-  # A relative answer is almost always a menu number typed at the wrong
-  # prompt, and it would quietly create a folder under the current directory.
-  [[ "$models_dir" == /* ]] || fail ADD-FOLDER "$models_dir is not a full path" \
-    "give a full path starting with / or ~"
-  models_dir="${models_dir%/}"
-  parent="$models_dir"
-  while [[ ! -e "$parent" ]]; do parent="$(dirname "$parent")"; done
-  [[ -d "$parent" && -w "$parent" ]] || fail ADD-FOLDER "cannot write under $parent" \
-    "choose a folder you own, on a drive that is connected and not read-only"
-  if [[ ! -d "$models_dir" ]]; then
-    confirm "$models_dir does not exist. Create it?" y || exit 1
-  fi
-  # A path that is one of the named locations still gets its start command.
-  for (( i = 0; i < ${#disk_models[@]}; i++ )); do
-    [[ "${disk_models[$i]}" == "$models_dir" ]] && start_cmd="${disk_starts[$i]}"
-  done
-fi
+choose_disk
 staging_root="$(dirname "$models_dir")/add-model-staging"
 staging="$staging_root/$model_id"
 
-gb="$(free_gb "$models_dir" "$disk_label")"
-if [[ -n "$gb" ]] && (( gb < need )); then
-  if (( ALLOW_LOW_SPACE )); then
-    say "Only ${gb} GB free there (about ${need} GB needed); continuing as asked."
-  elif (( ASSUME_YES )); then
-    fail ADD-DISK-SPACE "only ${gb} GB free in $models_dir; this build needs about ${need} GB while converting" \
-      "free some space, choose another drive, or a smaller build; add --allow-low-space when resuming a run whose download is already on that disk"
-  else
-    say "Only ${gb} GB free there; this needs about ${need} GB."
-    confirm "Continue anyway?" n || exit 1
-  fi
-fi
+
 
 # --- 4. the tools ------------------------------------------------------------
 
@@ -642,10 +1224,10 @@ if (( DRY_RUN )); then
     done
   fi
   if (( JSON )); then
-    emit dry_run "$(jraw commands "$(json_arr ${commands[@]+"${commands[@]}"})")"
+    emit dry_run "$(jraw commands "$(json_arr ${commands[@]+${commands[@]+"${commands[@]}"}})")"
   else
     say "Dry run: this is where it would start. Commands:"
-    for c in ${commands[@]+"${commands[@]}"}; do say "  $c"; done
+    for c in ${commands[@]+${commands[@]+"${commands[@]}"}}; do say "  $c"; done
   fi
   exit 0
 fi
@@ -804,14 +1386,7 @@ if [[ "$model_type" == "gemma4" ]]; then
     start_line="~/.tinytitan/bin/TinyTitanServer --model $models_dir/${model_id}_4Bit --port 8083"
   fi
 else
-  served="${model_id}_${installed[0]}-Bit"
-  if [[ -n "$start_cmd" ]]; then
-    start_line="$start_cmd --model $served"
-  elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
-    start_line="stowaway --model $served"
-  else
-    start_line="TINYTITAN_MODELS_DIR=\"$models_dir\" stowaway --model $served"
-  fi
+  start_line="$(start_line_for "${model_id}_${installed[0]}-Bit")"
 fi
 if (( JSON )); then
   installs=""

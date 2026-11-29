@@ -196,15 +196,22 @@ widens only a few layers costs nothing on the others. The tokenizer and chat tem
 original model's repository.
 
 ```bash
-tools/add_gguf.sh https://huggingface.co/<org>/<name>-GGUF       # lists the files, asks
-tools/add_model.sh <org>/<name>-GGUF --gguf-file <file>.gguf     # the same, via add-model
-python3 tools/gguf_check.py <file or resolve URL>                # the check alone
+tools/add_model.sh https://huggingface.co/<org>/<name>-GGUF      # lists the files, asks the rest
+tools/add_model.sh <org>/<name>-GGUF --check-only                # the file list alone
+tools/add_model.sh <org>/<name>-GGUF --gguf-file <file>.gguf --to <location> --yes
 ```
 
-The check reads the chosen file's header with a range request and refuses
-anything else before downloading (the 1-bit IQ1 files are not supported).
-Allow about three
-times the file's size free while it installs. Measured on Qwen 3.6 (bartowski's
+`add_model.sh` takes the GGUF route for a repository named `-GGUF`, a link to
+one `.gguf` file, or a repository with no checkpoint but GGUF files
+(`tools/add_gguf.sh` is the same route under its first name). It lists the
+files smallest first with the disk each needs, marks the ones it cannot read
+(the 1-bit IQ1 and TQ files, MXFP4, BF16) and the ones already installed, and
+leaves out projectors, MTP heads, drafts and importance matrices. It reads the
+chosen file's header with a range request before downloading, takes the
+tokenizer from the original model (named in the file, the model card, or the
+repository's name without `-GGUF`; `--gguf-base` overrides), and resumes an
+interrupted download. Allow about three times the file's size free while it
+installs. Measured on Qwen 3.6 (bartowski's
 Q3_K_M, KLD against Q8 over 8k tokens): 0.053, against 0.018 for the
 calibrated 4-bit and 0.073 for the plain MLX 4-bit, with experts 84% of the
 4-bit size. [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the
