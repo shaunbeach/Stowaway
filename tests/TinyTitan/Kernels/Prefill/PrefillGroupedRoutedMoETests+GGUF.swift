@@ -15,6 +15,7 @@ extension PrefillGroupedRoutedMoETests {
     GGUFExpertFormats(gateUp: .q6K, down: .q8_0),
     GGUFExpertFormats(gateUp: .iq3XXS, down: .iq4XS),
     GGUFExpertFormats(gateUp: .iq2S, down: .iq4NL),
+    GGUFExpertFormats(gateUp: .iq1S, down: .q2_0),
   ])
   func sgmmGGUFMatchesReference(formats: GGUFExpertFormats) throws {
     let d = 512

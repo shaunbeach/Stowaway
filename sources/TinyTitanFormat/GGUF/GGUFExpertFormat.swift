@@ -24,6 +24,7 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
     /// NVFP4 in GGUF's block layout, with a per-matrix fp32 scale beside it
     /// (`<role>_scales`, 16 bytes).
     case nvfp4 = 18
+    case iq1S = 19
 
     /// The manifest's scheme name for a matrix in this format.
     public var scheme: String { "gguf_" + kernelSuffix }
@@ -49,6 +50,7 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
         case .q5_1: "q5_1"
         case .q2_0: "q2_0"
         case .nvfp4: "nvfp4"
+        case .iq1S: "iq1_s"
         }
     }
 
@@ -93,6 +95,7 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
         case .q5_0: 22
         case .q5_1: 24
         case .nvfp4: 36
+        case .iq1S: 50
         }
     }
 
@@ -106,6 +109,7 @@ public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
     /// recorded in the manifest.
     public var nominalBits: Int {
         switch self {
+        case .iq1S: 1
         case .iq2XXS, .iq2XS, .iq2S, .q2_0: 2
         case .q3K, .iq3XXS, .iq3S: 3
         case .q4K, .iq4NL, .iq4XS, .q4_0, .q4_1, .nvfp4: 4

@@ -37,6 +37,8 @@ def packed(name, width):
 
 def swift_table(name):
     text = "".join(p.read_text() for p in (ROOT / "sources/TinyTitanFormat/GGUF").glob("GGUFIQTables*.swift"))
+    if name == "iq1sGrid":  # kept as two generated halves
+        return swift_table("iq1sGridLow") + swift_table("iq1sGridHigh")
     m = re.search(r"static let %s: \[UInt(?:64|32)\] = \[(.*?)\]" % name, text, re.S)
     return [int(v, 16) for v in re.findall(r"0x[0-9a-fA-F]+", m.group(1))] if m else None
 
@@ -47,6 +49,7 @@ grids = {
     "iq2s_grid": (packed("IQ2_S", 8), "ulong", "iq2sGrid"),
     "iq3xxs_grid": (packed("IQ3_XXS", 4), "uint", "iq3xxsGrid"),
     "iq3s_grid": (packed("IQ3_S", 4), "uint", None),
+    "iq1s_grid": (packed("IQ1_S", 8), "ulong", "iq1sGrid"),
 }
 for name, (values, _, swift) in grids.items():
     if swift:

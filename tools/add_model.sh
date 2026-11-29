@@ -508,8 +508,8 @@ for key, row in sorted(rows.items(), key=lambda kv: kv[1]["size"]):
     label = m.group(1) if m else stem
     q = label.upper().replace("UD-", "")
     why = "-"
-    if q.startswith("IQ1") or q.startswith("TQ"):
-        why = "1-bit experts"
+    if q.startswith("IQ1_M") or q.startswith("TQ"):
+        why = "1-bit experts (IQ1_M/TQ)"
     elif q.startswith("MXFP4"):
         why = "MXFP4 experts"
     elif q in ("BF16", "F16", "F32"):

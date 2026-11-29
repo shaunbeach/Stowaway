@@ -15,7 +15,7 @@ import sys
 import urllib.request
 
 SUPPORTED_ARCHS = {"qwen35moe", "inkling2_loop"}
-EXPERT_TYPES = {"Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
+EXPERT_TYPES = {"IQ1_S", "Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
                 "Q2_0", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4",
                 "F32"}  # F32: an NVFP4 matrix's separate .scale
 GGML_TYPES = {
@@ -134,8 +134,8 @@ def main():
     elif not expert_types:
         reason = "no routed-expert tensors"
     elif not set(expert_types) <= EXPERT_TYPES:
-        reason = ("experts in %s, which the GGUF route does not read (1-bit IQ1 formats, "
-                  "TQ and FP4 types are not supported)" % ",".join(sorted(set(expert_types) - EXPERT_TYPES)))
+        reason = ("experts in %s, which the GGUF route does not read (IQ1_M, "
+                  "TQ and MXFP4 types are not supported)" % ",".join(sorted(set(expert_types) - EXPERT_TYPES)))
     print("supported=%s" % ("no" if reason else "yes"))
     if reason:
         print("reason=%s" % reason)

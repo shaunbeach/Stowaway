@@ -196,9 +196,9 @@ the repository, it is in a format Stowaway does not read, or the repository
 has no GGUF model files at all.
 
 **Why:** the GGUF route reads the routed experts' own blocks, in the formats
-Q2_0, Q3_K to Q6_K, Q8_0, Q4_0/Q4_1/Q5_0/Q5_1, IQ2_XXS/XS/S, IQ3_XXS/S,
-IQ4_NL/XS and NVFP4. The 1-bit IQ1 and TQ files, MXFP4 and the 16-bit BF16/F16
-files are not read. The file list marks those before anything is downloaded,
+Q2_0, Q3_K to Q6_K, Q8_0, Q4_0/Q4_1/Q5_0/Q5_1, IQ1_S, IQ2_XXS/XS/S, IQ3_XXS/S,
+IQ4_NL/XS and NVFP4. IQ1_M, the TQ files, MXFP4 and the 16-bit BF16/F16 files
+are not read. The file list marks those before anything is downloaded,
 and the chosen file's header is read (a few MB) to confirm its experts. A
 split set (`-00001-of-00003.gguf`) is named by its first part. A repository
 that holds only an `mmproj` file has a vision projector, not a model.
