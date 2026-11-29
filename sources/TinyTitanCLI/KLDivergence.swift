@@ -298,7 +298,12 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
             ?? RuntimeConfiguration.qwenLongPrefillChunkTokens,
         prefillAttentionPath: loadRuntime.prefillAttentionPath,
         forceLogitsHead: true,
-        kvCachePrecision: args.kvCachePrecision)
+        kvCachePrecision: args.kvCachePrecision,
+        // --hotrod and its knobs were dropped here, so a scored run with the
+        // flag silently measured HotRod off (only TINYTITAN_HOTROD=1 worked).
+        hotrodMode: args.hotrod ? true : nil,
+        hotrodMinRank: args.hotrodMinRank,
+        hotrodBudget: args.hotrodBudget)
     let runner = try RealForwardRunner(model: model, context: context,
                                        maxContext: max(nCtx, 4096),
                                        runtimeConfiguration: runtime)
