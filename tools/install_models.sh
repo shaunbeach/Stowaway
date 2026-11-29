@@ -245,18 +245,14 @@ install_one() {
         if [[ -n "${HF_ENDPOINT:-}" ]]; then endpoint_arg="--endpoint=${HF_ENDPOINT}"; fi
         local reuse_arg=""
         local loc
-        for loc in "$MODELS/qwen3.8-flash-next_125B_A6B_4Bit" "$HOME/.tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit" "/Volumes/T7/tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit"; do
+        for loc in "$MODELS/qwen3.8-flash-next_125B_A6B_4Bit" "$HOME/.tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit"; do
           if [[ -f "$loc/ngram_table.bin" ]]; then
             reuse_arg="--reuse-ngram-table=$loc"
             break
           fi
         done
-        local staging_dir
-        if [[ -d "/Volumes/T7/tinytitan" ]]; then
-          staging_dir="/Volumes/T7/tinytitan/staging"
-        else
-          staging_dir=".build"
-        fi
+        # TINYTITAN_STAGING_DIR puts the large conversion on another drive.
+        local staging_dir="${TINYTITAN_STAGING_DIR:-.build}"
         mkdir -p "$staging_dir"
         if [[ ! -f "$staging_dir/groot65-affine-${width}bit/model.safetensors.index.json" ]]; then
           echo "converting $name -> $staging_dir/groot65-affine-${width}bit"

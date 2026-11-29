@@ -4,9 +4,9 @@
 error that has a stable code:
 
 ```
-error ADD-DISK-SPACE: only 31 GB free in /Volumes/T7/tinytitan/models; this build needs about 50 GB while converting
+error ADD-DISK-SPACE: only 31 GB free in /Volumes/External/tinytitan/models; this build needs about 50 GB while converting
   fix:  free some space, choose another drive, or a smaller build; ...
-  log:  /Volumes/T7/tinytitan/add-model-staging/<name>/add-model.log
+  log:  /Volumes/External/tinytitan/add-model-staging/<name>/add-model.log
   more: docs/add-model-errors.md#add-disk-space
 ```
 

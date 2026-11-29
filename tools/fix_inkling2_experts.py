@@ -18,7 +18,11 @@ import time
 from pathlib import Path
 import numpy as np
 
-MODEL_DIR = Path("/Volumes/T7/TinyTitan/models/inkling-2-mini_4Bit")
+# Usage: fix_inkling2_experts.py [model dir]; default: inkling-2-mini_4Bit in
+# $TINYTITAN_MODELS_DIR (or ~/.tinytitan/models).
+MODEL_DIR = (Path(sys.argv[1]) if len(sys.argv) > 1 else
+             Path(os.environ.get("TINYTITAN_MODELS_DIR", str(Path.home() / ".tinytitan" / "models")))
+             / "inkling-2-mini_4Bit")
 NUM_LAYERS = 24
 NUM_EXPERTS = 128
 EXPERT_STRIDE = 4489216

@@ -4,7 +4,7 @@ BF16 checkpoint) directly into Stowaway's 4-bit SSD streaming format.
 
 Pipeline:
 1. Downloads BF16 safetensors shards and tokenizer files to a staging directory
-   on the T7 drive (/Volumes/T7/tinytitan/staging/thinkingcap-gemma-4).
+   (default: staging/thinkingcap-gemma-4 beside $TINYTITAN_MODELS_DIR).
 2. Quantizes linear projections and routed experts to 4-bit affine (group 64)
    with BF16 scales and biases.
 3. Quantizes router projections to 8-bit affine (group 64).
@@ -41,8 +41,9 @@ except ImportError as exc:
              f"  install them for {sys.executable}: -m pip install torch safetensors huggingface_hub")
 
 REPO_ID = "bottlecapai/ThinkingCap-gemma-4-26B-A4B-it"
-DEFAULT_STAGING = Path("/Volumes/T7/tinytitan/staging/thinkingcap-gemma-4")
-DEFAULT_OUTPUT = Path("/Volumes/T7/tinytitan/models/thinkingcap-gemma-4_26B_A4B_4Bit")
+_MODELS_DIR = Path(os.environ.get("TINYTITAN_MODELS_DIR", str(Path.home() / ".tinytitan" / "models")))
+DEFAULT_STAGING = _MODELS_DIR.parent / "staging" / "thinkingcap-gemma-4"
+DEFAULT_OUTPUT = _MODELS_DIR / "thinkingcap-gemma-4_26B_A4B_4Bit"
 
 NUM_LAYERS = 30
 NUM_EXPERTS = 128

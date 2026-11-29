@@ -493,7 +493,7 @@ def prepare_inkling2(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Prepare Inkling-2-Mini for TinyTitanRepack")
-    ap.add_argument("--source", type=Path, default=Path("/Volumes/T7/LLMs/inkling-2-mini/model-00001-of-00001.safetensors"),
+    ap.add_argument("--source", type=Path, required=True,
                     help="Path to raw model-00001-of-00001.safetensors")
     ap.add_argument("--output", type=Path, required=True,
                     help="Directory to write the quantized affine snapshot")
