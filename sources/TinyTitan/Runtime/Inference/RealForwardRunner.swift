@@ -501,8 +501,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// 0.033) for 6.4-6.7 tok/s at 3.7k. The NVFP4 build (the checkpoint's
     /// own experts, 8-bit dense) takes 2: 0.039 / 0.028 for ~11.0 tok/s,
     /// against the mixed build at 1: 0.031 / 0.024 for ~9.3 (same-top 95.0 /
-    /// 97.8% against 94.1 / 97.8%). Families not yet measured keep the
-    /// former unbounded budget.
+    /// 97.8% against 94.1 / 97.8%). A GGUF import takes the 8-bit-attention
+    /// rule (1). Measured on ISTA-DASLab's GSQ-RCO IQ3_S (2026-11-29, KLD
+    /// against llama.cpp on the release's own experts, c2048 x 4, prose /
+    /// code, cache at --ram 10): off 0.030 / 0.026, 1 0.033 / 0.029, 2 0.037
+    /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
+    /// at 2; HotRod gains that install little speed (decode is GPU-bound in
+    /// the IQ kernels), so it is best run without. Families not yet measured
+    /// keep the former unbounded budget.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
                                     nvfp4Experts: Bool = false) -> Float {
         switch family {

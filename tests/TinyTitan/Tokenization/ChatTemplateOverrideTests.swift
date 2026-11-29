@@ -41,6 +41,30 @@ struct ChatTemplateOverrideTests {
                          skipSpecialTokens: false)
     }
 
+    /// A bundled template with Python `tojson` keyword arguments (Inkling's,
+    /// as Hugging Face ships it) renders tools instead of throwing mid-render;
+    /// one without them still loads with no override.
+    @Test("A bundled template with tojson keyword arguments is sanitized at load")
+    func bundledTemplateWithTojsonKwargsRenders() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kwargs-template-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: ChatMLTemplateTests.fixtureFolder(), to: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let template = #"""
+        {%- if tools %}{{ 'TOOLS:' + (tools | tojson(sort_keys=true, separators=(",", ":"))) + '\n' }}{%- endif %}
+        {%- for m in messages %}{{ '<|im_start|>' + m.role + '\n' + m.content + '<|im_end|>\n' }}{%- endfor %}
+        {%- if add_generation_prompt %}{{ '<|im_start|>assistant\n' }}{%- endif %}
+        """#
+        try template.write(to: folder.appendingPathComponent("chat_template.jinja"), atomically: true, encoding: .utf8)
+        let tokenizer = try await GFTokenizer.load(from: folder, thinkingMode: .off, chatTemplate: nil)
+        let text = try render(tokenizer, [Message(role: .user, content: "hello")])
+        #expect(text.hasPrefix("TOOLS:"))
+        #expect(text.contains("\"read\""))
+        #expect(tokenizer.chatTemplateOverride.map { !$0.contains("sort_keys") } == true)
+        let stock = try await load(nil)
+        #expect(stock.chatTemplateOverride == nil)
+    }
+
     @Test("The override is what renders, and the folder's own template is untouched")
     func overrideRenders() async throws {
         let overridden = try await load(Self.marked)

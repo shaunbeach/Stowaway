@@ -179,7 +179,7 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
     do {
         let base = try LlamaLogitsBase(
             data: try Data(contentsOf: URL(fileURLWithPath: basePath), options: [.alwaysMapped]))
-        let (runner, vocab, prefillConfig) = try loadKLDRunner(args: args, nCtx: base.nCtx)
+        let (runner, vocab, prefillConfig, softcap) = try loadKLDRunner(args: args, nCtx: base.nCtx)
         // An install may pad its head past the checkpoint's vocabulary (the
         // qwen36 family is 248,320 rows; MiniCPM-V 4.7 ships 248,144 and is
         // padded with zero rows). The padded ids are not tokens, so only the
@@ -204,7 +204,7 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
             try Task.checkCancellation()
             let started = Date()
             try await scoreChunk(base: base, chunk: chunk, runner: runner,
-                                 chunkBOS: chunkBOS,
+                                 chunkBOS: chunkBOS, softcap: softcap,
                                  prefillConfig: prefillConfig,
                                  logitsBuffer: logitsBuffer, into: &acc)
             let s = acc.summary()
@@ -224,7 +224,7 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
 }
 
 private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRunner,
-                        chunkBOS: Int32?,
+                        chunkBOS: Int32?, softcap: Float,
                         prefillConfig: PrefillRuntimeConfig, logitsBuffer: MTLBuffer,
                         into acc: inout KLDAccumulator) async throws {
     var tokens = base.tokens[(chunk * base.nCtx)..<((chunk + 1) * base.nCtx)]
@@ -234,6 +234,12 @@ private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRu
     func score(_ r: Int) {
         let half = logitsBuffer.contents().bindMemory(to: Float16.self, capacity: base.nVocab)
         for i in 0..<base.nVocab { row[i] = Float(half[i]) }
+        // The head writes raw logits; the sampler folds them through the
+        // family's final softcap, and so does llama.cpp's graph, so the
+        // scored distribution is the capped one.
+        if softcap > 0 {
+            for i in 0..<base.nVocab { row[i] = softcap * tanhf(row[i] / softcap) }
+        }
         let target = Int(tokens[first + r + 1])
         base.withRow(chunk: chunk, row: r) { baseRow in
             row.withUnsafeBufferPointer { acc.add(logits: $0, baseRow: baseRow, target: target) }
@@ -263,11 +269,11 @@ private func makeLogitsBuffer(vocab: Int) throws -> MTLBuffer {
     return buffer
 }
 
-/// Loads the install the way `run` does, with the logits head forced. Only
-/// families whose head writes plain logits (no final softcap) are accepted,
-/// since the comparison is against raw log-probabilities.
+/// Loads the install the way `run` does, with the logits head forced. Also
+/// returns the family's final logit softcap (0: none), which the scorer
+/// applies to the head's raw logits as the sampler does.
 private func loadKLDRunner(args: Args, nCtx: Int) throws
-    -> (RealForwardRunner, Int, PrefillRuntimeConfig) {
+    -> (RealForwardRunner, Int, PrefillRuntimeConfig, Float) {
     let modelURL = URL(fileURLWithPath: args.model)
     let identity = try ManifestReader.peekIdentity(directoryURL: modelURL)
     let expectedArch = try ArchConfig.resolved(forFamily: identity.family, directoryURL: modelURL)
@@ -287,9 +293,6 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
         streamingMode: .pread(slotCount: loadRuntime.expertCacheSlots),
         expertCachePolicy: loadRuntime.modelExpertCachePolicy,
         integrityPolicy: .resolved(directoryURL: modelURL))
-    guard model.config.finalLogitSoftcap == 0 else {
-        throw KLDError.mismatch("\(identity.family) applies a final logit softcap; not supported here")
-    }
     let runtime = try RuntimeConfiguration(
         expertCacheSlots: loadRuntime.expertCacheSlots,
         expertCachePolicy: loadRuntime.expertCachePolicy,
@@ -307,7 +310,7 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
     let runner = try RealForwardRunner(model: model, context: context,
                                        maxContext: max(nCtx, 4096),
                                        runtimeConfiguration: runtime)
-    return (runner, model.config.vocabSize, runtime.prefillConfig)
+    return (runner, model.config.vocabSize, runtime.prefillConfig, Float(model.config.finalLogitSoftcap))
 }
 
 public func formatKLDSummary(_ s: KLDAccumulator.Summary) -> String {

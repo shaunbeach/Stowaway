@@ -319,7 +319,22 @@ public struct GFTokenizer: @unchecked Sendable {
                                byteLevelDecoderConfiguration: decoder,
                                thinkingMode: thinkingMode,
                                reasoningEffort: reasoningEffort,
-                               chatTemplate: chatTemplate.map(Self.sanitizeChatTemplate))
+                               chatTemplate: (chatTemplate ?? bundledTemplateNeedingSanitizing(in: folder))
+                                   .map(Self.sanitizeChatTemplate))
+    }
+
+    /// The folder's own `chat_template.jinja` when it passes Python keyword
+    /// arguments to `tojson` (Inkling's template as downloaded:
+    /// `tojson(sort_keys=true, separators=(",", ":"))`), which swift-jinja
+    /// rejects mid-render; nil otherwise, so a template that needs nothing
+    /// keeps rendering exactly as before. An install written by a route that
+    /// copies the template as shipped (a GGUF import) would otherwise fail its
+    /// first request with tools.
+    static func bundledTemplateNeedingSanitizing(in folder: URL) -> String? {
+        guard let text = try? String(contentsOf: folder.appendingPathComponent("chat_template.jinja"),
+                                     encoding: .utf8),
+              sanitizeChatTemplate(text) != text else { return nil }
+        return text
     }
 
     /// Sanitizes Jinja chat templates for `swift-jinja` compatibility.
