@@ -75,3 +75,11 @@ AGENTS.local.md
 
 # Published study results: sanitized logs, kept despite *.log above
 !benchmark/results/qwen36-kld-2026-10/**/*.log
+
+# A GGUF import stages its snapshot beside the output (removed on success)
+*.gguf-staging/
+
+# Conversation exports and personal notes saved at the repository root
+/session-*.md
+/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.md
+/Stowaway what to take from upstream TinyTitan.md

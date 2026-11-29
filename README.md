@@ -293,8 +293,8 @@ reads one models folder at a time, so start a model on another drive with
 
 ## Using it
 
-The server, its clients and its runtime controls are upstream's and unchanged
-here. It listens on `127.0.0.1` only, speaks OpenAI Chat Completions, the
+The server, its clients and its runtime controls are upstream's, with the
+changes listed below. It listens on `127.0.0.1` only, speaks OpenAI Chat Completions, the
 Responses API and the Anthropic Messages API, and works with Codex, Claude
 Code, Qwen Code, OpenCode, Zed and `curl`. For those details, see the upstream
 [README](https://github.com/Pummelchen/TinyTitan#readme) and
@@ -302,6 +302,22 @@ Code, Qwen Code, OpenCode, Zed and `curl`. For those details, see the upstream
 [server guide](https://github.com/Pummelchen/TinyTitan/wiki/OpenAI-Compatible-Server)
 and [runtime controls](https://github.com/Pummelchen/TinyTitan/wiki/Runtime-Controls).
 Using it from Arc is in [QUICKSTART.md](QUICKSTART.md#5-add-it-to-arc).
+
+What differs from upstream's server (the audit record is
+[docs/upstream-audit-sweep.md](docs/upstream-audit-sweep.md)):
+
+- A request whose `Host` is not this Mac is refused (403), which closes DNS
+  rebinding; clients on `127.0.0.1` or `localhost`, and SSH tunnels, are
+  unaffected.
+- Text in a message that spells a control token (`<|im_end|>`,
+  `<|im_start|>`, Gemma's turn markers) stays text: a fetched page or tool
+  result cannot close its turn and open a system one. Upstream refuses such
+  requests instead, which would also refuse an agent reading source files
+  that mention the markers.
+- `min_p` is honoured (candidates below `min_p` x the top token's probability
+  are dropped); upstream refuses a non-zero value.
+- A busy `--port` is reported before the model loads, and a crash risk in the
+  request queue (upstream's AUD-143) is fixed.
 
 ### Timings and metrics
 
