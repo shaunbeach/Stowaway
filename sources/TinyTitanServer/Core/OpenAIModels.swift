@@ -269,14 +269,16 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
     public let reasoningEffort: String?
     /// The same controls in the template-kwargs dialect (see above).
     public let chatTemplateKwargs: OpenAIChatTemplateKwargs?
-    /// llama.cpp's hard per-request thinking-token budget.
-    ///
-    /// Decoded, never refused, and not enforced: this runtime bounds thinking by
-    /// the level a template renders rather than by a token count, and a client
-    /// that sends this also sends the level it wants. Refusing a field the
-    /// runtime does not implement would break that client for the rest of the
-    /// session, which is the failure the effort mapping already exists to avoid.
+    /// llama.cpp's hard per-request thinking-token budget: -1 no limit, 0 end
+    /// the thought at once, N > 0 a budget (`ReasoningBudget`). Overrides
+    /// `--reasoning-budget` for this request.
     public let reasoningBudgetTokens: Int?
+    /// llama.cpp's other spelling of the same budget; `reasoning_budget_tokens`
+    /// wins when both are sent.
+    public let thinkingBudgetTokens: Int?
+    /// Text forced before the end-of-thinking tag when the budget runs out;
+    /// overrides `--reasoning-budget-message`.
+    public let reasoningBudgetMessage: String?
     /// The requested output format. Decoded so a structured-output request can
     /// be *refused* rather than silently answered as prose: a client that asks
     /// for JSON and gets unconstrained text is worse off than one told no.
@@ -310,6 +312,8 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
                 reasoningEffort: String? = nil,
                 chatTemplateKwargs: OpenAIChatTemplateKwargs? = nil,
                 reasoningBudgetTokens: Int? = nil,
+                thinkingBudgetTokens: Int? = nil,
+                reasoningBudgetMessage: String? = nil,
                 responseFormat: JSONValue? = nil) {
         self.model = model
         self.messages = messages
@@ -334,6 +338,8 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         self.reasoningEffort = reasoningEffort
         self.chatTemplateKwargs = chatTemplateKwargs
         self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.thinkingBudgetTokens = thinkingBudgetTokens
+        self.reasoningBudgetMessage = reasoningBudgetMessage
         self.responseFormat = responseFormat
     }
 
@@ -353,6 +359,8 @@ public struct OpenAIChatRequest: Codable, Equatable, Sendable {
         case reasoningEffort = "reasoning_effort"
         case chatTemplateKwargs = "chat_template_kwargs"
         case reasoningBudgetTokens = "reasoning_budget_tokens"
+        case thinkingBudgetTokens = "thinking_budget_tokens"
+        case reasoningBudgetMessage = "reasoning_budget_message"
         case responseFormat = "response_format"
     }
 }
@@ -577,6 +585,10 @@ public struct ValidatedChatRequest: Sendable {
     /// in the rendered prompt. Empty for a text-only request -- every request
     /// before `--mmproj` existed.
     public let images: [RequestImage]
+    /// The request's own thinking cap and message, each nil when it named
+    /// none (the server's `--reasoning-budget` then applies).
+    public let reasoningBudgetTokens: Int?
+    public let reasoningBudgetMessage: String?
 
     public init(messages: [GFTokenizer.Message],
                 tools: [GFTokenizer.FunctionDefinition],
@@ -591,9 +603,13 @@ public struct ValidatedChatRequest: Sendable {
                 reasoningNotes: [String] = [],
                 reasoning: RequestReasoning? = nil,
                 jsonSchema: JSONSchemaNode? = nil,
-                images: [RequestImage] = []) {
+                images: [RequestImage] = [],
+                reasoningBudgetTokens: Int? = nil,
+                reasoningBudgetMessage: String? = nil) {
         self.messages = messages
         self.images = images
+        self.reasoningBudgetTokens = reasoningBudgetTokens
+        self.reasoningBudgetMessage = reasoningBudgetMessage
         self.tools = tools
         self.stream = stream
         self.includeUsage = includeUsage
@@ -635,7 +651,9 @@ public struct ValidatedChatRequest: Sendable {
             reasoningNotes: reasoningNotes,
             reasoning: reasoning,
             jsonSchema: jsonSchema,
-            images: images)
+            images: images,
+            reasoningBudgetTokens: reasoningBudgetTokens,
+            reasoningBudgetMessage: reasoningBudgetMessage)
     }
 
     /// The post-strip view of this request: the same request carrying the
@@ -731,10 +749,15 @@ public enum OpenAIRequestValidator {
         let requestedEffortRaw = request.reasoningEffort
             ?? request.chatTemplateKwargs?.reasoningEffort
             ?? request.chatTemplateKwargs?.enableThinking.map { $0 ? "on" : "off" }
-        if request.reasoningBudgetTokens != nil {
-            reasoningNotes.append(
-                "reasoning_budget_tokens is accepted but not enforced; this runtime "
-                + "bounds thinking by the requested level, not by a token count")
+        let budgetTokens = request.reasoningBudgetTokens ?? request.thinkingBudgetTokens
+        if let budgetTokens, budgetTokens < -1 {
+            throw invalid("reasoning_budget_tokens must be -1 (no limit), 0 or a positive token count",
+                          "reasoning_budget_tokens", "invalid_value")
+        }
+        if let message = request.reasoningBudgetMessage,
+           message.count > ReasoningBudget.maximumMessageCharacters {
+            throw invalid("reasoning_budget_message is longer than \(ReasoningBudget.maximumMessageCharacters) characters",
+                          "reasoning_budget_message", "invalid_value")
         }
         if let effortRaw = requestedEffortRaw {
             let control = reasoningProfile.family.reasoningControl
@@ -925,7 +948,9 @@ public enum OpenAIRequestValidator {
                                     reasoningNotes: reasoningNotes,
                                     reasoning: reasoning,
                                     jsonSchema: jsonSchema,
-                                    images: images)
+                                    images: images,
+                                    reasoningBudgetTokens: budgetTokens,
+                                    reasoningBudgetMessage: request.reasoningBudgetMessage)
     }
 
     /// The compiled schema a `response_format` asks for, or nil for plain text.

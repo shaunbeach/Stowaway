@@ -43,6 +43,10 @@ public struct RawDecodeResult: Sendable {
     public let kvPosition: Int
     public let kvBackedTokenIDs: [Int32]
     public let uncommittedBoundaryTokenIDs: [Int32]
+    /// Tokens the model spent inside its thinking markers (forced budget
+    /// tokens excluded), and whether a reasoning budget closed a thought.
+    public var thinkingTokens = 0
+    public var reasoningBudgetHit = false
 }
 
 /// Preallocated per-generation buffers (two 512 KiB vocab buffers plus a token
@@ -133,6 +137,12 @@ public func runRawCompletion(producer: any LogitProducer,
         guard config.constraint == nil else {
             throw GeneratorError.invalidGenerationConfig(
                 "constrained decoding does not support the MTP decode path")
+        }
+        // A forced close has to replace the next token; the draft decoder
+        // proposes several ahead of it, so a budget takes the ordinary path.
+        guard config.reasoningBudget?.isActive != true else {
+            throw GeneratorError.invalidGenerationConfig(
+                "a reasoning budget does not support the MTP decode path")
         }
         return try await runStreamingMTPCompletion(
             decoder: mtp,
@@ -300,6 +310,11 @@ public func runRawCompletion(producer: any LogitProducer,
     var reason: StopReason = .maxTokens
     var uncommittedBoundaryTokenIDs: [Int32] = []
     var toolCallMarkers = ToolCallMarkerCounter()
+    // Counts thinking for the log, and under an active budget forces the
+    // close; a JSON grammar owns every token, so it only counts there.
+    var thinking = ReasoningBudgetTracker(
+        budget: config.constraint == nil ? config.reasoningBudget : nil,
+        tokenizer: tokenizer, promptIDs: promptIds)
     var loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
 
     while true {
@@ -307,11 +322,16 @@ public func runRawCompletion(producer: any LogitProducer,
 
         let tokenID: Int32
         let tSample = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        if generated == 0, let seed = prefillSeed {
+        if let forced = thinking.forcedToken() {
+            // The budget is spent: the message and the end-of-thinking tag
+            // replace what the model would have sampled here.
+            tokenID = forced
+        } else if generated == 0, let seed = prefillSeed {
             switch seed {
             case .greedyToken(let token):
                 tokenID = Int32(bitPattern: token)
             case .logitsWritten:
+                bar(thinking.barredToken, in: scratch)
                 tokenID = try sampleOnce(scratch: scratch, context: context,
                                      history: history, config: config, position: generated,
                                      timing: fusedRunner)
@@ -319,6 +339,7 @@ public func runRawCompletion(producer: any LogitProducer,
         } else if fusedGreedy {
             tokenID = Int32(bitPattern: fusedRunner!.lastGreedyToken)
         } else {
+            bar(thinking.barredToken, in: scratch)
             tokenID = try sampleOnce(scratch: scratch, context: context,
                                  history: history, config: config, position: generated,
                                  timing: fusedRunner)
@@ -333,6 +354,7 @@ public func runRawCompletion(producer: any LogitProducer,
         if let constraint = config.constraint, !constraint.observe(tokenID) {
             throw GeneratorError.constrainedDecodeViolation(id: tokenID)
         }
+        thinking.observe(tokenID)
         uncommittedBoundaryTokenIDs = [tokenID]
         toolCallMarkers.observe(tokenID,
                                 start: tokenizer.toolCallStartID,
@@ -401,7 +423,9 @@ public func runRawCompletion(producer: any LogitProducer,
                            reason: reason,
                            kvPosition: position,
                            kvBackedTokenIDs: history,
-                           uncommittedBoundaryTokenIDs: uncommittedBoundaryTokenIDs)
+                           uncommittedBoundaryTokenIDs: uncommittedBoundaryTokenIDs,
+                           thinkingTokens: thinking.thinkingTokens,
+                           reasoningBudgetHit: thinking.budgetHit)
 }
 
 private func runStreamingMTPCompletion(
@@ -450,6 +474,7 @@ private func runStreamingMTPCompletion(
     var uncommitted: [Int32] = []
     var pending: [(token: Int32, backed: Bool)] = [(boundary, false)]
     var toolCallMarkers = ToolCallMarkerCounter()
+    var thinking = ReasoningBudgetTracker(budget: nil, tokenizer: tokenizer, promptIDs: promptIds)
 
     decodeLoop: while true {
         while !pending.isEmpty {
@@ -462,6 +487,7 @@ private func runStreamingMTPCompletion(
             // (R10). A token reported backed by the batch is already in the
             // KV, so it never sits uncommitted.
             uncommitted = item.backed ? [] : [item.token]
+            thinking.observe(item.token)
             toolCallMarkers.observe(item.token,
                                     start: tokenizer.toolCallStartID,
                                     end: tokenizer.toolCallEndID)
@@ -517,7 +543,18 @@ private func runStreamingMTPCompletion(
         reason: reason,
         kvPosition: decoder.targetPosition,
         kvBackedTokenIDs: backedHistory,
-        uncommittedBoundaryTokenIDs: uncommitted)
+        uncommittedBoundaryTokenIDs: uncommitted,
+        thinkingTokens: thinking.thinkingTokens)
+}
+
+/// Writes the lowest fp16 logit into `id`'s slot of the head's row, so the
+/// sampler cannot pick it (a softcap maps it to exactly -cap, as LogitMask's
+/// floor). The fused greedy head writes no row; there a reopened thought is
+/// closed again instead.
+private func bar(_ id: Int32?, in scratch: RawCompletionScratch) {
+    guard let id, id >= 0, Int(id) < scratch.logits.length / MemoryLayout<Float16>.size else { return }
+    scratch.logits.contents().bindMemory(to: Float16.self, capacity: Int(id) + 1)[Int(id)]
+        = -Float16.greatestFiniteMagnitude
 }
 
 /// Samples one token id.

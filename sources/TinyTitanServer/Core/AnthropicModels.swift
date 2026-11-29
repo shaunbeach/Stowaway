@@ -564,12 +564,10 @@ public enum AnthropicMapper {
             temperature: request.temperature,
             topP: request.topP,
             maxTokens: maxTokens,
-            maxCompletionTokens: nil,
             stop: stop,
             seed: nil,
             tools: try tools(request.tools),
             toolChoice: try toolChoice(request.toolChoice),
-            parallelToolCalls: nil,
             topK: request.topK,
             repetitionPenalty: nil,
             n: 1,
@@ -577,7 +575,17 @@ public enum AnthropicMapper {
             presencePenalty: nil,
             frequencyPenalty: nil,
             reasoningEffort: thinkingLevel?.rawValue,
+            reasoningBudgetTokens: requestedThinkingBudget(request.thinking),
             responseFormat: responseFormat)
+    }
+
+    /// An `enabled` thinking block's `budget_tokens`, which is a hard cap in
+    /// Anthropic's API and is enforced as one here (beside the effort rung it
+    /// also selects); nil for every other block.
+    static func requestedThinkingBudget(_ thinking: JSONValue?) -> Int? {
+        guard case .object(let dict)? = thinking, case .string("enabled")? = dict["type"],
+              case .integer(let budget)? = dict["budget_tokens"] else { return nil }
+        return Int(clamping: budget)
     }
 
     /// The count_tokens body, as a Messages request without generation.

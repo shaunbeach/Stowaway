@@ -713,11 +713,27 @@ struct ServerArgumentTests {
     /// unenforced rather than refused or dropped in silence: refusing a field
     /// the runtime does not implement would break the client for the rest of the
     /// session, and ignoring it without a word would hide the deviation.
-    @Test func reasoningBudgetTokensIsAcceptedAndReported() throws {
+    @Test func reasoningBudgetFieldsAreCarriedAndChecked() throws {
         let validated = try OpenAIRequestValidator.validate(
-            try Self.request(withExtra: #""reasoning_budget_tokens":4096"#), modelID: "m")
-        #expect(validated.reasoningNotes.contains { $0.contains("reasoning_budget_tokens") },
-                "an accepted-but-unenforced field must say so")
+            try Self.request(withExtra: #""reasoning_budget_tokens":4096,"reasoning_budget_message":"Answer now.""#),
+            modelID: "m")
+        #expect(validated.reasoningBudgetTokens == 4096)
+        #expect(validated.reasoningBudgetMessage == "Answer now.")
+        #expect(!validated.reasoningNotes.contains { $0.contains("reasoning_budget_tokens") })
+        // llama.cpp's other spelling, and the first one winning over it.
+        let alias = try OpenAIRequestValidator.validate(
+            try Self.request(withExtra: #""thinking_budget_tokens":0"#), modelID: "m")
+        #expect(alias.reasoningBudgetTokens == 0)
+        let both = try OpenAIRequestValidator.validate(
+            try Self.request(withExtra: #""reasoning_budget_tokens":-1,"thinking_budget_tokens":99"#), modelID: "m")
+        #expect(both.reasoningBudgetTokens == -1)
+        // Absent: the server's --reasoning-budget applies.
+        let none = try OpenAIRequestValidator.validate(try Self.request(withExtra: #""seed":1"#), modelID: "m")
+        #expect(none.reasoningBudgetTokens == nil && none.reasoningBudgetMessage == nil)
+        #expect(throws: ServerRequestError.self) {
+            try OpenAIRequestValidator.validate(
+                try Self.request(withExtra: #""reasoning_budget_tokens":-2"#), modelID: "m")
+        }
     }
 
     /// Every spelling a coding agent might send means something on the

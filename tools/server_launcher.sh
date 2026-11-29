@@ -92,6 +92,12 @@
 #              no requests (default 5; 0 keeps it loaded). The server keeps
 #              running on its port, and the next request reloads the model;
 #              saved conversations come back from the prompt cache's disk copy.
+#   --reasoning-budget <n>   cap thinking at n tokens per request (-1 no limit,
+#              the default; 0 ends thinking at once). When it runs out the
+#              end-of-thinking tag is forced and the model answers.
+#              `--reasoning-budget-message <text>` is forced before that tag.
+#              A request's reasoning_budget_tokens / reasoning_budget_message
+#              override both, as in llama.cpp.
 #   --help, -h
 #
 # What the server runs: every installed model is reachable by name through
@@ -186,6 +192,7 @@ CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
 CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
 HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
+REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
 # --web: after the server is up, hand the terminal over to TinyTitan's own
 # DeepSeek Harness, which opens a prompt box in the default browser. It is a
 # mode rather than a `--client` entry on purpose: the client list in
@@ -256,6 +263,10 @@ while [[ $# -gt 0 ]]; do
     --hotrod)   HOTROD=1; shift ;;
     --hotrod-min-rank) HOTROD=1; HOTROD_MIN_RANK="${2:?--hotrod-min-rank needs a number}"; shift 2 ;;
     --hotrod-budget) HOTROD=1; HOTROD_BUDGET="${2:?--hotrod-budget needs a number}"; shift 2 ;;
+    --reasoning-budget) REASONING_BUDGET="${2:?--reasoning-budget needs a token count (-1 no limit)}"; shift 2 ;;
+    --reasoning-budget-message)
+      [[ $# -ge 2 ]] || { echo "--reasoning-budget-message needs a value" >&2; exit 2; }
+      REASONING_BUDGET_MESSAGE="$2"; REASONING_BUDGET_MESSAGE_SET=1; shift 2 ;;
     --memory)   MEMORY=1; shift ;;
     --web)      WEB=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
@@ -1169,6 +1180,16 @@ if (( HOTROD )); then
     server_cmd+=(--hotrod-budget "$HOTROD_BUDGET")
     runtime_note="$runtime_note (budget $HOTROD_BUDGET)"
   fi
+fi
+
+# Thinking budget (llama.cpp's --reasoning-budget): off unless asked for; a
+# request's reasoning_budget_tokens overrides it.
+if [[ -n "$REASONING_BUDGET" ]]; then
+  server_cmd+=(--reasoning-budget "$REASONING_BUDGET")
+  [[ "$REASONING_BUDGET" != "-1" ]] && runtime_note="$runtime_note | thinking budget $REASONING_BUDGET tokens"
+fi
+if (( REASONING_BUDGET_MESSAGE_SET )); then
+  server_cmd+=(--reasoning-budget-message "$REASONING_BUDGET_MESSAGE")
 fi
 
 # Idle unload: like Ollama's keep-alive, the model's memory is released after

@@ -79,6 +79,9 @@ public struct ServerArguments: Equatable, Sendable {
     /// when `--max-context` was given (the session otherwise plans for
     /// `RuntimeConfiguration.ramCoveredContextTokens`).
     public var ramCoveredContext: Int? = nil
+    /// `--reasoning-budget` / `--reasoning-budget-message`: the thinking cap a
+    /// request gets when it names none (llama.cpp's flags). Nil is no limit.
+    public var reasoningBudget: ReasoningBudget? = nil
     /// The prompt cache's RAM size came from the `--ram` default, so a small
     /// target may shrink it; a size the user named is kept.
     public var promptCacheRAMIsAdjustable = false
@@ -224,6 +227,18 @@ public struct ServerArguments: Equatable, Sendable {
                              and a model family whose chat template defines
                              effort levels (Qwen3.8-Flash-Next); Ornith 1.5
                              and Qwen 3.6 reject it.
+      --reasoning-budget <tokens>
+                             Thinking-token cap per request: -1 no limit
+                             (default), 0 end thinking at once, N a budget.
+                             When it runs out the end-of-thinking tag is
+                             forced and the model goes on to answer. A request
+                             overrides it with reasoning_budget_tokens (or
+                             thinking_budget_tokens), as in llama.cpp.
+      --reasoning-budget-message <text>
+                             Text forced on its own line before the
+                             end-of-thinking tag when the budget runs out
+                             (default none; not used with a budget of 0); a
+                             request overrides it with reasoning_budget_message.
       --expert-cache-slots <count>
                              Routed-expert cache slots per layer:
                              \(ServerArguments.expertCacheSlotsHelp).
@@ -344,6 +359,8 @@ public struct ServerArguments: Equatable, Sendable {
         var hotrod = false
         var hotrodMinRank: Int?
         var hotrodBudget: Float?
+        var reasoningBudgetTokens = -1
+        var reasoningBudgetMessage: String?
         var reasoningLevel: ReasoningLevel?
         // Tracked apart from the values, which the environment can also set:
         // only flags typed next to --reasoning conflict with it.
@@ -577,6 +594,18 @@ public struct ServerArguments: Equatable, Sendable {
                     throw ServerArgumentError.invalid("--hotrod-budget must be non-negative")
                 }
                 hotrodBudget = parsed
+            case "--reasoning-budget":
+                guard let parsed = Int(value), parsed >= -1 else {
+                    throw ServerArgumentError.invalid(
+                        "--reasoning-budget must be -1 (no limit), 0 (end thinking at once) or a token count")
+                }
+                reasoningBudgetTokens = parsed
+            case "--reasoning-budget-message":
+                guard value.count <= ReasoningBudget.maximumMessageCharacters else {
+                    throw ServerArgumentError.invalid(
+                        "--reasoning-budget-message is longer than \(ReasoningBudget.maximumMessageCharacters) characters")
+                }
+                reasoningBudgetMessage = value
             default:
                 throw ServerArgumentError.invalid("unknown flag: \(flag)")
             }
@@ -685,6 +714,12 @@ public struct ServerArguments: Equatable, Sendable {
                                reasoningLevel: reasoningLevel)
         if expertCacheBudgetBytes != nil, maxContextWasSet {
             arguments.ramCoveredContext = maxContext
+        }
+        // The message is kept even without a server budget: a request that
+        // sets only reasoning_budget_tokens still gets the server's wording.
+        if reasoningBudgetTokens >= 0 || reasoningBudgetMessage != nil {
+            arguments.reasoningBudget = ReasoningBudget(tokens: reasoningBudgetTokens,
+                                                        message: reasoningBudgetMessage)
         }
         arguments.promptCacheRAMIsAdjustable = expertCacheBudgetBytes != nil
             && !promptCacheMemoryWasSet
