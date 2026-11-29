@@ -128,7 +128,8 @@ human output and the `check` event's `reasons` list them all.
 
 **Fix:** look for the original BF16 safetensors upload of the same model. That
 is usually the author's own repo, not a quantized repack such as `-GGUF`,
-`-MLX`, `-4bit` or `-AWQ`.
+`-MLX`, `-4bit` or `-AWQ`. A repository that holds GGUF files never stops
+here: the script notices them and takes the GGUF route instead.
 
 ### ADD-UNSUPPORTED
 
@@ -141,9 +142,14 @@ Qwen3.5-122B-A10B, or any other architecture (Llama, Qwen3 MoE, dense Qwen 3.5
 fine-tunes) is not implemented. When the size is the problem, the message lists
 the fields that differ.
 
-**Fix:** none from this script. Choose a model in the 35B-A3B family. The
-README's *Models* section lists the ones installed by other means, such as
-Qwen3.8-Flash-Next, Gemma 4, MiniCPM-V 4.7 and LFM2.5.
+A GGUF stops here when its architecture (`general.architecture` in the file)
+is not `qwen35moe` (the Qwen 3.5/3.6 35B-A3B family, Ornith included) or
+`inkling2_loop` (Inkling 2 Mini).
+
+**Fix:** none from this script. Choose a model in the 35B-A3B family, or a
+GGUF of one of the two GGUF architectures. The README's *Models* section lists
+the ones installed by other means, such as Qwen3.8-Flash-Next, MiniCPM-V 4.7
+and LFM2.5.
 
 ### ADD-CHECK-FAILED
 
@@ -162,7 +168,8 @@ report it with that output.
 
 **Why:** the name becomes a folder (`<name>_4Bit`) and the model id clients use
 (`<name>_4-Bit`), so it must be lowercase letters, digits, dots and dashes,
-starting with a letter or digit.
+starting with a letter or digit. A GGUF install's folder is the name itself,
+and underscores are allowed there too (`inkling-2-mini-ud-q4_k_xl`).
 
 **Fix:** pick a name such as `my-tune-35b-a3b`, or leave `--name` off to use
 the one the checker suggests. A name a shipped model already uses, such as
@@ -181,6 +188,37 @@ path such as `models/x` is read as a label too, so it ends up here.
 **Fix:** `tools/add_model.sh --list-locations` shows the labels that are
 available right now. Connect the drive, use one of those labels, or give a full
 path.
+
+### ADD-GGUF-FILE
+
+**What happened:** the GGUF file asked for cannot be installed: it is not in
+the repository, it is in a format Stowaway does not read, or the repository
+has no GGUF model files at all.
+
+**Why:** the GGUF route reads the routed experts' own blocks, in the formats
+Q2_0, Q3_K to Q6_K, Q8_0, Q4_0/Q4_1/Q5_0/Q5_1, IQ1_S, IQ2_XXS/XS/S, IQ3_XXS/S,
+IQ4_NL/XS and NVFP4. IQ1_M, the TQ files, MXFP4 and the 16-bit BF16/F16 files
+are not read. The file list marks those before anything is downloaded,
+and the chosen file's header is read (a few MB) to confirm its experts. A
+split set (`-00001-of-00003.gguf`) is named by its first part. A repository
+that holds only an `mmproj` file has a vision projector, not a model.
+
+**Fix:** `tools/add_model.sh <repo> --check-only` lists the files with their
+sizes and marks the ones that cannot be read; choose a Q2-Q8 one.
+
+### ADD-GGUF-BASE
+
+**What happened:** the script could not find the original model the GGUF was
+made from, or that repository is missing its tokenizer or config.
+
+**Why:** a GGUF carries its own tokenizer, but Stowaway takes the tokenizer,
+chat template and `config.json` from the original model's repository so that
+they match the safetensors installs byte for byte. The original is read from
+the file (`general.base_model`), else from the GGUF repository's model card.
+
+**Fix:** pass `--gguf-base <org>/<name>`, the original (non-GGUF) model's
+repository, for example `--gguf-base Qwen/Qwen3.6-35B-A3B`. A gated original
+needs `HF_TOKEN` set.
 
 ## Choosing the destination
 
@@ -276,7 +314,7 @@ Resumable: yes, from the first shard.
 ### ADD-INSTALL
 
 **What happened:** `TinyTitanRepack` could not turn the converted snapshot
-into an install.
+(or, on the GGUF route, the downloaded GGUF) into an install.
 
 **Why:** the drive filled up while writing, the snapshot is incomplete, or the
 repacker's cross-check found the converted weights inconsistent.
@@ -285,7 +323,8 @@ repacker's cross-check found the converted weights inconsistent.
 a rerun retries only the install, without downloading again. If the log says
 the snapshot itself is inconsistent, delete `add-model-staging/<name>` and run
 again. That downloads everything again, because the source shards were
-deleted as they were converted.
+deleted as they were converted. On the GGUF route the download is kept too,
+and a rerun checks each part's size and goes straight to the install.
 
 ### ADD-VERIFY
 
@@ -321,12 +360,14 @@ nothing else. Every object has an `"event"` field:
 | `message` | `text` | progress text that would otherwise go to the terminal |
 | `location` | `label`, `path`, `free_gb`, `start`, `named` | `--list-locations`, one per drive (`named: false` is a volume that would get a new folder; pass its `path` to `--to`) |
 | `check` | `verdict`, `repo`, `revision`, `model_id`, `download_gb`, `template`, `reasons[]`, `notes[]` | after the compatibility check |
+| `check` (GGUF) | `verdict`, `route` (`gguf`), `repo`, `architecture`, `base`, `files[]` (`file`, `quant`, `size_gb`, `parts`, `supported`, `reason`, `installed`) | after listing a GGUF repository and reading a header |
 | `plan` | `name`, `repo`, `revision`, `bits[]`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `create_venv`, `build_repack` | before anything is written |
+| `plan` (GGUF) | `route` (`gguf`), `name`, `repo`, `file`, `base`, `experts`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `parts`, `build_repack`, `already_installed` | before anything is written |
 | `dry_run` | `commands[]` | `--dry-run`, last event |
 | `phase` | `phase` (`venv`, `build`, `download`, `install`, `cleanup`), `state` (`start`, `done`, `skip`), `bits` for `install` | each step |
 | `shard` | `done`, `total`, `name` | each source shard the converter finishes |
 | `log` | `line` | each line of converter or repacker output (also in the log file) |
-| `done` | `name`, `installs[]` (`bits`, `path`, `serve_as`), `start` | success, last event |
+| `done` | `name`, `installs[]` (`bits`, `path`, `serve_as`), `start` | success, last event (on the GGUF route `bits` is the width the server reports, or `null`) |
 | `error` | `code`, `message`, `fix`, `doc`, `log`, `resumable` | failure, last event |
 
 The exit status is 0 after `done` (and after `--check-only` and `--dry-run`

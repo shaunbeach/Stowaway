@@ -41,6 +41,7 @@ constant constexpr uint kGGUFFormatQ2_0 = 17u;
 // j+8 in its high nibble). Decoded without the matrix's fp32 scale, which
 // the kernels apply to the accumulated sum (`*_s_off` points at it).
 constant constexpr uint kGGUFFormatNVFP4 = 18u;
+constant constexpr uint kGGUFFormatIQ1_S = 19u;
 
 static inline float gguf_fp16(device const uchar* p) {
     return float(as_type<half>(ushort(uint(p[0]) | (uint(p[1]) << 8))));
@@ -65,6 +66,7 @@ static inline uint gguf_row_bytes(uint format, uint columns) {
     case kGGUFFormatQ5_1: return columns / 32u * 24u;
     case kGGUFFormatQ2_0: return columns / 64u * 18u;
     case kGGUFFormatNVFP4: return columns / 64u * 36u;
+    case kGGUFFormatIQ1_S: return columns / 256u * 50u;
     default: return columns / 32u * 34u;  // Q8_0
     }
 }
@@ -246,6 +248,27 @@ inline void gguf_chunk16<kGGUFFormatIQ2_S>(device const uchar* row, uint col, th
     }
 }
 
+// IQ1_S (50 / 256): d, 32 grid-index low bytes, then per 32 values a uint16
+// with three high index bits per 8 values, a 3-bit scale and the delta's sign.
+// A grid entry is eight values in {-1, 0, 1}, one signed byte each.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ1_S>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 50u;
+    const uint c = (col % 256u) / 16u;
+    const uint ib = c / 2u;
+    const uint qh = gguf_u16(b + 34u + ib * 2u);
+    const float dl = gguf_fp16(b) * float(2u * ((qh >> 12) & 7u) + 1u);
+    const float delta = (qh & 0x8000u) != 0u ? -0.125f : 0.125f;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        const ulong grid = gguf_iq1s_grid[uint(b[2u + ib * 4u + l]) | (((qh >> (3u * l)) & 7u) << 8)];
+        for (uint j = 0u; j < 8u; ++j) {
+            const float q = float(char(uchar(grid >> (8u * j))));
+            w[8u * k + j] = dl * (q + delta);
+        }
+    }
+}
+
 static inline void gguf_grid4(thread float* w, uint grid, uint signs, float dl) {
     for (uint j = 0u; j < 4u; ++j) {
         const float q = float((grid >> (8u * j)) & 0xFFu);
@@ -402,6 +425,7 @@ static inline void gguf_chunk16_any(uint format, device const uchar* row, uint c
     case kGGUFFormatQ5_1: gguf_chunk16<kGGUFFormatQ5_1>(row, col, w); break;
     case kGGUFFormatQ2_0: gguf_chunk16<kGGUFFormatQ2_0>(row, col, w); break;
     case kGGUFFormatNVFP4: gguf_chunk16<kGGUFFormatNVFP4>(row, col, w); break;
+    case kGGUFFormatIQ1_S: gguf_chunk16<kGGUFFormatIQ1_S>(row, col, w); break;
     default: gguf_chunk16<kGGUFFormatQ8_0>(row, col, w); break;
     }
 }

@@ -100,6 +100,9 @@ class AddModelTests(unittest.TestCase):
             TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
             TINYTITAN_ADD_MODEL_CONVERTER=str(self.tmp / "convert.py"),
             FAKE_CHECK_OUT=READY,
+            # A repository the checker refuses is looked at for GGUF files; keep that
+            # lookup off the network (nothing listens on port 9).
+            TINYTITAN_HF_BASE="http://127.0.0.1:9",
             # Plenty of room on both named locations, whatever this Mac has.
             TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;t7=900000000",
         )

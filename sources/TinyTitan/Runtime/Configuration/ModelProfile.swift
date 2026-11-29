@@ -293,10 +293,23 @@ public struct ModelProfile: Sendable, Equatable {
         // quantization suffix, so it takes that row's measured tuning
         // (prefetch, prefill chunk, wired cache) instead of family defaults.
         if let range = name.range(of: #"-(ud-)?i?q[1-8](_[a-z0-9]+)*$"#, options: .regularExpression) {
-            return String(name[..<range.lowerBound])
+            let stem = String(name[..<range.lowerBound])
+            if tabledModelIDs.contains(stem) { return stem }
+            // A requantization may tag its method between the model and the
+            // quant (`inkling-2-mini-gsq-rco-iq3_s`): the longest tabled name
+            // it starts with. Only for GGUF imports, so a draft head's `-mtp`
+            // still falls back to its family.
+            if let base = tabledModelIDs.filter({ stem.hasPrefix($0 + "-") })
+                .max(by: { $0.count < $1.count }) {
+                return base
+            }
+            return stem
         }
         return name
     }
+
+    /// The model names the table has rows for.
+    static let tabledModelIDs = Set(table.keys.map(\.modelID))
 
     public static func resolve(identity: ManifestIdentity) -> ModelProfile {
         resolve(modelID: identity.modelID, family: identity.family, weightBits: identity.weightBits)

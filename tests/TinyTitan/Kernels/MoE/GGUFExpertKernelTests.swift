@@ -41,6 +41,7 @@ import TinyTitanFormat
         case .q5_1: .q5_1
         case .q2_0: .q2_0
         case .nvfp4: .nvfp4
+        case .iq1S: .iq1S
         }
     }
 
@@ -77,6 +78,7 @@ import TinyTitanFormat
         case .q5_1: 31
         case .q2_0: 2
         case .nvfp4: 1  // decoded without its matrix scale; see `matrixScale`
+        case .iq1S: 15 * 1.125
         }
     }
 
@@ -211,6 +213,9 @@ import TinyTitanFormat
         // Unsloth's Inkling mixes: IQ gate/up beside GGUF NVFP4 down.
         GGUFExpertFormats(gateUp: .iq3XXS, down: .nvfp4),
         GGUFExpertFormats(gateUp: .nvfp4, down: .iq4NL),
+        // ISTA-DASLab's GSQ-RCO Inkling mixes: IQ1_S gate/up beside Q2_0 or IQ4_NL down.
+        GGUFExpertFormats(gateUp: .iq1S, down: .q2_0),
+        GGUFExpertFormats(gateUp: .iq1S, down: .iq4NL),
     ]
 
     @Test(arguments: layerFormats)

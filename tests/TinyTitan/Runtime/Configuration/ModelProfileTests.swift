@@ -212,4 +212,15 @@ import TinyTitanRepackCore
         #expect(ModelProfile.tableModelID("ornith-1.5-35b-a3b-4bit") == "ornith-1.5-35b-a3b")
         #expect(ModelProfile.tableModelID("qwen3.8-flash-next") == "qwen3.8-flash-next")
     }
+
+    /// ISTA-DASLab's files put their method between the model and the quant.
+    @Test func aMethodTagBeforeTheQuantResolvesToTheLongestTabledPrefix() {
+        #expect(ModelProfile.tableModelID("inkling-2-mini-gsq-rco-iq3_s") == "inkling-2-mini")
+        let profile = ModelProfile.resolve(modelID: "inkling-2-mini-gsq-rco-iq3_s", family: .inkling2,
+                                           weightBits: 4, environment: [:])
+        #expect(profile.isTabled)
+        // Not a GGUF quant suffix: left to fall back to the family as before.
+        #expect(ModelProfile.tableModelID("qwen3.6-35b-a3b-mtp") == "qwen3.6-35b-a3b-mtp")
+        #expect(ModelProfile.tableModelID("unknown-model-q4_k_m") == "unknown-model")
+    }
 }
