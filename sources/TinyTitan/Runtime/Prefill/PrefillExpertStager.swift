@@ -60,7 +60,10 @@ final class PrefillExpertStager {
     private var buffers: [MTLBuffer] = []
     private var staged: [Int: (index: Int, batch: Int)] = [:]
     private var operations: [ExpertLoadOperation] = []
+    /// This layer's expert stride: the size of each staged view.
     private var stride = 0
+    /// Each pool buffer's length: the model's largest routed-expert stride.
+    private var bufferLength = 0
     private(set) var layer = -1
     /// Per-prefill counts for the phase report.
     private(set) var stagedCount = 0
@@ -79,13 +82,20 @@ final class PrefillExpertStager {
         self.layer = layer
         let chosen = Array(experts.prefix(capacity))
         guard !chosen.isEmpty else { return }
-        let layerStride = try model.routedExpertByteStride(layer: layer)
-        if layerStride != stride {
+        stride = try model.routedExpertByteStride(layer: layer)
+        // Every buffer is the model's largest stride, so one pool serves every
+        // layer. A GGUF import packs each layer at its own stride (GSQ-RCO
+        // IQ3_S: ten sizes, changing at almost every layer). Rebuilding the
+        // pool whenever the stride changed piled up freed pools faster than
+        // the memory came back: a 1.9k-token prompt took the IQ3_S server
+        // from 8.6 to 14 GB at --ram 10 (8.9 GB with staging off).
+        let bufferLength = model.routedExpertMaxByteStride
+        if bufferLength != self.bufferLength {
             buffers.removeAll()
-            stride = layerStride
+            self.bufferLength = bufferLength
         }
         while buffers.count < chosen.count {
-            guard let buffer = device.makeBuffer(length: stride, options: .storageModeShared) else {
+            guard let buffer = device.makeBuffer(length: bufferLength, options: .storageModeShared) else {
                 throw ModelError.residentBufferWrapFailed
             }
             buffer.label = "prefill.staging.\(buffers.count)"
@@ -142,6 +152,7 @@ final class PrefillExpertStager {
         try? finishOutstandingReads()
         staged.removeAll()
         buffers.removeAll()
+        bufferLength = 0
         layer = -1
         stagedCount = 0
         usedCount = 0
