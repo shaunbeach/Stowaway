@@ -796,11 +796,14 @@ final class MoE {
     /// whole blocks and the staged activation must fit.
     private func ggufPipeline(phase: String, format: GGUFExpertBlockFormat,
                               d: UInt32, f: UInt32) throws -> MTLComputePipelineState {
-        guard format.rowBytes(columns: Int(d)) != nil, format.rowBytes(columns: Int(f)) != nil,
-              d <= 2816 else {
+        // Phase 1 reads gate/up rows of d values, phase 2 down rows of f: a
+        // format has to tile only the width its own matrices have (Inkling's
+        // Q5_K gate/up beside 32-value down blocks: d 2304, f 1152).
+        let columns = phase.contains("phase1") ? d : f
+        guard format.rowBytes(columns: Int(columns)) != nil, d <= 2816 else {
             throw MetalError.invalidState(
-                "GGUF \(format.kernelSuffix) experts: d \(d), f \(f) are not whole blocks "
-                    + "or exceed the staged activation (2816)")
+                "GGUF \(format.kernelSuffix) experts: rows of \(columns) values are not whole blocks "
+                    + "(d \(d), f \(f)), or d exceeds the staged activation (2816)")
         }
         let name = phase + format.kernelSuffix
         ggufLock.lock()

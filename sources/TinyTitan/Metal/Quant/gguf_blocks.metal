@@ -24,6 +24,23 @@ constant constexpr uint kGGUFFormatQ4K = 2u;
 constant constexpr uint kGGUFFormatQ5K = 3u;
 constant constexpr uint kGGUFFormatQ6K = 4u;
 constant constexpr uint kGGUFFormatQ8_0 = 5u;
+constant constexpr uint kGGUFFormatIQ2_XXS = 6u;
+constant constexpr uint kGGUFFormatIQ2_XS = 7u;
+constant constexpr uint kGGUFFormatIQ2_S = 8u;
+constant constexpr uint kGGUFFormatIQ3_XXS = 9u;
+constant constexpr uint kGGUFFormatIQ3_S = 10u;
+constant constexpr uint kGGUFFormatIQ4_NL = 11u;
+constant constexpr uint kGGUFFormatIQ4_XS = 12u;
+constant constexpr uint kGGUFFormatQ4_0 = 13u;
+constant constexpr uint kGGUFFormatQ4_1 = 14u;
+constant constexpr uint kGGUFFormatQ5_0 = 15u;
+constant constexpr uint kGGUFFormatQ5_1 = 16u;
+constant constexpr uint kGGUFFormatQ2_0 = 17u;
+// NVFP4 in GGUF's block layout (36 bytes / 64: four UE4M3 scales, then per
+// sixteen values eight bytes, value j in the low nibble of byte j and value
+// j+8 in its high nibble). Decoded without the matrix's fp32 scale, which
+// the kernels apply to the accumulated sum (`*_s_off` points at it).
+constant constexpr uint kGGUFFormatNVFP4 = 18u;
 
 static inline float gguf_fp16(device const uchar* p) {
     return float(as_type<half>(ushort(uint(p[0]) | (uint(p[1]) << 8))));
@@ -36,6 +53,18 @@ static inline uint gguf_row_bytes(uint format, uint columns) {
     case kGGUFFormatQ4K: return columns / 256u * 144u;
     case kGGUFFormatQ5K: return columns / 256u * 176u;
     case kGGUFFormatQ6K: return columns / 256u * 210u;
+    case kGGUFFormatIQ2_XXS: return columns / 256u * 66u;
+    case kGGUFFormatIQ2_XS: return columns / 256u * 74u;
+    case kGGUFFormatIQ2_S: return columns / 256u * 82u;
+    case kGGUFFormatIQ3_XXS: return columns / 256u * 98u;
+    case kGGUFFormatIQ3_S: return columns / 256u * 110u;
+    case kGGUFFormatIQ4_XS: return columns / 256u * 136u;
+    case kGGUFFormatIQ4_NL: case kGGUFFormatQ4_0: return columns / 32u * 18u;
+    case kGGUFFormatQ4_1: return columns / 32u * 20u;
+    case kGGUFFormatQ5_0: return columns / 32u * 22u;
+    case kGGUFFormatQ5_1: return columns / 32u * 24u;
+    case kGGUFFormatQ2_0: return columns / 64u * 18u;
+    case kGGUFFormatNVFP4: return columns / 64u * 36u;
     default: return columns / 32u * 34u;  // Q8_0
     }
 }
@@ -149,6 +178,209 @@ inline void gguf_chunk16<kGGUFFormatQ8_0>(device const uchar* row, uint col, thr
     for (uint l = 0u; l < 16u; ++l) w[l] = d * float(as_type<char>(q[l]));
 }
 
+// ---------------------------------------------------------------------------
+// IQ formats: values come from lookup grids (gguf_iq_tables.metal), eight
+// (IQ2) or four (IQ3) per entry, one byte each, with a sign mask per eight
+// values. A sixteen-value chunk is two grid steps under one scale. Products
+// are taken in ggml's order (scale * grid value * sign).
+// ---------------------------------------------------------------------------
+
+static inline uint gguf_u16(device const uchar* p) { return uint(p[0]) | (uint(p[1]) << 8); }
+static inline uint gguf_u32(device const uchar* p) {
+    return uint(p[0]) | (uint(p[1]) << 8) | (uint(p[2]) << 16) | (uint(p[3]) << 24);
+}
+/// ksigns_iq2xs[i]: the seven sign bits plus an eighth that makes the parity even.
+static inline uint gguf_ksigns(uint i) { return i | ((popcount(i) & 1u) << 7); }
+
+static inline void gguf_grid8(thread float* w, ulong grid, uint signs, float dl) {
+    for (uint j = 0u; j < 8u; ++j) {
+        const float q = float(uint(grid >> (8u * j)) & 0xFFu);
+        w[j] = dl * q * ((signs >> j) & 1u ? -1.0f : 1.0f);
+    }
+}
+
+// IQ2_XXS (66 / 256): d, then per 32 values 4 grid-index bytes and a word
+// of four 7-bit sign indices and a 4-bit scale.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ2_XXS>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 66u;
+    const uint c = (col % 256u) / 16u;
+    device const uchar* base = b + 2u + (c / 2u) * 8u;
+    const uint aux = gguf_u32(base + 4u);
+    const float db = gguf_fp16(b) * (0.5f + float(aux >> 28)) * 0.25f;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        gguf_grid8(w + 8u * k, gguf_iq2xxs_grid[base[l]], gguf_ksigns((aux >> (7u * l)) & 127u), db);
+    }
+}
+
+// IQ2_XS (74 / 256): d, 32 uint16 (9-bit grid index, 7-bit sign index),
+// 8 bytes of two 4-bit scales.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ2_XS>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 74u;
+    const uint c = (col % 256u) / 16u;
+    const uint ib32 = c / 2u;
+    const uint packed = b[66u + ib32];
+    const float db = gguf_fp16(b) * (0.5f + float(c % 2u == 0u ? (packed & 0x0Fu) : (packed >> 4))) * 0.25f;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        const uint q = gguf_u16(b + 2u + (4u * ib32 + l) * 2u);
+        gguf_grid8(w + 8u * k, gguf_iq2xs_grid[q & 511u], gguf_ksigns(q >> 9), db);
+    }
+}
+
+// IQ2_S (82 / 256): d, 32 grid-index low bytes, 32 sign bytes, 8 high-bit
+// bytes, 8 bytes of two 4-bit scales.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ2_S>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 82u;
+    const uint c = (col % 256u) / 16u;
+    const uint sub = c / 2u;
+    const uint packed = b[74u + sub];
+    const float db = gguf_fp16(b) * (0.5f + float(c % 2u == 0u ? (packed & 0x0Fu) : (packed >> 4))) * 0.25f;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        const uint index = uint(b[2u + sub * 4u + l]) | ((uint(b[66u + sub]) << (8u - 2u * l)) & 0x300u);
+        gguf_grid8(w + 8u * k, gguf_iq2s_grid[index], b[2u + 32u + sub * 4u + l], db);
+    }
+}
+
+static inline void gguf_grid4(thread float* w, uint grid, uint signs, float dl) {
+    for (uint j = 0u; j < 4u; ++j) {
+        const float q = float((grid >> (8u * j)) & 0xFFu);
+        w[j] = dl * q * ((signs >> j) & 1u ? -1.0f : 1.0f);
+    }
+}
+
+// IQ3_XXS (98 / 256): d, 64 grid-index bytes, then per 32 values a word of
+// four 7-bit sign indices and a 4-bit scale.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ3_XXS>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 98u;
+    const uint c = (col % 256u) / 16u;
+    const uint sub = c / 2u;
+    device const uchar* qs = b + 2u;
+    const uint aux = gguf_u32(qs + 64u + 4u * sub);
+    const float db = gguf_fp16(b) * (0.5f + float(aux >> 28)) * 0.5f;
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        const uint signs = gguf_ksigns((aux >> (7u * l)) & 127u);
+        gguf_grid4(w + 8u * k, gguf_iq3xxs_grid[qs[sub * 8u + 2u * l]], signs, db);
+        gguf_grid4(w + 8u * k + 4u, gguf_iq3xxs_grid[qs[sub * 8u + 2u * l + 1u]], signs >> 4, db);
+    }
+}
+
+// IQ3_S (110 / 256): d, 64 grid-index low bytes, 8 high-bit bytes, 32 sign
+// bytes, 4 scale bytes (two 4-bit scales, one per 32 values).
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ3_S>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 110u;
+    const uint c = (col % 256u) / 16u;
+    const uint ib32 = c / 2u;
+    const uint packed = b[106u + ib32 / 2u];
+    const float db = gguf_fp16(b) * float(1u + 2u * (ib32 % 2u == 0u ? (packed & 0x0Fu) : (packed >> 4)));
+    device const uchar* qs = b + 2u + ib32 * 8u;
+    device const uchar* signs = b + 74u + ib32 * 4u;
+    const uint high = b[66u + ib32];
+    for (uint k = 0u; k < 2u; ++k) {
+        const uint l = (c % 2u) * 2u + k;
+        const uint sign = signs[l];
+        gguf_grid4(w + 8u * k, gguf_iq3s_grid[uint(qs[2u * l]) | ((high << (8u - 2u * l)) & 256u)], sign, db);
+        gguf_grid4(w + 8u * k + 4u, gguf_iq3s_grid[uint(qs[2u * l + 1u]) | ((high << (7u - 2u * l)) & 256u)],
+                   sign >> 4, db);
+    }
+}
+
+// IQ4_NL (18 / 32): d, 16 bytes of nibbles indexing kvalues_iq4nl; values
+// 0-15 are the low nibbles, 16-31 the high ones.
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ4_NL>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 32u) * 18u;
+    const float d = gguf_fp16(b);
+    const uint shift = (col % 32u) >= 16u ? 4u : 0u;
+    for (uint l = 0u; l < 16u; ++l) w[l] = d * float(gguf_kvalues_iq4nl[(b[2u + l] >> shift) & 0x0Fu]);
+}
+
+// IQ4_XS (136 / 256): d, high scale bits (uint16), 4 bytes of low scale
+// nibbles, 128 bytes of kvalues_iq4nl nibbles (16 a 32-value sub-block).
+template <>
+inline void gguf_chunk16<kGGUFFormatIQ4_XS>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 256u) * 136u;
+    const uint c = (col % 256u) / 16u;
+    const uint ib = c / 2u;
+    const uint low = (b[4u + ib / 2u] >> (4u * (ib % 2u))) & 0x0Fu;
+    const uint high = (gguf_u16(b + 2u) >> (2u * ib)) & 3u;
+    const float dl = gguf_fp16(b) * float(int(low | (high << 4)) - 32);
+    device const uchar* qs = b + 8u + ib * 16u;
+    const uint shift = (c % 2u) == 1u ? 4u : 0u;
+    for (uint l = 0u; l < 16u; ++l) w[l] = dl * float(gguf_kvalues_iq4nl[(qs[l] >> shift) & 0x0Fu]);
+}
+
+// The legacy 32-value formats (values 0-15 low nibbles, 16-31 high).
+template <uint FMT>
+static inline void gguf_legacy16(device const uchar* row, uint col, thread float* w) {
+    constexpr bool hasMin = FMT == kGGUFFormatQ4_1 || FMT == kGGUFFormatQ5_1;
+    constexpr bool fiveBit = FMT == kGGUFFormatQ5_0 || FMT == kGGUFFormatQ5_1;
+    constexpr uint blockBytes = FMT == kGGUFFormatQ4_0 ? 18u : FMT == kGGUFFormatQ4_1 ? 20u
+        : FMT == kGGUFFormatQ5_0 ? 22u : 24u;
+    device const uchar* b = row + (col / 32u) * blockBytes;
+    const float d = gguf_fp16(b);
+    const float m = hasMin ? gguf_fp16(b + 2u) : 0.0f;
+    device const uchar* qhp = b + (hasMin ? 4u : 2u);
+    const uint qh = fiveBit ? gguf_u32(qhp) : 0u;
+    device const uchar* qs = qhp + (fiveBit ? 4u : 0u);
+    const bool upper = (col % 32u) >= 16u;
+    for (uint j = 0u; j < 16u; ++j) {
+        int x = int(upper ? (qs[j] >> 4) : (qs[j] & 0x0Fu));
+        if (fiveBit) x |= int(upper ? ((qh >> (j + 12u)) & 0x10u) : (((qh >> j) << 4) & 0x10u));
+        if (hasMin) {
+            w[j] = float(x) * d + m;
+        } else {
+            w[j] = float(x - (fiveBit ? 16 : 8)) * d;
+        }
+    }
+}
+template <> inline void gguf_chunk16<kGGUFFormatQ4_0>(device const uchar* r, uint c, thread float* w) { gguf_legacy16<kGGUFFormatQ4_0>(r, c, w); }
+template <> inline void gguf_chunk16<kGGUFFormatQ4_1>(device const uchar* r, uint c, thread float* w) { gguf_legacy16<kGGUFFormatQ4_1>(r, c, w); }
+template <> inline void gguf_chunk16<kGGUFFormatQ5_0>(device const uchar* r, uint c, thread float* w) { gguf_legacy16<kGGUFFormatQ5_0>(r, c, w); }
+template <> inline void gguf_chunk16<kGGUFFormatQ5_1>(device const uchar* r, uint c, thread float* w) { gguf_legacy16<kGGUFFormatQ5_1>(r, c, w); }
+
+// Q2_0 (18 / 64): d, 2-bit codes, four per byte, 00 = -1 ... 11 = +2.
+template <>
+inline void gguf_chunk16<kGGUFFormatQ2_0>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 64u) * 18u;
+    const float d = gguf_fp16(b);
+    const uint first = col % 64u;
+    for (uint l = 0u; l < 16u; ++l) {
+        const uint index = first + l;
+        const uint q = (b[2u + index / 4u] >> ((index % 4u) * 2u)) & 3u;
+        w[l] = float(int(q) - 1) * d;
+    }
+}
+
+// NVFP4 (GGUF): kvalues_fp4 (E2M1 doubled) x UE4M3 scale x 0.5, ggml's
+// ggml_ue4m3_to_fp32 (0x00 and 0x7F are zero, the top bit is ignored).
+constant float gguf_kvalues_fp4[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+static inline float gguf_ue4m3_half(uint code) {
+    if (code == 0u || code == 0x7Fu) return 0.0f;
+    const uint e = (code >> 3) & 0x0Fu;
+    const float m = float(code & 7u);
+    const float raw = e == 0u ? ldexp(m, -9) : ldexp(1.0f + m / 8.0f, int(e) - 7);
+    return raw * 0.5f;
+}
+template <>
+inline void gguf_chunk16<kGGUFFormatNVFP4>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 64u) * 36u;
+    const uint sub = (col % 64u) / 16u;
+    const float scale = gguf_ue4m3_half(b[sub]);
+    device const uchar* q = b + 4u + sub * 8u;
+    for (uint j = 0u; j < 8u; ++j) {
+        w[j] = gguf_kvalues_fp4[q[j] & 0x0Fu] * scale;
+        w[j + 8u] = gguf_kvalues_fp4[q[j] >> 4] * scale;
+    }
+}
+
 /// The same, choosing the format at run time (for kernels built once with
 /// the format in a function constant, where the switch folds away).
 static inline void gguf_chunk16_any(uint format, device const uchar* row, uint col, thread float* w) {
@@ -157,6 +389,19 @@ static inline void gguf_chunk16_any(uint format, device const uchar* row, uint c
     case kGGUFFormatQ4K: gguf_chunk16<kGGUFFormatQ4K>(row, col, w); break;
     case kGGUFFormatQ5K: gguf_chunk16<kGGUFFormatQ5K>(row, col, w); break;
     case kGGUFFormatQ6K: gguf_chunk16<kGGUFFormatQ6K>(row, col, w); break;
+    case kGGUFFormatIQ2_XXS: gguf_chunk16<kGGUFFormatIQ2_XXS>(row, col, w); break;
+    case kGGUFFormatIQ2_XS: gguf_chunk16<kGGUFFormatIQ2_XS>(row, col, w); break;
+    case kGGUFFormatIQ2_S: gguf_chunk16<kGGUFFormatIQ2_S>(row, col, w); break;
+    case kGGUFFormatIQ3_XXS: gguf_chunk16<kGGUFFormatIQ3_XXS>(row, col, w); break;
+    case kGGUFFormatIQ3_S: gguf_chunk16<kGGUFFormatIQ3_S>(row, col, w); break;
+    case kGGUFFormatIQ4_NL: gguf_chunk16<kGGUFFormatIQ4_NL>(row, col, w); break;
+    case kGGUFFormatIQ4_XS: gguf_chunk16<kGGUFFormatIQ4_XS>(row, col, w); break;
+    case kGGUFFormatQ4_0: gguf_chunk16<kGGUFFormatQ4_0>(row, col, w); break;
+    case kGGUFFormatQ4_1: gguf_chunk16<kGGUFFormatQ4_1>(row, col, w); break;
+    case kGGUFFormatQ5_0: gguf_chunk16<kGGUFFormatQ5_0>(row, col, w); break;
+    case kGGUFFormatQ5_1: gguf_chunk16<kGGUFFormatQ5_1>(row, col, w); break;
+    case kGGUFFormatQ2_0: gguf_chunk16<kGGUFFormatQ2_0>(row, col, w); break;
+    case kGGUFFormatNVFP4: gguf_chunk16<kGGUFFormatNVFP4>(row, col, w); break;
     default: gguf_chunk16<kGGUFFormatQ8_0>(row, col, w); break;
     }
 }

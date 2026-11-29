@@ -117,6 +117,10 @@ package enum GGUFDequant {
             decodeIQ2XS(bytes, offset: offset, into: &values)
         case .iq1S:
             decodeIQ1S(bytes, offset: offset, into: &values)
+        case .iq3S:
+            decodeIQ3S(bytes, offset: offset, into: &values)
+        case .q4_0, .q4_1, .q5_0, .q5_1:
+            decodeLegacy(type, bytes, offset: offset, into: &values)
         default:
             throw GGUFDequantError.unsupportedType(type.name)
         }

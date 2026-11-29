@@ -152,6 +152,20 @@ public struct Manifest: Decodable, Equatable, Sendable {
     public let expertsPerLayer: Int
     public let numLayers: Int
     public let expertStride: UInt64
+
+    /// Bytes an expert occupies in the cache on average over the routed
+    /// layers: what one cache slot costs, layer by layer. Equal to
+    /// `expertStride` for every install whose layers share one stride; a GGUF
+    /// import packs narrower layers tighter (`expertStride` is the widest
+    /// there), and planning at the widest would leave a quarter of the cache
+    /// budget unused. Rounded up.
+    public var cacheExpertStride: UInt64 {
+        let layerFiles = files.filter { $0.key.hasPrefix("packed_experts/") && $0.key.hasSuffix(".bin") }
+        guard expertsPerLayer > 0, !layerFiles.isEmpty else { return expertStride }
+        let total = layerFiles.values.reduce(UInt64(0)) { $0 + $1.size }
+        let perExpert = UInt64(expertsPerLayer) * UInt64(layerFiles.count)
+        return min(expertStride, (total + perExpert - 1) / perExpert)
+    }
 }
 
 public struct ManifestIdentity: Equatable, Sendable {

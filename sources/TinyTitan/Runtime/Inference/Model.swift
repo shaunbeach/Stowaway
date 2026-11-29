@@ -981,12 +981,15 @@ public struct Model {
         // product is validated here rather than there -- a wrapped one would make
         // `streamSize` small, pass the streamer's own file-size check, and leave
         // every derived offset pointing outside the layer file.
+        // Each layer reads at its own stride (a GGUF import packs narrower
+        // layers tighter); buffers shared across layers size for the widest.
+        let layerStride = packedExpertsLayout.layers[L].expertStride
         let (streamSize, streamSizeOverflow) = UInt64(packedExpertsLayout.expertsPerLayer)
-            .multipliedReportingOverflow(by: packedExpertsLayout.expertStride)
+            .multipliedReportingOverflow(by: layerStride)
         guard !streamSizeOverflow else {
             throw ModelError.internalInconsistency(
                 detail: "packed expert layer \(L) declares \(packedExpertsLayout.expertsPerLayer) "
-                    + "experts of \(packedExpertsLayout.expertStride) bytes, which overflows "
+                    + "experts of \(layerStride) bytes, which overflows "
                     + "the stream size")
         }
         let layout = StreamLayout(
@@ -994,7 +997,7 @@ public struct Model {
             streamOffset: 0,
             streamSize: streamSize,
             expertsPerLayer: packedExpertsLayout.expertsPerLayer,
-            expertStride: packedExpertsLayout.expertStride,
+            expertStride: layerStride,
             expertOffsets: packedExpertsLayout.layers[L].experts.map(\.offset))
         let effectiveSlotCount = expertSlotCounts[L]
         let metalStagingPool: MetalExpertStagingPool?

@@ -54,7 +54,7 @@ struct ServerPromptCacheTests {
             Issue.record("expected text continuation hit")
             return
         }
-        let bridge = tokenizer.encodeTextContinuation(userContent: "second")
+        let bridge = (try tokenizer.encodeTextContinuation(userContent: "second"))
         #expect(cached == kvBacked.count)
         #expect(effective == kvBacked + bridge)
         #expect(!rendered.prefix(kvBacked.count).elementsEqual(kvBacked))
@@ -476,9 +476,9 @@ struct ServerPromptCacheTests {
         // reaches the model, and the raw turn would have produced a longer one.
         #expect(cached == kvBacked.count)
         #expect(effective == kvBacked
-            + tokenizer.encodeTextContinuation(userContent: "second"))
+            + (try tokenizer.encodeTextContinuation(userContent: "second")))
         #expect(effective != kvBacked
-            + tokenizer.encodeTextContinuation(userContent: rawSecond.content ?? ""))
+            + (try tokenizer.encodeTextContinuation(userContent: rawSecond.content ?? "")))
 
         // And the shape of the defect this guards: an entry keyed on the raw
         // messages still describes a KV range prefilled from the *stripped*
@@ -505,7 +505,7 @@ struct ServerPromptCacheTests {
             return
         }
         #expect(rawEffective == kvBacked
-            + tokenizer.encodeTextContinuation(userContent: rawSecond.content ?? ""))
+            + (try tokenizer.encodeTextContinuation(userContent: rawSecond.content ?? "")))
         #expect(rawEffective != effective)
     }
 

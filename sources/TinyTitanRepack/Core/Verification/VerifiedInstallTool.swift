@@ -324,6 +324,8 @@ public enum VerifiedInstallTool {
         let layer: Int
         let file: String
         let experts: [Expert]
+        /// A narrower layer's own stride (GGUF imports); nil is the layout's.
+        let expertStride: UInt64?
     }
 
     private struct Expert: Decodable {
@@ -396,8 +398,13 @@ public enum VerifiedInstallTool {
         guard layout.layers.count == layout.numLayers else {
             throw RepackError.configurationInvalid(detail: "packed expert layout layer count mismatch")
         }
-        let expectedLayerSize = UInt64(layout.expertsPerLayer) * layout.expertStride
         for layer in layout.layers {
+            let layerStride = layer.expertStride ?? layout.expertStride
+            guard layerStride <= layout.expertStride, layerStride % alignment == 0 else {
+                throw RepackError.configurationInvalid(
+                    detail: "packed_experts/\(layer.file) stride \(layerStride) is unaligned or wider than the layout's")
+            }
+            let expectedLayerSize = UInt64(layout.expertsPerLayer) * layerStride
             guard layer.layer >= 0 && layer.layer < layout.numLayers else {
                 throw RepackError.configurationInvalid(detail: "packed expert layer index out of range")
             }
@@ -446,7 +453,7 @@ public enum VerifiedInstallTool {
                     throw RepackError.configurationInvalid(
                         detail: "\(relativePath) duplicate expert \(expertID)")
                 }
-                guard expert.size == layout.expertStride else {
+                guard expert.size == layerStride else {
                     throw RepackError.configurationInvalid(
                         detail: "\(relativePath) expert \(expertID) size mismatch")
                 }

@@ -605,7 +605,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         // Bytes one expert occupies in the cache, across every routed layer.
         let cachePerSlotBytes = loadedManifest.map {
-            Double($0.expertStride) * Double(routedLayers($0))
+            Double($0.cacheExpertStride) * Double(routedLayers($0))
         } ?? 0
         let residentFloor = RuntimeConfiguration.residentFloorBytes(
             residentWeightBytes: loadedManifest?.files["model_weights.bin"]
@@ -665,7 +665,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             ledger.promptCacheRAMLimitBytes = plan.promptCacheRAMBytes
             if promptCacheMode != .off { plannedPromptCacheRAM = plan.promptCacheRAMBytes }
             derivedSlots = RuntimeConfiguration.expertCacheSlotsFitting(
-                expertStrideBytes: loadedManifest?.expertStride ?? 0,
+                expertStrideBytes: loadedManifest?.cacheExpertStride ?? 0,
                 layers: loadedManifest.map(routedLayers) ?? 0,
                 cacheBytes: plan.cacheBytes,
                 minimumSlots: minimumSlots)
@@ -677,7 +677,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             }
         } else if let manifest = loadedManifest {
             derivedSlots = max(minimumSlots, RuntimeConfiguration.expertCacheSlots(
-                expertStrideBytes: manifest.expertStride,
+                expertStrideBytes: manifest.cacheExpertStride,
                 layers: routedLayers(manifest),
                 budgetBytes: tunedBudget))
             let floorGib = gib(Double(residentFloor))

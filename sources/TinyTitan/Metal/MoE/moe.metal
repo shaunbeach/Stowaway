@@ -1690,8 +1690,13 @@ kernel void moe_phase1_gate_up_act_gguf(
         g_acc += gguf_moe_dot16<FMT>(g_row, col, xt + col);
         u_acc += gguf_moe_dot16<FMT>(u_row, col, xt + col);
     }
-    const float g = simd_sum(g_acc);
-    const float u = simd_sum(u_acc);
+    float g = simd_sum(g_acc);
+    float u = simd_sum(u_acc);
+    // A matrix with a separate fp32 scale (GGUF NVFP4, and matrices a GGUF
+    // requantized from NVFP4 that kept its `.scale`) has it at `*_s_off`;
+    // zero means none (offset 0 is always the gate's own blocks).
+    if (re.gate_s_off != 0u) g *= *(device const float*)(base + re.gate_s_off);
+    if (re.up_s_off != 0u) u *= *(device const float*)(base + re.up_s_off);
     if (lane == 0) acts[slot * FF + f] = half(clamp(moe_gate_up_activation(g, u), -65504.0f, 65504.0f));
 }
 
@@ -1727,6 +1732,7 @@ kernel void moe_phase2_down_reduce_gguf(
         v += gguf_moe_dot16_device<FMT>(w_row, col, a + col);
     }
     v = simd_sum(v);
+    if (re.down_s_off != 0u) v *= *(device const float*)(base + re.down_s_off);
     if (lane == 0) partial[sg_idx] = float(routing_w[sg_idx]) * v;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (sg_idx == 0 && lane == 0) {
@@ -1753,6 +1759,19 @@ GGUF_MOE_KERNELS(q4_k, kGGUFFormatQ4K)
 GGUF_MOE_KERNELS(q5_k, kGGUFFormatQ5K)
 GGUF_MOE_KERNELS(q6_k, kGGUFFormatQ6K)
 GGUF_MOE_KERNELS(q8_0, kGGUFFormatQ8_0)
+GGUF_MOE_KERNELS(iq2_xxs, kGGUFFormatIQ2_XXS)
+GGUF_MOE_KERNELS(iq2_xs, kGGUFFormatIQ2_XS)
+GGUF_MOE_KERNELS(iq2_s, kGGUFFormatIQ2_S)
+GGUF_MOE_KERNELS(iq3_xxs, kGGUFFormatIQ3_XXS)
+GGUF_MOE_KERNELS(iq3_s, kGGUFFormatIQ3_S)
+GGUF_MOE_KERNELS(iq4_nl, kGGUFFormatIQ4_NL)
+GGUF_MOE_KERNELS(iq4_xs, kGGUFFormatIQ4_XS)
+GGUF_MOE_KERNELS(q4_0, kGGUFFormatQ4_0)
+GGUF_MOE_KERNELS(q4_1, kGGUFFormatQ4_1)
+GGUF_MOE_KERNELS(q5_0, kGGUFFormatQ5_0)
+GGUF_MOE_KERNELS(q5_1, kGGUFFormatQ5_1)
+GGUF_MOE_KERNELS(q2_0, kGGUFFormatQ2_0)
+GGUF_MOE_KERNELS(nvfp4, kGGUFFormatNVFP4)
 
 // Phase 1 (gate, up, activation) for `active_count` slots listed in
 // `active_slots` (the identity list for a full layer). 16 rows per

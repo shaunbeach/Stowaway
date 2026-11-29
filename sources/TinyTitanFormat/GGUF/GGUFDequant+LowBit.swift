@@ -157,4 +157,77 @@ extension GGUFDequant {
             q += 32
         }
     }
+
+    /// IQ3_S: 110 bytes / 256. d, 64 grid-index low bytes, 8 high-bit bytes,
+    /// 32 sign bytes, 4 scale bytes. Each pair of 32-value sub-blocks shares
+    /// a scale byte (low nibble, high nibble) and a pair of `qh` bytes; a grid
+    /// entry is four values (ggml's dequantize_row_iq3_s, same order).
+    static func decodeIQ3S(
+        _ bytes: UnsafeRawBufferPointer, offset: Int, into values: inout [Float]
+    ) {
+        let d = fp16(bytes, offset)
+        var qs = offset + 2
+        var qh = offset + 66
+        var signs = offset + 74
+        let scales = offset + 106
+        for ib32 in stride(from: 0, to: 8, by: 2) {
+            let packed = bytes[scales + ib32 / 2]
+            let db = [d * Float(1 + 2 * Int(packed & 0x0F)), d * Float(1 + 2 * Int(packed >> 4))]
+            for half in 0..<2 {
+                let high = Int(bytes[qh + half])
+                for l in 0..<4 {
+                    let first = GGUFIQTables.iq3sGrid[Int(bytes[qs + 2 * l]) | ((high << (8 - 2 * l)) & 256)]
+                    let second = GGUFIQTables.iq3sGrid[Int(bytes[qs + 2 * l + 1]) | ((high << (7 - 2 * l)) & 256)]
+                    let sign = bytes[signs + l]
+                    for j in 0..<4 {
+                        let quant = Float(UInt8(truncatingIfNeeded: first >> (8 * j)))
+                        values.append(db[half] * quant * (sign & GGUFIQTables.kmask[j] != 0 ? -1 : 1))
+                    }
+                    for j in 0..<4 {
+                        let quant = Float(UInt8(truncatingIfNeeded: second >> (8 * j)))
+                        values.append(db[half] * quant * (sign & GGUFIQTables.kmask[j + 4] != 0 ? -1 : 1))
+                    }
+                }
+                qs += 8
+                signs += 4
+            }
+            qh += 2
+        }
+    }
+
+    /// The legacy 32-value formats: Q4_0 (d, 16 nibble bytes; q - 8), Q4_1
+    /// (d, m, nibbles; q * d + m), Q5_0 (d, 32 high bits, nibbles; q - 16) and
+    /// Q5_1 (d, m, high bits, nibbles). Values 0-15 are the low nibbles,
+    /// 16-31 the high ones (ggml's dequantize_row_q4_0 etc.).
+    static func decodeLegacy(
+        _ type: GGUFType, _ bytes: UnsafeRawBufferPointer, offset: Int, into values: inout [Float]
+    ) {
+        let d = fp16(bytes, offset)
+        let hasMin = type == .q4_1 || type == .q5_1
+        let m: Float = hasMin ? fp16(bytes, offset + 2) : 0
+        let fiveBit = type == .q5_0 || type == .q5_1
+        let qhOffset = offset + (hasMin ? 4 : 2)
+        let qh: UInt32 = fiveBit ? u32(bytes, qhOffset) : 0
+        let qs = qhOffset + (fiveBit ? 4 : 0)
+        var low = [Float](repeating: 0, count: 16)
+        var high = [Float](repeating: 0, count: 16)
+        for j in 0..<16 {
+            var x0 = Int(bytes[qs + j] & 0x0F)
+            var x1 = Int(bytes[qs + j] >> 4)
+            if fiveBit {
+                x0 |= Int(((qh >> UInt32(j)) << 4) & 0x10)
+                x1 |= Int((qh >> UInt32(j + 12)) & 0x10)
+            }
+            if hasMin {
+                low[j] = Float(x0) * d + m
+                high[j] = Float(x1) * d + m
+            } else {
+                let bias = fiveBit ? 16 : 8
+                low[j] = Float(x0 - bias) * d
+                high[j] = Float(x1 - bias) * d
+            }
+        }
+        values += low
+        values += high
+    }
 }

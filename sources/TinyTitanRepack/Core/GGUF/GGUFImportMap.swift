@@ -9,8 +9,24 @@ struct GGUFImportTensor {
         /// Stored as bf16 in `shape`.
         case bf16(shape: [Int])
         /// The GGUF's blocks copied as they are, one row of blocks after another,
-        /// `experts` matrices of `rows` x `columns`.
-        case experts(format: GGUFExpertBlockFormat, rows: Int, columns: Int, experts: Int)
+        /// `experts` matrices of `rows` x `columns`. A fused source (Inkling's
+        /// `ffn_gate_up_exps`, gate rows then up rows) holds `fusedRows` rows
+        /// an expert; this matrix is rows `rowOffset...` of each.
+        case experts(format: GGUFExpertBlockFormat, rows: Int, columns: Int, experts: Int,
+                     fusedRows: Int? = nil, rowOffset: Int = 0)
+        /// GGUF NVFP4 blocks rewritten losslessly into the vendor NVFP4 layout
+        /// the tuned NVFP4 kernels read (`.weight` codes, `.scales` E4M3
+        /// block scales, `.biases` the fp32 matrix scale from `scaleSource`).
+        case vendorNVFP4(rows: Int, columns: Int, experts: Int, fusedRows: Int, rowOffset: Int,
+                         scaleSource: String)
+        /// A GGUF NVFP4 matrix's fp32 scale per expert (`.scale`, F32 [E]) as
+        /// the 16-byte companion the GGUF NVFP4 kernels read.
+        case matrixScales(experts: Int)
+        /// Stored as fp32 in `shape`.
+        case fp32(shape: [Int])
+        /// Rows gathered from several GGUF tensors into one bf16 matrix
+        /// (Inkling's cross-pass queries, stored per loop layer in the GGUF).
+        case gathered(rows: [GGUFGatherRow], columns: Int)
     }
 
     enum Transform: Equatable {
@@ -21,6 +37,11 @@ struct GGUFImportTensor {
         case untileColumns(headDim: Int)
         /// `ssm_a` is stored as `-exp(A_log)`; the runtime reads `A_log`.
         case logOfNegated
+        /// [rows][columns] stored, [columns][rows] read.
+        case transpose
+        /// [channels][taps] stored, [taps][channels] read with the taps reversed
+        /// (Inkling's dynamic-convolution `static_w`).
+        case transposeReversedTaps
     }
 
     /// Output name, with `.weight` where the snapshot convention has one.
@@ -30,6 +51,12 @@ struct GGUFImportTensor {
     let transforms: [Transform]
     /// The decoder layer, or nil for the embedding, head and final norm.
     let layer: Int?
+}
+
+/// One row of a gathered tensor: row `row` of GGUF tensor `source`.
+struct GGUFGatherRow: Equatable {
+    let source: String
+    let row: Int
 }
 
 /// The geometry llama.cpp's `qwen35moe` converter writes into the file's
@@ -58,8 +85,8 @@ enum GGUFImportError: Error, CustomStringConvertible {
         case .metadata(let detail): return "GGUF metadata: \(detail)"
         case .unknownTensor(let name): return "GGUF tensor \(name) has no place in the install"
         case .unsupportedExpertType(let tensor, let type):
-            return "\(tensor) is \(type); routed experts are read in Q3_K, Q4_K, Q5_K, Q6_K or Q8_0 "
-                + "(IQ formats are not supported yet)"
+            return "\(tensor) is \(type); routed experts are read in the K-quants (Q3_K-Q6_K), "
+                + "Q8_0, Q4_0/Q4_1/Q5_0/Q5_1, Q2_0, IQ2_XXS/XS/S, IQ3_XXS/S and IQ4_NL/XS"
         case .mismatch(let detail): return "GGUF and config.json disagree: \(detail)"
         }
     }
@@ -227,9 +254,37 @@ enum GGUFQwen35MoEMap {
     }
 
     /// Applies `transforms` to a row-major `rows` x `columns` matrix.
+    /// lint:allow-long one switch over every transform.
     static func apply(_ transforms: [GGUFImportTensor.Transform], to values: inout [Float],
-                      rows: Int, columns: Int, geometry g: GGUFLinearAttentionGeometry) throws {
+                      rows: Int, columns: Int, geometry: GGUFLinearAttentionGeometry?) throws {
         for transform in transforms {
+            switch transform {
+            case .transpose:
+                let source = values
+                for r in 0..<rows { for c in 0..<columns { values[c * rows + r] = source[r * columns + c] } }
+                continue
+            case .transposeReversedTaps:
+                let source = values
+                for channel in 0..<rows {
+                    for tap in 0..<columns {
+                        values[(columns - 1 - tap) * rows + channel] = source[channel * columns + tap]
+                    }
+                }
+                continue
+            case .logOfNegated:
+                for index in values.indices {
+                    guard values[index] < 0 else {
+                        throw GGUFImportError.mismatch("ssm_a holds \(values[index]); -exp(A_log) is always negative")
+                    }
+                    values[index] = log(-values[index])
+                }
+                continue
+            default:
+                break
+            }
+            guard let g = geometry else {
+                throw GGUFImportError.mismatch("value-head untiling needs the linear-attention geometry")
+            }
             switch transform {
             case .untileRows(let headDim, let skipRows):
                 let heads = (rows - skipRows) / headDim
@@ -260,13 +315,8 @@ enum GGUFQwen35MoEMap {
                         }
                     }
                 }
-            case .logOfNegated:
-                for index in values.indices {
-                    guard values[index] < 0 else {
-                        throw GGUFImportError.mismatch("ssm_a holds \(values[index]); -exp(A_log) is always negative")
-                    }
-                    values[index] = log(-values[index])
-                }
+            default:
+                break
             }
         }
     }

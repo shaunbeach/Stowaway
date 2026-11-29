@@ -834,8 +834,15 @@ kernel void prefill_routed_moe_sgmm_phase1(
         simdgroup_store(au[fb], out_u + (sg * 8u) * kRoutedSgmmCols + fb * 8u, kRoutedSgmmCols);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float g_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.gate_b_off) : 1.0f;
-    const float u_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.up_b_off) : 1.0f;
+    // The matrix's fp32 scale: NVFP4 keeps it at `*_b_off`, GGUF's NVFP4 at
+    // `*_s_off`; both decode their blocks without it.
+    // A GGUF matrix may carry one at `*_s_off` (zero: none), whatever its
+    // block format (GGUF NVFP4, and matrices requantized from NVFP4).
+    const bool gguf = prefill_expert_gguf() != 0u;
+    const float g_mat = gguf ? (p.gate_s_off != 0u ? *(device const float*)(expert + p.gate_s_off) : 1.0f)
+        : prefill_expert_nvfp4() ? *(device const float*)(expert + p.gate_b_off) : 1.0f;
+    const float u_mat = gguf ? (p.up_s_off != 0u ? *(device const float*)(expert + p.up_s_off) : 1.0f)
+        : prefill_expert_nvfp4() ? *(device const float*)(expert + p.up_b_off) : 1.0f;
     for (uint i = 0u; i < (kRoutedSgmmRows * kRoutedSgmmCols) / kRoutedSgmmThreads; ++i) {
         const uint idx = tid + i * kRoutedSgmmThreads;
         const uint r = idx / kRoutedSgmmCols;
@@ -923,7 +930,9 @@ kernel void prefill_routed_moe_sgmm_down(
         simdgroup_store(ad[fb], out_d + (sg * 8u) * kRoutedSgmmCols + fb * 8u, kRoutedSgmmCols);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const float d_mat = prefill_expert_nvfp4() ? *(device const float*)(expert + p.down_b_off) : 1.0f;
+    const float d_mat = prefill_expert_gguf() != 0u
+        ? (p.down_s_off != 0u ? *(device const float*)(expert + p.down_s_off) : 1.0f)
+        : prefill_expert_nvfp4() ? *(device const float*)(expert + p.down_b_off) : 1.0f;
     for (uint i = 0u; i < (kRoutedSgmmRows * kRoutedSgmmCols) / kRoutedSgmmThreads; ++i) {
         const uint idx = tid + i * kRoutedSgmmThreads;
         const uint r = idx / kRoutedSgmmCols;

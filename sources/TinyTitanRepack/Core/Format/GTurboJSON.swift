@@ -200,18 +200,22 @@ enum GTurboJSON {
         // packed payload, which for the 35B families is hundreds of gigabytes.
         // The two callers take the stride from the first non-empty layer, so a
         // disagreement between layers is exactly what would go unnoticed here.
+        //
+        // Layers may differ only when the plan says so: a GGUF import keeps
+        // each layer's block formats, and its layout records each narrower
+        // layer's stride. `expertStride` is then the widest, which is what
+        // slot buffers and the memory planner size for.
         let layerStrides = Set(plan.layers.filter { $0.expertsPerLayer > 0 }
             .map(\.expertStride))
-        guard layerStrides.count <= 1 else {
+        guard layerStrides.count <= 1 || !plan.expertSchemes.isEmpty else {
             throw RepackError.configurationInvalid(
                 detail: "packed expert stride differs between layers: "
                     + "\(layerStrides.sorted())")
         }
-        if let only = layerStrides.first, only != expertStride {
+        if let widest = layerStrides.max(), widest != expertStride {
             throw RepackError.configurationInvalid(
-                detail: "packed expert stride \(expertStride) does not match the "
-                    + "layers' \(only); the layout is written from the first "
-                    + "non-empty layer, so these have to agree")
+                detail: "packed expert stride \(expertStride) is not the "
+                    + "layers' widest, \(widest)")
         }
         let arch = plan.arch
         var layersArr: [[String: Any]] = []
@@ -248,11 +252,15 @@ enum GTurboJSON {
                 ]
                 experts.append(expertEntry)
             }
-            layersArr.append([
+            var layerEntry: [String: Any] = [
                 "layer": lp.layerIndex,
                 "file":  layerFile,
                 "experts": experts
-            ])
+            ]
+            if lp.expertsPerLayer > 0, lp.expertStride != expertStride {
+                layerEntry["expertStride"] = lp.expertStride
+            }
+            layersArr.append(layerEntry)
         }
         let obj: [String: Any] = [
             "expertStride": expertStride,

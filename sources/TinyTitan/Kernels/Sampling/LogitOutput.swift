@@ -197,7 +197,8 @@ final class Sample {
                        topK: UInt32 = 0,
                        topP: Float = 1.0,
                        seed: UInt64,
-                       position: UInt32 = 0) throws {
+                       position: UInt32 = 0,
+                       minP: Float = 0) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
@@ -216,6 +217,8 @@ final class Sample {
         enc.setBytes(&pVar, length: MemoryLayout<Float>.size,   index: 5)
         enc.setBytes(&sVar, length: MemoryLayout<UInt64>.size,  index: 6)
         enc.setBytes(&posVar, length: MemoryLayout<UInt32>.size, index: 7)
+        var minPVar = minP
+        enc.setBytes(&minPVar, length: MemoryLayout<Float>.size, index: 8)
 
         let threadsPerGroup = min(Int(pso.maxTotalThreadsPerThreadgroup), 256)
         let gridSize = MTLSize(width: threadsPerGroup, height: 1, depth: 1)
@@ -303,7 +306,8 @@ final class SampleTopK64 {
                        temperature: Float,
                        topP: Float,
                        seed: UInt64,
-                       topK: UInt32 = 64) throws {
+                       topK: UInt32 = 64,
+                       minP: Float = 0) throws {
         // K26: the final stage reweights survivors as p^(1/temperature), so
         // temperature == 0 would produce pow(·, inf) garbage. Greedy sampling
         // must go through the fused lm_head (or the `sample` kernel's
@@ -358,6 +362,8 @@ final class SampleTopK64 {
         enc3.setBytes(&temp, length: MemoryLayout<Float>.size, index: 4)
         enc3.setBytes(&p, length: MemoryLayout<Float>.size, index: 5)
         enc3.setBytes(&rngSeed, length: MemoryLayout<UInt64>.size, index: 6)
+        var minPValue = minP
+        enc3.setBytes(&minPValue, length: MemoryLayout<Float>.size, index: 8)
         enc3.setBytes(&k, length: MemoryLayout<UInt32>.size, index: 7)
         enc3.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
                                   threadsPerThreadgroup: threads)

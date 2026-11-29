@@ -288,6 +288,13 @@ public struct ModelProfile: Sendable, Equatable {
         for suffix in ["-4bit", "-8bit", "-6bit"] where name.hasSuffix(suffix) {
             return String(name.dropLast(suffix.count))
         }
+        // A GGUF import is named after its file (`qwen3.6-35b-a3b-ud-q3_k_xl`,
+        // `...-q4_k_m`, `...-iq3_xxs`): the same model as the row without the
+        // quantization suffix, so it takes that row's measured tuning
+        // (prefetch, prefill chunk, wired cache) instead of family defaults.
+        if let range = name.range(of: #"-(ud-)?i?q[1-8](_[a-z0-9]+)*$"#, options: .regularExpression) {
+            return String(name[..<range.lowerBound])
+        }
         return name
     }
 

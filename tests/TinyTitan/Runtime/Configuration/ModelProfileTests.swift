@@ -195,3 +195,21 @@ import TinyTitanRepackCore
         }
     }
 }
+
+@Suite struct GGUFImportProfileTests {
+    /// A GGUF import is named after its file; it takes the base model's
+    /// measured row, not the family default.
+    @Test func ggufQuantSuffixesResolveToTheBaseRow() {
+        for id in ["qwen3.6-35b-a3b-ud-q3_k_xl", "qwen3.6-35b-a3b-q3_k_m", "qwen3.6-35b-a3b-iq3_xxs",
+                   "qwen3.6-35b-a3b-q8_0", "qwen3.6-35b-a3b-ud-iq2_m"] {
+            #expect(ModelProfile.tableModelID(id) == "qwen3.6-35b-a3b", "\(id)")
+            let profile = ModelProfile.resolve(modelID: id, family: .qwen36, weightBits: 4, environment: [:])
+            #expect(profile.isTabled, "\(id)")
+            #expect(profile.prefetchDepth == 1)
+        }
+        // Names that merely contain a q-digit are left alone.
+        #expect(ModelProfile.tableModelID("qwen3.6-35b-a3b") == "qwen3.6-35b-a3b")
+        #expect(ModelProfile.tableModelID("ornith-1.5-35b-a3b-4bit") == "ornith-1.5-35b-a3b")
+        #expect(ModelProfile.tableModelID("qwen3.8-flash-next") == "qwen3.8-flash-next")
+    }
+}

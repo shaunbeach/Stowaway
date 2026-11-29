@@ -370,17 +370,9 @@ enum RepackPlanner {
                 expertSchemeBits[stem] = spec.bits
             }
         }
-        // GGUF imports can widen some layers' down projection (Q3_K_M puts
-        // Q4_K on half of them), so layers differ in size; the format keeps
-        // one stride, so every layer is padded to the widest.
-        let widest = layerPlans.map(\.expertStride).max() ?? 0
-        if !expertSchemes.isEmpty, layerPlans.contains(where: { $0.expertsPerLayer > 0 && $0.expertStride != widest }) {
-            layerPlans = layerPlans.map { plan in
-                plan.expertsPerLayer == 0 ? plan : LayerFilePlan(
-                    layerIndex: plan.layerIndex, path: plan.path, expertsPerLayer: plan.expertsPerLayer,
-                    expertStride: widest, subTensors: plan.subTensors)
-            }
-        }
+        // A GGUF import keeps each layer's formats, so layers can differ in
+        // size (Q3_K_M widens half the down projections); each keeps its own
+        // stride and the layout records it (`GTurboLayerV1.expertStride`).
 
         return RepackPlan(arch: arch,
                           baseMode: meta.baseMode,
@@ -525,9 +517,10 @@ enum RepackPlanner {
             let base = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
             let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
             if let format = GGUFExpertBlockFormat(scheme: spec.mode) {
-                subs.append(try ggufExpertSlice(role: role, name: name, tensor: w, format: format,
-                                                expertCount: expertCount, arch: arch,
-                                                blobCursor: &blobCursor))
+                subs += try ggufExpertSlices(role: role, name: name, tensor: w,
+                                             scales: registry[base + ".scales"], format: format,
+                                             expertCount: expertCount, arch: arch,
+                                             blobCursor: &blobCursor)
                 continue
             }
             guard let s = registry[base + ".scales"] else { throw RepackError.missingScalesCompanion(name: name) }
@@ -595,6 +588,27 @@ enum RepackPlanner {
     /// One routed matrix kept in a GGUF's blocks: a single weight slice (the
     /// scales are inside the blocks) at a 16-byte-aligned offset, with the
     /// logical [rows, columns] the architecture implies.
+    /// GGUF's NVFP4 adds the matrix's fp32 scale (`.scales`, 16 bytes an
+    /// expert) as a second slice.
+    private static func ggufExpertSlices(role: String, name: String, tensor: SourceTensor,
+                                         scales: SourceTensor?, format: GGUFExpertBlockFormat,
+                                         expertCount: Int, arch: ArchInfo,
+                                         blobCursor: inout UInt64) throws -> [PerExpertTensorSlice] {
+        var slices = [try ggufExpertSlice(role: role, name: name, tensor: tensor, format: format,
+                                          expertCount: expertCount, arch: arch, blobCursor: &blobCursor)]
+        guard format.hasMatrixScale || scales != nil else { return slices }
+        guard let scales, scales.dtype == .u32, scales.sizeBytes == UInt64(expertCount * 16) else {
+            throw RepackError.missingScalesCompanion(name: name)
+        }
+        blobCursor = (blobCursor + 15) / 16 * 16
+        slices.append(PerExpertTensorSlice(
+            role: role, component: "scales", dtype: 0, logicalShape: [4],
+            offsetInExpertBlob: blobCursor, sizeInExpertBlob: 16,
+            sourceOffsetPerExpert: 16, sourceTensor: scales, bitsForWeights: nil))
+        blobCursor += 16
+        return slices
+    }
+
     private static func ggufExpertSlice(role: String, name: String, tensor: SourceTensor,
                                         format: GGUFExpertBlockFormat, expertCount: Int,
                                         arch: ArchInfo, blobCursor: inout UInt64) throws -> PerExpertTensorSlice {

@@ -40,6 +40,9 @@ struct LayerLayout: Sendable {
     let layer: Int
     let file: String          // basename, e.g. "layer_00.bin"
     let experts: [ExpertEntry]
+    /// Bytes per expert in this layer's file. The layout's `expertStride`
+    /// is the widest layer's; a GGUF import packs narrower layers tighter.
+    let expertStride: UInt64
 }
 
 struct PackedExpertsLayout: Sendable {
@@ -120,7 +123,8 @@ enum PackedExpertsLayoutReader {
                                        bits: $0.bits)
                     })
             }.sorted { $0.expert < $1.expert }
-            return LayerLayout(layer: layer.layer, file: layer.file, experts: experts)
+            return LayerLayout(layer: layer.layer, file: layer.file, experts: experts,
+                               expertStride: layer.stride(in: wire))
         }
         return PackedExpertsLayout(expertStride: wire.expertStride,
                                    numLayers: wire.numLayers,

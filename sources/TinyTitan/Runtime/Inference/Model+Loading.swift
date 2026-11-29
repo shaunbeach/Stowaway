@@ -636,7 +636,8 @@ extension Model {
         }
         try validateRoutedExpertLayout(checks: checks, layout: layout,
                                        config: config, quant: quant,
-                                       nvfp4Layers: try nvfp4ExpertLayers(schemes: schemes, config: config))
+                                       nvfp4Layers: try nvfp4ExpertLayers(schemes: schemes, config: config),
+                                       ggufLayers: try ggufExpertLayers(schemes: schemes, config: config))
     }
 
     /// One kernel per role is built, so a role has to be uniform — and an
@@ -1115,8 +1116,11 @@ extension Model {
                     }
                     expectedRoles = [(role, "U32", [UInt32(rows), UInt32(columns)], nil,
                                       UInt64(rows * rowBytes), 16)]
-                    for extra in ["\(role)_scales", "\(role)_biases"]
-                    where reference.subTensors[extra] != nil {
+                        // GGUF's NVFP4 keeps the matrix's fp32 scale beside
+                        // the blocks (16 bytes, read at `*_s_off`).
+                        + (format.hasMatrixScale || reference.subTensors["\(role)_scales"] != nil
+                           ? [("\(role)_scales", "U32", [4], nil, 16, 16)] : [])
+                    for extra in ["\(role)_biases"] where reference.subTensors[extra] != nil {
                         throw ModelError.indexCorrupt(
                             detail: "routed layer \(layer.layer) \(extra): GGUF experts carry no companions")
                     }
