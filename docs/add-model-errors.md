@@ -360,12 +360,13 @@ nothing else. Every object has an `"event"` field:
 | `message` | `text` | progress text that would otherwise go to the terminal |
 | `location` | `label`, `path`, `free_gb`, `start`, `named` | `--list-locations`, one per drive (`named: false` is a volume that would get a new folder; pass its `path` to `--to`) |
 | `check` | `verdict`, `repo`, `revision`, `model_id`, `download_gb`, `template`, `reasons[]`, `notes[]` | after the compatibility check |
-| `check` (GGUF) | `verdict`, `route` (`gguf`), `repo`, `architecture`, `base`, `files[]` (`file`, `quant`, `size_gb`, `parts`, `supported`, `reason`, `installed`) | after listing a GGUF repository and reading a header |
+| `check` (GGUF) | `verdict`, `route` (`gguf`), `repo`, `architecture`, `base`, `base_note`, `checked_file` and `experts` (with `--gguf-file`), `files[]` (`file`, `quant`, `size_gb`, `parts`, `supported`, `reason`, `installed`, `name`, `need_gb`) | after listing a GGUF repository and reading a header |
 | `plan` | `name`, `repo`, `revision`, `bits[]`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `create_venv`, `build_repack` | before anything is written |
 | `plan` (GGUF) | `route` (`gguf`), `name`, `repo`, `file`, `base`, `experts`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `parts`, `build_repack`, `already_installed` | before anything is written |
 | `dry_run` | `commands[]` | `--dry-run`, last event |
 | `phase` | `phase` (`venv`, `build`, `download`, `install`, `cleanup`), `state` (`start`, `done`, `skip`), `bits` for `install` | each step |
 | `shard` | `done`, `total`, `name` | each source shard the converter finishes |
+| `download` | `file`, `done_bytes`, `total_bytes`, `part`, `parts` | GGUF route: every two seconds while a file downloads, and once when it is complete |
 | `log` | `line` | each line of converter or repacker output (also in the log file) |
 | `done` | `name`, `installs[]` (`bits`, `path`, `serve_as`), `start` | success, last event (on the GGUF route `bits` is the width the server reports, or `null`) |
 | `error` | `code`, `message`, `fix`, `doc`, `log`, `resumable` | failure, last event |

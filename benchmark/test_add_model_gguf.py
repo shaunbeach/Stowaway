@@ -200,6 +200,12 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertEqual(done["installs"][0]["path"], str(dest))
         self.assertEqual(done["start"], "stowaway-t7 --model inkling-2-mini-ud-q4_k_xl")
         self.assertTrue((dest / "verified-install.json").exists())
+        # An app's progress bar: download events, the last one complete.
+        downloads = [e for e in events if e["event"] == "download"]
+        self.assertTrue(downloads)
+        self.assertEqual(downloads[-1]["done_bytes"], 400)
+        self.assertEqual(downloads[-1]["total_bytes"], 400)
+        self.assertEqual(downloads[-1]["file"], "Inkling-2-Mini-UD-Q4_K_XL.gguf")
         args = self.repack_log.read_text()
         self.assertIn("--input-gguf", args)
         self.assertIn("--model-id inkling-2-mini-ud-q4_k_xl", args)
@@ -230,6 +236,17 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertTrue(files["UD-Q4_K_XL"]["supported"])
         self.assertEqual(check["architecture"], "inkling2_loop")
         self.assertEqual([e["event"] for e in events if e["event"] not in ("message",)], ["check"])
+        # What an app needs to offer a file: its install name and disk need.
+        self.assertEqual(files["UD-Q4_K_XL"]["name"], "inkling-2-mini-ud-q4_k_xl")
+        self.assertEqual(files["Q3_K_M"]["name"], "qwen3.6-35b-a3b-q3_k_m")
+        self.assertEqual(files["UD-Q4_K_XL"]["need_gb"], 1 * 3 + 2)
+        self.assertEqual(check["checked_file"], "")
+
+    def test_check_only_with_a_file_reports_its_experts(self) -> None:
+        events = self.json_run("--check-only", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf")
+        check = next(e for e in events if e["event"] == "check")
+        self.assertEqual(check["checked_file"], "Inkling-2-Mini-UD-Q4_K_XL.gguf")
+        self.assertEqual(check["experts"], "NVFP4,Q8_0")
 
     def test_text_check_only_prints_a_table(self) -> None:
         out = self.run_tool(REPO, "--check-only").stdout

@@ -464,11 +464,27 @@ hf_api() {
     ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$@"
 }
 # A resumable download: curl's progress bar for a person, quiet for an app.
-hf_download() {  # <url> <destination>
-  local progress=(-#)
-  (( JSON )) && progress=(-sS)
-  curl -fL -C - --retry 5 --retry-delay 5 ${progress[@]+"${progress[@]}"} -H "User-Agent: stowaway-add-model" \
-    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1"
+# For an app (--progress json) the bar is a `download` event every two
+# seconds with the bytes on disk, and a last one when the file is complete.
+hf_download() {  # <url> <destination> [<expected bytes> <part> <parts>]
+  if (( ! JSON )); then
+    curl -fL -C - --retry 5 --retry-delay 5 -# -H "User-Agent: stowaway-add-model" \
+      ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1"
+    return
+  fi
+  local fields
+  fields="$(jstr file "$(basename "$2")")$(jraw total_bytes "${3:-0}")$(jraw part "${4:-1}")$(jraw parts "${5:-1}")"
+  curl -fL -C - --retry 5 --retry-delay 5 -sS -H "User-Agent: stowaway-add-model" \
+    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1" &
+  local pid=$! status
+  while kill -0 "$pid" 2>/dev/null; do
+    emit download "$fields$(jraw done_bytes "$(file_bytes "$2")")"
+    sleep 2
+  done
+  wait "$pid"
+  status=$?
+  (( status == 0 )) && emit download "$fields$(jraw done_bytes "$(file_bytes "$2")")"
+  return $status
 }
 file_bytes() { stat -f %z "$1" 2>/dev/null || echo 0; }
 gb1() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e9 }'; }
@@ -745,9 +761,13 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     local files="" sup
     for (( i = 0; i < n; i++ )); do
       sup=true; [[ "${g_why[$i]}" == - ]] || sup=false
-      files="$files${files:+,}{\"file\":$(json_str "${g_file[$i]}"),\"quant\":$(json_str "${g_quant[$i]}"),\"size_gb\":$(gb1 "${g_bytes[$i]}"),\"parts\":${g_parts[$i]},\"supported\":$sup,\"reason\":$(json_str "${g_why[$i]/#-/}"),\"installed\":$(json_str "${g_installed[$i]/#-/}")}"
+      files="$files${files:+,}{\"file\":$(json_str "${g_file[$i]}"),\"quant\":$(json_str "${g_quant[$i]}"),\"size_gb\":$(gb1 "${g_bytes[$i]}"),\"parts\":${g_parts[$i]},\"supported\":$sup,\"reason\":$(json_str "${g_why[$i]/#-/}"),\"installed\":$(json_str "${g_installed[$i]/#-/}"),\"name\":$(json_str "$(gguf_default_name "${g_file[$i]}")"),\"need_gb\":$(( (g_bytes[i] + 999999999) / 1000000000 * 3 + 2 ))}"
     done
-    emit check "$(jstr verdict ready)$(jstr route gguf)$(jstr repo "$repo")$(jstr architecture "$arch")$(jstr base "$base")$(jraw files "[$files]")"
+    # A run that named a file (--gguf-file) also reports that file's experts,
+    # read from its header.
+    local checked="" checked_experts=""
+    (( pick >= 0 )) && { checked="${g_file[$pick]}"; checked_experts="$experts"; }
+    emit check "$(jstr verdict ready)$(jstr route gguf)$(jstr repo "$repo")$(jstr architecture "$arch")$(jstr base "$base")$(jstr base_note "${base_note# }")$(jstr checked_file "$checked")$(jstr experts "$checked_experts")$(jraw files "[$files]")"
   else
     echo
     bold "GGUF repository: $repo"
@@ -930,7 +950,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     fi
     bold "Downloading $(basename "$part_path")$( (( parts > 1 )) && echo " ($k of $parts)") -- $(gb1 "$part_bytes") GB"
     printf 'download %s\n' "$part_path" >> "$LOG"
-    hf_download "$HF_BASE/$repo/resolve/main/$part_path" "$local_path" \
+    hf_download "$HF_BASE/$repo/resolve/main/$part_path" "$local_path" "$part_bytes" "$k" "$parts" \
       || fail ADD-NETWORK "the download of $(basename "$part_path") stopped" \
         "run the same command again; the download resumes where it stopped"
     if [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" != "$part_bytes" ]]; then
