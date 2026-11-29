@@ -14,9 +14,10 @@ import struct
 import sys
 import urllib.request
 
-SUPPORTED_ARCHS = {"qwen35moe"}
+SUPPORTED_ARCHS = {"qwen35moe", "inkling2_loop"}
 EXPERT_TYPES = {"Q3_K", "Q4_K", "Q5_K", "Q6_K", "Q8_0", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
-                "Q2_0", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS"}
+                "Q2_0", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_NL", "IQ4_XS", "NVFP4",
+                "F32"}  # F32: an NVFP4 matrix's separate .scale
 GGML_TYPES = {
     0: "F32", 1: "F16", 2: "Q4_0", 3: "Q4_1", 6: "Q5_0", 7: "Q5_1", 8: "Q8_0",
     9: "Q8_1", 10: "Q2_K", 11: "Q3_K", 12: "Q4_K", 13: "Q5_K", 14: "Q6_K",
@@ -129,7 +130,7 @@ def main():
     print("expert_types=%s" % ",".join(expert_types))
     reason = ""
     if arch not in SUPPORTED_ARCHS:
-        reason = "architecture %s is not one Stowaway installs from a GGUF (qwen35moe)" % arch
+        reason = "architecture %s is not one Stowaway installs from a GGUF (qwen35moe, inkling2_loop)" % arch
     elif not expert_types:
         reason = "no routed-expert tensors"
     elif not set(expert_types) <= EXPERT_TYPES:

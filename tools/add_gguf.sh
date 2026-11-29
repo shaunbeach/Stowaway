@@ -8,8 +8,9 @@
 #       [--name <install-folder>] [--base <org>/<original-model>] [--keep-gguf] [--dry-run]
 #
 # What it can install: GGUFs of the qwen35moe architecture (Qwen 3.5/3.6
-# 35B-A3B, Ornith 1.5) whose experts are Q3_K, Q4_K, Q5_K, Q6_K or Q8_0 -- the
-# Q3_K_S/M/L, Q4_K_S/M, Q5_K_S/M, Q6_K and Q8_0 files most uploaders publish.
+# 35B-A3B, Ornith 1.5) or inkling2_loop (Inkling 2 Mini) whose experts are
+# K-quants, Q8_0, legacy Q4/Q5, Q2_0, IQ2-IQ4 or NVFP4 -- every Q2-Q8 file most
+# uploaders publish, Unsloth's UD ones included.
 # tools/gguf_check.py reads the chosen file's header with a range request and
 # refuses anything else before the download starts.
 #

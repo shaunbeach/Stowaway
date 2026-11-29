@@ -29,9 +29,20 @@ public enum GGUFSnapshotConverter {
         guard let numLayers = text["num_hidden_layers"] as? Int else {
             throw RepackError.configJsonInvalid(path: configPath, detail: "missing num_hidden_layers")
         }
-        try crossCheck(model: model, text: text, numLayers: numLayers)
-        let geometry = try GGUFQwen35MoEMap.geometry(model)
-        let (tensors, skipped) = try GGUFQwen35MoEMap.plan(model: model, numLayers: numLayers)
+        let geometry: GGUFLinearAttentionGeometry?
+        let tensors: [GGUFImportTensor], skipped: [String]
+        switch model.architecture {
+        case "qwen35moe":
+            try crossCheck(model: model, text: text, numLayers: numLayers)
+            geometry = try GGUFQwen35MoEMap.geometry(model)
+            (tensors, skipped) = try GGUFQwen35MoEMap.plan(model: model, numLayers: numLayers)
+        case "inkling2_loop":
+            try GGUFInkling2Map.crossCheck(model: model, text: text, numLayers: numLayers)
+            geometry = nil
+            (tensors, skipped) = try GGUFInkling2Map.plan(model: model, numLayers: numLayers)
+        default:
+            throw GGUFImportError.unsupportedArchitecture(model.architecture ?? "(none)")
+        }
         try FileManager.default.createDirectory(atPath: stagingDir, withIntermediateDirectories: true)
 
         var weightMap: [String: String] = [:]
@@ -110,20 +121,42 @@ public enum GGUFSnapshotConverter {
             case .bf16(let shape):
                 entries.append(ShardEntry(name: tensor.name, dtype: "BF16", shape: shape,
                                           bytes: shape.reduce(1, *) * 2))
-            case .experts(let format, let rows, let columns, let experts):
+            case .experts(let format, let rows, let columns, let experts, _, _):
                 // [experts, rows, row bytes / 4]: the installer reads routed
                 // matrices as rank-3 U32. Every row width these formats take
                 // here is a multiple of four bytes (checked in `plan`).
+                // A row whose bytes are not a multiple of four (IQ2_XS at
+                // 2304 values is 666) goes as one U32 run per expert.
                 let rowBytes = format.rowBytes(columns: columns)!
-                entries.append(ShardEntry(name: tensor.name, dtype: "U32", shape: [experts, rows, rowBytes / 4],
+                let shape = rowBytes % 4 == 0 ? [experts, rows, rowBytes / 4] : [experts, 1, rows * rowBytes / 4]
+                entries.append(ShardEntry(name: tensor.name, dtype: "U32", shape: shape,
                                           bytes: experts * rows * rowBytes))
+            case .vendorNVFP4(let rows, let columns, let experts, _, _, _):
+                // The vendor NVFP4 layout the installer's NVFP4 path takes:
+                // codes (U32, eight a word), E4M3 block scales and the 16-byte
+                // fp32 matrix scale (both in BF16-typed containers).
+                let stem = String(tensor.name.dropLast(".weight".count))
+                entries.append(ShardEntry(name: tensor.name, dtype: "U32", shape: [experts, rows, columns / 8],
+                                          bytes: experts * rows * columns / 2))
+                entries.append(ShardEntry(name: stem + ".scales", dtype: "BF16", shape: [experts, rows, columns / 32],
+                                          bytes: experts * rows * columns / 16))
+                entries.append(ShardEntry(name: stem + ".biases", dtype: "BF16", shape: [experts, 8],
+                                          bytes: experts * 16))
+            case .matrixScales(let experts):
+                entries.append(ShardEntry(name: tensor.name, dtype: "U32", shape: [experts, 4], bytes: experts * 16))
+            case .fp32(let shape):
+                entries.append(ShardEntry(name: tensor.name, dtype: "F32", shape: shape,
+                                          bytes: shape.reduce(1, *) * 4))
+            case .gathered(let rows, let columns):
+                entries.append(ShardEntry(name: tensor.name, dtype: "BF16", shape: [rows.count, columns],
+                                          bytes: rows.count * columns * 2))
             }
         }
         return entries
     }
 
     static func writeShard(_ tensors: [GGUFImportTensor], path: String, model: GGUFModel,
-                           geometry: GGUFLinearAttentionGeometry) throws {
+                           geometry: GGUFLinearAttentionGeometry?) throws {
         let entries = shardEntries(tensors)
         let writer = try GGUFSafetensorsWriter(
             path: path, entries: entries.map {
@@ -139,19 +172,62 @@ public enum GGUFSnapshotConverter {
     }
 
     static func writeTensor(_ tensor: GGUFImportTensor, model: GGUFModel, reader: GGUFTensorReader,
-                            writer: GGUFSafetensorsWriter, geometry: GGUFLinearAttentionGeometry) throws {
+                            writer: GGUFSafetensorsWriter, geometry: GGUFLinearAttentionGeometry?) throws {
         let source = model.tensors[tensor.source]!.tensor
         switch tensor.kind {
-        case .experts(let format, let rows, let columns, let experts):
-            guard source.byteCount == UInt64(experts * rows * format.rowBytes(columns: columns)!) else {
+        case .experts(let format, let rows, let columns, let experts, let fusedRows, let rowOffset):
+            let rowBytes = format.rowBytes(columns: columns)!
+            let perExpertRows = fusedRows ?? rows
+            guard source.byteCount == UInt64(experts * perExpertRows * rowBytes) else {
                 throw GGUFImportError.mismatch("\(tensor.source) holds \(source.byteCount) bytes")
             }
-            try reader.copyRaw(tensor.source) { try writer.write($0, for: tensor.name) }
+            if perExpertRows == rows {
+                try reader.copyRaw(tensor.source) { try writer.write($0, for: tensor.name) }
+            } else {
+                for expert in 0..<experts {
+                    try autoreleasepool {
+                        let data = try reader.read(tensor.source, offset: (expert * perExpertRows + rowOffset) * rowBytes,
+                                                   count: rows * rowBytes)
+                        try writer.write(data, for: tensor.name)
+                    }
+                }
+            }
+        case .vendorNVFP4(let rows, let columns, let experts, let fusedRows, let rowOffset, let scaleSource):
+            try writeVendorNVFP4(tensor, rows: rows, columns: columns, experts: experts, fusedRows: fusedRows,
+                                 rowOffset: rowOffset, scaleSource: scaleSource, reader: reader, writer: writer)
+        case .matrixScales(let experts):
+            let scales = try reader.decode(tensor.source, rows: 0..<1)
+            guard scales.count == experts else {
+                throw GGUFImportError.mismatch("\(tensor.source) has \(scales.count) scales for \(experts) experts")
+            }
+            var bytes = [UInt32](repeating: 0, count: experts * 4)
+            for e in 0..<experts { bytes[e * 4] = scales[e].bitPattern }
+            try writer.write(bytes.withUnsafeBytes { Data($0) }, for: tensor.name)
+        case .fp32(let shape):
+            let rows = source.dimensions.count > 1 ? Int(source.dimensions.dropFirst().reduce(1, *)) : 1
+            var values = try reader.decode(tensor.source, rows: 0..<rows)
+            try GGUFQwen35MoEMap.apply(tensor.transforms, to: &values, rows: rows,
+                                       columns: Int(source.dimensions[0]), geometry: geometry)
+            guard values.count == shape.reduce(1, *) else {
+                throw GGUFImportError.mismatch("\(tensor.source) has \(values.count) values, \(tensor.name) wants \(shape)")
+            }
+            try writer.write(values.withUnsafeBytes { Data($0) }, for: tensor.name)
+        case .gathered(let rows, let columns):
+            var bits: [UInt16] = []
+            bits.reserveCapacity(rows.count * columns)
+            for row in rows {
+                let values = try reader.decode(row.source, rows: row.row..<(row.row + 1))
+                guard values.count == columns else {
+                    throw GGUFImportError.mismatch("\(row.source) row \(row.row) has \(values.count) values")
+                }
+                bits += values.map { GGUFAffineQuantizer.bf16Bits($0) }
+            }
+            try writer.write(bits.withUnsafeBytes { Data($0) }, for: tensor.name)
         case .affine8(let rows, let columns):
             try writeAffine(tensor, rows: rows, columns: columns, reader: reader,
                             writer: writer, geometry: geometry)
         case .bf16(let shape):
-            let rows = source.dimensions.count > 1 ? Int(source.dimensions[1]) : 1
+            let rows = source.dimensions.count > 1 ? Int(source.dimensions.dropFirst().reduce(1, *)) : 1
             var values = try reader.decode(tensor.source, rows: 0..<rows)
             try GGUFQwen35MoEMap.apply(tensor.transforms, to: &values, rows: rows,
                                        columns: Int(source.dimensions[0]), geometry: geometry)
@@ -168,7 +244,7 @@ public enum GGUFSnapshotConverter {
     /// embedding would be 2 GB of floats at once), whole otherwise.
     static func writeAffine(_ tensor: GGUFImportTensor, rows: Int, columns: Int,
                             reader: GGUFTensorReader, writer: GGUFSafetensorsWriter,
-                            geometry: GGUFLinearAttentionGeometry) throws {
+                            geometry: GGUFLinearAttentionGeometry?) throws {
         let stem = String(tensor.name.dropLast(".weight".count))
         let chunkRows = tensor.transforms.isEmpty ? max(1, (1 << 23) / columns) : rows
         var scales: [UInt16] = []
@@ -204,7 +280,10 @@ public enum GGUFSnapshotConverter {
             switch tensor.kind {
             case .affine8:
                 table[stem] = ["group_size": 64, "bits": 8]
-            case .experts(let format, _, _, _):
+            case .vendorNVFP4:
+                table[stem] = ["group_size": 16, "bits": 4, "mode": "nvfp4"]
+                if let layer = tensor.layer { expertLayers[layer] = "nvfp4 (vendor layout)" }
+            case .experts(let format, _, _, _, _, _):
                 table[stem] = ["group_size": format.blockValues, "bits": format.nominalBits,
                                "mode": format.scheme]
                 if let layer = tensor.layer {
@@ -212,11 +291,74 @@ public enum GGUFSnapshotConverter {
                     let note = "\(role) \(format.kernelSuffix)"
                     expertLayers[layer] = expertLayers[layer].map { $0.contains(note) ? $0 : $0 + ", " + note } ?? note
                 }
-            case .bf16:
+            case .bf16, .fp32, .gathered, .matrixScales:
                 continue
             }
         }
         return table
+    }
+
+    /// GGUF NVFP4 blocks (36 bytes / 64: four UE4M3 scales, then per sixteen
+    /// values eight bytes holding value j low and j+8 high) rewritten as the
+    /// vendor layout: codes two a byte in order, one E4M3 scale byte per
+    /// sixteen (the same byte: UE4M3 is E4M3 without the sign), and the fp32
+    /// matrix scale padded to 16 bytes. Lossless; the installed bytes are the
+    /// vendor checkpoint's.
+    static func writeVendorNVFP4(_ tensor: GGUFImportTensor, rows: Int, columns: Int, experts: Int,
+                                 fusedRows: Int, rowOffset: Int, scaleSource: String,
+                                 reader: GGUFTensorReader, writer: GGUFSafetensorsWriter) throws {
+        let stem = String(tensor.name.dropLast(".weight".count))
+        let rowBytes = columns / 64 * 36
+        func expertBlocks(_ e: Int) throws -> Data {
+            try reader.read(tensor.source, offset: (e * fusedRows + rowOffset) * rowBytes, count: rows * rowBytes)
+        }
+        for e in 0..<experts {
+            try autoreleasepool {
+                let blocks = try expertBlocks(e)
+                var codes = [UInt8](repeating: 0, count: rows * columns / 2)
+                blocks.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+                    for r in 0..<rows {
+                        for block in 0..<(columns / 64) {
+                            let src = r * rowBytes + block * 36
+                            for sub in 0..<4 {
+                                let q = src + 4 + sub * 8
+                                let out = r * columns / 2 + block * 32 + sub * 8
+                                for k in 0..<8 {
+                                    // Values 2k and 2k+1 of the sixteen.
+                                    let lo = 2 * k < 8 ? b[q + 2 * k] & 0x0F : b[q + 2 * k - 8] >> 4
+                                    let hi = 2 * k + 1 < 8 ? b[q + 2 * k + 1] & 0x0F : b[q + 2 * k + 1 - 8] >> 4
+                                    codes[out + k] = lo | (hi << 4)
+                                }
+                            }
+                        }
+                    }
+                }
+                try writer.write(Data(codes), for: tensor.name)
+            }
+        }
+        for e in 0..<experts {
+            try autoreleasepool {
+                let blocks = try expertBlocks(e)
+                var scales = [UInt8](repeating: 0, count: rows * columns / 16)
+                blocks.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
+                    for r in 0..<rows {
+                        for block in 0..<(columns / 64) {
+                            for sub in 0..<4 {
+                                scales[r * columns / 16 + block * 4 + sub] = b[r * rowBytes + block * 36 + sub]
+                            }
+                        }
+                    }
+                }
+                try writer.write(Data(scales), for: stem + ".scales")
+            }
+        }
+        let matrixScales = try reader.decode(scaleSource, rows: 0..<1)
+        guard matrixScales.count == experts else {
+            throw GGUFImportError.mismatch("\(scaleSource) has \(matrixScales.count) scales for \(experts) experts")
+        }
+        var biases = [UInt32](repeating: 0, count: experts * 4)
+        for e in 0..<experts { biases[e * 4] = matrixScales[e].bitPattern }
+        try writer.write(biases.withUnsafeBytes { Data($0) }, for: stem + ".biases")
     }
 
     static func writeJSON(_ object: Any, to path: String) throws {
@@ -277,6 +419,19 @@ final class GGUFTensorReader {
             }
             done += UInt64(count)
         }
+    }
+
+    /// `count` raw bytes of a tensor from byte `offset` within it.
+    func read(_ name: String, offset: Int, count: Int) throws -> Data {
+        let (handle, base, tensor) = location(name)
+        guard offset >= 0, UInt64(offset + count) <= tensor.byteCount else {
+            throw GGUFImportError.mismatch("\(name): read past its end")
+        }
+        try handle.seek(toOffset: base + UInt64(offset))
+        guard let data = try handle.read(upToCount: count), data.count == count else {
+            throw GGUFImportError.mismatch("\(name): short read")
+        }
+        return data
     }
 
     /// Decodes rows `rows` of a matrix (or the whole of a vector) to floats.

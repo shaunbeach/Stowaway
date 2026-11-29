@@ -185,8 +185,9 @@ paths.
 
 ### GGUFs
 
-A llama.cpp GGUF of the same Qwen3.5-MoE 35B-A3B architecture installs with
-its own quantization: the routed experts keep the file's blocks (the
+A llama.cpp GGUF of the Qwen3.5-MoE 35B-A3B architecture, or of Inkling 2
+Mini (`inkling2_loop`, NVFP4 experts included), installs with its own
+quantization: the routed experts keep the file's blocks (the
 K-quants Q3_K-Q6_K, Q8_0, the legacy Q4_0/Q4_1/Q5_0/Q5_1, Q2_0, and the IQ
 formats IQ2_XXS/XS/S, IQ3_XXS/S and IQ4_NL/XS -- every Q2-Q8 file most
 uploaders publish, Unsloth's "UD" ones included), and the rest of the model

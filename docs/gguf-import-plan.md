@@ -32,6 +32,7 @@ decoder of about 37,000 lines.
 | E. First install (bartowski Qwen 3.6 Q3_K_M), KLD against Q8 | Done |
 | F. IQ and legacy formats, per-layer stride (Unsloth UD files) | Done |
 | G. Qwen3.8 (`qwen4exp`) | Name map verified; install not started (see Open) |
+| H. Inkling 2 Mini (`inkling2_loop`), GGUF NVFP4 | Done (2026-11-29) |
 
 ### What each part is
 
@@ -111,6 +112,29 @@ T7 (fresh server per run, warm start and prompt cache off, kv 8,
 | UD-Q3_K_XL in llama.cpp | 0.0389 | 92.2% | 5.163 | | | |
 
 (C1's run also set aside 0.84 GB for its vision encoder.)
+
+### Inkling 2 Mini (Unsloth's GGUFs)
+
+`inkling2_loop` maps tensor by tensor onto the NVFP4 install (checked by
+range reads; `GGUFInkling2Map`): `attn_rel_bias` is transposed, the
+dynamic-convolution layers' K/V kernels are `static_w` transposed with the
+taps reversed, layer L's `attn_res_query` is `attn_queries.(L-1)`, loop layer
+6+j's `loop_msg_query` rows go to the two cross-pass tables
+(`[q[2j], kv[2j], kv[2j+1], q[2j+1]]`), and `ffn_gate_up_exps` holds each
+expert's gate rows then up rows. A layer that is NVFP4 throughout is repacked
+losslessly into the vendor layout and runs on the tuned NVFP4 kernels (the
+installed files for layers 0-19 are byte-identical to the NVFP4 install's);
+other layers keep their blocks, GGUF NVFP4 included (format 18). A matrix's
+`.scale` multiplies its output whatever its format: UD-Q3_K_XL requantized
+eight layers' gate/up from NVFP4 and kept the scale.
+
+Unsloth's UD-Q4_K_XL, UD-Q4_K_M and UD-IQ4_XS carry the vendor's NVFP4
+experts in 20 of 24 layers, like the NVFP4 install; they differ from it only
+in layers 20-23 (Q8_0, Q5_K/Q8_0 or a 4-5-bit mix against the install's
+4-bit affine). Speed on the T7 (`--ram-budget 10G`, two rounds, warm decode):
+all three and the install 2.7-2.9 tok/s with HotRod off and 8.9-10.1 with it
+on (budget 2); UD-Q3_K_XL 4.2 and 12.8. Quality was not measured: the files
+can only differ in those four layers, which HotRod's own cost outweighs.
 
 ## Open
 

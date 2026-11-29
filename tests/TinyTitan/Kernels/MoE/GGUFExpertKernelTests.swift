@@ -40,6 +40,7 @@ import TinyTitanFormat
         case .q5_0: .q5_0
         case .q5_1: .q5_1
         case .q2_0: .q2_0
+        case .nvfp4: .nvfp4
         }
     }
 
@@ -51,6 +52,7 @@ import TinyTitanFormat
         case .q4K, .q5K: [0, 2]
         case .q6K: [208]
         case .q4_1, .q5_1: [0, 2]
+        case .nvfp4: []
         default: [0]
         }
     }
@@ -74,6 +76,7 @@ import TinyTitanFormat
         case .q5_0: 16
         case .q5_1: 31
         case .q2_0: 2
+        case .nvfp4: 1  // decoded without its matrix scale; see `matrixScale`
         }
     }
 
@@ -143,27 +146,49 @@ import TinyTitanFormat
         let bytes: [UInt8]
         let gate: [Float], up: [Float], down: [Float]
         static func align(_ v: Int) -> Int { (v + 15) / 16 * 16 }
-        static func offsets(_ formats: GGUFExpertFormats) -> MoEExpertOffsets {
+        /// Gate, up, down, then (for GGUF NVFP4) a 16-byte fp32 matrix scale
+        /// for each, which the kernels read at `*_s_off`.
+        /// A role without a scale has `*_s_off` 0, which the kernels read as
+        /// "none". `scaledGateUp` gives a non-NVFP4 gate/up one too (a file
+        /// that requantized NVFP4 and kept its `.scale`, UD-Q3_K_XL).
+        static func offsets(_ formats: GGUFExpertFormats, scaledGateUp: Bool = false) -> MoEExpertOffsets {
             let gateBytes = align(f * formats.gateUp.rowBytes(columns: d)!)
-            return MoEExpertOffsets(gateWOff: 0, gateSOff: 0, gateBOff: 0,
-                                    upWOff: UInt32(gateBytes), upSOff: 0, upBOff: 0,
-                                    downWOff: UInt32(2 * gateBytes), downSOff: 0, downBOff: 0)
+            let downEnd = 2 * gateBytes + align(d * formats.down.rowBytes(columns: f)!)
+            let gu = formats.gateUp.hasMatrixScale || scaledGateUp
+            return MoEExpertOffsets(gateWOff: 0, gateSOff: gu ? UInt32(downEnd) : 0, gateBOff: 0,
+                                    upWOff: UInt32(gateBytes), upSOff: gu ? UInt32(downEnd + 16) : 0, upBOff: 0,
+                                    downWOff: UInt32(2 * gateBytes),
+                                    downSOff: formats.down.hasMatrixScale ? UInt32(downEnd + 32) : 0, downBOff: 0)
         }
     }
 
-    static func makeExpert(_ formats: GGUFExpertFormats, rng: inout Rng) throws -> Expert {
+    static func makeExpert(_ formats: GGUFExpertFormats, scaledGateUp: Bool = false,
+                           rng: inout Rng) throws -> Expert {
         let gate = randomRows(formats.gateUp, rows: f, columns: d, rng: &rng)
         let up = randomRows(formats.gateUp, rows: f, columns: d, rng: &rng)
         let down = randomRows(formats.down, rows: d, columns: f, rng: &rng)
-        let offsets = Expert.offsets(formats)
-        var bytes = [UInt8](repeating: 0, count: Int(offsets.downWOff) + down.count)
+        let offsets = Expert.offsets(formats, scaledGateUp: scaledGateUp)
+        let downEnd = 2 * Expert.align(f * formats.gateUp.rowBytes(columns: d)!)
+            + Expert.align(d * formats.down.rowBytes(columns: f)!)
+        var bytes = [UInt8](repeating: 0, count: downEnd + 48)
         bytes.replaceSubrange(0..<gate.count, with: gate)
         bytes.replaceSubrange(Int(offsets.upWOff)..<(Int(offsets.upWOff) + up.count), with: up)
-        bytes.replaceSubrange(Int(offsets.downWOff)..<bytes.count, with: down)
+        bytes.replaceSubrange(Int(offsets.downWOff)..<(Int(offsets.downWOff) + down.count), with: down)
+        func scale(_ format: GGUFExpertBlockFormat, at offset: UInt32) -> Float {
+            guard offset != 0 else { return 1 }
+            // Brings NVFP4's unscaled values (up to ~2880) to real weights;
+            // a scaled non-NVFP4 matrix just gets a modest factor.
+            let base = format.hasMatrixScale ? 0.1 / 2880 : 0.5
+            let value = Float(base * (0.5 + Double(rng.next() % 1000) / 1000))
+            withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes.replaceSubrange(Int(offset)..<(Int(offset) + 4), with: $0) }
+            return value
+        }
+        let (gs, us, ds) = (scale(formats.gateUp, at: offsets.gateSOff), scale(formats.gateUp, at: offsets.upSOff),
+                            scale(formats.down, at: offsets.downSOff))
         return Expert(formats: formats, bytes: bytes,
-                      gate: try decodeCPU(formats.gateUp, gate[...]),
-                      up: try decodeCPU(formats.gateUp, up[...]),
-                      down: try decodeCPU(formats.down, down[...]))
+                      gate: try decodeCPU(formats.gateUp, gate[...]).map { $0 * gs },
+                      up: try decodeCPU(formats.gateUp, up[...]).map { $0 * us },
+                      down: try decodeCPU(formats.down, down[...]).map { $0 * ds })
     }
 
     static func silu(_ g: Double) -> Double { g / (1 + exp(-g)) }
@@ -183,16 +208,31 @@ import TinyTitanFormat
         GGUFExpertFormats(gateUp: .iq2XXS, down: .q2_0),
         GGUFExpertFormats(gateUp: .iq2XS, down: .q4_1),
         GGUFExpertFormats(gateUp: .q4_0, down: .q5_1),
+        // Unsloth's Inkling mixes: IQ gate/up beside GGUF NVFP4 down.
+        GGUFExpertFormats(gateUp: .iq3XXS, down: .nvfp4),
+        GGUFExpertFormats(gateUp: .nvfp4, down: .iq4NL),
     ]
 
     @Test(arguments: layerFormats)
     func phase1AndPhase2MatchTheReference(formats: GGUFExpertFormats) throws {
+        try checkPhases(formats, scaledGateUp: false)
+    }
+
+    /// UD-Q3_K_XL's case: IQ gate/up requantized from NVFP4, keeping the
+    /// matrix scale, beside NVFP4 down.
+    @Test func aScaledNonNVFP4GateUpIsMultipliedByItsScale() throws {
+        try checkPhases(GGUFExpertFormats(gateUp: .iq2XS, down: .nvfp4), scaledGateUp: true)
+        try checkPhases(GGUFExpertFormats(gateUp: .q3K, down: .nvfp4), scaledGateUp: true)
+    }
+
+    /// lint:allow-long one end-to-end check: build, dispatch, compare both phases.
+    func checkPhases(_ formats: GGUFExpertFormats, scaledGateUp: Bool) throws {
         let ctx = try MetalContext()
         let moe = try MoE(context: ctx, siluActivation: true, routedWeightBits: 4,
                           specializedD: UInt32(Self.d), specializedF: UInt32(Self.f),
                           specializedNumExperts: 256, topKExperts: Self.k)
         var rng = Rng(state: 0x6600 + UInt64(formats.gateUp.rawValue * 8 + formats.down.rawValue))
-        let experts = try (0..<Self.k).map { _ in try Self.makeExpert(formats, rng: &rng) }
+        let experts = try (0..<Self.k).map { _ in try Self.makeExpert(formats, scaledGateUp: scaledGateUp, rng: &rng) }
         let blobs = try experts.map { e in
             try #require(ctx.device.makeBuffer(bytes: e.bytes, length: e.bytes.count, options: .storageModeShared))
         }
@@ -208,7 +248,7 @@ import TinyTitanFormat
         let residual: [Float16] = (0..<Self.d).map { Float16(sin(Double($0))) }
         let wB = try buf(routing), rB = try buf(residual)
         let y = try buf([Float16](repeating: 0, count: Self.d))
-        let offsets = Expert.offsets(formats)
+        let offsets = Expert.offsets(formats, scaledGateUp: scaledGateUp)
         let cb = try #require(ctx.queue.makeCommandBuffer())
         try moe.encodeRoutedPersistentPhase1U16Load(
             commandBuffer: cb, routedArgBuffer: argBuf, routedBlobs: blobs,
@@ -304,13 +344,26 @@ import TinyTitanFormat
         let argBuf = try #require(moe.makeRoutedArgumentBuffer(routedBlobs: blobs, topK: 8))
         let scratch = try #require(ctx.device.makeBuffer(length: 1 << 16, options: .storageModeShared))
         let cb = try #require(ctx.queue.makeCommandBuffer())
+        let offsets = Expert.offsets(GGUFExpertFormats(gateUp: .q4K, down: .q4K))
+        // Gate/up rows of 2304 - 128 values are not whole 256-value blocks.
         #expect(throws: MetalError.self) {
             try moe.encodeRoutedPersistentPhase1U16Load(
                 commandBuffer: cb, routedArgBuffer: argBuf, routedBlobs: blobs,
-                routedOffsets: Expert.offsets(GGUFExpertFormats(gateUp: .q4K, down: .q4K)),
-                x: scratch, acts: scratch, d: 2048, f: 384, topK: 8,
-                gguf: GGUFExpertFormats(gateUp: .q4K, down: .q4K))
+                routedOffsets: offsets, x: scratch, acts: scratch, d: 2176, f: 1152, topK: 8,
+                gguf: GGUFExpertFormats(gateUp: .q4K, down: .q8_0))
         }
+        // Down rows of 1152 values are not whole K-quant blocks either...
+        #expect(throws: MetalError.self) {
+            try moe.encodeRoutedPersistentPhase2Reduce(
+                commandBuffer: cb, routedArgBuffer: argBuf, routedBlobs: blobs, routedOffsets: offsets,
+                acts: scratch, routingWeights: scratch, residual: scratch, y: scratch,
+                d: 2304, f: 1152, topK: 8, gguf: GGUFExpertFormats(gateUp: .q5K, down: .q5K))
+        }
+        // ...but K-quant gate/up only has to tile d (Inkling: d 2304, f 1152).
+        try moe.encodeRoutedPersistentPhase1U16Load(
+            commandBuffer: cb, routedArgBuffer: argBuf, routedBlobs: blobs,
+            routedOffsets: offsets, x: scratch, acts: scratch, d: 2304, f: 1152, topK: 8,
+            gguf: GGUFExpertFormats(gateUp: .q5K, down: .q8_0))
     }
 }
 

@@ -36,6 +36,11 @@ constant constexpr uint kGGUFFormatQ4_1 = 14u;
 constant constexpr uint kGGUFFormatQ5_0 = 15u;
 constant constexpr uint kGGUFFormatQ5_1 = 16u;
 constant constexpr uint kGGUFFormatQ2_0 = 17u;
+// NVFP4 in GGUF's block layout (36 bytes / 64: four UE4M3 scales, then per
+// sixteen values eight bytes, value j in the low nibble of byte j and value
+// j+8 in its high nibble). Decoded without the matrix's fp32 scale, which
+// the kernels apply to the accumulated sum (`*_s_off` points at it).
+constant constexpr uint kGGUFFormatNVFP4 = 18u;
 
 static inline float gguf_fp16(device const uchar* p) {
     return float(as_type<half>(ushort(uint(p[0]) | (uint(p[1]) << 8))));
@@ -59,6 +64,7 @@ static inline uint gguf_row_bytes(uint format, uint columns) {
     case kGGUFFormatQ5_0: return columns / 32u * 22u;
     case kGGUFFormatQ5_1: return columns / 32u * 24u;
     case kGGUFFormatQ2_0: return columns / 64u * 18u;
+    case kGGUFFormatNVFP4: return columns / 64u * 36u;
     default: return columns / 32u * 34u;  // Q8_0
     }
 }
@@ -353,6 +359,28 @@ inline void gguf_chunk16<kGGUFFormatQ2_0>(device const uchar* row, uint col, thr
     }
 }
 
+// NVFP4 (GGUF): kvalues_fp4 (E2M1 doubled) x UE4M3 scale x 0.5, ggml's
+// ggml_ue4m3_to_fp32 (0x00 and 0x7F are zero, the top bit is ignored).
+constant float gguf_kvalues_fp4[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+static inline float gguf_ue4m3_half(uint code) {
+    if (code == 0u || code == 0x7Fu) return 0.0f;
+    const uint e = (code >> 3) & 0x0Fu;
+    const float m = float(code & 7u);
+    const float raw = e == 0u ? ldexp(m, -9) : ldexp(1.0f + m / 8.0f, int(e) - 7);
+    return raw * 0.5f;
+}
+template <>
+inline void gguf_chunk16<kGGUFFormatNVFP4>(device const uchar* row, uint col, thread float* w) {
+    device const uchar* b = row + (col / 64u) * 36u;
+    const uint sub = (col % 64u) / 16u;
+    const float scale = gguf_ue4m3_half(b[sub]);
+    device const uchar* q = b + 4u + sub * 8u;
+    for (uint j = 0u; j < 8u; ++j) {
+        w[j] = gguf_kvalues_fp4[q[j] & 0x0Fu] * scale;
+        w[j + 8u] = gguf_kvalues_fp4[q[j] >> 4] * scale;
+    }
+}
+
 /// The same, choosing the format at run time (for kernels built once with
 /// the format in a function constant, where the switch folds away).
 static inline void gguf_chunk16_any(uint format, device const uchar* row, uint col, thread float* w) {
@@ -373,6 +401,7 @@ static inline void gguf_chunk16_any(uint format, device const uchar* row, uint c
     case kGGUFFormatQ5_0: gguf_chunk16<kGGUFFormatQ5_0>(row, col, w); break;
     case kGGUFFormatQ5_1: gguf_chunk16<kGGUFFormatQ5_1>(row, col, w); break;
     case kGGUFFormatQ2_0: gguf_chunk16<kGGUFFormatQ2_0>(row, col, w); break;
+    case kGGUFFormatNVFP4: gguf_chunk16<kGGUFFormatNVFP4>(row, col, w); break;
     default: gguf_chunk16<kGGUFFormatQ8_0>(row, col, w); break;
     }
 }

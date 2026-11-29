@@ -517,9 +517,10 @@ enum RepackPlanner {
             let base = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
             let spec = IndexLoader.quantSpec(forTensor: name, meta: meta)
             if let format = GGUFExpertBlockFormat(scheme: spec.mode) {
-                subs.append(try ggufExpertSlice(role: role, name: name, tensor: w, format: format,
-                                                expertCount: expertCount, arch: arch,
-                                                blobCursor: &blobCursor))
+                subs += try ggufExpertSlices(role: role, name: name, tensor: w,
+                                             scales: registry[base + ".scales"], format: format,
+                                             expertCount: expertCount, arch: arch,
+                                             blobCursor: &blobCursor)
                 continue
             }
             guard let s = registry[base + ".scales"] else { throw RepackError.missingScalesCompanion(name: name) }
@@ -587,6 +588,27 @@ enum RepackPlanner {
     /// One routed matrix kept in a GGUF's blocks: a single weight slice (the
     /// scales are inside the blocks) at a 16-byte-aligned offset, with the
     /// logical [rows, columns] the architecture implies.
+    /// GGUF's NVFP4 adds the matrix's fp32 scale (`.scales`, 16 bytes an
+    /// expert) as a second slice.
+    private static func ggufExpertSlices(role: String, name: String, tensor: SourceTensor,
+                                         scales: SourceTensor?, format: GGUFExpertBlockFormat,
+                                         expertCount: Int, arch: ArchInfo,
+                                         blobCursor: inout UInt64) throws -> [PerExpertTensorSlice] {
+        var slices = [try ggufExpertSlice(role: role, name: name, tensor: tensor, format: format,
+                                          expertCount: expertCount, arch: arch, blobCursor: &blobCursor)]
+        guard format.hasMatrixScale || scales != nil else { return slices }
+        guard let scales, scales.dtype == .u32, scales.sizeBytes == UInt64(expertCount * 16) else {
+            throw RepackError.missingScalesCompanion(name: name)
+        }
+        blobCursor = (blobCursor + 15) / 16 * 16
+        slices.append(PerExpertTensorSlice(
+            role: role, component: "scales", dtype: 0, logicalShape: [4],
+            offsetInExpertBlob: blobCursor, sizeInExpertBlob: 16,
+            sourceOffsetPerExpert: 16, sourceTensor: scales, bitsForWeights: nil))
+        blobCursor += 16
+        return slices
+    }
+
     private static func ggufExpertSlice(role: String, name: String, tensor: SourceTensor,
                                         format: GGUFExpertBlockFormat, expertCount: Int,
                                         arch: ArchInfo, blobCursor: inout UInt64) throws -> PerExpertTensorSlice {
