@@ -125,7 +125,10 @@ tinytitan_coder_client_ids() {
   done < <(tinytitan_client_ids)
 }
 
-# tinytitan_resolve_model <key> -> TINYTITAN_MODEL_{KEY,STEM,LABEL,ENGINES,THINKING,FAMILY}
+# tinytitan_resolve_model <key> -> TINYTITAN_MODEL_{KEY,STEM,LABEL,ENGINES,THINKING,THINKING_ON,FAMILY}
+#
+# THINKING_ON is the level plain "thinking on" gets: the template's own
+# default effort for a family with effort levels, "-" for an on/off one.
 #
 # ENGINES, THINKING and FAMILY are what the built-in fallback list needs to
 # describe an install truthfully when the server cannot report its catalog:
@@ -135,6 +138,7 @@ tinytitan_coder_client_ids() {
 # reads all three off the install -- and the fallback is only reached without
 # it.
 tinytitan_resolve_model() {
+  TINYTITAN_MODEL_THINKING_ON=-
   case "${1:-}" in
     ornith|ornith15|ornith1.5)
       TINYTITAN_MODEL_KEY=ornith
@@ -177,14 +181,14 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_LABEL="Qwen3.8-Flash-Next 125B-A6B"
       TINYTITAN_MODEL_FAMILY=qwen38flash
       TINYTITAN_MODEL_ENGINES=gpu
-      TINYTITAN_MODEL_THINKING="off,low,medium,xhigh" ;;
+      TINYTITAN_MODEL_THINKING="off,low,medium,xhigh"; TINYTITAN_MODEL_THINKING_ON=xhigh ;;
     groot65)
       TINYTITAN_MODEL_KEY=groot65
       TINYTITAN_MODEL_STEM="groot-65B_A6B"
       TINYTITAN_MODEL_LABEL="Groot 65B-A6B"
       TINYTITAN_MODEL_FAMILY=qwen38flash
       TINYTITAN_MODEL_ENGINES=gpu
-      TINYTITAN_MODEL_THINKING="off,low,medium,xhigh" ;;
+      TINYTITAN_MODEL_THINKING="off,low,medium,xhigh"; TINYTITAN_MODEL_THINKING_ON=xhigh ;;
     flint)
       TINYTITAN_MODEL_KEY=flint
       TINYTITAN_MODEL_STEM="flint_40B_A2.5B"
@@ -198,7 +202,7 @@ tinytitan_resolve_model() {
       TINYTITAN_MODEL_LABEL="Inkling 2 Mini"
       TINYTITAN_MODEL_FAMILY=inkling2_loop
       TINYTITAN_MODEL_ENGINES=gpu
-      TINYTITAN_MODEL_THINKING="off,minimal,low,medium,high,xhigh,max" ;;
+      TINYTITAN_MODEL_THINKING="off,minimal,low,medium,high,xhigh"; TINYTITAN_MODEL_THINKING_ON=high ;;
     # The dense models: the one shape both engines implement, GPU by default.
     qwen35-2b|qwen3.5-2b)
       TINYTITAN_MODEL_KEY=qwen35-2b
@@ -260,6 +264,7 @@ TINYTITAN_ALL_MODELS=(ornith qwen36 agentworld katcoder groot19 groot65 qwen38 f
 # per model and quantization, GPU entries first:
 #   TINYTITAN_CAT_ID  TINYTITAN_CAT_NAME  TINYTITAN_CAT_QUANT (4|8)  TINYTITAN_CAT_BACKEND (gpu|cpu)
 #   TINYTITAN_CAT_PATH  TINYTITAN_CAT_THINKING (comma-separated, off first)  TINYTITAN_CAT_SIZE (GB, or -)
+#   TINYTITAN_CAT_THINKING_ON (the level "on" gets, or - for an on/off model or an older build)
 #   TINYTITAN_CAT_FAMILY (the manifest's family, e.g. qwen3_5_dense)
 #   TINYTITAN_CAT_ENGINES (comma-separated engines that can serve it, default first)
 # and returns 1 with the reason in TINYTITAN_CATALOG_ERROR when there is no
@@ -292,9 +297,10 @@ for model in models:
         size = model.get("size_gb")
         family = field(model.get("family") or "-")
         engines = field(model.get("engines") or backend)
+        when_on = field(model.get("thinking_on") or "-")
         row = [field(model["id"]), field(model["name"]), field(int(model["quant"])),
                backend, field(model["path"]), field(",".join(levels)),
-               "%.1f" % float(size) if size is not None else "-", family, engines]
+               "%.1f" % float(size) if size is not None else "-", family, engines, when_on]
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         name = model.get("id") if isinstance(model, dict) else model
         print("catalog: skipping %r (%s)" % (name, error), file=sys.stderr)
@@ -307,12 +313,12 @@ for row in gpu + cpu:
 tinytitan_reset_catalog() {
   TINYTITAN_CAT_ID=(); TINYTITAN_CAT_NAME=(); TINYTITAN_CAT_QUANT=(); TINYTITAN_CAT_BACKEND=()
   TINYTITAN_CAT_PATH=(); TINYTITAN_CAT_THINKING=(); TINYTITAN_CAT_SIZE=(); TINYTITAN_CAT_FAMILY=()
-  TINYTITAN_CAT_ENGINES=(); TINYTITAN_CATALOG_MISSING=()
+  TINYTITAN_CAT_ENGINES=(); TINYTITAN_CAT_THINKING_ON=(); TINYTITAN_CATALOG_MISSING=()
 }
 
 tinytitan_load_catalog() {
   local binary="$1" models_dir="$2" json rows
-  local id name quant backend path thinking size family engines
+  local id name quant backend path thinking size family engines when_on
   TINYTITAN_CATALOG_ERROR=""
   tinytitan_reset_catalog
   if [[ -n "${TINYTITAN_CATALOG_JSON:-}" ]]; then
@@ -337,12 +343,13 @@ tinytitan_load_catalog() {
   fi
   # Tab-separated with no empty fields (the parser writes "-"), because
   # read collapses runs of tabs and an empty column would shift the rest.
-  while IFS=$'\t' read -r id name quant backend path thinking size family engines; do
+  while IFS=$'\t' read -r id name quant backend path thinking size family engines when_on; do
     [[ -n "$id" ]] || continue
     TINYTITAN_CAT_ID+=("$id"); TINYTITAN_CAT_NAME+=("$name"); TINYTITAN_CAT_QUANT+=("$quant")
     TINYTITAN_CAT_BACKEND+=("$backend"); TINYTITAN_CAT_PATH+=("$path")
     TINYTITAN_CAT_THINKING+=("$thinking"); TINYTITAN_CAT_SIZE+=("$size")
     TINYTITAN_CAT_FAMILY+=("$family"); TINYTITAN_CAT_ENGINES+=("$engines")
+    TINYTITAN_CAT_THINKING_ON+=("${when_on:--}")
   done <<< "$rows"
   if (( ${#TINYTITAN_CAT_ID[@]} == 0 )); then
     TINYTITAN_CATALOG_ERROR="it lists no installed models"
@@ -358,14 +365,14 @@ tinytitan_load_catalog() {
 tinytitan_catalog_keep_installed() {
   local i
   local ids=() names=() quants=() backends=() paths=()
-  local thinking=() sizes=() families=() engines=()
+  local thinking=() sizes=() families=() engines=() when_on=()
   for (( i = 0; i < ${#TINYTITAN_CAT_ID[@]}; i++ )); do
     [[ -e "${TINYTITAN_CAT_PATH[$i]}" ]] || continue
     ids+=("${TINYTITAN_CAT_ID[$i]}"); names+=("${TINYTITAN_CAT_NAME[$i]}")
     quants+=("${TINYTITAN_CAT_QUANT[$i]}"); backends+=("${TINYTITAN_CAT_BACKEND[$i]}")
     paths+=("${TINYTITAN_CAT_PATH[$i]}"); thinking+=("${TINYTITAN_CAT_THINKING[$i]}")
     sizes+=("${TINYTITAN_CAT_SIZE[$i]}"); families+=("${TINYTITAN_CAT_FAMILY[$i]}")
-    engines+=("${TINYTITAN_CAT_ENGINES[$i]}")
+    engines+=("${TINYTITAN_CAT_ENGINES[$i]}"); when_on+=("${TINYTITAN_CAT_THINKING_ON[$i]:--}")
   done
   tinytitan_reset_catalog
   (( ${#ids[@]} > 0 )) || return 1
@@ -374,6 +381,7 @@ tinytitan_catalog_keep_installed() {
   TINYTITAN_CAT_PATH=("${paths[@]+"${paths[@]}"}"); TINYTITAN_CAT_THINKING=("${thinking[@]+"${thinking[@]}"}")
   TINYTITAN_CAT_SIZE=("${sizes[@]+"${sizes[@]}"}"); TINYTITAN_CAT_FAMILY=("${families[@]+"${families[@]}"}")
   TINYTITAN_CAT_ENGINES=("${engines[@]+"${engines[@]}"}")
+  TINYTITAN_CAT_THINKING_ON=("${when_on[@]+"${when_on[@]}"}")
 }
 
 # tinytitan_static_catalog <models-dir>: the same arrays from the built-in list,
@@ -401,6 +409,7 @@ tinytitan_static_catalog() {
       TINYTITAN_CAT_PATH+=("$dir"); TINYTITAN_CAT_THINKING+=("$TINYTITAN_MODEL_THINKING")
       TINYTITAN_CAT_SIZE+=("-"); TINYTITAN_CAT_FAMILY+=("$TINYTITAN_MODEL_FAMILY")
       TINYTITAN_CAT_ENGINES+=("$TINYTITAN_MODEL_ENGINES")
+      TINYTITAN_CAT_THINKING_ON+=("$TINYTITAN_MODEL_THINKING_ON")
       added=1
     done
     (( added )) || missing+=("$TINYTITAN_MODEL_LABEL")

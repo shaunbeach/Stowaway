@@ -4,19 +4,27 @@ import Foundation
 /// TinyTitan exposes exactly what the installed template implements: Ornith 1.5
 /// and Qwen 3.6 define only the binary `enable_thinking` switch, while the
 /// Qwen3.8-Flash-Next template additionally defines `reasoning_effort`
-/// low|medium|xhigh (default xhigh) while thinking is on. Verified against
+/// low|medium|xhigh (default xhigh) while thinking is on, and Inkling 2's
+/// `reasoning_effort` maps minimal|low|medium|high|xhigh to 0.1|0.2|0.7|0.9|
+/// 0.99 (default 0.9, high; its `max` is 0.99 again and is not offered).
+/// Qwen3.8 verified against
 /// the pinned upstream `chat_template.jinja` on 2026-08-27; see
 /// docs/qwen38-flash-next-port.md. Re-verified 2026-09-11 against every
 /// installed template (Qwen 3.6, AgentWorld, Ornith 1.5, Qwen3.8, and the
 /// CPU engine's Qwen3.5): ReasoningLevelTemplateTests renders each one.
 public enum ModelReasoningControl: Sendable, Equatable {
     case binaryThinking
-    case thinkingWithEffortLevels(defaultEffort: ModelReasoningEffort)
+    /// `levels`: the efforts the template renders differently, in ladder
+    /// order; `defaultEffort`: the one it applies when none is named.
+    case thinkingWithEffortLevels(defaultEffort: ModelReasoningEffort,
+                                  levels: [ModelReasoningEffort])
 }
 
 public enum ModelReasoningControlError: Error, Equatable, CustomStringConvertible {
     case effortUnsupported(family: ModelFamily, effort: ModelReasoningEffort)
     case effortRequiresThinkingOn(effort: ModelReasoningEffort)
+    case effortNotDefined(family: ModelFamily, effort: ModelReasoningEffort,
+                          defined: [ModelReasoningEffort])
 
     public var description: String {
         switch self {
@@ -27,6 +35,10 @@ public enum ModelReasoningControlError: Error, Equatable, CustomStringConvertibl
         case .effortRequiresThinkingOn(let effort):
             return "reasoning effort \(effort.rawValue) requires thinking on; "
                 + "the chat template ignores effort while thinking is off"
+        case .effortNotDefined(let family, let effort, let defined):
+            return "reasoning effort \(effort.rawValue) is not defined by the "
+                + "\(family.rawValue) chat template, which renders "
+                + defined.map(\.rawValue).joined(separator: ", ")
         }
     }
 }
@@ -52,9 +64,14 @@ extension ModelFamily {
         case .lfm2moe:
             return .binaryThinking
         case .qwen38flash, .qwen38flashMTP:
-            return .thinkingWithEffortLevels(defaultEffort: .xhigh)
+            return .thinkingWithEffortLevels(defaultEffort: .xhigh,
+                                             levels: [.low, .medium, .xhigh])
+        // Inkling 2 was given Qwen3.8's three levels, which left out its own
+        // default (high, 0.9): "on" said extra high and no setting reached
+        // 0.9. Its template writes 0.9 whenever no effort is named.
         case .inkling2:
-            return .thinkingWithEffortLevels(defaultEffort: .xhigh)
+            return .thinkingWithEffortLevels(defaultEffort: .high,
+                                             levels: [.minimal, .low, .medium, .high, .xhigh])
         }
     }
 
@@ -66,7 +83,7 @@ extension ModelFamily {
         effort: ModelReasoningEffort?
     ) -> ModelReasoningEffort? {
         guard thinkingMode.isEnabled,
-              case .thinkingWithEffortLevels(let defaultEffort) = reasoningControl else {
+              case .thinkingWithEffortLevels(let defaultEffort, _) = reasoningControl else {
             return nil
         }
         return effort ?? defaultEffort
@@ -82,10 +99,14 @@ extension ModelFamily {
         case .binaryThinking:
             throw ModelReasoningControlError.effortUnsupported(
                 family: self, effort: effort)
-        case .thinkingWithEffortLevels:
+        case .thinkingWithEffortLevels(_, let levels):
             guard thinkingMode.isEnabled else {
                 throw ModelReasoningControlError.effortRequiresThinkingOn(
                     effort: effort)
+            }
+            guard levels.contains(effort) else {
+                throw ModelReasoningControlError.effortNotDefined(
+                    family: self, effort: effort, defined: levels)
             }
         }
     }
@@ -126,8 +147,10 @@ public enum ReasoningLevel: String, CaseIterable, Sendable, Codable {
         // Exhaustive on purpose: a new effort case must be given its level
         // here before it can compile.
         switch effort {
+        case .minimal: self = .minimal
         case .low: self = .low
         case .medium: self = .medium
+        case .high: self = .high
         case .xhigh: self = .xhigh
         }
     }
@@ -217,8 +240,8 @@ extension ModelReasoningControl {
         switch self {
         case .binaryThinking:
             return [.off, .on]
-        case .thinkingWithEffortLevels:
-            return [.off] + ModelReasoningEffort.allCases.map(ReasoningLevel.init(effort:))
+        case .thinkingWithEffortLevels(_, let levels):
+            return [.off] + levels.map(ReasoningLevel.init(effort:))
         }
     }
 
@@ -230,7 +253,7 @@ extension ModelReasoningControl {
         switch self {
         case .binaryThinking:
             return .on
-        case .thinkingWithEffortLevels(let defaultEffort):
+        case .thinkingWithEffortLevels(let defaultEffort, _):
             return ReasoningLevel(effort: defaultEffort)
         }
     }

@@ -47,4 +47,35 @@ struct InklingReasoningEffortTests {
         #expect(mediumText.hasPrefix(
             "<|message_system|><|content_text|>Thinking effort level: 0.7<|end_message|>"))
     }
+
+    /// Every level Stowaway offers Inkling renders the number its template
+    /// maps it to, and plain "on" renders the template default, 0.9 (high).
+    @Test("The installed Inkling template renders every offered level")
+    func installedTemplateRendersEveryLevel() async throws {
+        let dir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".tinytitan/models/inkling-2-mini_4Bit")
+        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("tokenizer").path) else {
+            return
+        }
+        let user: [GFTokenizer.Message] = [.init(role: .user, content: "Hello there")]
+        let expected: [ReasoningLevel: String] = [
+            .off: "0", .minimal: "0.1", .low: "0.2", .medium: "0.7", .high: "0.9", .xhigh: "0.99",
+        ]
+        #expect(Set(expected.keys) == Set(ModelFamily.inkling2.supportedReasoningLevels))
+        for level in ModelFamily.inkling2.supportedReasoningLevels {
+            let runtime = try ModelFamily.inkling2.runtimeReasoning(for: level)
+            let tokenizer = try await GFTokenizer.load(forModelDirectory: dir,
+                                                       thinkingMode: runtime.thinking,
+                                                       reasoningEffort: runtime.effort)
+            let text = tokenizer.decode(try tokenizer.encodeChat(user), skipSpecialTokens: false)
+            let value = expected[level] ?? "?"
+            #expect(text.hasPrefix(
+                "<|message_system|><|content_text|>Thinking effort level: \(value)<|end_message|>"),
+                "\(level.rawValue) should render effort \(value)")
+        }
+        let on = try await GFTokenizer.load(forModelDirectory: dir, thinkingMode: .on)
+        let onText = on.decode(try on.encodeChat(user), skipSpecialTokens: false)
+        #expect(onText.hasPrefix(
+            "<|message_system|><|content_text|>Thinking effort level: 0.9<|end_message|>"))
+    }
 }

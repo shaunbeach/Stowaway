@@ -415,6 +415,9 @@ public struct ModelCatalog: Sendable {
             ("engines", try quoted(entry.engines.map(\.rawValue).joined(separator: ","))),
             ("path", try quoted(entry.path.path)),
             ("thinking", "[" + thinking.joined(separator: ",") + "]"),
+            // The level a bare "on" loads; the launcher maps --thinking on
+            // through it so it matches the server.
+            ("thinking_on", try quoted(entry.kind.levelWhenOn.rawValue)),
             ("sampling", sampling),
             ("size_gb", decimal(Double(entry.sizeBytes) / 1e9, places: 1)),
         ]

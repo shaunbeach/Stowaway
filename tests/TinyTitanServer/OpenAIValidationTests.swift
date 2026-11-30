@@ -782,11 +782,19 @@ struct ServerArgumentTests {
                 "--reasoning-effort", "medium",
             ])
         }
+        // "high" is a level (Inkling 2's default); a family whose template
+        // lacks it refuses it at load (ModelFamily.validateReasoning). A word
+        // that is no level at all is refused here.
+        #expect(try ServerArguments.parse([
+            "--model", "model.gturbo",
+            "--thinking", "on",
+            "--reasoning-effort", "high",
+        ]).reasoningEffort == .high)
         #expect(throws: ServerArgumentError.self) {
             try ServerArguments.parse([
                 "--model", "model.gturbo",
                 "--thinking", "on",
-                "--reasoning-effort", "high",
+                "--reasoning-effort", "max",
             ])
         }
     }

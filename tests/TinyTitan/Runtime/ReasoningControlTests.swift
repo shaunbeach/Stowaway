@@ -12,7 +12,41 @@ struct ReasoningControlTests {
         #expect(ModelFamily.qwen36.reasoningControl == .binaryThinking)
         #expect(ModelFamily.qwen36MTP.reasoningControl == .binaryThinking)
         #expect(ModelFamily.qwen38flash.reasoningControl
-            == .thinkingWithEffortLevels(defaultEffort: .xhigh))
+            == .thinkingWithEffortLevels(defaultEffort: .xhigh,
+                                         levels: [.low, .medium, .xhigh]))
+        #expect(ModelFamily.inkling2.reasoningControl
+            == .thinkingWithEffortLevels(defaultEffort: .high,
+                                         levels: [.minimal, .low, .medium, .high, .xhigh]))
+    }
+
+    /// Inkling 2 renders its own five levels, and "on" is its template's
+    /// default, high (0.9): it used to be offered only Qwen3.8's three, so
+    /// no setting reached 0.9 and "on" was reported as extra high.
+    @Test("Inkling 2 offers its own levels; on means high")
+    func inklingLevels() throws {
+        #expect(ModelFamily.inkling2.supportedReasoningLevels
+            == [.off, .minimal, .low, .medium, .high, .xhigh])
+        #expect(ModelFamily.inkling2.reasoningControl.levelWhenOn == .high)
+        #expect(ModelFamily.inkling2.effectiveReasoningEffort(thinkingMode: .on, effort: nil) == .high)
+        let high = try ModelFamily.inkling2.runtimeReasoning(for: .high)
+        #expect(high.thinking == .on && high.effort == .high)
+        try ModelFamily.inkling2.validateReasoning(thinkingMode: .on, effort: .minimal)
+        #expect(throws: ReasoningLevelError.self) {
+            _ = try ModelFamily.inkling2.runtimeReasoning(for: .max)
+        }
+    }
+
+    /// The levels Inkling gained stay Inkling's: Qwen3.8's template defines
+    /// only low, medium and xhigh.
+    @Test("Qwen3.8 refuses the levels its template lacks")
+    func qwen38RefusesNewLevels() {
+        #expect(ModelFamily.qwen38flash.supportedReasoningLevels == [.off, .low, .medium, .xhigh])
+        for effort in [ModelReasoningEffort.minimal, .high] {
+            #expect(throws: ModelReasoningControlError.effortNotDefined(
+                family: .qwen38flash, effort: effort, defined: [.low, .medium, .xhigh])) {
+                try ModelFamily.qwen38flash.validateReasoning(thinkingMode: .on, effort: effort)
+            }
+        }
     }
 
     @Test("Nil effort always validates")
@@ -62,8 +96,12 @@ struct ReasoningControlTests {
         #expect(ModelReasoningEffort.resolved(environment: [:]) == nil)
         #expect(ModelReasoningEffort.resolved(
             environment: ["TINYTITAN_REASONING_EFFORT": "XHigh"]) == .xhigh)
+        // "high" is a level now (Inkling 2's default); whether a family
+        // renders it is checked at load, not here.
         #expect(ModelReasoningEffort.resolved(
-            environment: ["TINYTITAN_REASONING_EFFORT": "high"]) == nil)
+            environment: ["TINYTITAN_REASONING_EFFORT": "high"]) == .high)
+        #expect(ModelReasoningEffort.resolved(
+            environment: ["TINYTITAN_REASONING_EFFORT": "max"]) == nil)
     }
 
     // MARK: Thinking levels

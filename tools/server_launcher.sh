@@ -562,6 +562,7 @@ MODEL_QUANT="${TINYTITAN_CAT_QUANT[$idx]}"
 MODEL_BACKEND="${TINYTITAN_CAT_BACKEND[$idx]}"
 MODEL_DIR="${TINYTITAN_CAT_PATH[$idx]}"
 IFS=',' read -r -a levels <<< "${TINYTITAN_CAT_THINKING[$idx]}"
+level_when_on="${TINYTITAN_CAT_THINKING_ON[$idx]:--}"
 
 # ============================================================
 # 3b) Engine: which engine serves this install, and what was asked for
@@ -691,13 +692,16 @@ normalize_level() {
     *) return 1 ;;
   esac
 }
-# "on" has no exact match on a model with effort levels, so it takes medium,
-# the middle of every effort scale here, or failing that the first level above
-# off. A level the model lacks is refused rather than mapped to a neighbour.
+# "on" has no exact match on a model with effort levels, so it takes the
+# level the catalog says the template applies by itself (high for Inkling 2,
+# extra high for Qwen3.8) -- what the server does with a bare "on" -- and
+# failing that, from an older build, medium or the first level above off. A
+# level the model lacks is refused rather than mapped to a neighbour.
 level_for_model() {
   if has_level "$1"; then echo "$1"; return 0; fi
   if [[ "$1" == on ]] && (( ${#levels[@]} > 1 )); then
-    if has_level medium; then echo medium; else echo "${levels[1]}"; fi
+    if [[ "$level_when_on" != - ]] && has_level "$level_when_on"; then echo "$level_when_on"
+    elif has_level medium; then echo medium; else echo "${levels[1]}"; fi
     return 0
   fi
   return 1
