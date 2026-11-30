@@ -55,9 +55,10 @@ public struct KVView: @unchecked Sendable {
 /// optionally RoPE's each slot in place. `advance()` bumps the cursor once
 /// both are written.
 ///
-/// 8 GB rule: storage is bounded by per-layer physical capacity, allocated
-/// once. `reset()` returns physical pages to the OS via `MADV_DONTNEED` so a
-/// finished generation does not keep its KV resident into the next turn.
+/// 8 GB rule: storage is bounded by per-layer physical capacity. Linear
+/// stores grow with the sequence and shrink again when a much shorter one
+/// replaces it (`reserve`, `reset()`), so the footprint follows the context
+/// in use rather than the longest one seen.
 public final class KVCacheManager {
     public let config: ArchConfig
     public let maxContext: Int
@@ -81,6 +82,19 @@ public final class KVCacheManager {
     /// Retained so `reserve` can allocate; init-only allocation was the previous
     /// invariant and growth deliberately relaxes it.
     private let device: MTLDevice
+
+    /// The queue the runner encodes K/V work on. When set, a resize empties
+    /// the stores it replaces as soon as that queue has finished every use of
+    /// them, instead of trusting the last reference to go away.
+    ///
+    /// Under the server's prompt cache something kept replaced stores alive
+    /// until the next resize or the end of the request (the one-shot
+    /// `TinyTitanBench kvdump` path freed them at once): an 80k-token prompt
+    /// held its 8k, 16k, 32k and 48k stores beside the 64k one, 3.3 GiB that
+    /// macOS compressed into swap. Emptying is safe whoever holds the object,
+    /// because nothing reads a replaced store: every caller fetches buffers
+    /// through the accessors at use time.
+    public var retireQueue: MTLCommandQueue?
 
     private var kBuffers: [MTLBuffer]
     private var vBuffers: [MTLBuffer]
@@ -335,58 +349,131 @@ public final class KVCacheManager {
         return total
     }
 
+    /// Capacity doubles from `initialCapacityTokens` up to this many tokens,
+    /// then grows in `growthStepTokens` steps. Doubling to 32k costs three
+    /// small copies and matches the K/V a `--ram` target plans for; past it,
+    /// doubling overshot by up to half: an Inkling 2 agent run that reached
+    /// 77.6k tokens held room for 131k, 4.2 GiB of 16-bit K/V where 2.5 GiB
+    /// would have done, and the excess came out of a 16 GB machine's headroom.
+    public static let doublingLimitTokens = 32_768
+    /// Growth step past `doublingLimitTokens`. Each step copies the live
+    /// rows once (a few hundred milliseconds at 80k tokens of 16-bit Inkling
+    /// K/V), which is noise beside the minutes of decode between steps.
+    public static let growthStepTokens = 16_384
+    /// Spare capacity a store may keep before `reserve` shrinks it. When a
+    /// client trims its context (Arc compacting a long conversation back to
+    /// 13k tokens), the next request starts far below what the store grew to,
+    /// and without shrinking the peak's K/V stayed allocated for the rest of
+    /// the session. 32k of slack means an ordinary turn never shrinks and
+    /// regrows; only a real trim or a new conversation gives memory back.
+    public static let shrinkSlackTokens = 32_768
+
+    /// The capacity a linear store needs to hold `tokens`: the doubling
+    /// ladder from `initialCapacityTokens` to `doublingLimitTokens`, then the
+    /// next multiple of `growthStepTokens`, never past `maxContext`.
+    static func capacity(toHold tokens: Int, maxContext: Int) -> Int {
+        var target = min(initialCapacityTokens, maxContext)
+        while target < tokens && target < doublingLimitTokens { target *= 2 }
+        if target < tokens {
+            target = (tokens + growthStepTokens - 1) / growthStepTokens * growthStepTokens
+        }
+        return min(target, maxContext)
+    }
+
     /// Grows linear layers so every one can hold `tokens`, copying what is
-    /// already stored.
+    /// already stored, and shrinks them when they hold far more than any slot
+    /// needs.
     ///
     /// Must be called before writing at a position beyond the current capacity.
-    /// Ring-backed SWA layers are never grown -- their capacity is the window and
-    /// is deliberate. Capacity doubles, so a conversation reaching the advertised
-    /// 262144 limit pays five copies in total rather than one per token.
+    /// Ring-backed SWA layers are never resized -- their capacity is the window
+    /// and is deliberate. See `doublingLimitTokens` and `shrinkSlackTokens`
+    /// for the sizes chosen.
     ///
     /// Buffers are `storageModeShared`, so the copy is a plain `memcpy`; callers
     /// fetch buffers through the accessors at use time and never cache them
-    /// across tokens, which is what makes swapping them safe here.
+    /// across tokens, which is what makes swapping them safe here. A replaced
+    /// buffer goes back to the system once nothing references it: Metal returns
+    /// a released buffer's pages within a few seconds (measured on this
+    /// machine; `madvise` on Metal memory returns nothing).
     public func reserve(tokens: Int) throws {
         try reserve(tokens: tokens, slot: 0)
     }
 
-    /// Grows the stores so slot `slot` can hold `tokens`, copying every slot's
-    /// live rows. All slots share one allocation per layer, so growth is
-    /// all-or-nothing even though only one cursor motivated it.
+    /// Resizes the stores so slot `slot` can hold `tokens`, copying every
+    /// slot's live rows. All slots share one allocation per layer, so a resize
+    /// is all-or-nothing even though only one cursor motivated it. A store
+    /// shrinks only when every slot's cursor fits the smaller size, so no live
+    /// row is ever dropped.
     public func reserve(tokens: Int, slot: Int) throws {
         validateSlot(slot)
         let needed = min(max(tokens, 1), maxContext)
+        let mustHold = max(needed, positions.max() ?? 0)
+        let fit = Self.capacity(toHold: mustHold, maxContext: maxContext)
         for layer in 0..<kinds.count {
             guard kinds[layer] != .linear else { continue }
             if fp16RingEnabled && kinds[layer] == .swa { continue }
             let current = capacityTokens[layer]
-            guard current < needed else { continue }
-            var target = current
-            while target < needed { target *= 2 }
-            target = min(target, maxContext)
-
-            let stride = strides[layer]
-            let length = slots * target * stride
-            guard let newK = device.makeBuffer(length: length, options: .storageModeShared),
-                  let newV = device.makeBuffer(length: length, options: .storageModeShared) else {
-                throw ModelError.residentBufferWrapFailed
+            let target: Int
+            if current < needed {
+                target = Self.capacity(toHold: needed, maxContext: maxContext)
+            } else if current - fit >= Self.shrinkSlackTokens {
+                target = fit
+            } else {
+                continue
             }
-            newK.label = "kv.K.layer\(layer)"
-            newV.label = "kv.V.layer\(layer)"
-            // Each slot's live rows move from its old region to its new one.
-            // At one slot this is the original single `memcpy` from the base.
-            for s in 0..<slots {
-                let usedBytes = min(current, positions[s]) * stride
-                guard usedBytes > 0 else { continue }
-                memcpy(newK.contents() + s * target * stride,
-                       kBuffers[layer].contents() + s * current * stride, usedBytes)
-                memcpy(newV.contents() + s * target * stride,
-                       vBuffers[layer].contents() + s * current * stride, usedBytes)
-            }
-            kBuffers[layer] = newK
-            vBuffers[layer] = newV
-            capacityTokens[layer] = target
+            try resize(layer: layer, to: target)
         }
+    }
+
+    /// Replaces `layer`'s K and V stores with `target`-token ones, carrying
+    /// each slot's live rows across.
+    private func resize(layer: Int, to target: Int) throws {
+        let current = capacityTokens[layer]
+        let stride = strides[layer]
+        let length = slots * target * stride
+        guard let newK = device.makeBuffer(length: length, options: .storageModeShared),
+              let newV = device.makeBuffer(length: length, options: .storageModeShared) else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        newK.label = "kv.K.layer\(layer)"
+        newV.label = "kv.V.layer\(layer)"
+        // Each slot's live rows move from its old region to its new one.
+        // At one slot this is the original single `memcpy` from the base.
+        for s in 0..<slots {
+            let usedBytes = min(current, target, positions[s]) * stride
+            guard usedBytes > 0 else { continue }
+            memcpy(newK.contents() + s * target * stride,
+                   kBuffers[layer].contents() + s * current * stride, usedBytes)
+            memcpy(newV.contents() + s * target * stride,
+                   vBuffers[layer].contents() + s * current * stride, usedBytes)
+        }
+        let retired = [kBuffers[layer], vBuffers[layer]]
+        kBuffers[layer] = newK
+        vBuffers[layer] = newV
+        capacityTokens[layer] = target
+        retire(retired)
+    }
+
+    /// Empties `buffers` once `retireQueue` has finished with them. A one-word
+    /// blit fill into each is ordered after every earlier read and write of
+    /// that buffer on the queue (buffers are hazard-tracked), so its
+    /// completion means the GPU is done with them; their pages are then
+    /// discarded at once (`.empty`), not whenever the object is released.
+    private func retire(_ buffers: [MTLBuffer]) {
+        guard let queue = retireQueue, let commandBuffer = queue.makeCommandBuffer(),
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        for buffer in buffers where buffer.length >= 4 {
+            blit.fill(buffer: buffer, range: 0..<4, value: 0)
+        }
+        blit.endEncoding()
+        commandBuffer.label = "kv.retire"
+        // Handed to the completion handler and touched only there: nothing
+        // else holds these stores' role any more.
+        nonisolated(unsafe) let retired = buffers
+        commandBuffer.addCompletedHandler { _ in
+            for buffer in retired { _ = buffer.setPurgeableState(.empty) }
+        }
+        commandBuffer.commit()
     }
 
     public func layerKind(_ layer: Int) -> LayerKind { kinds[layer] }
@@ -656,19 +743,16 @@ public final class KVCacheManager {
         positions[slot] = newPosition
     }
 
-    /// Drop all cached positions and return physical pages to the OS.
+    /// Drop all cached positions and give back what a long sequence grew.
     ///
     /// No buffer zeroing — the attention kernels read only `[0, validTokenCount]`,
-    /// and `validTokenCount` is now 0. `MADV_DONTNEED` on the page-aligned span
-    /// releases resident memory between turns; pages fault back in on next write.
+    /// and `validTokenCount` is now 0. Stores grown past `shrinkSlackTokens`
+    /// shrink to the initial size. (This used to `MADV_DONTNEED` the stores,
+    /// which returns nothing for Metal memory: measured, the footprint did not
+    /// move.) A failed allocation keeps the larger store, which is still valid.
     public func reset() {
         for slot in 0..<slots { positions[slot] = 0 }
-        let pageSize = Int(getpagesize())
-        var advised = Set<ObjectIdentifier>()
-        for layer in 0..<config.kvLayersCount {
-            advise(kBuffers[layer], pageSize: pageSize, seen: &advised)
-            advise(vBuffers[layer], pageSize: pageSize, seen: &advised)
-        }
+        try? reserve(tokens: 1)
     }
 
     /// Reset one slot's cursor without touching the others.
@@ -784,7 +868,9 @@ public final class KVCacheManager {
         guard segmentLengths == expected else {
             throw InferenceStateSnapshotError.invalidLayout
         }
-        reset()
+        // Cursors only: `reset()` would shrink the stores this restore just
+        // grew to hold the snapshot.
+        for slot in 0..<slots { positions[slot] = 0 }
         var segment = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let rows = snapshotRows(layer: layer, at: snapshotPosition)
@@ -874,17 +960,5 @@ public final class KVCacheManager {
         let physicalStart = start % capacity
         precondition(physicalStart + count <= capacity,
                      "range \(start)..<\(start + count) wraps KV ring capacity \(capacity)")
-    }
-
-    private func advise(_ buffer: MTLBuffer, pageSize: Int, seen: inout Set<ObjectIdentifier>) {
-        let id = ObjectIdentifier(buffer)
-        if seen.contains(id) { return }
-        seen.insert(id)
-        // MTLBuffer allocations are page-aligned; round the length down to a
-        // whole number of pages so we never hand madvise a partial tail page.
-        let len = (buffer.length / pageSize) * pageSize
-        if len > 0 {
-            _ = posix_madvise(buffer.contents(), len, POSIX_MADV_DONTNEED)
-        }
     }
 }
