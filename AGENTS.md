@@ -167,8 +167,9 @@ SwiftPM triple in a build path; and every shell script parsing and running
 under `/bin/bash` 3.2.57. On 3.2, write an empty-safe array expansion as
 `${a[@]+"${a[@]}"}`. The `converter` gate and the converter's python suites
 (`cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e`)
-need `numpy`, `safetensors` and `ml_dtypes`, which this Mac's default Python
-lacks; report them *not checked* rather than installing packages unasked.
+need `numpy`, `safetensors` and `ml_dtypes` in the `python3` they run under
+(`AGENTS.local.md` says which Python has them here); where it lacks them,
+report them *not checked* rather than installing packages unasked.
 
 **Output quality is guarded by the golden check, and every runtime change must
 pass it.** `tools/golden-baseline.sh --check ornith-4 qwen36-4` runs four

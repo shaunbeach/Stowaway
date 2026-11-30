@@ -71,14 +71,20 @@ class BenchmarkProfileTests(unittest.TestCase):
 
     def test_shell_launchers_explicitly_enable_both_caches(self) -> None:
         launcher = (DEFAULT_MODEL_PATH.parents[1] / "tools/server_launcher.sh").read_text()
-        # The launcher owns the prompt cache, and it can turn it off for the
-        # cache A/B harnesses: 256 MiB multi-prefix by default, 0 when off.
+        # The launcher owns the prompt cache's mode, and it can turn it off
+        # for the cache A/B harnesses (0 MiB). Its RAM tier is the server's to
+        # size: 1 GiB by default, 512 MiB counted inside a --ram target, so the
+        # launcher passes a size only when the cache is off.
         self.assertIn('prompt_cache_mode="multi-prefix"', launcher)
-        self.assertIn(f"prompt_cache_mib={DEFAULT_PROMPT_CACHE_MEMORY_MIB}", launcher)
+        self.assertIn('prompt_cache_mib=""', launcher)
+        self.assertIn('off) prompt_cache_mode="off"; prompt_cache_mib=0 ;;', launcher)
         self.assertIn("--prompt-cache) CACHE_ARG=", launcher)
         self.assertIn(
-            'gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" '
-            '--prompt-cache-memory-mib "$prompt_cache_mib"',
+            'gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" --kv-bits "$kv_bits")',
+            launcher,
+        )
+        self.assertIn(
+            'gpu_runtime+=(--prompt-cache-memory-mib "$prompt_cache_mib")',
             launcher,
         )
         # MTP is a launcher flag too, so the speculative harnesses go through

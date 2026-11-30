@@ -619,7 +619,18 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         var ledger = ServerMemoryLedger()
         ledger.residentWeightBytes = loadedManifest?.files["model_weights.bin"].map { Int($0.size) } ?? 0
         ledger.runtimeReserveBytes = RuntimeConfiguration.residentRuntimeReserveBytes
-        ledger.promptCacheRAMLimitBytes = promptCacheMode == .off ? 0 : promptCacheMemoryLimitBytes
+        // MTP owns the target's runner and is single-sequence, so it cannot
+        // batch. The prompt cache is decided from the width asked for, before
+        // anything is planned: batching (and MTP) run without it, so its RAM
+        // tier must not be taken out of the expert cache or reported as a
+        // limit. The banner's `ModelSessionPlan` and the catalog's
+        // `initialPromptCacheMode` read the same requested width.
+        let requestedSlots = mtpModelDirectory == nil ? slots : 1
+        let servedPromptCacheMode = Self.effectivePromptCacheMode(
+            requested: promptCacheMode,
+            mtpEnabled: mtpModelDirectory != nil,
+            slots: requestedSlots)
+        ledger.promptCacheRAMLimitBytes = servedPromptCacheMode == .off ? 0 : promptCacheMemoryLimitBytes
         ledger.visionBytes = ServerVision.plannedResidentBytes(
             options: visionOptions, modelID: loadedManifest?.modelID ?? "", install: modelDirectory)
         let minimumSlots = RuntimeConfiguration.minimumExpertCacheSlots(
@@ -655,8 +666,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 prefillScratchBytes: { chunk in
                     PrefillScratchEstimate.bytes(config: expectedArch, chunkTokens: chunk)
                 },
+                // The target covers every sequence served at once, so each
+                // slot's K/V is planned inside it.
                 kvBytes: { tokens, chunk in
-                    BatchedMemoryBudget.perSlotBytes(
+                    requestedSlots * BatchedMemoryBudget.perSlotBytes(
                         config: expectedArch, maxContext: tokens, precision: precision,
                         fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
                         maxPrefillChunkTokens: chunk, vocab: expectedArch.vocabSize)
@@ -667,7 +680,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             ledger.coveredContextTokens = plan.coveredContextTokens
             ledger.kvAllowanceBytes = plan.kvAllowanceBytes
             ledger.promptCacheRAMLimitBytes = plan.promptCacheRAMBytes
-            if promptCacheMode != .off { plannedPromptCacheRAM = plan.promptCacheRAMBytes }
+            if servedPromptCacheMode != .off { plannedPromptCacheRAM = plan.promptCacheRAMBytes }
             derivedSlots = RuntimeConfiguration.expertCacheSlotsFitting(
                 expertStrideBytes: loadedManifest?.cacheExpertStride ?? 0,
                 layers: loadedManifest.map(routedLayers) ?? 0,
@@ -742,13 +755,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             hotrodMode: hotrod,
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget)
-        // MTP owns the target's runner and is single-sequence, so it cannot
-        // batch. Otherwise the requested width is capped by what the worst-case
-        // per-slot stores can hold beside the wired expert cache: the whole
-        // point of the cap is that the cache cannot be paged out to rescue an
-        // over-commit. The clamp is per load, so a catalog switch re-evaluates
-        // it against the model actually being loaded.
-        let requestedSlots = mtpModelDirectory == nil ? slots : 1
+        // The requested width is capped by what the worst-case per-slot stores
+        // can hold beside the wired expert cache: the whole point of the cap is
+        // that the cache cannot be paged out to rescue an over-commit. The
+        // clamp is per load, so a catalog switch re-evaluates it against the
+        // model actually being loaded.
         let perSlotBytes = BatchedMemoryBudget.perSlotBytes(
             config: model.config,
             maxContext: maxContext,
@@ -759,11 +770,17 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             vocab: model.config.vocabSize)
         let slotBudget = BatchedMemoryBudget.slotBudgetBytes(
             physicalMemory: ProcessInfo.processInfo.physicalMemory,
-            // A dense family has no routed experts, so it has no expert cache to
-            // hold back; see `expertCacheHeldBack`.
+            // The cache this load wires, not the budget flag: an explicit
+            // `--ram-budget` is a target for the whole process, so holding it
+            // back as if it were the cache zeroed the headroom on any Mac
+            // whose target passed half its memory. A dense family has no
+            // routed experts, so it has no expert cache to hold back; see
+            // `expertCacheHeldBack`.
             expertCacheBudgetBytes: BatchedMemoryBudget.expertCacheHeldBack(
                 numExperts: model.config.numExperts,
-                configured: expertCacheBudgetBytes ?? tunedBudget))
+                configured: cachePerSlotBytes > 0
+                    ? Int(Double(loadSlots) * cachePerSlotBytes)
+                    : (expertCacheBudgetBytes ?? tunedBudget)))
         let effectiveSlots = BatchedMemoryBudget.effectiveSlots(
             requested: requestedSlots,
             perSlotBytes: perSlotBytes,
@@ -772,7 +789,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             FileHandle.standardError.write(Data(
                 ("Stowaway batch width \(requestedSlots) exceeds the memory budget "
                     + "(per-slot \(perSlotBytes / 1_048_576) MiB, budget "
-                    + "\(slotBudget / 1_048_576) MiB); serving \(effectiveSlots) at once\n").utf8))
+                    + "\(slotBudget / 1_048_576) MiB); serving \(effectiveSlots) at once, "
+                    + "prompt cache still off as for width \(requestedSlots)\n").utf8))
         }
         let mtpDecoder: StreamingMTPDecoder?
         let runner: RealForwardRunner
@@ -848,10 +866,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             kvStorage: runtime.kvCachePrecision.label,
             fp16RingEnabled: runtime.fp16RingEnabled,
             templateSHA256: templateDigest)
-        let effectivePromptCacheMode = Self.effectivePromptCacheMode(
-            requested: promptCacheMode,
-            mtpEnabled: mtpDecoder != nil,
-            slots: effectiveSlots)
+        // Decided before the plan, from the width asked for: a width the
+        // budget clamps keeps the cache off rather than running a cache whose
+        // RAM was never planned.
+        let effectivePromptCacheMode = servedPromptCacheMode
         let promptStateStore: ServerPromptStateStore?
         let promptCache: ServerPromptCache
         if effectivePromptCacheMode == .multiPrefix {

@@ -28,8 +28,8 @@
 #              models define the binary thinking switch, so their levels are
 #              exactly off|on -- off for a direct answer, on to reason first.
 #   <ram>      resident-memory target for the server in GB, e.g. 2.5, 4, 8 or 16.
-#              Anything over 30% of this Mac's physical memory is warned about
-#              in red and used anyway. Omit it to use the install's own measured
+#              Anything over five eighths of this Mac's physical memory (10 GB
+#              of 16) is warned about in red and used anyway. Omit it to use the install's own measured
 #              profile, whose cache budget the runtime holds to a third of
 #              physical memory (a third of the cache plus the resident weights is
 #              what the process then holds). The CPU engine has no expert cache,
@@ -56,8 +56,8 @@
 #              decimal such as 2.5 (GPU models only); the expert cache gets what
 #              is left after the resident weights and the runtime. Each model has
 #              its own floor, checked by the server (about 1.9 GB for LFM2.5 8B,
-#              2.6 GB for Ornith without vision, 6.2 GB for the 125B install); over 30% of
-#              this Mac's physical memory is warned about, not refused
+#              2.6 GB for Ornith without vision, 6.2 GB for the 125B install); over five
+#              eighths of this Mac's physical memory is warned about, not refused
 #   --context <n|native|max> native 262144, or 524288/1048576 with --yarn
 #   --kv <4|8|16>   KV-cache precision (default 8)
 #   --yarn          enable YaRN context scaling
@@ -114,9 +114,9 @@
 # the number. Each model has its own floor -- its weights plus the smallest
 # cache that holds one token's experts -- and the server refuses a target below
 # it with that model's number; a small target above it first gives up the
-# prompt cache's RAM tier, then plans K/V for a shorter chat. Past 30% of physical
-# memory the server starts competing with the rest of the machine -- the cache
-# is wired and cannot be paged out -- so this launcher warns above that line and
+# prompt cache's RAM tier, then plans K/V for a shorter chat. Past five eighths of
+# physical memory the server starts competing with the rest of the machine -- the
+# cache is wired and cannot be paged out -- so this launcher warns above that line and
 # passes the size on as asked; the runtime separately holds the *profile's* own
 # cache value to a third of physical memory on the default (no-flag) path.
 # CPU models take none of the pinned flags: that backend has no prompt cache, no
@@ -778,18 +778,19 @@ think_word="$(thinking_label "$thinking_level")"
 # 6) RAM target: what the whole server may hold (the cache gets the rest)
 # ============================================================
 
-# 30% of physical memory: the point past which this launcher recommends against
-# the expert cache, and warns.
+# Five eighths of physical memory: the `--ram` target past which this launcher
+# recommends against, and warns. 10 GB on a 16 GB Mac, the most the README
+# suggests there ("10 suits a 16 GB Mac with little else running"); 5 on 8, 15
+# on 24.
 #
-# The slot cache is wired and cannot be paged out, so it is not the only
-# resident claim: the dense weights, the KV cache, the prompt cache, macOS and
-# whatever else the person is running all have to fit in what is left. Measured
-# on a 24 GB Mac with Qwen 3.8 4-bit, the install's own 12 GiB profile (half of
-# that machine) left 11% of memory free and glitched CoreAudio while the model
-# was merely loaded -- so this launcher's rule is the tighter one. It is 30% and
-# not 40% because the cache is only part of what a running server holds: real
-# usage ran past half of physical memory even with the cache at 40%, so the
-# recommendation that overshot is the one that had to move. It is a
+# `--ram` is a target for the whole server process -- weights, runtime, K/V,
+# the prompt cache's RAM tier and the wired expert cache -- so what is left is
+# macOS and whatever else the person runs. This rule used to be 30%, from when
+# the flag sized only the expert cache (measured on a 24 GB Mac with Qwen 3.8
+# 4-bit: a 12 GiB cache, with the weights beside it, left 11% of memory free and
+# glitched CoreAudio while the model was merely loaded). Applied to a
+# whole-process target, 30% -- 4.8 GB on 16 -- sat below most models' own
+# floors and warned about the README's own example on every launch. It is a
 # recommendation, not a limit: the runtime clamps the *install's* profile
 # **cache budget** to a third of physical memory on the default path, and an
 # explicit budget passes through as `--ram-budget` -- a target for the whole
@@ -808,9 +809,9 @@ case "$physical_ram_bytes" in
   *[!0-9]*|"") physical_ram_bytes=0 ;;
 esac
 physical_ram_gb=$(( (physical_ram_bytes + 1073741823) / 1073741824 ))
-# Three tenths, floored to a tenth of a GB -- 2.4 on an 8 GB Mac, 4.8 on 16,
-# 7.2 on 24 -- because `--ram` takes one decimal.
-ram_rule_tenths=$(( physical_ram_bytes * 3 / 1073741824 ))
+# Five eighths, floored to a tenth of a GB -- 5 on an 8 GB Mac, 10 on 16, 15 on
+# 24 -- because `--ram` takes one decimal.
+ram_rule_tenths=$(( physical_ram_bytes * 50 / 8 / 1073741824 ))
 if (( ram_rule_tenths % 10 )); then
   ram_rule_gb="$(( ram_rule_tenths / 10 )).$(( ram_rule_tenths % 10 ))"
 else
@@ -831,9 +832,9 @@ warn_ram_over_rule() {
   (( $(ram_tenths "$ram_gb") > ram_rule_tenths )) || return 0
   ram_over_rule=1
   warn_red "WARNING: the server would hold about ${ram_gb} GB, more than the ${ram_rule_gb} GB"
-  warn_red "         this launcher recommends (30% of this Mac's ${physical_ram_gb} GB). The"
-  warn_red "         expert cache is wired, so it cannot be paged out and everything"
-  warn_red "         else has to fit beside it. Expect:"
+  warn_red "         this launcher recommends (5/8 of this Mac's ${physical_ram_gb} GB). The"
+  warn_red "         expert cache is wired, so it cannot be paged out, and macOS and"
+  warn_red "         your other apps have to fit in what is left. Expect:"
   warn_red "           * system instability while the model is loaded"
   warn_red "           * heavy swapping, which stalls other apps (audio, calls)"
   warn_red "           * much slower generation: a paging cache loses more than the"
@@ -865,10 +866,10 @@ else
   echo "  and faster answers, and less left for everything else on the Mac."
   if (( ram_rule_tenths > 0 )); then
     echo "  It is wired, so it cannot be paged out. This launcher recommends"
-    echo "  at most 30% of this Mac's ${physical_ram_gb} GB (${ram_rule_gb} GB): asking for"
+    echo "  at most 5/8 of this Mac's ${physical_ram_gb} GB (${ram_rule_gb} GB): asking for"
     echo "  more is allowed and warned about, because past that point the"
     echo "  Mac starts swapping."
-    rule_hint="30% of this Mac is ${ram_rule_gb} GB"
+    rule_hint="5/8 of this Mac is ${ram_rule_gb} GB"
   else
     rule_hint="recommended"
   fi
@@ -886,7 +887,7 @@ else
   if [[ -n "$ram_gb" ]]; then warn_ram_over_rule; fi
 fi
 if (( ram_rule_tenths > 0 )); then
-  ram_note="model default (measured; 30% of this Mac is ${ram_rule_gb} GB)"
+  ram_note="model default (measured; 5/8 of this Mac is ${ram_rule_gb} GB)"
 else
   ram_note="model default (measured)"
 fi
@@ -896,7 +897,7 @@ if [[ -n "$ram_gb" ]]; then
   # summary line carries the risk once more for anyone who scrolled past the
   # warning itself.
   if (( ram_over_rule )); then
-    ram_note="${ram_gb} GB (your choice; over 30% of this Mac's RAM)"
+    ram_note="${ram_gb} GB (your choice; over 5/8 of this Mac's RAM)"
   fi
 fi
 
@@ -1303,7 +1304,7 @@ print_setup() {
   echo "Thinking: $think_word | RAM: $ram_note | At once: $concurrency | Port: $PORT | Ctrl-C to stop"
   if (( ram_over_rule )); then
     warn_red "WARNING: ${ram_gb} GB of RAM is over the ${ram_rule_gb} GB this launcher"
-    warn_red "         recommends for this Mac (30%). Expect swapping, a less stable"
+    warn_red "         recommends for this Mac (5/8). Expect swapping, a less stable"
     warn_red "         system and slower tokens."
   fi
   if (( concurrency > 1 )); then
