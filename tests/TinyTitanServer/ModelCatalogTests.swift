@@ -190,7 +190,7 @@ struct ModelCatalogTests {
                                sampling: GenerationDefaults.house, sizeBytes: 36_200_000_000),
         ])
         let text = String(decoding: try catalog.jsonData(), as: UTF8.self)
-        #expect(text == #"{"models":[{"id":"qwen3.6-35b-a3b_8-Bit","name":"Qwen 3.6 35B-A3B","family":"qwen36","quant":8,"backend":"gpu","engines":"gpu","path":"/abs/path","thinking":["off","on"],"sampling":{"temperature":0.6,"top_p":0.95,"top_k":20},"size_gb":36.2}]}"#)
+        #expect(text == #"{"models":[{"id":"qwen3.6-35b-a3b_8-Bit","name":"Qwen 3.6 35B-A3B","family":"qwen36","quant":8,"backend":"gpu","engines":"gpu","path":"/abs/path","thinking":["off","on"],"thinking_on":"on","sampling":{"temperature":0.6,"top_p":0.95,"top_k":20},"size_gb":36.2}]}"#)
     }
 
     @Test func aCPUModelAndAnEffortModelReportWhatTheyWillUse() throws {
@@ -208,6 +208,7 @@ struct ModelCatalogTests {
             JSONSerialization.jsonObject(with: try catalog.jsonData()) as? [String: Any])
         let models = try #require(document["models"] as? [[String: Any]])
         #expect(models[0]["thinking"] as? [String] == ["off", "low", "medium", "xhigh"])
+        #expect(models[0]["thinking_on"] as? String == "xhigh")
         #expect((models[0]["sampling"] as? [String: Any])?["temperature"] as? Double == 1.0)
         #expect(models[1]["backend"] as? String == "cpu")
         #expect(models[1]["family"] as? String == "qwen3_5_dense")

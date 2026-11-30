@@ -221,11 +221,12 @@ public struct ServerArguments: Equatable, Sendable {
       --thinking <off|on>    Ornith/Qwen reasoning mode (default off, or
                              TINYTITAN_THINKING_MODE). The model does not expose
                              low/medium/high effort levels.
-      --reasoning-effort <low|medium|xhigh>
+      --reasoning-effort <minimal|low|medium|high|xhigh>
                              Reasoning-effort level (default unset, or
                              TINYTITAN_REASONING_EFFORT). Requires --thinking on
                              and a model family whose chat template defines
-                             effort levels (Qwen3.8-Flash-Next); Ornith 1.5
+                             that level (Qwen3.8-Flash-Next: low, medium,
+                             xhigh; Inkling 2: minimal to xhigh); Ornith 1.5
                              and Qwen 3.6 reject it.
       --reasoning-budget <tokens>
                              Thinking-token cap per request: -1 no limit
@@ -539,7 +540,7 @@ public struct ServerArguments: Equatable, Sendable {
             case "--reasoning-effort":
                 guard let parsed = ModelReasoningEffort(rawValue: value) else {
                     throw ServerArgumentError.invalid(
-                        "--reasoning-effort must be low, medium, or xhigh")
+                        "--reasoning-effort must be minimal, low, medium, high, or xhigh")
                 }
                 reasoningEffort = parsed
                 effortWasSet = true

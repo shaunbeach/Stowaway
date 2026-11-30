@@ -193,11 +193,12 @@ extension Args {
                                 filler, or closing codas).
       --thinking <off|on>       Ornith/Qwen reasoning mode (default off).
                                 These models do not define effort levels.
-      --reasoning-effort <lvl>  Reasoning-effort level: low, medium, or
-                                xhigh. Requires --thinking on and a model
-                                family whose chat template defines effort
-                                levels (Qwen3.8-Flash-Next); Ornith 1.5 and
-                                Qwen 3.6 reject it.
+      --reasoning-effort <lvl>  Reasoning-effort level: minimal, low, medium,
+                                high or xhigh. Requires --thinking on and a
+                                model whose chat template defines that level
+                                (Qwen3.8-Flash-Next: low, medium, xhigh;
+                                Inkling 2: all five); Ornith 1.5 and Qwen 3.6
+                                reject it.
       --kld-base <file>         Instead of generating, score this install
                                 against a llama.cpp reference file
                                 (the KL-divergence base llama-perplexity saves) and

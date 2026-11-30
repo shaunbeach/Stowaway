@@ -158,8 +158,10 @@ struct ReasoningLevelTemplateTests {
                 try Self.render(tok, Self.context(.on, name))
             }
         }
-        for effort in ModelReasoningEffort.allCases {
-            _ = try Self.render(tok, Self.context(.on, effort.rawValue))
+        // The efforts Qwen3.8 is offered, not every effort the runtime knows:
+        // minimal and high exist for Inkling 2 and this template refuses them.
+        for level in ModelFamily.qwen38flash.supportedReasoningLevels where level != .off {
+            _ = try Self.render(tok, Self.context(.on, level.rawValue))
         }
         // Why `.on` is not offered: it selects the default effort and renders
         // byte-identically to naming it.

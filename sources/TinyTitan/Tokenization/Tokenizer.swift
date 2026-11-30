@@ -56,8 +56,13 @@ public enum ModelThinkingMode: String, Codable, CaseIterable, Sendable {
 /// families reject these values at the surface instead of faking them.
 /// `ReasoningLevel` is the one-picker view over this and `ModelThinkingMode`.
 public enum ModelReasoningEffort: String, Codable, CaseIterable, Sendable {
+    // Ladder order. Which of these a family renders is its own list
+    // (`ModelReasoningControl.thinkingWithEffortLevels`): Qwen3.8-Flash-Next
+    // defines low|medium|xhigh, Inkling 2 minimal through xhigh.
+    case minimal
     case low
     case medium
+    case high
     case xhigh
 
     /// Environment resolution mirroring `ModelThinkingMode.resolved`:

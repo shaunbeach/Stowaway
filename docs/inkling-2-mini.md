@@ -9,7 +9,7 @@ on the 16 GB M4 Air, and what was tried and left out.
 | Part | State |
 |---|---|
 | Text chat (prefill, decode, long context) | works |
-| Chat template, thinking | works; "thinking off" sends effort level 0, and the model still writes a short thinking section, which the server returns as reasoning |
+| Chat template, thinking | works; levels off, minimal, low, medium, high, extra high render effort 0, 0.1, 0.2, 0.7, 0.9, 0.99 (the template's own map), and plain "on" is its default, high (0.9). "Thinking off" sends effort 0, and the model still writes a short thinking section, which the server returns as reasoning. The template's `max` is 0.99 again, so it is not offered |
 | Tool calls | template and reply parser wired in; not yet exercised in a live tool-calling session |
 | HotRod (`--hotrod`) | works; budget picked per build (below) |
 | Vision | supported, through the model's own mmproj (`clip.vision.projector_type = inkling2v`); see [Images](#images) |

@@ -162,12 +162,17 @@ import TinyTitan
         #expect(parsed.reasoningEffort == .low)
         let unset = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"])
         #expect(unset.reasoningEffort == nil)
-        // The template defines low, medium, and xhigh; "high" does not exist.
+        // "high" is Inkling 2's default level; a family without it refuses it
+        // when the model loads. "max" is no level Stowaway offers.
+        #expect(try Args.parse([
+            "--model", "m.gturbo", "--prompt", "hi",
+            "--thinking", "on", "--reasoning-effort", "high",
+        ]).reasoningEffort == .high)
         #expect(throws: ArgsError.invalidValue(flag: "--reasoning-effort",
-                                               value: "high")) {
+                                               value: "max")) {
             _ = try Args.parse([
                 "--model", "m.gturbo", "--prompt", "hi",
-                "--thinking", "on", "--reasoning-effort", "high",
+                "--thinking", "on", "--reasoning-effort", "max",
             ])
         }
     }
