@@ -1,10 +1,14 @@
-"""The launcher's expert-cache rule: 30% of physical memory, warned not capped.
+"""The launcher's `--ram` rule: five eighths of physical memory, warned not capped.
 
-The rule belongs to the launcher, and it is a recommendation rather than a
-limit: a larger `--ram` is warned about in red and passed on, because the
-machine is the operator's. These tests pin the arithmetic (three tenths,
-floored to whole GB, which is what `--ram` takes) and both sides of the
-boundary.
+`--ram` is a target for the whole server process, and the rule belongs to the
+launcher as a recommendation rather than a limit: a larger target is warned
+about in red and passed on, because the machine is the operator's. These tests
+pin the arithmetic (five eighths, floored to a tenth of a GB, which is what
+`--ram` takes: 10 GB on a 16 GB Mac) and both sides of the boundary.
+
+The dry run needs a real install to name. It is found where the launcher looks
+(`TINYTITAN_MODELS_DIR`, else the checkout's `models/`), falling back to
+`~/.tinytitan/models`, where Stowaway keeps its installs.
 
 `TINYTITAN_PHYSICAL_RAM_BYTES` is the launcher's seam for exactly this: the mapping
 has to be checkable on a machine of any size.
@@ -24,15 +28,29 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / "tools/server_launcher.sh"
 SERVER = ROOT / ".build/release/TinyTitanServer"
-MODELS = ROOT / "models"
 
-# Installed memory in bytes, and the launcher's rule for it: 30%, floored.
+
+def models_dir() -> pathlib.Path:
+    named = os.environ.get("TINYTITAN_MODELS_DIR")
+    if named:
+        return pathlib.Path(named)
+    checkout = ROOT / "models"
+    if any(checkout.glob("*/manifest.json")):
+        return checkout
+    return pathlib.Path.home() / ".tinytitan/models"
+
+
+MODELS = models_dir()
+
+# Installed memory in bytes, and the launcher's rule for it: five eighths,
+# floored to a tenth. 18 GB is there for the tenth (11.25 -> 11.2).
 MACHINES = {
-    8 * 2**30: 2,
-    16 * 2**30: 4,
-    24 * 2**30: 7,
-    32 * 2**30: 9,
-    64 * 2**30: 19,
+    8 * 2**30: "5",
+    16 * 2**30: "10",
+    18 * 2**30: "11.2",
+    24 * 2**30: "15",
+    32 * 2**30: "20",
+    64 * 2**30: "40",
 }
 
 
@@ -59,6 +77,7 @@ def installed_model() -> str | None:
 def dry_run(*args: str, physical_bytes: int) -> subprocess.CompletedProcess[str]:
     environment = dict(os.environ)
     environment["TINYTITAN_PHYSICAL_RAM_BYTES"] = str(physical_bytes)
+    environment["TINYTITAN_MODELS_DIR"] = str(MODELS)
     return subprocess.run(
         ["bash", str(LAUNCHER), "--client", "server", *args, "--dry-run"],
         text=True, capture_output=True, check=False, env=environment,
@@ -69,37 +88,39 @@ class RamRuleTests(unittest.TestCase):
     def setUp(self) -> None:
         model = installed_model()
         if model is None:
-            self.skipTest("no install under models/ and no built server to list one")
+            self.skipTest(f"no install under {MODELS} or no built server to list one")
         self.model = model
 
-    def test_rule_is_thirty_percent_rounded_down(self) -> None:
+    def test_rule_is_five_eighths_rounded_down(self) -> None:
         for memory, expected in MACHINES.items():
             with self.subTest(memory_gb=memory // 2**30):
                 run = dry_run("--model", self.model, physical_bytes=memory)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn(
-                    f"RAM: model default (measured; 30% of this Mac is {expected} GB)",
+                    f"RAM: model default (measured; 5/8 of this Mac is {expected} GB)",
                     run.stdout,
                 )
 
     def test_at_the_rule_is_silent_and_above_it_warns(self) -> None:
-        memory = 24 * 2**30
-        at_rule = dry_run("--model", self.model, "--ram", "7", physical_bytes=memory)
+        # 10 is the README's own suggestion for a 16 GB Mac, so it must be
+        # silent there; a tenth more is over.
+        memory = 16 * 2**30
+        at_rule = dry_run("--model", self.model, "--ram", "10", physical_bytes=memory)
         self.assertEqual(at_rule.returncode, 0, at_rule.stderr)
         self.assertNotIn("WARNING", at_rule.stderr)
-        self.assertIn("--ram-budget 7G", at_rule.stdout)
+        self.assertIn("--ram-budget 10G", at_rule.stdout)
 
-        above = dry_run("--model", self.model, "--ram", "8", physical_bytes=memory)
+        above = dry_run("--model", self.model, "--ram", "10.1", physical_bytes=memory)
         self.assertEqual(above.returncode, 0, above.stderr)
-        self.assertIn("WARNING: the server would hold about 8 GB", above.stderr)
-        self.assertIn("30% of this Mac's 24 GB", above.stderr)
-        self.assertIn("Starting anyway with 8 GB", above.stderr)
+        self.assertIn("WARNING: the server would hold about 10.1 GB", above.stderr)
+        self.assertIn("5/8 of this Mac's 16 GB", above.stderr)
+        self.assertIn("Starting anyway with 10.1 GB", above.stderr)
         # Warned, not capped: the requested size is what the server is given.
-        self.assertIn("--ram-budget 8G", above.stdout)
-        self.assertIn("over 30% of this Mac's RAM", above.stdout)
+        self.assertIn("--ram-budget 10.1G", above.stdout)
+        self.assertIn("over 5/8 of this Mac's RAM", above.stdout)
 
     def test_default_path_warns_about_nothing(self) -> None:
-        run = dry_run("--model", self.model, physical_bytes=24 * 2**30)
+        run = dry_run("--model", self.model, physical_bytes=16 * 2**30)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertNotIn("WARNING", run.stderr)
         self.assertNotIn("--ram-budget", run.stdout)
@@ -109,48 +130,52 @@ class RamRuleTests(unittest.TestCase):
         run = dry_run("--model", self.model, "--ram", "32", physical_bytes=0)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertNotIn("WARNING", run.stderr)
-        self.assertNotIn("30% of this Mac", run.stdout)
+        self.assertNotIn("5/8 of this Mac", run.stdout)
         self.assertIn("--ram-budget 32G", run.stdout)
-        # …and the default's note claims no percentage either.
+        # …and the default's note claims no fraction either.
         default = dry_run("--model", self.model, physical_bytes=0)
         self.assertIn("RAM: model default (measured) |", default.stdout)
 
     def test_boundary_scales_with_the_machine(self) -> None:
-        # The rule is 2 GB on an 8 GB Mac, so the smallest accepted target (4)
-        # is above it there and below it on a 24 GB Mac (rule 7).
-        small = dry_run("--model", self.model, "--ram", "4", physical_bytes=8 * 2**30)
+        # The rule is 5 GB on an 8 GB Mac and 10 on 16, so 6 is over it on
+        # the small one and well under it on the larger.
+        small = dry_run("--model", self.model, "--ram", "6", physical_bytes=8 * 2**30)
         self.assertEqual(small.returncode, 0, small.stderr)
-        self.assertIn("WARNING: the server would hold about 4 GB", small.stderr)
-        self.assertIn("--ram-budget 4G", small.stdout)
+        self.assertIn("WARNING: the server would hold about 6 GB", small.stderr)
+        self.assertIn("--ram-budget 6G", small.stdout)
 
-        large = dry_run("--model", self.model, "--ram", "4", physical_bytes=24 * 2**30)
+        large = dry_run("--model", self.model, "--ram", "6", physical_bytes=16 * 2**30)
         self.assertEqual(large.returncode, 0, large.stderr)
         self.assertNotIn("WARNING", large.stderr)
-        self.assertIn("--ram-budget 4G", large.stdout)
+        self.assertIn("--ram-budget 6G", large.stdout)
 
-    def test_targets_below_the_floor_are_refused(self) -> None:
-        # A streaming install cannot stay under 4 GB: the weights plus the
-        # 8-slot minimum cache are ~4.7 GB. The launcher refuses rather than
-        # accepting a number the runtime would silently overshoot, and a bare
-        # number is refused too instead of being ignored as an unknown word.
-        for ram in ("1", "2", "3", "2G"):
+    def test_targets_no_install_can_meet_are_refused(self) -> None:
+        # The launcher takes GB from 1, whole or with one decimal; each model's
+        # real floor is the server's to check, with that model's number. What
+        # it turns away is what no install can meet or `--ram` cannot say.
+        for ram in ("0", "0.5", "0.9", "2.55", "lots"):
             with self.subTest(placement="flag", ram=ram):
                 run = dry_run("--model", self.model, "--ram", ram,
-                              physical_bytes=24 * 2**30)
+                              physical_bytes=16 * 2**30)
                 self.assertEqual(run.returncode, 2, run.stdout)
                 self.assertIn("unknown RAM target", run.stderr)
                 self.assertNotIn("--ram-budget", run.stdout)
-        # A bare number is refused too rather than ignored as an unknown word.
-        # 1 and 0 are not tested positionally: they are thinking levels ("on",
-        # "off") and the optional-value loop reads those first.
-        for ram in ("2", "3", "2G"):
+        # A positional number that cannot be a target is refused too, rather
+        # than ignored as an unknown word. 1 and 0 are not tested positionally:
+        # they are thinking levels ("on", "off") and are read as those first.
+        for ram in ("0.5", "2.55", "2.55G"):
             with self.subTest(placement="positional", ram=ram):
                 run = dry_run("--model", self.model, ram,
-                              physical_bytes=24 * 2**30)
+                              physical_bytes=16 * 2**30)
                 self.assertEqual(run.returncode, 2, run.stdout)
                 self.assertIn("unknown RAM target", run.stderr)
                 self.assertNotIn("--ram-budget", run.stdout)
-
+        # And a valid positional target is taken, with or without "G".
+        for ram, flag in (("2.5", "--ram-budget 2.5G"), ("7G", "--ram-budget 7G")):
+            with self.subTest(placement="positional-ok", ram=ram):
+                run = dry_run("--model", self.model, ram, physical_bytes=16 * 2**30)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(flag, run.stdout)
 
 if __name__ == "__main__":
     unittest.main()

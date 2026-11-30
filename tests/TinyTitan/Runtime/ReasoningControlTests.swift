@@ -187,6 +187,19 @@ struct ReasoningControlTests {
         #expect(error.description.contains("off, extra high"))
     }
 
+    /// `/v1/models` advertises images from this: a family left off the list
+    /// is listed as text-only even with its vision pack loaded, and clients
+    /// that read the listing hide image input.
+    @Test("Families with a vision path accept images")
+    func familiesWithVisionAcceptImages() {
+        for family in [ModelFamily.qwen36, .qwen35Dense, .gemma4, .inkling2] {
+            #expect(family.acceptsImages, "\(family.rawValue)")
+        }
+        for family in [ModelFamily.qwen38flash, .lfm2moe] {
+            #expect(!family.acceptsImages, "\(family.rawValue)")
+        }
+    }
+
     @Test("CPU family sampling defaults")
     func cpuSamplingDefaults() {
         let sampling = CPUModelFamily.qwen35Dense.samplingDefaults

@@ -49,8 +49,9 @@ extension ModelFamily {
     /// clients turn image input on from that list.
     public var acceptsImages: Bool {
         switch self {
-        case .qwen36, .qwen35Dense, .gemma4: return true
-        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint, .maxwell, .inkling2: return false
+        // Inkling 2 reads images through its own mmproj (`inkling2v`).
+        case .qwen36, .qwen35Dense, .gemma4, .inkling2: return true
+        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint, .maxwell: return false
         }
     }
 

@@ -766,9 +766,13 @@ public enum OpenAIRequestValidator {
                 // The same mapping the server-wide level goes through, so a
                 // request and `--reasoning` cannot disagree about what a
                 // model does with a level it lacks.
-                let efforts = supported.filter { $0 != .off && $0 != .on }
+                // "on" keeps the effort the server runs at; a server loaded
+                // with thinking off has none, so "on" is the template's own
+                // default (Inkling 2 high, Qwen3.8 extra high), the same
+                // level `--thinking on` loads. Picking medium there gave a
+                // per-request "on" a level no server-wide "on" means.
                 let whenOnLevel = reasoningProfile.effectiveEffort.flatMap { ReasoningLevel(rawValue: $0.rawValue) }
-                    ?? (efforts.contains(.medium) ? .medium : efforts.last)
+                    ?? control.levelWhenOn
                 let applied = ReasoningFallback.effectiveLevel(
                     requested, supported: supported,
                     whenOn: whenOnLevel)

@@ -1280,7 +1280,11 @@ def main() -> int:
         done += 1
         print(f"[{done}/{len(shards)}] {item.name}", flush=True)
         convert_shard(item, writer, ngram, fused, args.bits)
-        fused.release(text_config["num_experts"], writer, args.bits)
+        # Only a checkpoint that ships its experts one tensor apiece has
+        # anything to stack; Qwen3.8's are already fused, so the expert count
+        # is read only when a layer is waiting for it.
+        if fused.pending():
+            fused.release(text_config["num_experts"], writer, args.bits)
         item.unlink()
 
     pending = fused.pending()

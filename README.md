@@ -245,9 +245,9 @@ from the vendor's NVFP4/MXFP8 checkpoint with
 `tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <dir>`
 (the vendor's NVFP4 experts read as shipped) and installs with
 `TinyTitanRepack --input-snapshot <dir> --model-id inkling-2-mini
---output <install>`. Text only (its vision tower is not supported), with
-thinking and tool calls. On this Mac it decodes at about 11 tok/s after a
-3.7k-token prompt with `--hotrod`, 4.7 without. Build choices, quality numbers
+--output <install>`. Text and images (through its own mmproj; see
+[Images](#images)), with thinking and tool calls. On this Mac it decodes at
+about 11 tok/s after a 3.7k-token prompt with `--hotrod`, 4.7 without. Build choices, quality numbers
 and what was tried: [docs/inkling-2-mini.md](docs/inkling-2-mini.md).
 
 ### Gemma 4

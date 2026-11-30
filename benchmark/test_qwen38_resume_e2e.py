@@ -787,11 +787,14 @@ class ResumeTests(unittest.TestCase):
                 super().__init__(*args, **kwargs)
                 tables.append(self)
 
-        def wrapped(path, writer, ngram, width):
+        # Passes the converter's arguments through untouched, so a parameter
+        # added to `convert_shard` cannot turn the injected interrupt into a
+        # TypeError (the expert stacker's did).
+        def wrapped(*args, **kwargs):
             if state["calls"] >= count:
                 raise KeyboardInterrupt("interrupted by the test")
             state["calls"] += 1
-            return real_convert(path, writer, ngram, width)
+            return real_convert(*args, **kwargs)
 
         with self.assertRaises(KeyboardInterrupt):
             self.run_converter(patches={"convert_shard": wrapped,

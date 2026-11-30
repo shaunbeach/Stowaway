@@ -687,6 +687,37 @@ struct ServerArgumentTests {
         #expect(on.reasoning?.thinkingMode == .on)
     }
 
+    /// A server loaded with thinking off has no effort of its own, so a
+    /// per-request "on" must mean what `--thinking on` means for the family:
+    /// its template default. It used to fall back to medium, which is not
+    /// Inkling 2's "on" (high) nor Qwen3.8's (extra high).
+    @Test func perRequestOnUsesTheFamilyDefaultWhenLoadedOff() throws {
+        let cases: [(ModelFamily, ModelReasoningEffort)] = [(.inkling2, .high), (.qwen38flash, .xhigh)]
+        for (family, expected) in cases {
+            let loadedOff = ServerReasoningProfile(family: family,
+                                                   thinkingMode: .off,
+                                                   reasoningEffort: nil)
+            let named = try OpenAIRequestValidator.validate(
+                try Self.effortRequest("on"), modelID: "m", reasoningProfile: loadedOff)
+            #expect(named.reasoning?.thinkingMode == .on)
+            #expect(named.reasoning?.effort == expected, "\(family.rawValue)")
+            #expect(named.reasoningNotes.isEmpty)
+
+            let kwargs = try OpenAIRequestValidator.validate(
+                try Self.request(withExtra: #""chat_template_kwargs":{"enable_thinking":true}"#),
+                modelID: "m", reasoningProfile: loadedOff)
+            #expect(kwargs.reasoning?.effort == expected, "\(family.rawValue)")
+        }
+
+        // Loaded with a level, "on" keeps that level.
+        let loadedLow = ServerReasoningProfile(family: .inkling2,
+                                               thinkingMode: .on,
+                                               reasoningEffort: .low)
+        let keeps = try OpenAIRequestValidator.validate(
+            try Self.effortRequest("on"), modelID: "m", reasoningProfile: loadedLow)
+        #expect(keeps.reasoning?.effort == .low)
+    }
+
     /// The object carries the level too, and an explicit top-level
     /// `reasoning_effort` wins over it. The precedence is pinned so a client
     /// that sends both cannot be surprised by which one applied.
