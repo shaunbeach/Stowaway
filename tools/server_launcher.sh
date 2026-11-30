@@ -1155,7 +1155,19 @@ else
   # while the server ran `prompt_cache=off` would be a misreport.
   cache_note="$prompt_cache_mode"
   if (( concurrency > 1 )); then cache_note="off (above 1 at once)"; fi
-  runtime_note="context ${max_context:-262144} | KV ${kv_bits}-bit | cache ${cache_note} | MTP ${mtp_note}"
+  # The precision the cache is stored at, not the one asked for: Inkling 2
+  # keeps 16-bit unless TINYTITAN_INKLING_KV8=1 opts it in to 8-bit
+  # (KVCachePrecision.effective), and a summary that said 8-bit over a 16-bit
+  # cache sent a long agent run past its RAM target unexplained.
+  kv_note="${kv_bits}-bit"
+  if [[ "$engine_family" == inkling2* ]]; then
+    if [[ "${TINYTITAN_INKLING_KV8:-}" == 1 && "$kv_bits" != 16 ]]; then
+      kv_note="8-bit (TINYTITAN_INKLING_KV8=1)"
+    else
+      kv_note="16-bit (8-bit needs TINYTITAN_INKLING_KV8=1)"
+    fi
+  fi
+  runtime_note="context ${max_context:-262144} | KV ${kv_note} | cache ${cache_note} | MTP ${mtp_note}"
   if (( concurrency > 1 )); then
     runtime_note="$runtime_note | ${concurrency} at once (yours)"
   else

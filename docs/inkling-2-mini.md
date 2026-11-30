@@ -176,6 +176,23 @@ footprint figure after each reply (`GET /metrics`), two interleaved rounds.
   stays opt-in (decided 2026-11-28). Upstream's finer groups (32 values) did not help: 0.044 and
   0.036.
 
+  Long contexts, 2026-11-30 (wikitext-2 prose, last 1,024 of the context
+  scored, same tool): IQ3_S 0.0067 / 98.6% same top at 64k and 0.0153 /
+  98.4% at 100k; NVFP4 0.0076 / 98.7% at 64k. The same NVFP4 scores 0.03-0.04
+  on the docs corpus, so most of November's figure is the text, not the model.
+  Speed at 80k tokens (server, NVFP4 `--hotrod-budget 1`, two rounds): decode
+  7.72 vs 7.55 tok/s and prefill 85.6 vs 85.3 tok/s, 8-bit vs 16-bit -- no
+  speed to gain. What it buys is memory: the server peaked at about 9.3 GB
+  against 10 GB at 80k tokens under `--ram 10`.
+- **K/V memory follows the context** (2026-11-30). Full-attention stores grow
+  in 16k steps past 32k (doubling had an 80k-token run holding room for 131k)
+  and shrink when a request starts far below them (a client compacting back
+  to 14k), and a replaced store is emptied as soon as the GPU is done with it.
+  Before that, under the server's prompt cache every replaced store stayed
+  resident until the request ended: an 80k prompt held 3.3 GiB of them, which
+  macOS compressed into swap. Each growth step still holds old and new stores
+  for a second or two (about +2 GB at 64k -> 80k, 16-bit).
+
 ## Tried and left out
 
 **Shaving the CPU's part of each layer visit. Measured 2026-11-28, nothing

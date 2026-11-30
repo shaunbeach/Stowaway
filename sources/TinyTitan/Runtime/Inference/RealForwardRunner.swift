@@ -692,6 +692,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                      snapshotsKeepWindowOnly: cfg.family == .inkling2,
                                      compactRings: KVCacheManager.usesCompactRings(
                                          family: cfg.family))
+        // Replaced K/V stores are emptied through this queue once the GPU is
+        // done with them (KVCacheManager.retireQueue).
+        self.kv?.retireQueue = context.queue
 
         let silu = cfg.hiddenActivation == "silu" && cfg.family != .inkling2
         let situ = cfg.family == .inkling2
