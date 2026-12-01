@@ -61,7 +61,8 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   are. See [GGUFs](#ggufs).
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
   deletes installs between an internal drive and an external one, re-verifying
-  each move so the model still loads.
+  each move so the model still loads, and keeps a history of what it and
+  `tools/add_model.sh` did ([below](#the-model-history)).
 - **Another model's chat template on an existing install.**
   `TinyTitanServer --chat-template <file>` renders prompts with a different
   Jinja template without touching the install or its receipt; every prompt,
@@ -292,6 +293,8 @@ tools/model_manager.sh swap ornith qwen3.6  # exchange two; it works out which g
 tools/model_manager.sh delete <model>       # asks you to type the folder name
 tools/model_manager.sh verify <model>       # re-issue a receipt after a manual mv
 tools/model_manager.sh clean                # remove leftovers of interrupted runs
+tools/model_manager.sh log                  # what the tools did, newest last
+tools/model_manager.sh check                # find changes made outside the tools
 ```
 
 An install's receipt is bound to its folder, and a model moved by hand refuses
@@ -303,6 +306,29 @@ The drives are named folders:
 ```bash
 export TINYTITAN_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models;external=/Volumes/External/tinytitan/models"
 ```
+
+### The model history
+
+Every add, install, move, swap, delete, verify and clean that
+`tools/add_model.sh` and `tools/model_manager.sh` make is appended to
+`~/.tinytitan/model-log.jsonl` (`TINYTITAN_MODEL_LOG` moves it), one JSON
+object a line: when, what, where from and to, and each install's manifest
+SHA-256, which tells apart two installs that share a model id. A long
+operation writes a start line and an end line, so one cut off part way shows
+as a start with no end. The file is on the boot disk, so it is there when an
+external drive is not.
+
+```bash
+tools/model_manager.sh log [--last N] [--all]   # the history as a table
+tools/model_manager.sh log note "<text>"        # record something done by hand
+tools/model_manager.sh check                    # compare the drives with the history
+```
+
+What is done outside the tools (a folder deleted in Finder, one install copied
+over another) is not recorded as it happens. `check` replays the history,
+compares it with the connected drives and records each difference (`missing`,
+`new`, `changed`) with the date it was found; a drive that is not connected is
+left out. The first `check` records what is installed as the starting point.
 
 Unset, it uses the launcher's models folder plus any mounted volume that has a
 `TinyTitan/models` folder. The add wizard offers the same drives. The server

@@ -159,7 +159,10 @@ class AddModelGGUFTests(unittest.TestCase):
             TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
             FAKE_GGUF=json.dumps({"*": HEADER_OK}),
             FAKE_REPACK_LOG=str(self.repack_log),
+            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            TINYTITAN_LOG_VIA="test",
         )
+        self.history = self.tmp / "model-log.jsonl"
         self.env.pop("HF_TOKEN", None)
 
     def run_tool(self, *args: str, extra: dict | None = None, ok: bool = True,
@@ -333,6 +336,33 @@ class AddModelGGUFTests(unittest.TestCase):
                                        extra={"FAKE_REPACK_FAIL": "1"}), "ADD-INSTALL")
         kept = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl"
         self.assertTrue((kept / "Inkling-2-Mini-UD-Q4_K_XL.gguf").exists())
+        start, end = self.entries()
+        self.assertEqual((end["op"], end["result"]), (start["op"], "failed"))
+        self.assertTrue(end["reason"].startswith("ADD-INSTALL: "), end)
+
+    # --- the model history ----------------------------------------------------
+
+    def entries(self) -> list[dict]:
+        if not self.history.exists():
+            return []
+        return [json.loads(line) for line in self.history.read_text().splitlines()]
+
+    def test_a_gguf_install_is_recorded_with_its_file(self) -> None:
+        self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "t7")
+        lines = self.entries()
+        self.assertEqual([(e["action"], e["result"]) for e in lines],
+                         [("add", "started"), ("install", "ok"), ("staging", "deleted"), ("add", "ok")])
+        add, install = lines[0], lines[1]
+        self.assertEqual((add["route"], add["repo"], add["gguf_file"], add["base"]),
+                         ("gguf", REPO, "Inkling-2-Mini-UD-Q4_K_XL.gguf", BASE))
+        self.assertEqual(install["path"], str(self.external / "inkling-2-mini-ud-q4_k_xl"))
+        self.assertEqual(install["source"], f"{REPO}/Inkling-2-Mini-UD-Q4_K_XL.gguf")
+        self.assertIn("manifest_sha256", install)
+        self.assertNotIn("replaced", install)
+
+    def test_a_check_records_nothing(self) -> None:
+        self.json_run("--check-only")
+        self.assertEqual(self.entries(), [])
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ pointed at a name nothing runs.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -60,7 +61,11 @@ class ModelManagerTests(unittest.TestCase):
             TINYTITAN_ASSUME_YES="1",
             TINYTITAN_SERVER_PATTERN="no-such-process-model-manager-test",
             FAKE_LOG=str(self.log),
+            # Never the person's own history.
+            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            TINYTITAN_LOG_VIA="test",
         )
+        self.history = self.tmp / "model-log.jsonl"
 
     def install(self, where: pathlib.Path, name: str, payload: str = "weights") -> pathlib.Path:
         model = where / name
@@ -85,6 +90,15 @@ class ModelManagerTests(unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def entries(self) -> list[dict]:
+        if not self.history.exists():
+            return []
+        return [json.loads(line) for line in self.history.read_text().splitlines()]
+
+    @staticmethod
+    def sha(model: pathlib.Path) -> str:
+        return hashlib.sha256((model / "manifest.json").read_bytes()).hexdigest()
 
     def receipt_dir(self, model: pathlib.Path) -> str:
         return json.loads((model / "verified-install.json").read_text())["modelDirectoryPath"]
@@ -311,6 +325,178 @@ class ModelManagerTests(unittest.TestCase):
                f"internal={self.internal};gone=/Volumes/no-such-volume-mm-test/models"}
         out = self.run_tool("list", extra=env).stdout
         self.assertIn("gone  /Volumes/no-such-volume-mm-test/models  (drive not connected)", out)
+
+    # --- the model history ----------------------------------------------------
+
+    def test_move_is_recorded_with_where_from_and_the_manifest(self) -> None:
+        src = self.install(self.internal, "model-a")
+        sha = self.sha(src)
+        self.run_tool("move", "model-a", "t7")
+        start, end = self.entries()
+        self.assertEqual((start["action"], start["result"]), ("move", "started"))
+        self.assertEqual((end["action"], end["result"]), ("move", "ok"))
+        self.assertEqual(start["op"], end["op"])
+        self.assertEqual(end["path"], str(self.external / "model-a"))
+        self.assertEqual(end["from_path"], str(src))
+        self.assertEqual((end["from"], end["to"], end["location"]), ("internal", "t7", "t7"))
+        self.assertEqual(end["manifest_sha256"], sha)
+        self.assertEqual(start["manifest_sha256"], sha)
+        self.assertEqual(end["via"], "test")
+        self.assertEqual(end["tool"], "model_manager")
+        self.assertIsInstance(end["size_gb"], float)
+
+    def test_a_failed_move_is_recorded_with_its_reason(self) -> None:
+        self.install(self.internal, "model-a")
+        self.run_tool("move", "model-a", "t7", extra={"FAKE_VERIFY_FAIL": "1"}, ok=False)
+        start, end = self.entries()
+        self.assertEqual(end["op"], start["op"])
+        self.assertEqual(end["result"], "failed")
+        self.assertIn("did not verify", end["reason"])
+
+    def test_a_cancelled_move_is_recorded_as_cancelled(self) -> None:
+        self.install(self.internal, "model-a")
+        verifying = pathlib.Path(str(self.log) + ".verifying")
+        self.ctrl_c_during(verifying.exists, {"FAKE_VERIFY_SLEEP": "30"})
+        start, end = self.entries()
+        self.assertEqual((end["op"], end["result"]), (start["op"], "cancelled"))
+        self.assertIn("untouched", end["reason"])
+
+    def test_a_refused_move_records_nothing(self) -> None:
+        self.install(self.internal, "model-a")
+        self.run_tool("move", "model-a", "t7", free={"t7": 1000}, ok=False)
+        self.assertEqual(self.entries(), [])
+
+    def test_swap_is_one_operation_holding_both_moves(self) -> None:
+        self.install(self.internal, "model-a")
+        self.install(self.external, "model-b")
+        self.run_tool("swap", "model-a", "model-b", extra={"TINYTITAN_MOVE_MARGIN_KB": "0"})
+        lines = self.entries()
+        self.assertEqual([(e["action"], e["result"]) for e in lines],
+                         [("swap", "started"), ("move", "started"), ("move", "ok"),
+                          ("move", "started"), ("move", "ok"), ("swap", "ok")])
+        swap_op = lines[0]["op"]
+        self.assertEqual(lines[-1]["op"], swap_op)
+        for e in lines[1:5]:
+            self.assertEqual(e["parent"], swap_op)
+        self.assertNotIn("parent", lines[-1])
+
+    def test_a_half_done_swap_closes_the_second_move_and_the_swap(self) -> None:
+        self.install(self.internal, "model-a")
+        self.install(self.external, "model-b")
+        # The first move verifies; every verify after it fails, so the second
+        # move stops part way.
+        shim = self.tmp / "bin" / "TinyTitanRepack"
+        shim.write_text(shim.read_text().replace(
+            '[ -n "$FAKE_VERIFY_FAIL" ] && exit 1',
+            '[ -f "$FAKE_LOG" ] && grep -q verified "$FAKE_LOG" && exit 1'))
+        self.run_tool("swap", "model-a", "model-b", extra={"TINYTITAN_MOVE_MARGIN_KB": "0"}, ok=False)
+        lines = self.entries()
+        self.assertEqual([(e["action"], e["result"]) for e in lines],
+                         [("swap", "started"), ("move", "started"), ("move", "ok"),
+                          ("move", "started"), ("move", "failed"), ("swap", "failed")])
+        self.assertIn("did not", lines[-1]["reason"])
+
+    def test_delete_records_the_manifest_it_removed(self) -> None:
+        model = self.install(self.internal, "model-a")
+        sha = self.sha(model)
+        self.run_tool("delete", "model-a")
+        (line,) = self.entries()
+        self.assertEqual((line["action"], line["result"]), ("delete", "ok"))
+        self.assertEqual((line["path"], line["manifest_sha256"]), (str(model), sha))
+        self.assertNotIn("op", line)
+
+    def test_a_declined_delete_records_nothing(self) -> None:
+        self.install(self.internal, "model-a")
+        env = dict(self.env)
+        env.pop("TINYTITAN_ASSUME_YES")
+        subprocess.run([BASH, str(SCRIPT), "delete", "model-a"], env=env, text=True,
+                       input="nope\n", capture_output=True)
+        self.assertEqual(self.entries(), [])
+
+    def test_verify_and_clean_are_recorded(self) -> None:
+        model = self.install(self.internal, "model-a")
+        (self.external / "gone.install.lock").touch()
+        self.run_tool("verify", "model-a")
+        self.run_tool("clean")
+        verify, clean = self.entries()
+        self.assertEqual((verify["action"], verify["result"], verify["path"]),
+                         ("verify", "ok", str(model)))
+        self.assertEqual((clean["action"], clean["result"], clean["path"]),
+                         ("clean", "ok", str(self.external / "gone.install.lock")))
+
+    def test_check_starts_from_a_baseline_then_finds_changes_by_hand(self) -> None:
+        a = self.install(self.internal, "model-a")
+        b = self.install(self.external, "model-b")
+        c = self.install(self.external, "model-c")
+        out = self.run_tool("check").stdout
+        self.assertIn("starting point", out)
+        self.assertEqual(sorted((e["result"], e["model"]) for e in self.entries()),
+                         [("baseline", "model-a"), ("baseline", "model-b"), ("baseline", "model-c")])
+        self.assertIn("match", self.run_tool("check").stdout)
+        # By hand: one deleted, one appears, one overwritten by another build.
+        old_c = self.sha(c)
+        shutil.rmtree(b)
+        self.install(self.internal, "model-d")
+        (c / "manifest.json").write_text('{"modelID": "other"}')
+        out = self.run_tool("check").stdout
+        self.assertIn("missing", out)
+        self.assertIn("new", out)
+        self.assertIn("changed", out)
+        found = {e["result"]: e for e in self.entries()[3:]}
+        self.assertEqual(set(found), {"missing", "new", "changed"})
+        self.assertEqual(found["missing"]["path"], str(b))
+        self.assertEqual(found["missing"]["location"], "t7")
+        self.assertEqual(found["new"]["path"], str(self.internal / "model-d"))
+        self.assertEqual(found["changed"]["recorded_sha256"], old_c)
+        self.assertEqual(found["changed"]["manifest_sha256"], self.sha(c))
+        self.assertEqual(found["changed"]["model_id"], "other")
+        # Recorded once: the next check agrees with the drives again.
+        self.assertIn("match", self.run_tool("check").stdout)
+        self.assertTrue(a.exists())
+
+    def test_check_follows_the_tools_own_moves_and_deletes(self) -> None:
+        self.install(self.internal, "model-a")
+        self.install(self.internal, "model-b")
+        self.run_tool("check")
+        self.run_tool("move", "model-a", "t7")
+        self.run_tool("delete", "model-b")
+        self.assertIn("match", self.run_tool("check").stdout)
+
+    def test_check_leaves_a_disconnected_drive_alone(self) -> None:
+        self.install(self.internal, "model-a")
+        self.install(self.external, "model-b")
+        self.run_tool("check")
+        env = {"TINYTITAN_MODEL_LOCATIONS":
+               f"internal={self.internal};t7=/Volumes/no-such-volume-mm-test/models"}
+        # model-b's drive is "not connected" under that spelling: not missing.
+        out = self.run_tool("check", extra=env).stdout
+        self.assertIn("Not checked (not connected): t7", out)
+        self.assertNotIn("missing", out)
+
+    def test_log_shows_one_line_per_operation_and_takes_notes(self) -> None:
+        self.install(self.internal, "model-a")
+        self.run_tool("move", "model-a", "t7")
+        self.run_tool("log", "note", "deleted", "the", "Q3_K_XL", "gguf", "by", "hand")
+        out = self.run_tool("log").stdout
+        lines = out.strip().splitlines()
+        self.assertEqual(len(lines), 2, out)
+        self.assertRegex(lines[0], r"move\s+ok\s+model-a  internal -> t7")
+        self.assertIn("deleted the Q3_K_XL gguf by hand", lines[1])
+        self.assertEqual(len(self.run_tool("log", "--all").stdout.strip().splitlines()), 3)
+
+    def test_an_operation_cut_off_shows_with_no_end(self) -> None:
+        self.history.write_text(json.dumps(
+            {"time": "2026-12-01T10:00:00-0800", "action": "move", "result": "started",
+             "op": "x", "model": "model-a", "from": "internal", "to": "t7"}) + "\n")
+        self.assertIn("NO END", self.run_tool("log").stdout)
+
+    def test_an_unwritable_history_warns_and_the_work_goes_on(self) -> None:
+        self.install(self.internal, "model-a")
+        result = self.run_tool("move", "model-a", "t7",
+                               extra={"TINYTITAN_MODEL_LOG": "/dev/null/no/model-log.jsonl"})
+        self.assertIn("could not write the model history", result.stderr)
+        self.assertEqual(result.stderr.count("could not write"), 1)
+        self.assertTrue((self.external / "model-a" / "manifest.json").exists())
 
 
 if __name__ == "__main__":

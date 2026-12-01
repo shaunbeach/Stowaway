@@ -47,6 +47,10 @@
 # locations tools/model_manager.sh manages (TINYTITAN_MODEL_LOCATIONS); a model
 # on another disk is served by pointing the launcher at its folder with
 # TINYTITAN_MODELS_DIR.
+#
+# What a run installs, replaces and deletes (the staging copy) is recorded in
+# the model history, ~/.tinytitan/model-log.jsonl (tools/lib/model_log.sh;
+# `tools/model_manager.sh log` reads it). A check or dry run records nothing.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -66,6 +70,10 @@ HF_BASE="${TINYTITAN_HF_BASE:-https://huggingface.co}"
 source "$ROOT/tools/lib/python.sh"
 # shellcheck source=tools/lib/model_locations.sh
 source "$ROOT/tools/lib/model_locations.sh"
+# shellcheck source=tools/lib/model_log.sh
+source "$ROOT/tools/lib/model_log.sh"
+mlog_setup "$ROOT" add_model
+trap mlog_exit_hook EXIT
 
 # Peak disk per choice, GB: in-flight source shards, the affine snapshot(s) and
 # the install(s) all exist at once near the end. From docs/adding-a-model.md,
@@ -136,6 +144,8 @@ fail() {
   local code="$1" message="$2" fix="${3:-}" anchor resumable=false
   anchor="$(printf '%s' "$code" | tr '[:upper:]' '[:lower:]')"
   case "$code" in ADD-NETWORK|ADD-CONVERT|ADD-CANCELLED) resumable=true ;; esac
+  MLOG_REASON="$code: $message"
+  [[ "$code" == ADD-CANCELLED ]] && MLOG_STOP_RESULT=cancelled
   if [[ -n "$LOG" && -d "$(dirname "$LOG")" ]]; then
     printf 'error %s: %s\n' "$code" "$message" >> "$LOG"
   fi
@@ -619,6 +629,21 @@ for m in (d if isinstance(d, list) else d.get("models", [])):
         print(m.get("id", "")); break' "$2" 2>/dev/null
 }
 
+# Delete this run's staging folder (and the staging root if that leaves it
+# empty), recording what was freed in the model history.
+staging_deleted() {
+  local kb
+  kb="$(du -sk "$staging" 2>/dev/null | awk '{ print $1 }')"
+  rm -rf "$staging"
+  rmdir "$staging_root" 2>/dev/null || true
+  if [[ -e "$staging" ]]; then
+    mlog_event staging failed "path=$staging" "reason=some files could not be removed"
+  else
+    mlog_event staging deleted "path=$staging" \
+      "size_gb=#$(awk -v k="${kb:-0}" 'BEGIN { printf "%.1f", k / 1048576 }')"
+  fi
+}
+
 # The last word of a GGUF install: where it is, the name it is served under
 # (from the server's catalog, which adds the width) and how to start it.
 gguf_finish() {  # <name> <install dir>
@@ -913,10 +938,12 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   mkdir -p "$staging/config" "$models_dir" || fail ADD-FOLDER "cannot create $staging or $models_dir" \
     "check the drive is connected and writable"
   printf '%s\n' "$$" > "$staging/.in-use"
-  trap 'rm -f "$staging/.in-use"' EXIT
+  trap 'rm -f "$staging/.in-use"; mlog_exit_hook' EXIT
   LOG="$staging/add-model.log"
   say "Logging to $LOG"
   caffeinate -i -w $$ >/dev/null 2>&1 &
+  mlog_begin add "route=gguf" "repo=$repo" "gguf_file=$file" "base=$base" "name=$name" \
+    "to=$models_dir" ${disk_label:+"location=$disk_label"} "staging=$staging"
 
   if (( need_build )); then
     phase build start
@@ -983,18 +1010,24 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
       || fail ADD-VERIFY "the install at $dest did not verify" \
         "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
   fi
+  mlog_model_fields "$dest" "${disk_label:-}"
+  mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo/$file" \
+    ${overwrite[@]+"replaced=true"}
   phase install done
 
   # --- 7. clean up and say how to run it
   (( JSON )) || echo
   if (( KEEP_STAGING )); then
     say "Keeping the download in $staging."
+    mlog_event staging kept "path=$staging"
   elif confirm "Delete the downloaded GGUF in $staging ($(gb1 "$bytes") GB)?" y; then
     phase cleanup start
-    rm -rf "$staging"
-    rmdir "$staging_root" 2>/dev/null || true
+    staging_deleted
     phase cleanup done
+  else
+    mlog_event staging kept "path=$staging"
   fi
+  mlog_end ok "name=$name" "path=$dest"
   gguf_finish "$name" "$dest"
 }
 
@@ -1267,7 +1300,7 @@ mkdir -p "$staging" "$models_dir" || fail ADD-FOLDER "cannot create $staging or 
 # out from under it. A marker left by a killed run names a dead process and
 # stops protecting anything.
 printf '%s\n' "$$" > "$staging/.in-use"
-trap 'rm -f "$staging/.in-use"' EXIT
+trap 'rm -f "$staging/.in-use"; mlog_exit_hook' EXIT
 LOG="$staging/add-model.log"
 say "Logging to $LOG"
 # Keep the Mac awake for the length of the run; the download is the long part
@@ -1275,6 +1308,8 @@ say "Logging to $LOG"
 caffeinate -i -w $$ >/dev/null 2>&1 &
 # Python's output reaches the log (and an app) as it is printed, not in blocks.
 export PYTHONUNBUFFERED=1
+mlog_begin add "route=$model_type" "repo=$repo" ${revision:+"revision=$revision"} "name=$model_id" \
+  "bits=${widths[*]+"${widths[*]}"}" "to=$models_dir" ${disk_label:+"location=$disk_label"} "staging=$staging"
 
 if (( need_venv )); then
   phase venv start
@@ -1303,12 +1338,16 @@ if [[ "$model_type" == "gemma4" ]]; then
     phase download skip
     phase install skip 4
     say "$dest is already installed; leaving it."
+    mlog_model_fields "$dest" "${disk_label:-}"
+    mlog_event install skipped ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "reason=already installed"
     installed=(4)
   else
+    replaced=""
     if [[ -e "$dest" ]]; then
       say "$dest exists but is not a complete install."
       confirm "Replace it?" y || exit 1
       rm -rf "$dest"
+      replaced="replaced=true"
     fi
     phase download start
     bold "Downloading and converting (about ${download_gb} GB) ..."
@@ -1327,6 +1366,8 @@ if [[ "$model_type" == "gemma4" ]]; then
         || fail ADD-VERIFY "the 4-bit install at $dest did not verify" \
           "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
     fi
+    mlog_model_fields "$dest" "${disk_label:-}"
+    mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo" "bits=#4" ${replaced:+"$replaced"}
     phase install done 4
     installed=(4)
   fi
@@ -1365,6 +1406,8 @@ else
     if [[ -f "$dest/manifest.json" && -f "$dest/verified-install.json" ]]; then
       phase install skip "$w"
       say "$dest is already installed; leaving it."
+      mlog_model_fields "$dest" "${disk_label:-}"
+      mlog_event install skipped ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "reason=already installed"
       installed+=("$w")
       continue
     fi
@@ -1386,6 +1429,9 @@ else
         || fail ADD-VERIFY "the ${w}-bit install at $dest did not verify" \
           "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
     fi
+    mlog_model_fields "$dest" "${disk_label:-}"
+    mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo" "bits=#$w" \
+      ${overwrite[@]+"replaced=true"}
     phase install done "$w"
     installed+=("$w")
   done
@@ -1396,13 +1442,16 @@ fi
 (( JSON )) || echo
 if (( KEEP_STAGING )); then
   say "Keeping the staging copy in $staging."
+  mlog_event staging kept "path=$staging"
 elif confirm "Delete the staging copy in $staging to free its space?" y; then
   phase cleanup start
   # Only the folder this script made for this model.
-  rm -rf "$staging"
-  rmdir "$staging_root" 2>/dev/null || true
+  staging_deleted
   phase cleanup done
+else
+  mlog_event staging kept "path=$staging"
 fi
+mlog_end ok "name=$model_id" "installs=${installed[*]+"${installed[*]}"}"
 
 if [[ "$model_type" == "gemma4" ]]; then
   if command -v gemma >/dev/null 2>&1 && [[ "$model_id" == "gemma-4" ]]; then

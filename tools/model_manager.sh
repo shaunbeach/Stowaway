@@ -8,6 +8,9 @@
 #   tools/model_manager.sh delete <model>
 #   tools/model_manager.sh verify <model>     # re-issue its receipt where it is
 #   tools/model_manager.sh clean              # remove leftovers of interrupted runs
+#   tools/model_manager.sh log [--last N] [--all]   # what the tools did, newest last
+#   tools/model_manager.sh log note <text>    # record something done by hand
+#   tools/model_manager.sh check              # find changes made outside the tools
 #
 # <model> is a number from the list or any unique part of the folder name
 # (`katcoder`, `qwen3.6`, `ornith`). <location> is a label such as `internal` or
@@ -23,6 +26,12 @@
 #
 # Models in use cannot be moved safely, so a running TinyTitan server is named
 # and stopped only if you say so.
+#
+# Every move, swap, delete, verify and clean is recorded in the model history
+# (~/.tinytitan/model-log.jsonl, see tools/lib/model_log.sh), with each
+# install's manifest hash. `check` compares the drives with that history and
+# records what changed by hand (a folder deleted in Finder, a copy over an
+# install); the first `check` records what is there as the starting point.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,10 +43,14 @@ MARGIN_KB="${TINYTITAN_MOVE_MARGIN_KB:-$(( 1024 * 1024 ))}"
 
 # shellcheck source=tools/lib/model_locations.sh
 source "$ROOT/tools/lib/model_locations.sh"
+# shellcheck source=tools/lib/model_log.sh
+source "$ROOT/tools/lib/model_log.sh"
+mlog_setup "$ROOT" model_manager
+trap mlog_exit_hook EXIT
 
 bold() { if [[ -t 1 ]]; then printf '\033[1m%s\033[0m\n' "$*"; else printf '%s\n' "$*"; fi; }
 say()  { printf '%s\n' "$*"; }
-die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
+die()  { MLOG_REASON="$*"; printf 'error: %s\n' "$*" >&2; exit 1; }
 gb()   { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
 
 confirm() {
@@ -50,7 +63,7 @@ confirm() {
   case "$reply" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
 }
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; }
 
 # --- inventory ---------------------------------------------------------------
 
@@ -90,6 +103,8 @@ cancel() {
   fi
   [[ -n "$COPY_TMP" ]] && rm -rf "$COPY_TMP"
   [[ -n "$MOVE_MARKER" ]] && rm -f "$MOVE_MARKER"
+  MLOG_STOP_RESULT=cancelled
+  MLOG_REASON="cancelled; the model is untouched at $MOVE_SRC"
   echo
   say "Cancelled. Nothing was moved; the model is untouched at $MOVE_SRC"
   exit 130
@@ -322,7 +337,9 @@ move_one() {
   # Marks the copy as in progress for `clean` in another window.
   MOVE_MARKER="$tmp.pid"
   printf '%s\n' "$$" > "$MOVE_MARKER"
-  trap 'rm -f "$MOVE_MARKER"' EXIT
+  trap 'rm -f "$MOVE_MARKER"; mlog_exit_hook' EXIT
+  mlog_model_fields "$src" "${LOC_LABELS[$from]}"
+  mlog_begin move ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "from=${LOC_LABELS[$from]}" "to=${LOC_LABELS[$d]}" "to_path=$dest"
   MOVE_SRC="$src"
   COPY_TMP="$tmp"
   trap cancel INT TERM HUP
@@ -349,6 +366,8 @@ move_one() {
   lock="$(dirname "$src")/$name.install.lock"
   rm -f "$lock"
   trap - INT TERM HUP
+  mlog_model_fields "$dest" "${LOC_LABELS[$d]}"
+  mlog_end ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "from=${LOC_LABELS[$from]}" "to=${LOC_LABELS[$d]}" "from_path=$src"
   say "Moved. $name is on ${LOC_LABELS[$d]}: $dest"
 }
 
@@ -383,11 +402,16 @@ cmd_swap() {
   say "${M_NAMES[$first]} moves first, to make room."
   confirm "Go ahead?" y || exit 1
   local dest_first="${M_LOCS[$second]}" dest_second="${M_LOCS[$first]}"
+  mlog_begin swap "a=${M_NAMES[$a]}" "b=${M_NAMES[$b]}" \
+    "a_from=${LOC_LABELS[$la]}" "b_from=${LOC_LABELS[$lb]}"
+  trap mlog_exit_hook EXIT
   move_one "$first" "$dest_first"
   # In a subshell so its failure can be reported against the half-done swap
-  # instead of exiting with only the second move's own message.
-  ( move_one "$second" "$dest_second" ) \
+  # instead of exiting with only the second move's own message. The subshell
+  # closes only its own move in the history; the swap is closed here.
+  ( MLOG_KEEP="$MLOG_OP"; move_one "$second" "$dest_second" ) \
     || die "${M_NAMES[$first]} moved, but ${M_NAMES[$second]} did not and is still on ${LOC_LABELS[$dest_first]}"
+  mlog_end ok "a=${M_NAMES[$a]}" "b=${M_NAMES[$b]}"
   echo
   start_hint "$dest_first" "${M_NAMES[$first]}"
   start_hint "$dest_second" "${M_NAMES[$second]}"
@@ -407,7 +431,14 @@ cmd_delete() {
     [[ "$reply" == "${M_NAMES[$j]}" ]] || die "not deleted"
   fi
   ensure_no_server
+  mlog_model_fields "${M_DIRS[$j]}" "${LOC_LABELS[${M_LOCS[$j]}]}"
+  local fields=(${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"})
   rm -rf "${M_DIRS[$j]}"
+  if [[ -e "${M_DIRS[$j]}" ]]; then
+    mlog_event delete failed ${fields[@]+"${fields[@]}"} "reason=some files could not be removed"
+    die "some files of ${M_NAMES[$j]} could not be removed: ${M_DIRS[$j]}"
+  fi
+  mlog_event delete ok ${fields[@]+"${fields[@]}"}
   rm -f "$(dirname "${M_DIRS[$j]}")/${M_NAMES[$j]}.install.lock"
   say "Deleted ${M_NAMES[$j]}; $(gb "${M_KB[$j]}") GB freed on ${LOC_LABELS[${M_LOCS[$j]}]}."
 }
@@ -417,7 +448,13 @@ cmd_verify() {
   select_model "$1"
   need_repack
   say "Re-checking every file of ${M_NAMES[$SEL]} (nothing is downloaded) ..."
-  "$REPACK" --verify-install --input-gturbo "${M_DIRS[$SEL]}" || die "verification failed"
+  if ! "$REPACK" --verify-install --input-gturbo "${M_DIRS[$SEL]}"; then
+    mlog_model_fields "${M_DIRS[$SEL]}" "${LOC_LABELS[${M_LOCS[$SEL]}]}"
+    mlog_event verify failed ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"}
+    die "verification failed"
+  fi
+  mlog_model_fields "${M_DIRS[$SEL]}" "${LOC_LABELS[${M_LOCS[$SEL]}]}"
+  mlog_event verify ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"}
   say "Receipt re-issued for ${M_DIRS[$SEL]}."
 }
 
@@ -428,8 +465,98 @@ cmd_clean() {
   for item in ${LEFTOVERS[@]+"${LEFTOVERS[@]}"}; do say "  $item"; done
   confirm "Remove them?" y || exit 1
   ensure_no_server
-  for item in ${LEFTOVERS[@]+"${LEFTOVERS[@]}"}; do rm -rf "$item"; done
+  local kb
+  for item in ${LEFTOVERS[@]+"${LEFTOVERS[@]}"}; do
+    kb="$(du -sk "$item" 2>/dev/null | awk '{ print $1 }')"
+    rm -rf "$item"
+    if [[ -e "$item" ]]; then
+      mlog_event clean failed "path=$item" "size_gb=#$(gb "${kb:-0}")"
+    else
+      mlog_event clean ok "path=$item" "size_gb=#$(gb "${kb:-0}")"
+    fi
+  done
   say "Removed ${#LEFTOVERS[@]} item(s)."
+}
+
+# The history reader (tools/model_log.py) needs only the standard library, so
+# any python3 will do.
+log_py() {
+  local py
+  py="$(command -v python3 2>/dev/null)" || die "reading the model history needs python3"
+  "$py" "$ROOT/tools/model_log.py" "$@"
+}
+
+cmd_log() {
+  if [[ "${1:-}" == note ]]; then
+    shift
+    [[ $# -gt 0 ]] || die "usage: log note <text>"
+    mlog_event note ok "text=$*"
+    say "Noted in $MODEL_LOG"
+    return 0
+  fi
+  log_py show "$MODEL_LOG" "$@"
+}
+
+# The location label of a folder, from the location it sits in.
+location_of() {
+  local path="$1" i lower
+  lower="$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')"
+  for (( i = 0; i < ${#LOC_PATHS[@]}; i++ )); do
+    if [[ "$lower" == "$(printf '%s' "${LOC_PATHS[$i]}" | tr '[:upper:]' '[:lower:]')/"* ]]; then
+      printf '%s' "${LOC_LABELS[$i]}"
+      return 0
+    fi
+  done
+}
+
+cmd_check() {
+  local i j roots=() offline=() inventory="" kind path detail found=0 label
+  for (( i = 0; i < ${#LOC_PATHS[@]}; i++ )); do
+    if tinytitan_location_online "${LOC_PATHS[$i]}"; then
+      roots+=("${LOC_PATHS[$i]}")
+    else
+      offline+=("${LOC_LABELS[$i]}")
+    fi
+  done
+  for (( j = 0; j < ${#M_DIRS[@]}; j++ )); do
+    [[ -f "${M_DIRS[$j]}/manifest.json" ]] || continue
+    inventory="$inventory${M_DIRS[$j]}"$'\t'"$(shasum -a 256 "${M_DIRS[$j]}/manifest.json" | awk '{ print $1 }')"$'\n'
+  done
+  local report
+  report="$(printf '%s' "$inventory" | log_py diff "$MODEL_LOG" ${roots[@]+"${roots[@]}"})" \
+    || die "could not read the model history $MODEL_LOG"
+  while IFS=$'\t' read -r kind path detail; do
+    [[ -n "$kind" ]] || continue
+    found=$(( found + 1 ))
+    label="$(location_of "$path")"
+    case "$kind" in
+      missing)
+        mlog_event check missing "model=$(basename "$path")" "path=$path" \
+          ${label:+"location=$label"} ${detail:+"manifest_sha256=$detail"}
+        say "  missing   $path  (in the history, not on the drive)" ;;
+      changed)
+        mlog_model_fields "$path" "$label"
+        mlog_event check changed ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "recorded_sha256=$detail"
+        say "  changed   $path  (manifest is not the one recorded: ${detail:0:16}...)" ;;
+      new)
+        mlog_model_fields "$path" "$label"
+        mlog_event check new ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"}
+        say "  new       $path  (not added by the tools)" ;;
+      baseline)
+        mlog_model_fields "$path" "$label"
+        mlog_event check baseline ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} ;;
+    esac
+  done <<EOF_REPORT
+$report
+EOF_REPORT
+  if [[ "$report" == baseline* ]]; then
+    say "No history yet: recorded the $found install(s) on the connected drives as the starting point."
+  elif (( found == 0 )); then
+    say "The connected drives match the history."
+  else
+    say "Recorded $found change(s) made outside the tools in $MODEL_LOG."
+  fi
+  (( ${#offline[@]} == 0 )) || say "Not checked (not connected): ${offline[*]+"${offline[*]}"}"
 }
 
 menu() {
@@ -437,7 +564,7 @@ menu() {
   while :; do
     tinytitan_load_locations "$ROOT"; scan; list
     echo
-    printf '[m]ove  [s]wap  [d]elete  [v]erify  [c]lean  [q]uit: '
+    printf '[m]ove  [s]wap  [d]elete  [v]erify  [c]lean  [l]og  chec[k]  [q]uit: '
     read -r choice || return 0
     case "$choice" in
       m|move)
@@ -458,6 +585,8 @@ menu() {
         printf 'Which model? '; read -r ref || return 0
         ( cmd_verify "$ref" ) ;;
       c|clean) ( cmd_clean ) ;;
+      l|log)   ( cmd_log --last 20 ) ;;
+      k|check) ( cmd_check ) ;;
       q|quit|"") return 0 ;;
       *) say "not a choice: $choice" ;;
     esac
@@ -476,6 +605,8 @@ case "$command" in
   delete|rm)   scan; cmd_delete "$@" ;;
   verify)      scan; cmd_verify "$@" ;;
   clean)       scan; cmd_clean ;;
+  log|history) cmd_log "$@" ;;
+  check)       scan; cmd_check ;;
   --help|-h|help) usage ;;
   *)           die "unknown command: $command (try --help)" ;;
 esac

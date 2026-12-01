@@ -138,6 +138,16 @@ between the internal drive and an external one (the maintainer's wrappers for
 both are in `AGENTS.local.md`).
 `docs/adding-a-model.md` is the runbook for wiring a new checkpoint.
 
+**What happened to an install is in the model history, not to be guessed.**
+Both tools append every add, move, swap, delete, verify and clean to
+`~/.tinytitan/model-log.jsonl` with each install's manifest SHA-256.
+Read it (`tools/model_manager.sh log`, and `check` to find changes made by
+hand) before reasoning about which build is where. Record a change you make to
+models outside the tools (a download, a copy, a deletion) with
+`tools/model_manager.sh log note "<text>"`, and run the tools with
+`TINYTITAN_LOG_VIA=<agent name>` so the history says who acted. Tests point
+`TINYTITAN_MODEL_LOG` at a temporary file and never write the real one.
+
 An install's `verified-install.json` receipt is bound to the absolute path it
 was installed to, so moving a model directory by hand makes it fail with
 `trusted receipt invalid: model directory mismatch`. That is not corruption.
