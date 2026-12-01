@@ -40,6 +40,10 @@ public enum GGUFSnapshotConverter {
             try GGUFInkling2Map.crossCheck(model: model, text: text, numLayers: numLayers)
             geometry = nil
             (tensors, skipped) = try GGUFInkling2Map.plan(model: model, numLayers: numLayers)
+        case "gemma4":
+            try GGUFGemma4Map.crossCheck(model: model, text: text, numLayers: numLayers)
+            geometry = nil
+            (tensors, skipped) = try GGUFGemma4Map.plan(model: model, numLayers: numLayers)
         default:
             throw GGUFImportError.unsupportedArchitecture(model.architecture ?? "(none)")
         }

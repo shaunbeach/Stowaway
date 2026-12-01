@@ -56,8 +56,9 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   Hugging Face repo from its metadata alone, then downloads, converts,
   installs and verifies it on the drive you choose. See [Models](#models).
 - **GGUFs from Hugging Face.** `tools/add_gguf.sh` installs a llama.cpp GGUF
-  of Qwen 3.5/3.6 35B-A3B, K-quant, legacy or IQ (Unsloth's UD files
-  included), and keeps its experts' blocks as they are. See [GGUFs](#ggufs).
+  of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini or Gemma 4 26B-A4B, K-quant, legacy
+  or IQ (Unsloth's UD files included), and keeps its experts' blocks as they
+  are. See [GGUFs](#ggufs).
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
   deletes installs between an internal drive and an external one, re-verifying
   each move so the model still loads.
@@ -185,9 +186,9 @@ paths.
 
 ### GGUFs
 
-A llama.cpp GGUF of the Qwen3.5-MoE 35B-A3B architecture, or of Inkling 2
-Mini (`inkling2_loop`, NVFP4 experts included), installs with its own
-quantization: the routed experts keep the file's blocks (the
+A llama.cpp GGUF of the Qwen3.5-MoE 35B-A3B architecture, of Inkling 2
+Mini (`inkling2_loop`, NVFP4 experts included), or of Gemma 4 26B-A4B
+(`gemma4`), installs with its own quantization: the routed experts keep the file's blocks (the
 K-quants Q3_K-Q6_K, Q8_0, the legacy Q4_0/Q4_1/Q5_0/Q5_1, Q2_0, and the IQ
 formats IQ1_S, IQ2_XXS/XS/S, IQ3_XXS/S and IQ4_NL/XS -- every Q2-Q8 file most
 uploaders publish, Unsloth's "UD" ones included), and the rest of the model
@@ -214,8 +215,11 @@ interrupted download. Allow about three times the file's size free while it
 installs. Measured on Qwen 3.6 (bartowski's
 Q3_K_M, KLD against Q8 over 8k tokens): 0.053, against 0.018 for the
 calibrated 4-bit and 0.073 for the plain MLX 4-bit, with experts 84% of the
-4-bit size. [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the
-details and what is still open.
+4-bit size. Gemma 4 26B-A4B (Unsloth, KLD against the Q8_0 GGUF inside a
+chat turn): UD-Q4_K_S 0.056 and UD-IQ4_XS 0.130, against 0.657 for the MLX
+4-bit install; IQ4_XS decodes at the MLX install's speed cold and 12% under it
+warm. [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the details and
+what is still open.
 
 ### MiniCPM-V 4.7 and LFM2.5
 
@@ -260,7 +264,11 @@ Stowaway loads as it is:
 TinyTitanServer --model <path>/gemma4.gturbo --ram-budget 10G
 ```
 
-Its vision pack, `gemma4.vision.gturbo` beside the install, is found by
+It also installs from a llama.cpp GGUF of `google/gemma-4-26B-A4B-it`
+(`tools/add_model.sh unsloth/gemma-4-26B-A4B-it-GGUF`, see [GGUFs](#ggufs)),
+which keeps the file's calibrated experts and 8-bit attention: closer to the
+original than the MLX 4-bit install, at about 2.5 GB of resident weights
+against 1.4. Its vision pack, `gemma4.vision.gturbo` beside the install, is found by
 itself. Thinking, tool calls and the prompt cache work as they do for Qwen.
 Reading long prompts is still about 15% slower than turbo-fieldfare (114
 against 136 tok/s at 27k tokens); writing is about twice as fast. Its 25

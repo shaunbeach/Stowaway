@@ -23,8 +23,9 @@ It is intended for reproducibly derived sidecars such as Ornith's native MTP
 draft and does not support --resume because no network payload is involved.
 
 --input-gguf installs a llama.cpp GGUF of a supported architecture (qwen35moe:
-Qwen 3.5/3.6 35B-A3B, Ornith). Routed experts keep the GGUF's own blocks
-(Q3_K, Q4_K, Q5_K, Q6_K, Q8_0); the other weights are requantized to 8-bit.
+Qwen 3.5/3.6 35B-A3B, Ornith; inkling2_loop: Inkling 2 Mini; gemma4: Gemma 4
+26B-A4B). Routed experts keep the GGUF's own blocks (K-quants, Q8_0, the legacy
+Q4/Q5 types, IQ2-IQ4); the other weights are requantized to 8-bit.
 --config-dir holds the original model's config.json, tokenizer and chat
 template. A split GGUF is named by any of its shards.
 """
@@ -196,7 +197,9 @@ private func runGGUFImport(_ arguments: Arguments) async -> Int32 {
             print("  layer \(layer) experts: \(converted.expertLayers[layer]!)")
         }
         if !converted.skippedTensors.isEmpty {
-            print("Left out \(converted.skippedTensors.count) tensors past the last layer (the MTP head)")
+            print("Left out \(converted.skippedTensors.count) tensors the install does not use: "
+                  + converted.skippedTensors.prefix(3).joined(separator: ", ")
+                  + (converted.skippedTensors.count > 3 ? ", ..." : ""))
         }
         let result = try await RemoteStreamingRepacker.runLocalSnapshot(
             options: LocalSnapshotRepackOptions(inputSnapshotDir: staging, outputDir: output,

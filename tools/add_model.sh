@@ -31,8 +31,8 @@
 #
 # What it can install is what the runtime serves: a Qwen3.5-MoE checkpoint at
 # the 35B-A3B geometry (Qwen 3.6, Ornith 1.5, KAT-Coder, AgentWorld and their
-# fine-tunes), a Gemma 4 26B-A4B, or a GGUF of the Qwen 3.5/3.6 35B-A3B family
-# or of Inkling 2 Mini. tools/model_check.py (safetensors) and
+# fine-tunes), a Gemma 4 26B-A4B, or a GGUF of the Qwen 3.5/3.6 35B-A3B family,
+# of Inkling 2 Mini or of Gemma 4 26B-A4B. tools/model_check.py (safetensors) and
 # tools/gguf_check.py (GGUF) decide that before a byte of weights is fetched,
 # and say why when the answer is no.
 #
@@ -574,10 +574,15 @@ gguf_header() {
   [[ $status -eq 0 || -n "$GH_REASON" ]] || GH_REASON="$(printf '%s' "$out" | tail -1)"
   return $status
 }
+# The GGUF architectures the importer maps (tools/gguf_check.py SUPPORTED_ARCHS).
+gguf_arch_supported() {
+  case "$1" in qwen35moe|inkling2_loop|gemma4) return 0 ;; *) return 1 ;; esac
+}
 gguf_arch_label() {
   case "$1" in
     qwen35moe)     echo "Qwen 3.5/3.6 35B-A3B family (qwen35moe)" ;;
     inkling2_loop) echo "Inkling 2 Mini (inkling2_loop)" ;;
+    gemma4)        echo "Gemma 4 26B-A4B (gemma4)" ;;
     *)             echo "$1" ;;
   esac
 }
@@ -591,12 +596,12 @@ gguf_header_failed() {  # <status> <file>: stops with the right code
     esac
   fi
   case "$GH_ARCH" in
-    qwen35moe|inkling2_loop)
+    qwen35moe|inkling2_loop|gemma4)
       fail ADD-GGUF-FILE "$2 cannot be installed: $GH_REASON" \
         "choose another file from the same repository (tools/add_model.sh <repo> --check-only lists them)" ;;
     *)
       fail ADD-UNSUPPORTED "$GH_REASON" \
-        "a GGUF installs for the Qwen 3.5/3.6 35B-A3B family (Ornith included) and Inkling 2 Mini" ;;
+        "a GGUF installs for the Qwen 3.5/3.6 35B-A3B family (Ornith included), Inkling 2 Mini and Gemma 4 26B-A4B" ;;
   esac
 }
 
@@ -708,7 +713,7 @@ gguf_route() {
       say "Reading the header of $(basename "${g_file[$i]}") (a few MB, not the weights) ..."
       gguf_header "$HF_BASE/$repo/resolve/main/${g_file[$i]}"
       status=$?
-      (( status == 1 )) && [[ "$GH_ARCH" != qwen35moe && "$GH_ARCH" != inkling2_loop ]] || break
+      (( status == 1 )) && ! gguf_arch_supported "$GH_ARCH" || break
       g_why[$i]="a $GH_ARCH model, not one Stowaway serves"
     done
     (( probe >= 0 )) || fail ADD-GGUF-FILE "none of the files in $repo is in a format Stowaway reads (${g_why[0]})" \
@@ -716,7 +721,7 @@ gguf_route() {
   fi
   if (( status != 0 )); then
     # The stand-in's experts are only that file's; another file may still do.
-    if (( status == 1 && pick < 0 )) && [[ "$GH_ARCH" == qwen35moe || "$GH_ARCH" == inkling2_loop ]]; then
+    if (( status == 1 && pick < 0 )) && gguf_arch_supported "$GH_ARCH"; then
       :
     else
       gguf_header_failed "$status" "$(basename "${g_file[$probe]}")"
@@ -1077,7 +1082,7 @@ case "$verdict" in
       "look for another upload of the same model with complete BF16 safetensors and a tokenizer" ;;
   unsupported)
     fail ADD-UNSUPPORTED "$first_reason" \
-      "only Qwen3.5-MoE checkpoints at the 35B-A3B size and Gemma 4 26B-A4B install this way; so does a GGUF repository of Qwen 3.5/3.6 35B-A3B or Inkling 2 Mini (README, Models)" ;;
+      "only Qwen3.5-MoE checkpoints at the 35B-A3B size and Gemma 4 26B-A4B install this way; so does a GGUF repository of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini or Gemma 4 26B-A4B (README, Models)" ;;
   error)
     case "$error_kind" in
       input)  fail ADD-BAD-URL "$first_reason" \

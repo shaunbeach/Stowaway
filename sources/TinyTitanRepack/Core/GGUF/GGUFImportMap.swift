@@ -81,7 +81,8 @@ enum GGUFImportError: Error, CustomStringConvertible {
         switch self {
         case .unsupportedArchitecture(let arch):
             return "GGUF architecture \(arch) is not one this importer maps "
-                + "(supported: qwen35moe, i.e. Qwen 3.5/3.6 35B-A3B and Ornith)"
+                + "(supported: qwen35moe, i.e. Qwen 3.5/3.6 35B-A3B and Ornith; inkling2_loop, "
+                + "Inkling 2 Mini; gemma4, Gemma 4 26B-A4B)"
         case .metadata(let detail): return "GGUF metadata: \(detail)"
         case .unknownTensor(let name): return "GGUF tensor \(name) has no place in the install"
         case .unsupportedExpertType(let tensor, let type):

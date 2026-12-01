@@ -207,6 +207,14 @@ import TinyTitanRepackCore
             #expect(profile.isTabled, "\(id)")
             #expect(profile.prefetchDepth == 1)
         }
+        // Gemma 4's GGUF installs (named after Unsloth's files) take the
+        // measured Gemma row: prefetch on, cache wired.
+        for id in ["gemma-4-26b-a4b-it-ud-iq4_xs", "gemma-4-26b-a4b-it-ud-q4_k_s", "gemma-4-26b-a4b-it-q8_0"] {
+            #expect(ModelProfile.tableModelID(id) == "gemma-4-26b-a4b-it", "\(id)")
+            let profile = ModelProfile.resolve(modelID: id, family: .gemma4, weightBits: 4, environment: [:])
+            #expect(profile.isTabled, "\(id)")
+            #expect(profile.prefetchDepth == 1)
+        }
         // Names that merely contain a q-digit are left alone.
         #expect(ModelProfile.tableModelID("qwen3.6-35b-a3b") == "qwen3.6-35b-a3b")
         #expect(ModelProfile.tableModelID("ornith-1.5-35b-a3b-4bit") == "ornith-1.5-35b-a3b")
