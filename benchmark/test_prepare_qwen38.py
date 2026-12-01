@@ -296,6 +296,28 @@ class ConvertedShardTests(unittest.TestCase):
 
 
 @unittest.skipIf(prepare is None, f"prepare_qwen38 unavailable: {IMPORT_ERROR}")
+class GeometryFromConfigTests(unittest.TestCase):
+    """The indexer's fused query/key projection splits at
+    `indexer_n_heads * indexer_head_dim` rows of the checkpoint being
+    converted, so another size of the architecture splits at its own row."""
+
+    def tearDown(self) -> None:
+        prepare.INDEXER_QUERY_ROWS = 512
+
+    def test_the_indexer_split_follows_the_config(self) -> None:
+        name = "model.language_model.layers.0.self_attn.indexer.index_qk_proj.weight"
+        prepare.configure_geometry({"indexer_n_heads": 8, "indexer_head_dim": 64})
+        self.assertEqual(prepare.INDEXER_QUERY_ROWS, 512)
+        prepare.configure_geometry({"indexer_n_heads": 2, "indexer_head_dim": 128})
+        shapes = [s for _, s in prepare.outputs_for(name, [384, 2048])]
+        self.assertEqual(shapes, [[256, 2048], [128, 2048]])
+
+    def test_a_config_without_indexer_fields_keeps_the_default(self) -> None:
+        prepare.configure_geometry({"hidden_size": 2048})
+        self.assertEqual(prepare.INDEXER_QUERY_ROWS, 512)
+
+
+@unittest.skipIf(prepare is None, f"prepare_qwen38 unavailable: {IMPORT_ERROR}")
 class LocalTableReuseTests(unittest.TestCase):
     """The decision to reuse the table a previous run finished in the output
     directory: size and constants, both read from disk."""

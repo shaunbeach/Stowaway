@@ -1,0 +1,8 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen38-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      853abf7d
+---

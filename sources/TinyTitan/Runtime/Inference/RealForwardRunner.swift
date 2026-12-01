@@ -866,9 +866,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                    ngramSize: cfg.ple.ngramSize,
                                    headsPerNgram: cfg.ple.headsPerNgram)
             self.pleHash = constants.makeHash()
+            // The install's own table, or the one its `ngram_table.location`
+            // names on another drive (see `NgramTableLocation`).
             self.ngramTable = try NgramTableReader(
-                path: model.directoryURL.appendingPathComponent(
-                    Qwen38FlashTensors.ngramTableFile).path,
+                path: try NgramTableLocation.resolve(installDirectory: model.directoryURL.path)
+                    ?? model.directoryURL.appendingPathComponent(
+                        Qwen38FlashTensors.ngramTableFile).path,
                 rowDim: constants.pleHeadDim,
                 rowCount: constants.tableRowCount)
             self.pleBlock = try PLEBlock(

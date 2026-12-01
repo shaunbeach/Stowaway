@@ -1,0 +1,20 @@
+# prompt:      Write a Python function that merges overlapping intervals in a list, with a docstring and three example calls.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen38-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      853abf7d
+---
+
+
+<think>
+The user wants a Python function that merges overlapping intervals. Let me think about what this entails:
+
+1. **Algorithm**: Sort intervals by start time, then iterate through them merging any that overlap. Two intervals [a,b] and [c,d] overlap if c <= b (assuming sorted by start). When merging, the merged interval is [min(a,c), max(b,d)].
+
+2. **Requirements**:
+   - A function with a docstring
+   - Three example calls demonstrating different scenarios
+
+3. **Edge cases to consider**: empty list, single interval, non-overlapping intervals, fully contained intervals
