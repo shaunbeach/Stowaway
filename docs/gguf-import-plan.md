@@ -33,6 +33,7 @@ decoder of about 37,000 lines.
 | F. IQ and legacy formats, per-layer stride (Unsloth UD files) | Done |
 | G. Qwen3.8 (`qwen4exp`) | Name map verified; install not started (see Open) |
 | H. Inkling 2 Mini (`inkling2_loop`), GGUF NVFP4 | Done (2026-11-29) |
+| I. Gemma 4 26B-A4B (`gemma4`) | Done (2026-11-30) |
 
 ### What each part is
 
@@ -135,6 +136,70 @@ in layers 20-23 (Q8_0, Q5_K/Q8_0 or a 4-5-bit mix against the install's
 all three and the install 2.7-2.9 tok/s with HotRod off and 8.9-10.1 with it
 on (budget 2); UD-Q3_K_XL 4.2 and 12.8. Quality was not measured: the files
 can only differ in those four layers, which HotRod's own cost outweighs.
+
+### Gemma 4 26B-A4B (Unsloth's GGUFs)
+
+`gemma4` maps tensor by tensor onto the runtime's Gemma schema
+(`GGUFGemma4Map`), checked by range-reading Unsloth's UD-Q4_K_XL and Q8_0
+against `google/gemma-4-26B-A4B-it` in a sliding layer and a full one: every
+norm, the router, its two scales and the layer scalar are bit-identical
+(llama.cpp folds no +1 into Gemma 4's norms and no constant into the router
+scale), the Q8_0 matrices match at Q8_0 noise with no row reordering, and
+`ffn_gate_up_exps` holds each expert's gate rows then up rows in Google's
+order. Two conventions differ from the install: `ffn_down_exps.scale` is
+Google's `router.per_expert_scale` (llama.cpp scales the down projection's
+output, Stowaway the routing weight; the same product), so it installs as the
+router tensor rather than as a matrix scale; and `rope_freqs` (64 ones then
+1e30, llama.cpp's form of the proportional partial rope over all 512 head
+dimensions) is left out because the runtime computes the same rotation. Full
+layers carry no `attn_v` (K = V) and the head is tied, as in the checkpoint.
+The repacker learned the `gemma4` family for this (config pinned to the one
+26B-A4B geometry the runtime implements), and now starts every resident
+tensor on a 4-byte boundary: Gemma's 2-byte `layer_scalar` had left half the
+layers' projections 2 bytes off, which the 4-bit GEMV tolerates and the 8-bit
+one (these installs' resident width) traps on. No runtime change: the GGUF
+expert kernels already applied Gemma's GELU and cover its 2816/704 shapes.
+
+Unsloth's files keep the 704-column down projections in 32-value formats:
+UD-IQ4_XS is IQ3_S gate/up with IQ4_NL down (one layer IQ4_XS/Q8_0),
+UD-Q4_K_S is Q4_K with Q5_0 down (one layer Q8_0 down). Installed on the T7:
+13 GB and 16 GB, each with 2.5 GB of 8-bit resident weights (the MLX 4-bit
+install's are 4-bit); a typical expert is 2.8 MB (IQ4_XS) and 3.4 MB (Q4_K_S)
+against the MLX install's 3.4 MB.
+
+Quality. Gemma 4 is an instruct model, and on raw wikitext it is out of its
+regime: llama.cpp's own Q8_0 scores PPL 23,709 there, and this importer's
+Q8_0 against llama.cpp's (same weights) already gives mean KLD 0.53, so small
+numeric differences swamp a raw-text comparison. Measured instead inside the
+model's turn of a chat-templated conversation (`TinyTitanBench kvdump` /
+`kvscore`, 4,096-token window, the last 1,536 positions scored, 8-bit KV,
+HotRod off), against this importer's Q8_0:
+
+| Install | Mean KLD | p99 KLD | Same top |
+|---|---|---|---|
+| UD-Q4_K_S via this importer | 0.056 | 0.95 | 95.9% |
+| UD-IQ4_XS via this importer | 0.130 | 2.12 | 92.1% |
+| MLX 4-bit (`mlx-community/gemma-4-26b-a4b-it-4bit`) | 0.657 | 8.07 | 81.8% |
+
+Speed on the T7 (0.7 GB/s; `--ram-budget 10G`, `--no-mmproj`, prompt cache
+off, 256 tokens at temperature 0 after a ~3.7k-token prompt, cold then warm
+expert cache, two interleaved rounds with 75 s cool-downs):
+
+| Install | Slots | Cold decode | Warm decode | Warm prefill |
+|---|---|---|---|---|
+| MLX 4-bit | 72 | 9.1 / 9.3 tok/s | 15.5 / 16.1 | 17.4 / 17.6 s |
+| UD-IQ4_XS | 72 | 9.3 / 9.3 | 13.9 / 13.9 | 17.6 / 17.6 |
+| UD-Q4_K_S | 48 | 5.5 / 5.4 | 6.9 / 6.7 | 18.0 / 18.0 |
+
+IQ4_XS's smaller experts buy back its 1.1 GB larger resident floor (the same
+72 slots); warm decode is 12% under the MLX install because the 8-bit
+attention, dense MLP and tied head read twice the resident bytes a token.
+Q4_K_S's 3.4 MB experts beside that floor land on the 48-slot rung, and on
+the T7 the misses dominate; it is the most accurate of the three. Not yet
+measured on the internal SSD (2.2 GB/s), where misses cost a third as much.
+
+Files: `/Volumes/T7/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's drive
+(the llama.cpp reference, the chat text, the dumps and logs).
 
 ## Open
 

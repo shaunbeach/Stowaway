@@ -16,6 +16,47 @@ import Foundation
         #expect(VerifiedInstallReceiptReader.defaultMaxBytes == VerifiedInstallTool.metadataMaxBytes)
     }
 
+    /// A Gemma 4 GGUF install takes its `arch` from the repacker's reading of
+    /// Google's config.json, and the runtime validates it against its own
+    /// Gemma preset field by field. The two must agree, or every such install
+    /// refuses to load with an arch mismatch.
+    @Test func repackerGemma4ArchMatchesTheRuntimePreset() throws {
+        let text: [String: Any] = [
+            "attention_k_eq_v": true, "enable_moe_block": true, "final_logit_softcapping": 30.0,
+            "global_head_dim": 512, "head_dim": 256, "hidden_activation": "gelu_pytorch_tanh",
+            "hidden_size": 2816, "intermediate_size": 2112, "moe_intermediate_size": 704,
+            "layer_types": (0..<30).map { $0 % 6 == 5 ? "full_attention" : "sliding_attention" },
+            "num_attention_heads": 16, "num_experts": 128, "num_global_key_value_heads": 2,
+            "num_hidden_layers": 30, "num_key_value_heads": 8,
+            "rope_parameters": [
+                "full_attention": ["partial_rotary_factor": 0.25, "rope_theta": 1_000_000.0,
+                                   "rope_type": "proportional"],
+                "sliding_attention": ["rope_theta": 10_000.0],
+            ] as [String: Any],
+            "sliding_window": 1024, "tie_word_embeddings": true, "top_k_experts": 8, "vocab_size": 262144,
+        ]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("gemma4-\(UUID().uuidString).json")
+        try JSONSerialization.data(withJSONObject: ["model_type": "gemma4", "text_config": text]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let a = try ArchInfo.load(configPath: url.path)
+        let e = ArchConfig.gemma4_26B_A4B
+        #expect(a.family.rawValue == e.family.rawValue)
+        #expect(a.hiddenSize == e.hiddenSize && a.intermediateSize == e.intermediateSize)
+        #expect(a.moeIntermediateSize == e.moeIntermediateSize && a.numHeads == e.numHeads)
+        #expect(a.numKVHeads == e.numKVHeads && a.numFullKVHeads == e.numFullKVHeads)
+        #expect(a.headDim == e.headDim && a.fullHeadDim == e.fullHeadDim && a.vocabSize == e.vocabSize)
+        #expect(a.slidingWindow == e.slidingWindow && a.finalLogitSoftcap == e.finalLogitSoftcap)
+        #expect(a.ropeTheta == e.ropeTheta && a.fullRopeTheta == e.fullRopeTheta)
+        #expect(a.partialRotaryFactor == e.partialRotaryFactor && a.numLayers == e.numLayers)
+        #expect(a.numExperts == e.numExperts && a.topKExperts == e.topKExperts)
+        #expect(a.tieWordEmbeddings == e.tieWordEmbeddings && a.attentionKEqV == e.attentionKEqV)
+        #expect(a.hiddenActivation == e.hiddenActivation)
+        #expect(a.fullAttentionLayerMask == e.fullAttentionLayerMask)
+        #expect(a.attentionScale == e.attentionScale && a.routerScaled == e.routerScaled)
+        #expect(a.embeddingScaledBySqrtHidden == e.embeddingScaledBySqrtHidden)
+        #expect(a.ffnSandwichNorms == e.ffnSandwichNorms)
+    }
+
     /// Build a manifest dictionary for a 2-layer toy ArchConfig and write it
     /// into a temp directory. Returns the directory URL and the toy config.
     static func writeToyManifest(_ overrides: [String: Any] = [:],

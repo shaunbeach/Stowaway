@@ -20,6 +20,9 @@ enum RepackModelFamily: String, Sendable, Equatable {
     case maxwell = "maxwell"
     /// ThinkingMachines Inkling 2 Mini (`inkling2_loop`).
     case inkling2Loop = "inkling2_loop"
+    /// Google Gemma 4 26B-A4B (`gemma4`): sliding and full attention (K = V
+    /// on full layers), a dense MLP beside 128 routed experts, sandwich norms.
+    case gemma4 = "gemma4"
     /// A draft sidecar is loaded beside a target and prompted through the
     /// target's tokenizer, so a local import of one carries no tokenizer of
     /// its own.
@@ -211,10 +214,117 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "inkling2_loop" || (root["model_type"] as? String) == "inkling2" {
             return try loadInkling2Loop(configPath: configPath, tc: tc)
         }
+        if (root["model_type"] as? String) == "gemma4" {
+            return try loadGemma4(configPath: configPath, tc: tc)
+        }
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint, maxwell_moe or inkling2_loop)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint, maxwell_moe, inkling2_loop or gemma4)")
+    }
+
+    // MARK: - Gemma 4 (`model_type == "gemma4"`)
+
+    /// Gemma 4 26B-A4B, the one Gemma 4 geometry the runtime implements
+    /// (`ArchConfig.gemma4_26B_A4B`). The fields the runtime cannot read from
+    /// tensor shapes -- the K = V full layers, the proportional partial rope,
+    /// the sandwich-norm block with a dense MLP beside the experts -- are
+    /// pinned, so another Gemma 4 (the dense or per-layer-input variants) is
+    /// refused here by name rather than installed and run wrong.
+    private static func loadGemma4(configPath: String, tc: [String: Any]) throws -> ArchInfo {
+        func i(_ k: String) throws -> Int {
+            guard let n = (tc[k] as? Int) ?? (tc[k] as? NSNumber)?.intValue else {
+                throw RepackError.configJsonInvalid(path: configPath, detail: "missing \(k)")
+            }
+            return n
+        }
+        func d(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
+        guard let layerTypes = tc["layer_types"] as? [String] else {
+            throw RepackError.configJsonInvalid(path: configPath, detail: "missing layer_types")
+        }
+        var mask: [UInt8] = []
+        for t in layerTypes {
+            switch t {
+            case "sliding_attention": mask.append(0)
+            case "full_attention":    mask.append(1)
+            default:
+                throw RepackError.configJsonInvalid(path: configPath, detail: "unknown layer_type \(t)")
+            }
+        }
+        let rope = tc["rope_parameters"] as? [String: Any]
+        let fullRope = rope?["full_attention"] as? [String: Any]
+        let slidingRope = rope?["sliding_attention"] as? [String: Any]
+
+        var problems: [String] = []
+        func want(_ ok: Bool, _ what: String) { if !ok { problems.append(what) } }
+        let layers = try i("num_hidden_layers")
+        want(layers == 30, "num_hidden_layers \(layers) != 30")
+        want(mask.count == layers, "layer_types has \(mask.count) entries for \(layers) layers")
+        want(mask == (0..<30).map { $0 % 6 == 5 ? 1 : 0 }, "layer_types is not five sliding then one full")
+        want(try i("hidden_size") == 2816, "hidden_size != 2816")
+        want(try i("intermediate_size") == 2112, "intermediate_size != 2112")
+        want(try i("moe_intermediate_size") == 704, "moe_intermediate_size != 704")
+        want(try i("num_experts") == 128, "num_experts != 128")
+        want(try i("top_k_experts") == 8, "top_k_experts != 8")
+        want(try i("num_attention_heads") == 16, "num_attention_heads != 16")
+        want(try i("num_key_value_heads") == 8, "num_key_value_heads != 8")
+        want(try i("num_global_key_value_heads") == 2, "num_global_key_value_heads != 2")
+        want(try i("head_dim") == 256, "head_dim != 256")
+        want(try i("global_head_dim") == 512, "global_head_dim != 512")
+        want(try i("sliding_window") == 1024, "sliding_window != 1024")
+        want((tc["attention_k_eq_v"] as? Bool) == true, "attention_k_eq_v is not true")
+        want((tc["enable_moe_block"] as? Bool) == true, "enable_moe_block is not true")
+        want((tc["num_kv_shared_layers"] as? Int ?? 0) == 0, "num_kv_shared_layers != 0")
+        want((tc["hidden_size_per_layer_input"] as? Int ?? 0) == 0, "hidden_size_per_layer_input != 0")
+        want((tc["use_double_wide_mlp"] as? Bool ?? false) == false, "use_double_wide_mlp is true")
+        want((tc["hidden_activation"] as? String) == "gelu_pytorch_tanh", "hidden_activation != gelu_pytorch_tanh")
+        want(d(tc["final_logit_softcapping"]) == 30, "final_logit_softcapping != 30")
+        want(d(fullRope?["rope_theta"]) == 1_000_000, "full_attention rope_theta != 1e6")
+        want(d(fullRope?["partial_rotary_factor"]) == 0.25, "full_attention partial_rotary_factor != 0.25")
+        want((fullRope?["rope_type"] as? String) == "proportional", "full_attention rope_type != proportional")
+        want(d(slidingRope?["rope_theta"]) == 10_000, "sliding_attention rope_theta != 10000")
+        if !problems.isEmpty {
+            throw RepackError.configurationInvalid(
+                detail: "gemma4 config is not Gemma 4 26B-A4B, the one Gemma 4 the runtime implements: "
+                    + problems.joined(separator: ", "))
+        }
+
+        return ArchInfo(
+            hiddenSize: 2816,
+            intermediateSize: 2112,
+            moeIntermediateSize: 704,
+            numHeads: 16,
+            numKVHeads: 8,
+            numFullKVHeads: 2,
+            headDim: 256,
+            fullHeadDim: 512,
+            vocabSize: try i("vocab_size"),
+            slidingWindow: 1024,
+            finalLogitSoftcap: 30.0,
+            ropeTheta: 10_000.0,
+            fullRopeTheta: 1_000_000.0,
+            partialRotaryFactor: 0.25,
+            numLayers: 30,
+            numExperts: 128,
+            topKExperts: 8,
+            tieWordEmbeddings: (tc["tie_word_embeddings"] as? Bool) ?? true,
+            attentionKEqV: true,
+            fullAttentionLayerMask: mask,
+            hiddenActivation: "gelu_pytorch_tanh",
+            family: .gemma4,
+            attnOutputGate: false,
+            attentionScale: 1.0,
+            embeddingScaledBySqrtHidden: true,
+            routerScaled: true,
+            ffnSandwichNorms: true,
+            sharedExpertGated: false,
+            ropeNeoxSubdim: false,
+            linearNumKHeads: 0,
+            linearNumVHeads: 0,
+            linearKeyHeadDim: 0,
+            linearValueHeadDim: 0,
+            linearConvKernelSize: 0
+        )
     }
 
     // MARK: - Inkling 2 Loop (`model_type == "inkling2_loop"`)

@@ -131,7 +131,7 @@ extension RepackPlanner {
         family: RepackModelFamily
     ) -> [(name: String, required: Bool, capBytes: UInt64)] {
         switch family {
-        case .qwen36, .qwen36MTP, .qwen38flashMTP, .flint, .maxwell, .inkling2Loop:
+        case .qwen36, .qwen36MTP, .qwen38flashMTP, .flint, .maxwell, .inkling2Loop, .gemma4:
             // The draft needs no sidecar files of its own: it has no n-gram
             // block, and its embedding and head are the target's.
             return []
@@ -422,8 +422,16 @@ enum RepackPlanner {
         var fileCursor = indexSize
         var entries: [ResidentEntry] = []
         entries.reserveCapacity(entryCount)
+        // Every tensor and companion starts on a 4-byte boundary: the affine
+        // kernels read weights as UInt32 and refuse an offset that is not.
+        // Gemma 4's `layer_scalar` is one bf16 (2 bytes), and packed back to
+        // back it left every later tensor 2 bytes off -- which the 4-bit path
+        // tolerated and the 8-bit GEMV traps on. A no-op for every family
+        // whose tensors are all multiples of four bytes.
+        func align4(_ v: UInt64) -> UInt64 { (v + 3) / 4 * 4 }
 
         for (sourceName, name) in zip(baseNames, destinationNames) {
+            fileCursor = align4(fileCursor)
             guard let weight = registry[sourceName] else {
                 throw RepackError.missingTensor(name: sourceName)
             }
@@ -448,9 +456,9 @@ enum RepackPlanner {
 
                 let wOff = fileCursor
                 let wSize = weight.sizeBytes
-                let sOff = wOff + wSize
+                let sOff = align4(wOff + wSize)
                 let sSize = scales.sizeBytes
-                let bOff = sOff + sSize
+                let bOff = align4(sOff + sSize)
                 let bSize = biases.sizeBytes
                 fileCursor = bOff + bSize
 
