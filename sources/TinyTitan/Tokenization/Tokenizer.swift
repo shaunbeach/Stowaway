@@ -387,8 +387,8 @@ public struct GFTokenizer: @unchecked Sendable {
     static func stripComments(_ template: String) -> String {
         guard template.contains("{#-") || template.contains("-#}") else { return template }
         var result = template
-        for (pattern, replacement) in [(#"\{\s+\{#-"#, "{ {#"), (#"([^\{])\s*\{#-"#, "$1{#"),
-                                       (#"^\s*\{#-"#, "{#"), (#"-#\}\s*"#, "#}")] {
+        for (pattern, replacement) in [(#"^\s*\{#-"#, "{#"), (#"\{\s+\{#-"#, "{ {#"),
+                                       (#"([^\{\s])\s*\{#-"#, "$1{#"), (#"-#\}\s*"#, "#}")] {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return template }
             result = regex.stringByReplacingMatches(
                 in: result, range: NSRange(result.startIndex..., in: result), withTemplate: replacement)
