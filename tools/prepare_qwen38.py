@@ -90,8 +90,18 @@ def endpoint_base(endpoint: str) -> str:
 GROUP_SIZE = 64
 BITS_4, BITS_8 = 4, 8
 # indexer_n_heads * indexer_head_dim from the config; the remainder of
-# index_qk_proj's rows are the key projection.
+# index_qk_proj's rows are the key projection. 512 is Qwen3.8-Flash-Next's
+# (4 x 128); `configure_geometry` sets it from the checkpoint being converted,
+# so another size of the architecture splits at its own row.
 INDEXER_QUERY_ROWS = 512
+
+
+def configure_geometry(text_config: dict) -> None:
+    """Take the per-checkpoint sizes this converter splits by from its config."""
+    global INDEXER_QUERY_ROWS
+    heads, dim = text_config.get("indexer_n_heads"), text_config.get("indexer_head_dim")
+    if isinstance(heads, int) and isinstance(dim, int) and heads > 0 and dim > 0:
+        INDEXER_QUERY_ROWS = heads * dim
 OUTPUT_SHARD_BYTES = 4 << 30
 
 # --- PLE constants, per the transformers reference -------------------------
@@ -1146,6 +1156,10 @@ def main() -> int:
         return 0
 
     if args.plan or not args.output:
+        try:
+            configure_geometry(fetch_json(args.config, "config.json")["text_config"])
+        except (Exception, SystemExit):  # noqa: BLE001 - a listing; never fail the plan over it
+            pass  # the plan is a listing; Flash-Next's split stands in
         plan(index, args.bits)
         return 0
 
@@ -1176,6 +1190,7 @@ def main() -> int:
 
     config = fetch_json(args.config, "config.json")
     text_config = config["text_config"]
+    configure_geometry(text_config)
     work = args.work or (args.output.parent / "qwen38-shards")
     work.mkdir(parents=True, exist_ok=True)
     args.output.mkdir(parents=True, exist_ok=True)

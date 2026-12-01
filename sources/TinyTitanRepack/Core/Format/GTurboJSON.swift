@@ -23,15 +23,10 @@ enum GTurboJSON {
         var routedExpert: Int
     }
 
-    static func encodeManifest(plan: RepackPlan,
-                                      modelID: String,
-                                      sourceSnapshotHash: String,
-                                      files: [(relativePath: String, info: FileEntry)],
-                                      expertsPerLayer: Int,
-                                      numLayers: Int,
-                                      expertStride: UInt64,
-                                      bitWidths: QuantBitWidths) throws -> Data {
-        let arch = plan.arch
+    /// The manifest's `arch` object for `arch`: what the runtime reads the
+    /// geometry back from (`ArchConfig.qwen4Exp(manifest:)` for the Qwen4-Exp
+    /// family, the cross-check against a preset for the others).
+    static func archObject(arch: ArchInfo) -> [String: Any] {
         var archDict: [String: Any] = [
             "hiddenSize": arch.hiddenSize,
             "ffnIntermediate": arch.intermediateSize,
@@ -99,6 +94,18 @@ enum GTurboJSON {
             archDict["hcCount"] = arch.hcCount
             archDict["quantGroupSize"] = arch.quantGroupSize
         }
+        return archDict
+    }
+
+    static func encodeManifest(plan: RepackPlan,
+                                      modelID: String,
+                                      sourceSnapshotHash: String,
+                                      files: [(relativePath: String, info: FileEntry)],
+                                      expertsPerLayer: Int,
+                                      numLayers: Int,
+                                      expertStride: UInt64,
+                                      bitWidths: QuantBitWidths) throws -> Data {
+        let archDict = archObject(arch: plan.arch)
         let quantDict = quantObject(plan: plan, bitWidths: bitWidths)
 
         var filesDict: [String: Any] = [:]
