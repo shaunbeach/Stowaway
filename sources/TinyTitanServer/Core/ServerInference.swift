@@ -1751,7 +1751,16 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 kind: .decoderFinish,
                 cause: .classify(error))
         }
-        if needsToolTemplate, result.reason == .toolCalls, state.output.calls.isEmpty {
+        // A malformed call came back as text (`UnparsedToolCall`): the turn
+        // closed its markers, so the stop reason says tool call, and the empty
+        // call list is explained rather than an orphan.
+        let unparsedCalls = state.decoder.unparsedToolCalls
+        for (index, call) in unparsedCalls.enumerated() {
+            FileHandle.standardError.write(Data((UnparsedToolCallLog.line(
+                call, index: index, dialect: "\(renderTokenizer.dialect)") + "\n").utf8))
+        }
+        if needsToolTemplate, result.reason == .toolCalls, state.output.calls.isEmpty,
+           unparsedCalls.isEmpty {
             throw structuredFailure(kind: .orphanToolResponse, cause: .none)
         }
         state.output.finish()
@@ -1792,7 +1801,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             calls: calls,
             result: result,
             stopStringFiltered: state.output.isStopped,
-            imageDigests: imageDigests)
+            imageDigests: imageDigests,
+            // The KV holds the call's marker tokens, the reported content only
+            // its body: an entry would describe a turn the client never sees
+            // and cannot send back, so this one is not kept.
+            publishable: unparsedCalls.isEmpty)
         completed = true
         return ServerCompletion(
             content: content,
@@ -1831,7 +1844,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         calls: [ParsedToolCall],
         result: RawDecodeResult,
         stopStringFiltered: Bool,
-        imageDigests: [String] = []
+        imageDigests: [String] = [],
+        publishable: Bool = true
     ) {
         if mtpDecoder != nil {
             // Native MTP keeps a second KV stream. Until both states are
@@ -1839,7 +1853,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             promptCache.invalidate()
             activePromptCacheEntryID = nil
         } else if promptCacheMode == .singlePrefix {
-            let publication = promptCache.publish(
+            let publication = !publishable ? nil : promptCache.publish(
                 domain: promptCacheDomain,
                 request: cacheRequest,
                 content: content,
@@ -1850,7 +1864,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             if publication == nil { promptCache.invalidate() }
         } else if promptCacheMode == .multiPrefix {
             let previousActive = activePromptCacheEntryID
-            if let publication = promptCache.publish(
+            if publishable, let publication = promptCache.publish(
                 domain: promptCacheDomain,
                 request: cacheRequest,
                 content: content,

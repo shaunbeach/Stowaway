@@ -243,3 +243,43 @@ struct StructuredOutputFailure: Error, CustomDebugStringConvertible, Sendable {
     }
 }
 
+
+/// The log line for a tool call whose body did not parse
+/// (`UnparsedToolCall`). The request still succeeds, so this line is the only
+/// place the server says why a turn that looked like a tool call came back as
+/// text, and it carries the text itself: a hash says two failures differ, not
+/// what the model got wrong.
+///
+/// The body is written as one JSON string so the line stays one line. A long
+/// body keeps its head and tail; a parse error is as likely at the end (a
+/// missing brace) as near the start (a bad key).
+enum UnparsedToolCallLog {
+    static let headBytes = 6 * 1024
+    static let tailBytes = 2 * 1024
+
+    static func line(_ call: UnparsedToolCall, index: Int, dialect: String) -> String {
+        let bytes = Array(call.text.utf8)
+        let shown: String
+        if bytes.count <= headBytes + tailBytes {
+            shown = call.text
+        } else {
+            let omitted = bytes.count - headBytes - tailBytes
+            shown = String(decoding: bytes.prefix(headBytes), as: UTF8.self)
+                + "…[\(omitted) bytes omitted]…"
+                + String(decoding: bytes.suffix(tailBytes), as: UTF8.self)
+        }
+        return "Stowaway tool_call unparsed index=\(index) dialect=\(dialect) "
+            + "cause=malformed bytes=\(bytes.count) "
+            + "action=returned_as_text text=\(jsonString(shown))"
+    }
+
+    private static func jsonString(_ text: String) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let data = try? encoder.encode(text),
+              let quoted = String(data: data, encoding: .utf8) else {
+            return "\"\""
+        }
+        return quoted
+    }
+}
