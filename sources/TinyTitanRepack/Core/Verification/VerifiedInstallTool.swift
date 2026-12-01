@@ -62,13 +62,20 @@ public enum VerifiedInstallTool {
             }
             // All reads go through the root-anchored openat chain with
             // O_NOFOLLOW at every level (no symlink escapes) and the
-            // descriptor's type is verified after open.
-            let actualSize = try access.fileSize(relativePath)
+            // descriptor's type is verified after open. The one exception is
+            // an n-gram table kept on another drive: the install's sidecar
+            // names it, and it is opened with O_NOFOLLOW and hashed against
+            // the same manifest digest (`NgramTableLocation`).
+            let external = relativePath == NgramTableLocation.tableFile
+                ? try externalNgramTable(access: access) : nil
+            let actualSize = try external.map { try regularFileSize($0) } ?? access.fileSize(relativePath)
             guard actualSize == entry.size else {
                 throw RepackError.configurationInvalid(
                     detail: "\(relativePath) size \(actualSize) != manifest \(entry.size)")
             }
-            let actualSha = try access.hash(relativePath, noCache: true)
+            let actualSha = try external.map {
+                try Sha256Stream.hashFile(path: $0, tileBytes: 4 << 20, noCache: true, noFollow: true)
+            } ?? access.hash(relativePath, noCache: true)
             guard actualSha.lowercased() == entry.sha256.lowercased() else {
                 throw RepackError.configurationInvalid(detail: "\(relativePath) SHA mismatch")
             }
@@ -470,10 +477,25 @@ public enum VerifiedInstallTool {
         }
     }
 
+    /// The n-gram table's external path when the install keeps it elsewhere
+    /// (no `ngram_table.bin` of its own, a sidecar naming it); nil otherwise.
+    private static func externalNgramTable(access: GTurboDirectoryAccess) throws -> String? {
+        guard let path = try NgramTableLocation.resolve(installDirectory: access.rootPath),
+              path != access.rootPath + "/" + NgramTableLocation.tableFile else { return nil }
+        return path
+    }
+
+    private static func regularFileSize(_ path: String) throws -> UInt64 {
+        let fd = try Posix.openReadNoFollow(path)
+        defer { close(fd) }
+        return UInt64(try Posix.fileSize(fd: fd, path: path))
+    }
+
     private static func findUnexpectedEntries(access: GTurboDirectoryAccess,
                                               manifest: Manifest) throws -> [String] {
         let declaredFiles = Set(manifest.files.keys)
-            .union(["manifest.json", VerifiedInstallReceiptWriter.fileName])
+            .union(["manifest.json", VerifiedInstallReceiptWriter.fileName,
+                    NgramTableLocation.sidecarFile])
         var allowed = declaredFiles
         for path in declaredFiles {
             var parts = path.split(separator: "/").map(String.init)

@@ -72,7 +72,8 @@ public final class NgramTableReader: @unchecked Sendable {
         guard rowDim > 0, rowCount > 0 else {
             throw Failure.invalidGeometry(rowDim: rowDim, rowCount: rowCount)
         }
-        let opened = open(path, O_RDONLY)
+        // No symbolic link, like every other read of an install.
+        let opened = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
         guard opened >= 0 else {
             throw Failure.openFailed(path: path, errno: errno)
         }

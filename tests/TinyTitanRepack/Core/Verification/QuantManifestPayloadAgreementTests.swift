@@ -91,6 +91,48 @@ import TinyTitanFormat
         #expect(result.fileCount > 0)
     }
 
+    /// An n-gram table kept on another drive (`ngram_table.location`) is
+    /// hashed against the manifest like the install's own files: the right
+    /// table verifies, a different one of the same size does not, and the
+    /// sidecar is not reported as an unexpected entry.
+    @Test func aTableOnAnotherDriveIsVerifiedAgainstTheManifest() async throws {
+        let root = temporaryRoot("ngram-elsewhere-verify")
+        let snapshot = (root as NSString).appendingPathComponent("snapshot")
+        let output = (root as NSString).appendingPathComponent("model.gturbo")
+        let table = (root as NSString).appendingPathComponent("elsewhere.ngram_table.bin")
+        try? FileManager.default.removeItem(atPath: root)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        _ = try SyntheticSnapshot.buildQwen(at: snapshot, weightBits: 4)
+        try writeTokenizerFiles(at: snapshot)
+        _ = try await RemoteStreamingRepacker.runLocalSnapshot(
+            options: LocalSnapshotRepackOptions(
+                inputSnapshotDir: snapshot, outputDir: output,
+                modelID: "synthetic-qwen-4bit", minFreeReserveBytes: 0))
+
+        let bytes = Data((0..<4096).map { UInt8($0 % 251) })
+        try bytes.write(to: URL(fileURLWithPath: table))
+        var manifest = try readManifestObject(at: output)
+        var files = try #require(manifest["files"] as? [String: Any])
+        var digest = Sha256Stream()
+        bytes.withUnsafeBytes { digest.update($0) }
+        files["ngram_table.bin"] = ["size": bytes.count, "sha256": digest.finalizeHexString()]
+        manifest["files"] = files
+        try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys])
+            .write(to: URL(fileURLWithPath: (output as NSString).appendingPathComponent("manifest.json")))
+        try (table + "\n").write(toFile: (output as NSString).appendingPathComponent("ngram_table.location"),
+                                 atomically: true, encoding: .utf8)
+
+        let result = try VerifiedInstallTool.run(options: VerifyInstallOptions(inputGTurbo: output))
+        #expect(result.unexpectedEntries.isEmpty)
+
+        var other = bytes
+        other[0] ^= 0xFF
+        try other.write(to: URL(fileURLWithPath: table))
+        #expect(throws: (any Error).self) {
+            try VerifiedInstallTool.run(options: VerifyInstallOptions(inputGTurbo: output))
+        }
+    }
+
     /// Tampering with a width in the manifest must fail verification.
     ///
     /// The byte comparison is what makes the check independent of the writer:
