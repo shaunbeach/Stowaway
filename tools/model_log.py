@@ -110,7 +110,10 @@ def describe(e: dict) -> str:
     if action == "note":
         return e.get("text", "")
     if action == "add":
-        src = e.get("repo", "")
+        if not e.get("repo"):
+            # The closing line names what was made, not where from.
+            return " ".join(x for x in (e.get("name", ""), e.get("path", "")) if x)
+        src = e["repo"]
         if e.get("gguf_file"):
             src += f" ({e['gguf_file']})"
         dest = e.get("to", "")

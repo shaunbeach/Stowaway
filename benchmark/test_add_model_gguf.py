@@ -359,6 +359,11 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertEqual(install["source"], f"{REPO}/Inkling-2-Mini-UD-Q4_K_XL.gguf")
         self.assertIn("manifest_sha256", install)
         self.assertNotIn("replaced", install)
+        # The table names what the closing line made.
+        shown = subprocess.run([sys.executable, str(ROOT / "tools" / "model_log.py"), "show",
+                                str(self.history)], text=True, capture_output=True).stdout
+        last = shown.strip().splitlines()[-1]
+        self.assertRegex(last, r"add\s+ok\s+inkling-2-mini-ud-q4_k_xl /")
 
     def test_a_check_records_nothing(self) -> None:
         self.json_run("--check-only")
