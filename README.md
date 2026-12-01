@@ -218,7 +218,10 @@ calibrated 4-bit and 0.073 for the plain MLX 4-bit, with experts 84% of the
 4-bit size. Gemma 4 26B-A4B (Unsloth, KLD against the Q8_0 GGUF inside a
 chat turn): UD-Q4_K_S 0.056 and UD-IQ4_XS 0.130, against 0.657 for the MLX
 4-bit install; on the internal SSD IQ4_XS decodes 15-16% under the MLX install
-(16.4 against 19.8 tok/s warm) and Q4_K_S 35-38% under it. [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the details and
+(16.4 against 19.8 tok/s warm) and Q4_K_S 35-38% under it. Stowaway agrees with
+llama.cpp on the same file: 99.0% same top token in chat turns
+([docs/parity.md](docs/parity.md), which also checks chat templates against
+transformers). [docs/gguf-import-plan.md](docs/gguf-import-plan.md) has the details and
 what is still open.
 
 ### MiniCPM-V 4.7 and LFM2.5

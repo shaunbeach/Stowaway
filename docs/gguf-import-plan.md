@@ -170,7 +170,9 @@ against the MLX install's 3.4 MB.
 Quality. Gemma 4 is an instruct model, and on raw wikitext it is out of its
 regime: llama.cpp's own Q8_0 scores PPL 23,709 there, and this importer's
 Q8_0 against llama.cpp's (same weights) already gives mean KLD 0.53, so small
-numeric differences swamp a raw-text comparison. Measured instead inside the
+numeric differences swamp a raw-text comparison. In a chat turn Stowaway and
+llama.cpp agree on the same file (UD-IQ4_XS): 99.0% same top token over 604
+positions, top-10 KL 0.002 ([parity.md](parity.md)). Measured inside the
 model's turn of a chat-templated conversation (`TinyTitanBench kvdump` /
 `kvscore`, 4,096-token window, the last 1,536 positions scored, 8-bit KV,
 HotRod off), against this importer's Q8_0:
