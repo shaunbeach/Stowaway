@@ -102,6 +102,27 @@ struct StructuredOutputDiagnosticsTests {
         #expect(!diagnostics.prefillAccountingMatches)
     }
 
+    @Test func unparsedCallLogsItsTextOnOneLine() {
+        let call = UnparsedToolCall(text: "{\"name\":\"write\",\"args\":{\"path\":\"a/b\",\n\"text\":\"x\"")
+        let line = UnparsedToolCallLog.line(call, index: 0, dialect: "inkling")
+        #expect(!line.contains("\n"))
+        #expect(line == "Stowaway tool_call unparsed index=0 dialect=inkling cause=malformed "
+            + "bytes=\(call.text.utf8.count) action=returned_as_text "
+            + #"text="{\"name\":\"write\",\"args\":{\"path\":\"a/b\",\n\"text\":\"x\"""#)
+    }
+
+    @Test func longUnparsedCallKeepsHeadAndTail() {
+        let head = String(repeating: "h", count: UnparsedToolCallLog.headBytes)
+        let middle = String(repeating: "m", count: 5000)
+        let tail = String(repeating: "t", count: UnparsedToolCallLog.tailBytes)
+        let line = UnparsedToolCallLog.line(
+            UnparsedToolCall(text: head + middle + tail), index: 2, dialect: "chatml")
+        #expect(line.contains("index=2 dialect=chatml"))
+        #expect(line.contains("bytes=\(head.utf8.count + 5000 + tail.utf8.count)"))
+        #expect(line.contains("\"" + head + "…[5000 bytes omitted]…" + tail + "\""))
+        #expect(!line.contains("mm"))
+    }
+
     private func makeDiagnostics(prefillTokens: Int = 3)
         -> StructuredOutputFailureDiagnostics {
         let renderedPrompt: [Int32] = [8, 10, 11, 12]
