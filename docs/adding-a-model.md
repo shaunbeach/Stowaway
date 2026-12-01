@@ -43,7 +43,8 @@ lists the JSON events.
 Installs then live wherever you put them, and `tools/model_manager.sh` keeps a
 small internal drive workable: `list` shows every model on every location with
 its size, free space and whether its receipt matches its folder; `move`, `swap`
-and `delete` do the rest. A move copies, re-verifies and re-issues the receipt
+and `delete` do the rest, and `log` shows the history both tools keep of what
+they did (README, *The model history*). A move copies, re-verifies and re-issues the receipt
 at the new place, and only then removes the original (§6 is why that step
 exists). Locations are named folders in `TINYTITAN_MODEL_LOCATIONS`
 (`internal=…;t7=…`; see `tools/lib/model_locations.sh`), and the wizard offers

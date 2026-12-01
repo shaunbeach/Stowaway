@@ -13,6 +13,7 @@ replaced, and the converter's virtualenv is found ready-made in a fake HOME.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import pathlib
@@ -105,8 +106,11 @@ class AddModelTests(unittest.TestCase):
             TINYTITAN_HF_BASE="http://127.0.0.1:9",
             # Plenty of room on both named locations, whatever this Mac has.
             TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;t7=900000000",
+            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            TINYTITAN_LOG_VIA="test",
         )
         self.env.pop("TINYTITAN_PYTHON", None)
+        self.history = self.tmp / "model-log.jsonl"
 
     def run_tool(self, *args: str, extra: dict | None = None,
                  ok: bool = True) -> subprocess.CompletedProcess:
@@ -256,6 +260,48 @@ class AddModelTests(unittest.TestCase):
         error = self.assert_code(self.install("--bits", "4", "--to", "t7", ok=False,
                                               extra={"FAKE_REPACK_FAIL": "1"}), "ADD-INSTALL")
         self.assertFalse(error["resumable"])
+        start, end = self.entries()
+        self.assertEqual((start["action"], start["result"]), ("add", "started"))
+        self.assertEqual((end["op"], end["result"]), (start["op"], "failed"))
+        self.assertTrue(end["reason"].startswith("ADD-INSTALL: "), end)
+
+    # --- the model history ----------------------------------------------------
+
+    def entries(self) -> list[dict]:
+        if not self.history.exists():
+            return []
+        return [json.loads(line) for line in self.history.read_text().splitlines()]
+
+    def test_a_run_is_recorded_install_by_install(self) -> None:
+        self.install("--bits", "both", "--to", "t7", "--name", "my-tune")
+        lines = self.entries()
+        self.assertEqual([(e["action"], e["result"]) for e in lines],
+                         [("add", "started"), ("install", "ok"), ("install", "ok"),
+                          ("staging", "deleted"), ("add", "ok")])
+        self.assertEqual({e["op"] for e in lines}, {lines[0]["op"]})
+        self.assertEqual(lines[0]["repo"], "example/Qwen3.6-35B-A3B-Tune")
+        self.assertEqual(lines[0]["bits"], "4 8")
+        self.assertEqual(lines[0]["location"], "t7")
+        for e, w in zip(lines[1:3], (4, 8)):
+            dest = self.external / f"my-tune_{w}Bit"
+            self.assertEqual((e["path"], e["bits"], e["location"]), (str(dest), w, "t7"))
+            self.assertEqual(e["manifest_sha256"],
+                             hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest())
+            self.assertEqual((e["via"], e["tool"]), ("test", "add_model"))
+        self.assertEqual(lines[3]["path"], str(self.tmp / "ext" / "add-model-staging" / "my-tune"))
+
+    def test_kept_staging_and_a_rerun_are_recorded(self) -> None:
+        self.install("--bits", "4", "--to", "t7", "--keep-staging")
+        self.install("--bits", "4", "--to", "t7")
+        results = [(e["action"], e["result"]) for e in self.entries()]
+        self.assertEqual(results[:4], [("add", "started"), ("install", "ok"),
+                                       ("staging", "kept"), ("add", "ok")])
+        self.assertIn(("install", "skipped"), results[4:])
+
+    def test_a_check_or_dry_run_records_nothing(self) -> None:
+        self.run_tool("example/x", "--check-only", "--progress", "json")
+        self.install("--bits", "4", "--to", "t7", "--dry-run")
+        self.assertEqual(self.entries(), [])
 
     def test_every_code_is_documented(self) -> None:
         codes = set()
