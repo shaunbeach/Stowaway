@@ -1,0 +1,11 @@
+# prompt:      A train leaves at 9:40 and travels 210 km at 84 km/h, stops for 25 minutes, then travels another 96 km at 64 km/h. At what time does it arrive? Work it out step by step.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen38-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      853abf7d
+---
+
+
+Let's break this down step by step. First, calculate the time taken for the first part of the journey: \( \text{Time} = \frac{\text{Distance}}{\text{Speed}} = \frac{210}{84} = 2.5 \) hours, which is 2 hours and 30 minutes. The train arrives at 12:10 after the first leg. Next, add the 25-minute stop, so the train departs again at 12:35. Now, calculate the time for the second part of the journey: \( \
