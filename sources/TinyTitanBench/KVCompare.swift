@@ -197,7 +197,7 @@ enum KVCompare {
         withUnsafeBytes(of: Int32(truncatingIfNeeded: value).littleEndian, Array.init)
     }
 
-    private static func makeLogits(rows: Int) throws -> MTLBuffer {
+    static func makeLogits(rows: Int) throws -> MTLBuffer {
         guard let buffer = MTLCreateSystemDefaultDevice()?.makeBuffer(
             length: rows * MemoryLayout<Float16>.size, options: .storageModeShared) else {
             throw CompareError.noLogits
@@ -220,7 +220,7 @@ enum KVCompare {
 
     /// The install loaded as the CLI's KL tool loads it, logits head forced,
     /// HotRod off, at `precision`.
-    private static func loadRunner(modelURL: URL, maxContext: Int, precision: KVCachePrecision) throws
+    static func loadRunner(modelURL: URL, maxContext: Int, precision: KVCachePrecision) throws
         -> (RealForwardRunner, Int, Int, PrefillRuntimeConfig) {
         let identity = try ManifestReader.peekIdentity(directoryURL: modelURL)
         let arch = try ArchConfig.resolved(forFamily: identity.family, directoryURL: modelURL)
