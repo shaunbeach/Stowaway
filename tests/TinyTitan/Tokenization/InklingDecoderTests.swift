@@ -70,6 +70,49 @@ struct InklingDecoderTests {
         }
     }
 
+    @Test("Malformed tool-call JSON comes back as text and is recorded")
+    func malformedToolCallBecomesText() throws {
+        guard let tok else { return }
+        let d = try decoder(allowedTools: ["get_weather"])
+        let thinkStartID = try #require(tok.thinkStartID)
+        let endMessageID = try #require(tok.toolCallEndID)
+        let toolCallStartID = try #require(tok.toolCallStartID)
+        let eosID = tok.eosID
+
+        // The shape of the failing Arc turn: a thought closed by
+        // `<|end_message|>`, then a call closed by the same token.
+        _ = try d.consume(tokenID: thinkStartID, delta: "")
+        _ = try d.consume(tokenID: 100, delta: "Edit the file.")
+        _ = try d.consume(tokenID: endMessageID, delta: "")
+        _ = try d.consume(tokenID: toolCallStartID, delta: "")
+        let payload = #"{"name":"get_weather","args":{"city":"Paris"}"# // missing brace
+        for id in tok.encode(payload, addBOS: false) {
+            #expect(try d.consume(tokenID: id, delta: "") == [])
+        }
+        let events = try d.consume(tokenID: endMessageID, delta: "")
+        #expect(events == [.content(payload)])
+        #expect(d.unparsedToolCalls == [UnparsedToolCall(text: payload)])
+        #expect(!d.hasToolCalls)
+        _ = try d.consume(tokenID: eosID, delta: "")
+        try d.finish()
+    }
+
+    @Test("A tool the request did not offer still fails the generation")
+    func unknownToolStillFails() throws {
+        guard let tok else { return }
+        let d = try decoder(allowedTools: ["get_weather"])
+        let toolCallStartID = try #require(tok.toolCallStartID)
+        let endMessageID = try #require(tok.toolCallEndID)
+        _ = try d.consume(tokenID: toolCallStartID, delta: "")
+        for id in tok.encode(#"{"name":"rm_rf","args":{}}"#, addBOS: false) {
+            _ = try d.consume(tokenID: id, delta: "")
+        }
+        #expect(throws: ToolCallParserError.unknownTool("rm_rf")) {
+            _ = try d.consume(tokenID: endMessageID, delta: "")
+        }
+        #expect(d.unparsedToolCalls.isEmpty)
+    }
+
     @Test("Non-tool response with message_model streams cleanly")
     func nonToolResponse() throws {
         guard let tok else { return }

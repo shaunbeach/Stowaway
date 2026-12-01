@@ -98,6 +98,34 @@ struct ChatMLDecoderTests {
         }
     }
 
+    @Test("A call whose body does not parse comes back as text, not an error")
+    func malformedBodyBecomesText() throws {
+        let d = decoder()
+        let events = try feed(
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</tool_call>",
+            into: d)
+        #expect(visibleText(events) == "<function=get_weather>\n<parameter=city>\nParis")
+        #expect(!events.contains { if case .toolCall = $0 { return true } else { return false } })
+        #expect(d.unparsedToolCalls == [UnparsedToolCall(
+            text: "\n<function=get_weather>\n<parameter=city>\nParis\n")])
+        #expect(!d.hasToolCalls)
+        try d.finish()
+    }
+
+    @Test("A good call after an unparsed one still parses")
+    func goodCallAfterMalformed() throws {
+        let d = decoder()
+        _ = try feed("<tool_call>\nnot a call\n</tool_call>", into: d)
+        let events = try feed(
+            "<tool_call>\n<function=get_weather>\n</function>\n</tool_call>", into: d)
+        #expect(events == [.toolCall(ParsedToolCall(
+            id: "call_fixed", name: "get_weather",
+            arguments: .object([:]), argumentsJSON: "{}"))])
+        #expect(d.unparsedToolCalls.count == 1)
+        #expect(d.hasToolCalls)
+        try d.finish()
+    }
+
     @Test("Nested tool-call start is malformed")
     func nestedToolCallStart() throws {
         let d = decoder()

@@ -16,6 +16,21 @@ public enum StructuredAssistantEvent: Equatable, Sendable {
     }
 }
 
+/// A tool call the model opened and closed but whose body did not parse.
+///
+/// A malformed body is the model's mistake, not the server's, and failing the
+/// whole request for it (a 500 the client shows as "generation failed") cost
+/// an agent its turn and left nothing to recover from: Inkling 2 under Arc's
+/// supervise mode wrote ~180 tokens of tool-call JSON that did not decode, and
+/// the step died with no trace of what it said. The decoder now hands the body
+/// back as visible text, so the client and the model see what was attempted,
+/// and keeps it here for the server's log. Nothing runs: an unparsed call is
+/// never reported as a call.
+public struct UnparsedToolCall: Equatable, Sendable {
+    /// The call's body as the model wrote it, without its markers.
+    public let text: String
+}
+
 /// unchecked-invariant: one decoder per generation, driven only from that
 /// generation's task. Its channel/tool-token state is a running parse of a
 /// single token stream and would be meaningless shared, so exclusive
@@ -43,6 +58,8 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     private var label = ""
     private var emittedCalls = 0
     private var failed = false
+    /// Calls whose body did not parse, in order; see `UnparsedToolCall`.
+    public private(set) var unparsedToolCalls: [UnparsedToolCall] = []
     private var inklingToolHeader = ""
     private var afterMessageModel = false
     private let inklingMessageModelID: Int32?
@@ -196,8 +213,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 emittedCalls += 1
                 return events + [.toolCall(call)]
             } catch {
-                failed = true
-                throw error
+                return events + (try unparsed(text, error))
             }
         }
         if tokenID == tokenizer.toolResponseID || tokenID == tokenizer.toolResponseEndID {
@@ -291,8 +307,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
-                failed = true
-                throw error
+                return try unparsed(text, error)
             }
         }
         // Appended in place: a local copy (`var tokens = toolTokens`) left the
@@ -397,8 +412,7 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
-                failed = true
-                throw error
+                return try unparsed(text, error)
             }
         }
         guard var tokens = toolTokens else { return nil }
@@ -425,6 +439,25 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             return channelEvents(pending)
         }
         return channelEvents(text)
+    }
+
+    /// A closed tool call whose body failed to parse. A malformed body comes
+    /// back as visible text and is recorded (`UnparsedToolCall`); any other
+    /// parser error -- a tool the request did not offer, an oversized body --
+    /// still fails the generation, as do the structural errors (a nested
+    /// start, an end with no start, an unterminated call), which say the
+    /// token stream itself is wrong rather than one call's text.
+    private func unparsed(_ text: String, _ error: Error) throws -> [StructuredAssistantEvent] {
+        guard let parserError = error as? ToolCallParserError,
+              parserError == .malformed else {
+            failed = true
+            throw error
+        }
+        unparsedToolCalls.append(UnparsedToolCall(text: text))
+        // Visible whatever channel is open: the point is that the client
+        // shows it, and a call is never written inside a thought.
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return body.isEmpty ? [] : [.content(body)]
     }
 
     private func boundaryPrefix(_ delta: String, marker: String) throws -> String {
