@@ -367,4 +367,25 @@ struct TokenizerFolderResolutionTests {
         #expect(sanitized.contains("other | tojson(indent=2)"))
         #expect(sanitized.contains("clean | tojson -}}"))
     }
+
+    /// swift-jinja has no whitespace control on comments, so the sanitizer
+    /// applies a comment's dashes itself and leaves the comment. Gemma 4's
+    /// template has a blank line between `{%- endif %}` and `{#- Pre-scan
+    /// ... -#}`, which reached every prompt as a newline after `<bos>` that
+    /// transformers and llama.cpp never render.
+    @Test("Comment dashes strip whitespace as Jinja's do")
+    func sanitizeChatTemplateComments() {
+        let cases: [(String, String)] = [
+            ("{%- endif %}\n\n{#- Pre-scan -#}\n{%- set x = 1 -%}", "{%- endif %}{# Pre-scan #}{%- set x = 1 -%}"),
+            ("A {# plain #} B", "A {# plain #} B"),
+            ("A\n  {#- left only #}\nB", "A{# left only #}\nB"),
+            ("A\n{# right only -#}\n  B", "A\n{# right only #}B"),
+            ("{\n{#- c -#}x", "{ {# c #}x"),
+            ("  {#- at the start -#}\n{{- bos_token -}}", "{# at the start #}{{- bos_token -}}"),
+            ("no comments {{ x }}", "no comments {{ x }}"),
+        ]
+        for (input, expected) in cases {
+            #expect(GFTokenizer.sanitizeChatTemplate(input) == expected, "\(input.debugDescription)")
+        }
+    }
 }

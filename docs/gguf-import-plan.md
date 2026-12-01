@@ -170,7 +170,9 @@ against the MLX install's 3.4 MB.
 Quality. Gemma 4 is an instruct model, and on raw wikitext it is out of its
 regime: llama.cpp's own Q8_0 scores PPL 23,709 there, and this importer's
 Q8_0 against llama.cpp's (same weights) already gives mean KLD 0.53, so small
-numeric differences swamp a raw-text comparison. Measured instead inside the
+numeric differences swamp a raw-text comparison. In a chat turn Stowaway and
+llama.cpp agree on the same file (UD-IQ4_XS): 99.0% same top token over 604
+positions, top-10 KL 0.002 ([parity.md](parity.md)). Measured inside the
 model's turn of a chat-templated conversation (`TinyTitanBench kvdump` /
 `kvscore`, 4,096-token window, the last 1,536 positions scored, 8-bit KV,
 HotRod off), against this importer's Q8_0:
@@ -195,8 +197,20 @@ IQ4_XS's smaller experts buy back its 1.1 GB larger resident floor (the same
 72 slots); warm decode is 12% under the MLX install because the 8-bit
 attention, dense MLP and tied head read twice the resident bytes a token.
 Q4_K_S's 3.4 MB experts beside that floor land on the 48-slot rung, and on
-the T7 the misses dominate; it is the most accurate of the three. Not yet
-measured on the internal SSD (2.2 GB/s), where misses cost a third as much.
+the T7 the misses dominate; it is the most accurate of the three.
+
+The same test on the internal SSD (2.2 GB/s; installs copied there, receipts
+re-issued, same protocol):
+
+| Install | Slots | Cold decode | Warm decode | Prefill |
+|---|---|---|---|---|
+| MLX 4-bit | 72 | 16.2 / 16.4 tok/s | 20.0 / 19.6 | 17.0 / 17.0 s |
+| UD-IQ4_XS | 72 | 13.9 / 13.6 | 16.4 / 16.4 | 17.3 / 17.3 s |
+| UD-Q4_K_S | 48 | 10.8 / 10.4 | 12.4 / 12.0 | 17.7 / 17.8 s |
+
+IQ4_XS is 15-16% under the MLX install there (cold and warm), Q4_K_S 35-38%:
+with misses cheaper, the 8-bit resident weights' extra bytes a token show
+fully, and Q4_K_S still pays for its 48 slots.
 
 Files: `/Volumes/T7/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's drive
 (the llama.cpp reference, the chat text, the dumps and logs).

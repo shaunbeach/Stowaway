@@ -372,6 +372,27 @@ public struct GFTokenizer: @unchecked Sendable {
             result = regex.stringByReplacingMatches(
                 in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "tojson")
         }
+        return stripComments(result)
+    }
+
+    /// Applies a comment's whitespace control (`{#-` strips the whitespace
+    /// before it, `-#}` the whitespace after it) and leaves the comment itself
+    /// to swift-jinja, which renders `{# ... #}` as nothing but implements
+    /// whitespace control only for `{%- -%}` and `{{- -}}`. Without this the
+    /// blank line before Gemma 4's `{#- Pre-scan ... -#}` reached every prompt
+    /// as a newline after `<bos>` (and a second one after a system turn) that
+    /// neither transformers nor llama.cpp renders. Mirrors swift-jinja's own
+    /// handling of `{%-`: a literal `{` before the tag keeps one space, so the
+    /// two cannot merge into `{{`.
+    static func stripComments(_ template: String) -> String {
+        guard template.contains("{#-") || template.contains("-#}") else { return template }
+        var result = template
+        for (pattern, replacement) in [(#"^\s*\{#-"#, "{#"), (#"\{\s+\{#-"#, "{ {#"),
+                                       (#"([^\{\s])\s*\{#-"#, "$1{#"), (#"-#\}\s*"#, "#}")] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return template }
+            result = regex.stringByReplacingMatches(
+                in: result, range: NSRange(result.startIndex..., in: result), withTemplate: replacement)
+        }
         return result
     }
 

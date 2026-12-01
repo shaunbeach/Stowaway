@@ -1,0 +1,186 @@
+[
+ {
+  "id": "capital",
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is the capital of Australia? Answer in one sentence."
+   }
+  ]
+ },
+ {
+  "id": "photosynthesis",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain photosynthesis to a ten-year-old in three sentences."
+   }
+  ]
+ },
+ {
+  "id": "python-fib",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a Python function that returns the n-th Fibonacci number iteratively, with a docstring."
+   }
+  ]
+ },
+ {
+  "id": "swift-struct",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a Swift struct `Temperature` with a Celsius value and a computed Fahrenheit property."
+   }
+  ]
+ },
+ {
+  "id": "sql",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write an SQL query that returns the five customers with the highest total order value from tables customers(id, name) and orders(id, customer_id, amount)."
+   }
+  ]
+ },
+ {
+  "id": "arith",
+  "messages": [
+   {
+    "role": "user",
+    "content": "A train leaves at 9:40 and arrives at 13:15. How long is the journey? Show the steps."
+   }
+  ]
+ },
+ {
+  "id": "algebra",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Solve for x: 3x + 7 = 2x - 5. Explain each step briefly."
+   }
+  ]
+ },
+ {
+  "id": "haiku",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a haiku about an old lighthouse in winter."
+   }
+  ]
+ },
+ {
+  "id": "email",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a short, polite email asking a colleague to move our Thursday meeting to Friday morning."
+   }
+  ]
+ },
+ {
+  "id": "summary",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Summarize in two sentences: The Industrial Revolution began in Britain in the late 18th century. It brought mechanized textile production, steam power and new iron-making techniques, and it moved much of the population from farms to cities."
+   }
+  ]
+ },
+ {
+  "id": "german",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Translate into German: The weather is nice today, so we are going for a walk by the river."
+   }
+  ]
+ },
+ {
+  "id": "french-q",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Quelle est la différence entre un crocodile et un alligator ? Réponds en deux phrases."
+   }
+  ]
+ },
+ {
+  "id": "list",
+  "messages": [
+   {
+    "role": "user",
+    "content": "List five tips for keeping a houseplant healthy, one line each."
+   }
+  ]
+ },
+ {
+  "id": "debug",
+  "messages": [
+   {
+    "role": "user",
+    "content": "This JavaScript prints 3 three times instead of 0, 1, 2. Why, and how do I fix it?\n\nfor (var i = 0; i < 3; i++) { setTimeout(() => console.log(i), 0); }"
+   }
+  ]
+ },
+ {
+  "id": "compare",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Compare TCP and UDP in a short table with three rows."
+   }
+  ]
+ },
+ {
+  "id": "history",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Who was Ada Lovelace and why is she remembered?"
+   }
+  ]
+ },
+ {
+  "id": "json",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Give me a JSON object describing a book with title, author, year and a list of two genres. Only the JSON."
+   }
+  ]
+ },
+ {
+  "id": "regex",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a regular expression that matches a US ZIP code with an optional four-digit extension, and explain it."
+   }
+  ]
+ },
+ {
+  "id": "story",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Begin a short story in which a cat discovers a door that was not there yesterday."
+   }
+  ]
+ },
+ {
+  "id": "sys-pirate",
+  "messages": [
+   {
+    "role": "system",
+    "content": "You are a helpful assistant who answers like a pirate."
+   },
+   {
+    "role": "user",
+    "content": "How do I boil an egg?"
+   }
+  ]
+ }
+]

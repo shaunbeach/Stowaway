@@ -22,11 +22,14 @@ import TinyTitan
 ///   gdn family: gdn_inproj (baseline), gdn_inproj_xsh, gdn_inproj_r16
 ///   kvdump / kvscore: a teacher-forced comparison of two runtime settings of
 ///   one install (see KVCompare)
+///   parity-tokens / parity-score: teacher-forced agreement with llama.cpp
+///   on the same GGUF (see ParityCompare, tools/llama_parity.py)
 @main
 struct TinyTitanBench {
 
     static func main() throws {
         if try KVCompare.runCommand(CommandLine.arguments) { return }
+        if try ParityCompare.runCommand(CommandLine.arguments) { return }
         let kernelName = CommandLine.arguments.count > 1
             ? CommandLine.arguments[1] : "baseline"
         let iterations = CommandLine.arguments.count > 2
