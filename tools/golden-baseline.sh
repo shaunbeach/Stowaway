@@ -53,17 +53,23 @@ CLI="${GOLDEN_CLI:-$ROOT/.build/release/TinyTitanCLI}"
 SERVER="$ROOT/.build/release/TinyTitanServer"
 LAUNCHER="$ROOT/tools/server_launcher.sh"
 
-# The launcher resolves a model key or the catalog id the server advertises
-# (`<modelID>_<bits>-Bit`), not a directory, so read the id the install itself
-# declares. python3 is already a dependency of this script.
+# The launcher resolves a model key or the catalog id the server advertises,
+# not a directory, so ask the server's own catalog which id names this
+# install. Rebuilding the id here from the manifest (`<modelID>_<bits>-Bit`)
+# went wrong whenever the server normalises the name: it drops a quantization
+# suffix the manifest already spells (`qwen3.6-35b-a3b-4bit` is served as
+# `qwen3.6-35b-a3b_4-Bit`) and an organisation prefix, so the launcher refused
+# the id and the check never started.
 catalog_id_for() {
-  python3 - "$1" <<'PY'
-import json, pathlib, sys
-manifest = pathlib.Path(sys.argv[1]) / "manifest.json"
-data = json.loads(manifest.read_text())
-bits = data["quant"]["routedExpert"]["weightBits"]
-print(f'{data["modelID"]}_{bits}-Bit')
-PY
+  "$SERVER" --catalog --models-dir "$(dirname "$1")" 2>/dev/null | python3 -c '
+import json, os, sys
+want = os.path.realpath(sys.argv[1])
+for entry in json.load(sys.stdin).get("models", []):
+    if os.path.realpath(entry.get("path", "")) == want:
+        print(entry["id"])
+        sys.exit(0)
+sys.exit(1)
+' "$1"
 }
 # A baseline is valid for one machine (see SCOPE), so each Mac keeps its own
 # folder, named by `hw.model`: upstream's M3 files are under Mac15,3/.
