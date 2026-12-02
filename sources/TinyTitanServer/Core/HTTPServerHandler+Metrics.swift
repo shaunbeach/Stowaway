@@ -42,6 +42,18 @@ extension ServerHTTPHandler {
         return timings
     }
 
+    /// Runs one request's generation with its progress listed under
+    /// `in_flight` in `/metrics` until it returns or throws. The session finds
+    /// the progress object through `GenerationProgress.current`.
+    func trackingProgress<T>(id: String,
+                             _ generation: () async throws -> T) async throws -> T {
+        let progress = metrics.inFlight.begin(id: id, model: responseModelID)
+        defer { metrics.inFlight.end(progress) }
+        return try await GenerationProgress.$current.withValue(progress) {
+            try await generation()
+        }
+    }
+
     /// `GET /metrics`: lifetime totals, the coordinator's live queue, memory,
     /// and the last `ServerMetrics.recentLimit` requests with their timings.
     func handleMetrics(context: ChannelHandlerContext) {
