@@ -69,11 +69,13 @@ extension ServerHTTPHandler {
                         phaseState.set("generating")
                         ServerLog.generating(id: responseID)
                         let admittedAt = ContinuousClock.now
-                        return (try await self.backend.generate(request) { event in
-                            guard request.stream, let outbox else { return }
-                            self.enqueueChatEvent(event, id: responseID, created: created,
-                                                  streamState: streamState,
-                                                  outbox: outbox, context: contextBox.value)
+                        return (try await self.trackingProgress(id: responseID) {
+                            try await self.backend.generate(request) { event in
+                                guard request.stream, let outbox else { return }
+                                self.enqueueChatEvent(event, id: responseID, created: created,
+                                                      streamState: streamState,
+                                                      outbox: outbox, context: contextBox.value)
+                            }
                         }, admittedAt)
                     }
                     let timings = self.settleRequest(

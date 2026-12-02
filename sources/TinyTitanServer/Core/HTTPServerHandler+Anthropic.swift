@@ -136,21 +136,23 @@ extension ServerHTTPHandler {
                         phaseState.set("generating")
                         ServerLog.generating(id: messageID)
                         let admittedAt = ContinuousClock.now
-                        return (try await self.backend.generate(request) { event in
-                            guard request.stream, let outbox else { return }
-                            switch event {
-                            case .content(let text):
-                                self.enqueueAnthropicDelta(
-                                    .text, text, blockState: blockState,
-                                    outbox: outbox, context: contextBox.value)
-                            case .reasoning(let text):
-                                self.enqueueAnthropicDelta(
-                                    .thinking, text, blockState: blockState,
-                                    outbox: outbox, context: contextBox.value)
-                            case .toolCall(let call):
-                                self.enqueueAnthropicToolUse(
-                                    call, blockState: blockState,
-                                    outbox: outbox, context: contextBox.value)
+                        return (try await self.trackingProgress(id: messageID) {
+                            try await self.backend.generate(request) { event in
+                                guard request.stream, let outbox else { return }
+                                switch event {
+                                case .content(let text):
+                                    self.enqueueAnthropicDelta(
+                                        .text, text, blockState: blockState,
+                                        outbox: outbox, context: contextBox.value)
+                                case .reasoning(let text):
+                                    self.enqueueAnthropicDelta(
+                                        .thinking, text, blockState: blockState,
+                                        outbox: outbox, context: contextBox.value)
+                                case .toolCall(let call):
+                                    self.enqueueAnthropicToolUse(
+                                        call, blockState: blockState,
+                                        outbox: outbox, context: contextBox.value)
+                                }
                             }
                         }, admittedAt)
                     }

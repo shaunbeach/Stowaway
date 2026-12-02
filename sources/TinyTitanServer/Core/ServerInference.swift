@@ -1655,6 +1655,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             cacheRequest: cacheRequest,
             hasImages: !request.images.isEmpty)
         let generationStartedAt = ContinuousClock.now
+        // Read here, on the request's task: the token callback runs inside the
+        // nonisolated completion call and captures the object itself.
+        let progress = GenerationProgress.current
         let result = try await runRawCompletion(
             producer: activeProducer,
             tokenizer: renderTokenizer,
@@ -1668,15 +1671,17 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             checkpoint: systemCheckpoint,
             // A watchdog stop is polled here, between tokens, alongside the
             // stop-string matcher's own flag.
-            shouldStop: { @Sendable in state.shouldStop || watchdogs.wantsStop }) { @Sendable progress in
+            shouldStop: { @Sendable in state.shouldStop || watchdogs.wantsStop }) { @Sendable update in
                 guard state.decodingError == nil else { return }
                 do {
-                    switch progress {
-                    case .prefill:
-                        break
+                    switch update {
+                    case .prefill(let done, let total):
+                        progress?.notePrefill(done: done, total: total)
                     case .token(_, let tokenID, let delta):
                         marks.noteToken()
-                        publish(try state.decoder.consume(tokenID: tokenID, delta: delta), true)
+                        let events = try state.decoder.consume(tokenID: tokenID, delta: delta)
+                        progress?.noteToken(reasoning: events.contains(where: \.isReasoning))
+                        publish(events, true)
                     case .tail(let text):
                         publish(try state.decoder.consumeTail(text), false)
                     }

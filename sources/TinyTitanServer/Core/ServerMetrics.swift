@@ -59,6 +59,8 @@ public final class ServerMetrics: Sendable {
     }
 
     private let totals = Mutex(Totals())
+    /// The generations still running, listed under `in_flight`.
+    let inFlight = InFlightGenerations()
     private let startedAt = Date()
     private let startedInstant = ContinuousClock.now
 
@@ -202,6 +204,9 @@ public final class ServerMetrics: Sendable {
         ]
         let recent = t.recent.map(Self.object(for:))
         object["recent_requests"] = recent
+        // Always present, empty when idle: its presence is how a monitor tells
+        // a server that reports progress from one that cannot.
+        object["in_flight"] = inFlight.jsonObjects()
         object["last_request"] = recent.last ?? NSNull()
         return object
     }
