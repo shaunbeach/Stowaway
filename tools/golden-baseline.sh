@@ -262,10 +262,18 @@ print(json.dumps({"model": sys.argv[1],
                   "temperature": 0}))
 PY
 )"
+  # The CLI prints every generated token as one stream; the server splits
+  # what the model reasoned from what it answered. Rejoin them, reasoning
+  # first, as generated. A model that cannot turn thinking off (Inkling 2
+  # loads its lowest level instead) reasons before it answers, and within
+  # MAX_NEW tokens may not reach the answer at all.
   curl -s --max-time 3600 "http://127.0.0.1:$PORT/v1/chat/completions" \
        -H 'Content-Type: application/json' -d "$body" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["choices"][0]["message"]["content"], end="")' \
-    > "$srv_out" 2>"$work/srv.err"
+    | python3 -c '
+import json, sys
+message = json.load(sys.stdin)["choices"][0]["message"]
+print((message.get("reasoning_content") or "") + (message.get("content") or ""), end="")
+' > "$srv_out" 2>"$work/srv.err"
   if [ ! -s "$srv_out" ]; then
     echo "  server: FAILED — no completion returned"
     sed 's/^/    /' "$work/srv.err" | head -10

@@ -550,6 +550,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             thinkingMode: thinkingMode,
             reasoningEffort: reasoningEffort,
             chatTemplate: chatTemplate)
+        if !thinkingMode.isEnabled && tokenizer.thinkingMode.isEnabled {
+            ServerLog.thinkingOffSubstituted(effort: tokenizer.reasoningEffort)
+        }
         // A caller managing model residency supplies its own context so one
         // MTLCommandQueue and one compiled shader library survive across
         // unload/reload cycles (MetalContext.deinit documents that queue
@@ -1308,7 +1311,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// different render, and the honest outcome is a miss.
     private func reasoningForbidsCacheReuse(_ requested: RequestReasoning?) -> Bool {
         guard let requested else { return false }
-        return !requested.matches(loadedReasoning)
+        return !rendersAsLoaded(requested)
+    }
+
+    /// Whether a request's reasoning renders exactly as the loaded one does.
+    /// Compared after the tokenizer's own substitution, so for Inkling 2,
+    /// which cannot turn thinking off, "off" and "minimal" are the same
+    /// render and switching between them neither reloads nor misses.
+    private func rendersAsLoaded(_ requested: RequestReasoning) -> Bool {
+        requested.rendersLike(loadedReasoning, dialect: tokenizer.dialect)
     }
 
     private func resolveCacheStart(
@@ -2279,7 +2290,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func resolvedTokenizer(
         for reasoning: RequestReasoning?
     ) async throws -> GFTokenizer {
-        guard let reasoning, !reasoning.matches(loadedReasoning) else {
+        guard let reasoning, !rendersAsLoaded(reasoning) else {
             return tokenizer
         }
         // The session's own template: a request at another reasoning level is

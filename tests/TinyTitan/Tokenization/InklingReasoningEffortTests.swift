@@ -4,31 +4,57 @@ import Testing
 
 /// Inkling 2's template has no thinking switch: it always writes a
 /// `Thinking effort level:` message and defaults it to 0.9 when no
-/// `reasoning_effort` is passed. Thinking off must render level 0.
+/// `reasoning_effort` is passed. Its lowest level (0) still reasons, so
+/// thinking off loads its lowest named level, minimal (0.1), instead.
 @Suite("Inkling reasoning effort")
 struct InklingReasoningEffortTests {
-    @Test("Thinking off passes effort none to the Inkling template only")
-    func contextForThinkingOff() {
-        let inklingOff = GFTokenizer.templateContext(
-            thinkingEnabled: false, reasoningEffort: nil, dialect: .inkling)
-        #expect(inklingOff["reasoning_effort"] as? String == "none")
+    @Test("Thinking off becomes minimal for Inkling only")
+    func thinkingOffBecomesMinimal() {
+        let inklingOff = GFTokenizer.effectiveReasoning(
+            thinkingMode: .off, reasoningEffort: nil, dialect: .inkling)
+        #expect(inklingOff.thinkingMode == .on)
+        #expect(inklingOff.effort == .minimal)
 
-        let inklingOnDefault = GFTokenizer.templateContext(
+        // An effort sent alongside off is inert, as everywhere else.
+        let inklingOffHigh = GFTokenizer.effectiveReasoning(
+            thinkingMode: .off, reasoningEffort: .high, dialect: .inkling)
+        #expect(inklingOffHigh.effort == .minimal)
+
+        let inklingOnMedium = GFTokenizer.effectiveReasoning(
+            thinkingMode: .on, reasoningEffort: .medium, dialect: .inkling)
+        #expect(inklingOnMedium.thinkingMode == .on)
+        #expect(inklingOnMedium.effort == .medium)
+
+        let inklingOnDefault = GFTokenizer.effectiveReasoning(
+            thinkingMode: .on, reasoningEffort: nil, dialect: .inkling)
+        #expect(inklingOnDefault.effort == nil)
+
+        // Every other dialect turns off as asked.
+        for dialect: GFTokenizer.ChatDialect in [.chatml, .gemma, .lfm, .flint, .maxwell] {
+            let off = GFTokenizer.effectiveReasoning(
+                thinkingMode: .off, reasoningEffort: nil, dialect: dialect)
+            #expect(off.thinkingMode == .off)
+            #expect(off.effort == nil)
+            #expect(GFTokenizer.honoursThinkingOff(dialect))
+        }
+        #expect(!GFTokenizer.honoursThinkingOff(.inkling))
+    }
+
+    @Test("The template context names an effort only when one is active")
+    func contextNamesActiveEffort() {
+        let onDefault = GFTokenizer.templateContext(
             thinkingEnabled: true, reasoningEffort: nil, dialect: .inkling)
-        #expect(inklingOnDefault["reasoning_effort"] == nil)
-
-        let inklingOnMedium = GFTokenizer.templateContext(
-            thinkingEnabled: true, reasoningEffort: .medium, dialect: .inkling)
-        #expect(inklingOnMedium["reasoning_effort"] as? String == "medium")
-
-        // Every other dialect keeps the template's own default.
+        #expect(onDefault["reasoning_effort"] == nil)
+        let onMinimal = GFTokenizer.templateContext(
+            thinkingEnabled: true, reasoningEffort: .minimal, dialect: .inkling)
+        #expect(onMinimal["reasoning_effort"] as? String == "minimal")
         let chatmlOff = GFTokenizer.templateContext(
             thinkingEnabled: false, reasoningEffort: nil, dialect: .chatml)
         #expect(chatmlOff["reasoning_effort"] == nil)
     }
 
-    @Test("The installed Inkling template renders level 0 with thinking off")
-    func installedTemplateRendersLevelZero() async throws {
+    @Test("The installed Inkling template renders minimal with thinking off")
+    func installedTemplateRendersMinimalForOff() async throws {
         let dir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".tinytitan/models/inkling-2-mini_4Bit")
         guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("tokenizer").path) else {
@@ -37,9 +63,15 @@ struct InklingReasoningEffortTests {
         let user: [GFTokenizer.Message] = [.init(role: .user, content: "Hello there")]
 
         let off = try await GFTokenizer.load(forModelDirectory: dir, thinkingMode: .off)
+        #expect(off.thinkingMode == .on)
+        #expect(off.reasoningEffort == .minimal)
         let offText = off.decode(try off.encodeChat(user), skipSpecialTokens: false)
         #expect(offText.hasPrefix(
-            "<|message_system|><|content_text|>Thinking effort level: 0<|end_message|>"))
+            "<|message_system|><|content_text|>Thinking effort level: 0.1<|end_message|>"))
+        // Exactly what an explicit minimal renders.
+        let minimal = try await GFTokenizer.load(forModelDirectory: dir, thinkingMode: .on,
+                                                 reasoningEffort: .minimal)
+        #expect(offText == minimal.decode(try minimal.encodeChat(user), skipSpecialTokens: false))
 
         let medium = try await GFTokenizer.load(forModelDirectory: dir, thinkingMode: .on,
                                                 reasoningEffort: .medium)
@@ -59,7 +91,7 @@ struct InklingReasoningEffortTests {
         }
         let user: [GFTokenizer.Message] = [.init(role: .user, content: "Hello there")]
         let expected: [ReasoningLevel: String] = [
-            .off: "0", .minimal: "0.1", .low: "0.2", .medium: "0.7", .high: "0.9", .xhigh: "0.99",
+            .off: "0.1", .minimal: "0.1", .low: "0.2", .medium: "0.7", .high: "0.9", .xhigh: "0.99",
         ]
         #expect(Set(expected.keys) == Set(ModelFamily.inkling2.supportedReasoningLevels))
         for level in ModelFamily.inkling2.supportedReasoningLevels {

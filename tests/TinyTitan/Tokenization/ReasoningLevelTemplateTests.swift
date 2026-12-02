@@ -187,6 +187,23 @@ struct MidSessionReasoningTests {
             forResource: fixture, withExtension: nil, subdirectory: "Fixtures"))
     }
 
+    /// Inkling 2 renders "off" as minimal, so a server loaded at one serves
+    /// the other from the same tokenizer and cached prefix. Everywhere else,
+    /// off is still a switch.
+    @Test("Off and minimal render alike only for Inkling")
+    func inklingOffRendersLikeMinimal() {
+        let off = RequestReasoning(thinkingMode: .off, effort: nil)
+        let minimal = RequestReasoning(thinkingMode: .on, effort: .minimal)
+        let medium = RequestReasoning(thinkingMode: .on, effort: .medium)
+        #expect(off.rendered(by: .inkling) == minimal)
+        #expect(off.rendersLike(minimal, dialect: .inkling))
+        #expect(minimal.rendersLike(off, dialect: .inkling))
+        #expect(!off.rendersLike(medium, dialect: .inkling))
+        #expect(!off.rendersLike(minimal, dialect: .chatml))
+        #expect(off.rendered(by: .chatml) == off)
+        #expect(off.rendersLike(off, dialect: .chatml))
+    }
+
     @Test("Switching thinking off and back on resolves different renders")
     func switchChangesTheRender() async throws {
         let folder = try Self.folder("Qwen38ChatMLTokenizer")
