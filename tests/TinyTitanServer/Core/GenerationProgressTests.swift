@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import NIOCore
 import Synchronization
 import Testing
 @testable import TinyTitan

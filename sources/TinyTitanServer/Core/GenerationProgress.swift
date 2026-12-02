@@ -82,7 +82,7 @@ final class GenerationProgress: Sendable {
             let decodeSeconds = RequestTimings.seconds(first.duration(to: now))
             object["decode_ms"] = RequestTimings.ms(decodeSeconds)
             object["decode_tok_s"] = s.generated > 1
-                ? RequestTimings.rate(s.generated - 1, decodeSeconds) : 0
+                ? RequestTimings.rate(s.generated - 1, decodeSeconds) : 0.0
         }
         return object
     }
