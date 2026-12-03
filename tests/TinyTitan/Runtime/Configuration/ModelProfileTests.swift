@@ -231,4 +231,24 @@ import TinyTitanRepackCore
         #expect(ModelProfile.tableModelID("qwen3.6-35b-a3b-mtp") == "qwen3.6-35b-a3b-mtp")
         #expect(ModelProfile.tableModelID("unknown-model-q4_k_m") == "unknown-model")
     }
+
+    /// A fine-tune named with its maker's prefix takes the row of the model
+    /// it ends with; an exact row and a draft head are unaffected.
+    @Test func aPrefixedFineTuneResolvesToItsBaseRow() {
+        #expect(ModelProfile.tableModelID("swift-inkling-2-mini") == "inkling-2-mini")
+        let profile = ModelProfile.resolve(modelID: "swift-inkling-2-mini", family: .inkling2,
+                                           weightBits: 4, environment: [:])
+        #expect(profile.isTabled)
+        let base = ModelProfile.resolve(modelID: "inkling-2-mini", family: .inkling2,
+                                        weightBits: 4, environment: [:])
+        #expect(profile.expertCacheBudgetBytes == base.expertCacheBudgetBytes)
+        #expect(profile.prefetchDepth == base.prefetchDepth)
+        #expect(profile.keepExpertCacheWired == base.keepExpertCacheWired)
+        // Every tabled name still resolves to itself.
+        for id in ModelProfile.tabledModelIDs {
+            #expect(ModelProfile.tableModelID(id) == id, "\(id)")
+        }
+        #expect(ModelProfile.tableModelID("qwen3.6-35b-a3b-mtp") == "qwen3.6-35b-a3b-mtp")
+        #expect(ModelProfile.tableModelID("someones-model") == "someones-model")
+    }
 }

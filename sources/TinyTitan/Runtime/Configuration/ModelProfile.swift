@@ -305,6 +305,15 @@ public struct ModelProfile: Sendable, Equatable {
             }
             return stem
         }
+        // A fine-tune named with its maker's prefix (`swift-inkling-2-mini`)
+        // has the architecture, expert sizes and streaming behaviour of the
+        // model it ends with, so it takes that row rather than the family
+        // default (prefetch off, cache unwired). An exact row always wins.
+        if !tabledModelIDs.contains(name),
+           let base = tabledModelIDs.filter({ name.hasSuffix("-" + $0) })
+               .max(by: { $0.count < $1.count }) {
+            return base
+        }
         return name
     }
 
