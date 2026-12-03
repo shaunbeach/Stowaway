@@ -36,9 +36,21 @@ final class MPPPrefillInt4QMM {
     enum Loader: String, Sendable, CaseIterable {
         case reference = "mpp_prefill_affine_threadgroup_f16"
         case rows = "mpp_prefill_affine_threadgroup_f16_rows"
+
+        /// The production loader: `rows` (1.3x faster on the M4 Air, same
+        /// output), unless `TINYTITAN_MPP_LOADER=reference` asks for the
+        /// original, which stays as the kill switch and the test oracle.
+        static func resolved(
+            environment: [String: String] = ProcessInfo.processInfo.environment
+        ) -> Loader {
+            environment["TINYTITAN_MPP_LOADER"] == "reference" ? .reference : .rows
+        }
     }
 
-    init(context: MetalContext, weightBits: Int = 4, loader: Loader = .reference) {
+    /// The loader this instance actually runs.
+    let loader: Loader
+
+    init(context: MetalContext, weightBits: Int = 4, loader: Loader = .resolved()) {
         precondition([4, 8].contains(weightBits))
         do {
             let library = try Self.compileTensorOpsLibrary(device: context.device)
@@ -48,13 +60,26 @@ final class MPPPrefillInt4QMM {
             let function = try library.makeFunction(
                 name: loader.rawValue,
                 constantValues: constants)
-            self.pipeline = try context.device.makeComputePipelineState(function: function)
+            var pipeline = try context.device.makeComputePipelineState(function: function)
+            var chosen = loader
+            // The rows loader maps 32 weight rows onto exactly 128 threads
+            // (four simdgroups of 32). On a GPU with another SIMD width it
+            // would leave rows unstaged, so fall back to the reference.
+            if loader == .rows && pipeline.threadExecutionWidth != 32 {
+                let reference = try library.makeFunction(name: Loader.reference.rawValue,
+                                                         constantValues: constants)
+                pipeline = try context.device.makeComputePipelineState(function: reference)
+                chosen = .reference
+            }
+            self.pipeline = pipeline
+            self.loader = chosen
             self.unavailableReason = ""
         } catch {
             // Capability probe: this path is optional on non-Apple10 hardware,
             // so init stays non-throwing. Record the reason so a later
             // explicit request can throw it (K6).
             self.pipeline = nil
+            self.loader = loader
             self.unavailableReason = "\(error)"
         }
     }

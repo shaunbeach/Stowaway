@@ -67,6 +67,19 @@ struct MPPLoaderTests {
         return commandBuffer.gpuEndTime - commandBuffer.gpuStartTime
     }
 
+    @Test("Production runs the rows loader unless the kill switch asks otherwise")
+    func productionLoaderSelection() throws {
+        #expect(MPPPrefillInt4QMM.Loader.resolved(environment: [:]) == .rows)
+        #expect(MPPPrefillInt4QMM.Loader.resolved(
+            environment: ["TINYTITAN_MPP_LOADER": "reference"]) == .reference)
+        #expect(MPPPrefillInt4QMM.Loader.resolved(
+            environment: ["TINYTITAN_MPP_LOADER": "rows"]) == .rows)
+        if mppAvailable {
+            let context = try MetalContext()
+            #expect(MPPPrefillInt4QMM(context: context, loader: .rows).loader == .rows)
+        }
+    }
+
     @Test(.enabled(if: mppAvailable, "Requires runtime MPP TensorOps support"),
           arguments: [4, 8])
     func candidateLoadersAreBitIdentical(bits: Int) throws {
