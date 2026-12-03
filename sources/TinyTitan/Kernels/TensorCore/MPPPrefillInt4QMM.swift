@@ -30,7 +30,15 @@ final class MPPPrefillInt4QMM {
     /// MPP request can throw the real cause instead of silently degrading.
     private let unavailableReason: String
 
-    init(context: MetalContext, weightBits: Int = 4) {
+    /// Which weight-staging loader the kernel uses. Both stage the same
+    /// values, so they produce bit-identical output; `rows` is the candidate
+    /// that reads each weight row's scale, bias and packed bytes once.
+    enum Loader: String, Sendable, CaseIterable {
+        case reference = "mpp_prefill_affine_threadgroup_f16"
+        case rows = "mpp_prefill_affine_threadgroup_f16_rows"
+    }
+
+    init(context: MetalContext, weightBits: Int = 4, loader: Loader = .reference) {
         precondition([4, 8].contains(weightBits))
         do {
             let library = try Self.compileTensorOpsLibrary(device: context.device)
@@ -38,7 +46,7 @@ final class MPPPrefillInt4QMM {
             var bits = UInt32(weightBits)
             constants.setConstantValue(&bits, type: .uint, index: 78)
             let function = try library.makeFunction(
-                name: "mpp_prefill_affine_threadgroup_f16",
+                name: loader.rawValue,
                 constantValues: constants)
             self.pipeline = try context.device.makeComputePipelineState(function: function)
             self.unavailableReason = ""
