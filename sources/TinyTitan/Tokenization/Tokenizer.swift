@@ -483,10 +483,14 @@ public struct GFTokenizer: @unchecked Sendable {
         self.vocabSize = resolved.vocabSize
         self.decodableVocabSize = Self.highestDecodableID(tokenizer, below: resolved.vocabSize)
             .map { $0 + 1 } ?? resolved.vocabSize
+        let reasoning = Self.effectiveReasoning(thinkingMode: thinkingMode,
+                                                reasoningEffort: reasoningEffort,
+                                                dialect: dialect)
+        let thinkingMode = reasoning.thinkingMode
         self.thinkingMode = thinkingMode
         // Every supported template ignores effort while thinking is off, so
         // an off-mode tokenizer stores none rather than an inert value.
-        let activeEffort = thinkingMode.isEnabled ? reasoningEffort : nil
+        let activeEffort = thinkingMode.isEnabled ? reasoning.effort : nil
         self.reasoningEffort = activeEffort
         let context = Self.templateContext(thinkingEnabled: thinkingMode.isEnabled,
                                            reasoningEffort: activeEffort,
@@ -506,16 +510,36 @@ public struct GFTokenizer: @unchecked Sendable {
         chatTemplateOverride.map(ChatTemplateArgument.literal)
     }
 
+    /// The thinking settings a tokenizer actually renders for a request.
+    ///
+    /// Inkling 2 cannot turn thinking off. Its template has no switch, and
+    /// its lowest level (0) still reasons: the model card says so, and in
+    /// practice it wrote its whole answer as reasoning and returned empty
+    /// content. So "off" for Inkling means its lowest named level, minimal
+    /// (0.1), which reasons briefly and then answers. Doing it here covers
+    /// every way off arrives (the CLI's default, `--thinking off`, and a
+    /// request that switches thinking off), and the tokenizer then reports
+    /// thinking on, so its reasoning is not counted as unrequested.
+    public static func effectiveReasoning(
+        thinkingMode: ModelThinkingMode,
+        reasoningEffort: ModelReasoningEffort?,
+        dialect: ChatDialect
+    ) -> (thinkingMode: ModelThinkingMode, effort: ModelReasoningEffort?) {
+        if dialect == .inkling && !thinkingMode.isEnabled {
+            return (.on, .minimal)
+        }
+        return (thinkingMode, reasoningEffort)
+    }
+
+    /// Whether a tokenizer for this dialect renders thinking off as asked.
+    public static func honoursThinkingOff(_ dialect: ChatDialect) -> Bool {
+        effectiveReasoning(thinkingMode: .off, reasoningEffort: nil, dialect: dialect)
+            .thinkingMode == .off
+    }
+
     /// The Jinja context shared by every bundled-template render: the binary
     /// switch always, plus the effort override only when one is active (an
     /// absent key selects the template's own default level).
-    ///
-    /// Inkling 2's template has no `enable_thinking` switch: it always writes
-    /// a `Thinking effort level:` message and defaults it to 0.9 when
-    /// `reasoning_effort` is absent. Thinking off must therefore pass its
-    /// lowest level, `none` (rendered as 0), or every "off" prompt asks for
-    /// high effort. The model card notes that even 0 does not fully stop it
-    /// reasoning; the decoder routes whatever it thinks to reasoning content.
     static func templateContext(
         thinkingEnabled: Bool,
         reasoningEffort: ModelReasoningEffort?,
@@ -524,8 +548,6 @@ public struct GFTokenizer: @unchecked Sendable {
         var context: [String: any Sendable] = ["enable_thinking": thinkingEnabled]
         if let reasoningEffort {
             context["reasoning_effort"] = reasoningEffort.rawValue
-        } else if dialect == .inkling && !thinkingEnabled {
-            context["reasoning_effort"] = "none"
         }
         return context
     }

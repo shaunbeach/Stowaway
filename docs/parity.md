@@ -7,7 +7,7 @@ made. Two tools compare it with other implementations instead.
 ## Chat templates: `tools/template_parity.py`
 
 ```bash
-tools/template_parity.py --install <install-dir> [--effort none]
+tools/template_parity.py --install <install-dir> [--effort minimal]
 ```
 
 Renders the 20 prompts of `benchmark/parity/prompts.json` (single-turn,
@@ -16,7 +16,8 @@ template twice, by Stowaway (`TinyTitanBench parity-tokens`, thinking off)
 and by Python's jinja2 with transformers' settings (`trim_blocks`,
 `lstrip_blocks`, its `{% generation %}` tag), and compares the text. It needs
 no model run, only the tokenizer, and jinja2 in the `python3` it runs under.
-Inkling 2 renders thinking-off as effort 0, so check it with `--effort none`.
+Inkling 2 cannot turn thinking off, so Stowaway renders "off" as its lowest
+level, minimal (effort 0.1): check it with `--effort minimal`.
 
 Found with it (2026-11-30): swift-jinja implements whitespace control for
 `{%- -%}` and `{{- -}}` but not for comments, so the blank line before Gemma 4's

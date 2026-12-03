@@ -1,4 +1,5 @@
 import Foundation
+import TinyTitan
 
 enum ServerLog {
     /// S32: requests log from concurrent tasks; serialize stderr writes so
@@ -89,6 +90,14 @@ enum ServerLog {
     /// the log when a later request is unexpectedly slow.
     static func residency(_ transition: String) {
         write("model \(transition)")
+    }
+
+    /// Thinking off was asked of a model that cannot turn it off (Inkling 2),
+    /// so its lowest level was loaded instead. Logged once per load so a
+    /// reader of the log knows why an "off" server still reasons.
+    static func thinkingOffSubstituted(effort: ModelReasoningEffort?) {
+        write("Stowaway reasoning off_unavailable used=\(effort?.rawValue ?? "on") "
+            + "reason=\"this model cannot turn thinking off\"")
     }
 
     /// A `/v1/responses/compact` finished: which path produced the note and

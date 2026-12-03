@@ -10,7 +10,7 @@ prompt the model sees differently from how it was trained and how llama.cpp
 renders it: this is how the swift-jinja comment bug (a newline after Gemma 4's
 <bos>) was found.
 
-  tools/template_parity.py --install <dir> [--effort none]
+  tools/template_parity.py --install <dir> [--effort minimal]
 
 Needs jinja2 (Anaconda's python3 has it). Exit status 1 on any mismatch.
 """
@@ -94,7 +94,7 @@ def main():
     ap.add_argument("--install", required=True)
     ap.add_argument("--prompts", default=os.path.join(ROOT, "benchmark/parity/prompts.json"))
     ap.add_argument("--bench", default=os.path.join(ROOT, ".build/release/TinyTitanBench"))
-    ap.add_argument("--effort", help="reasoning_effort to render with (Inkling 2: none, for thinking off)")
+    ap.add_argument("--effort", help="reasoning_effort to render with (Inkling 2: minimal, which is what Stowaway renders for thinking off)")
     args = ap.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         tokens_path = os.path.join(tmp, "tokens.json")

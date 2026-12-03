@@ -302,4 +302,20 @@ public struct RequestReasoning: Sendable, Equatable {
     /// Whether a session loaded at `loaded` can serve this request without
     /// resolving a different tokenizer.
     public func matches(_ loaded: RequestReasoning) -> Bool { self == loaded }
+
+    /// What a tokenizer of this dialect actually renders for these settings
+    /// (`GFTokenizer.effectiveReasoning`): Inkling 2's "off" is minimal.
+    public func rendered(by dialect: GFTokenizer.ChatDialect) -> RequestReasoning {
+        let resolved = GFTokenizer.effectiveReasoning(thinkingMode: thinkingMode,
+                                                      reasoningEffort: effort,
+                                                      dialect: dialect)
+        return RequestReasoning(thinkingMode: resolved.thinkingMode, effort: resolved.effort)
+    }
+
+    /// Whether this request renders exactly as `loaded` does under one
+    /// dialect, so the loaded tokenizer and its cached prefix still serve it.
+    public func rendersLike(_ loaded: RequestReasoning,
+                            dialect: GFTokenizer.ChatDialect) -> Bool {
+        rendered(by: dialect).matches(loaded.rendered(by: dialect))
+    }
 }

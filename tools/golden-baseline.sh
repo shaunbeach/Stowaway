@@ -53,17 +53,23 @@ CLI="${GOLDEN_CLI:-$ROOT/.build/release/TinyTitanCLI}"
 SERVER="$ROOT/.build/release/TinyTitanServer"
 LAUNCHER="$ROOT/tools/server_launcher.sh"
 
-# The launcher resolves a model key or the catalog id the server advertises
-# (`<modelID>_<bits>-Bit`), not a directory, so read the id the install itself
-# declares. python3 is already a dependency of this script.
+# The launcher resolves a model key or the catalog id the server advertises,
+# not a directory, so ask the server's own catalog which id names this
+# install. Rebuilding the id here from the manifest (`<modelID>_<bits>-Bit`)
+# went wrong whenever the server normalises the name: it drops a quantization
+# suffix the manifest already spells (`qwen3.6-35b-a3b-4bit` is served as
+# `qwen3.6-35b-a3b_4-Bit`) and an organisation prefix, so the launcher refused
+# the id and the check never started.
 catalog_id_for() {
-  python3 - "$1" <<'PY'
-import json, pathlib, sys
-manifest = pathlib.Path(sys.argv[1]) / "manifest.json"
-data = json.loads(manifest.read_text())
-bits = data["quant"]["routedExpert"]["weightBits"]
-print(f'{data["modelID"]}_{bits}-Bit')
-PY
+  "$SERVER" --catalog --models-dir "$(dirname "$1")" 2>/dev/null | python3 -c '
+import json, os, sys
+want = os.path.realpath(sys.argv[1])
+for entry in json.load(sys.stdin).get("models", []):
+    if os.path.realpath(entry.get("path", "")) == want:
+        print(entry["id"])
+        sys.exit(0)
+sys.exit(1)
+' "$1"
 }
 # A baseline is valid for one machine (see SCOPE), so each Mac keeps its own
 # folder, named by `hw.model`: upstream's M3 files are under Mac15,3/.
@@ -256,10 +262,18 @@ print(json.dumps({"model": sys.argv[1],
                   "temperature": 0}))
 PY
 )"
+  # The CLI prints every generated token as one stream; the server splits
+  # what the model reasoned from what it answered. Rejoin them, reasoning
+  # first, as generated. A model that cannot turn thinking off (Inkling 2
+  # loads its lowest level instead) reasons before it answers, and within
+  # MAX_NEW tokens may not reach the answer at all.
   curl -s --max-time 3600 "http://127.0.0.1:$PORT/v1/chat/completions" \
        -H 'Content-Type: application/json' -d "$body" \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["choices"][0]["message"]["content"], end="")' \
-    > "$srv_out" 2>"$work/srv.err"
+    | python3 -c '
+import json, sys
+message = json.load(sys.stdin)["choices"][0]["message"]
+print((message.get("reasoning_content") or "") + (message.get("content") or ""), end="")
+' > "$srv_out" 2>"$work/srv.err"
   if [ ! -s "$srv_out" ]; then
     echo "  server: FAILED — no completion returned"
     sed 's/^/    /' "$work/srv.err" | head -10
