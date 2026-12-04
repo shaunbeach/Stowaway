@@ -25,6 +25,15 @@ struct Qwen4ExpEndToEndTests {
         ("qwen4-35b-ratios-qsa8", .qwen4At35BRatios(indexerBudget: 8)),
         ("flash-ratios-320", .flashNextRatios()),
         ("flash-ratios-320-qsa8", .flashNextRatios(indexerBudget: 8)),
+        // The GGUF install's IQ4_NL table: rows are 18 bytes a block on disk
+        // and decoded to fp16 by the gather, so a prefill that strides by the
+        // stored row overwrites its own tokens (seen on Qwen4, 2026-12-03).
+        ("qwen4-35b-ratios-iq4nl-table", {
+            var shape = Qwen4ExpSyntheticModel.qwen4At35BRatios()
+            shape.hidden = 512
+            shape.iq4NLTable = true
+            return shape
+        }()),
     ]
 
     static func root(_ tag: String) -> String {
