@@ -770,14 +770,43 @@ extension RealForwardRunner {
     /// of it is encoded: Qwen4 35B-A3B with HotRod measured 9.96 / 11.38
     /// tok/s (document / code prompt) in one buffer against 14.52 / 14.71
     /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
+    /// The `rotate` boundaries that commit under HotRod on a
+    /// hyper-connection family (Qwen4): the layer's first piece, the
+    /// attention core, and the routed phase 1, instead of every kernel group.
+    /// Qwen4 GGUF at budget 0.05, server, 2 interleaved rounds (2026-12-04):
+    /// warm 1.8k-token document 14.76 -> 15.66 tok/s, cold 13.44 -> 13.98,
+    /// code prompt 12.89 -> 12.80 (HotRod text differs run to run there),
+    /// the GPU wait 49.5 -> 45.8 ms a token. With HotRod off the same set
+    /// cost 15% (warm 10.03 -> 8.50, output identical), so every boundary
+    /// still commits there. Committing only the first piece and phase 1
+    /// measured 15.8 warm but 11.2 on the code prompt.
+    static let hotrodCoarseStageRoles: Set<String> = [
+        "glue.entry_attn", "qsa.select", "gdn.delta", "qsa.attention",
+        "moe_phase1", "attn_norm_qkv", "shortconv",
+    ]
+
+    /// The boundaries a runner commits at by default, nil for all of them.
+    static func defaultStageRoles(hotrod: Bool, hyperConnections: Bool) -> Set<String>? {
+        hotrod && hyperConnections ? hotrodCoarseStageRoles : nil
+    }
+
     /// `TINYTITAN_DECODE_STAGE_ROLES=<role>,<role>,...` commits only at the
-    /// named `rotate` boundaries (the rest ride the next piece), for
-    /// measuring coarser stages; unset, every boundary commits. Splitting a
-    /// buffer never changes what runs or in which order.
-    static let decodeStageRoles: Set<String>? =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGE_ROLES"].map {
-            Set($0.split(separator: ",").map { String($0) })
-        }
+    /// named `rotate` boundaries (the rest ride the next piece), `all` at
+    /// every one, for A/B runs. Splitting a buffer never changes what runs or
+    /// in which order.
+    static let decodeStageRolesSetting =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGE_ROLES"]
+    static let decodeStageRolesOverride: Set<String>? = decodeStageRolesSetting.flatMap {
+        $0 == "all" ? nil : Set($0.split(separator: ",").map { String($0) })
+    }
+
+    /// The boundaries that commit in this runner, nil for all of them.
+    var activeStageRoles: Set<String>? {
+        Self.decodeStageRolesSetting != nil
+            ? Self.decodeStageRolesOverride
+            : Self.defaultStageRoles(hotrod: hotrodMode,
+                                     hyperConnections: cfg.hyperConnections.enabled)
+    }
 
     var stagedCommitsActive: Bool {
         splitKernelTiming
@@ -791,7 +820,7 @@ extension RealForwardRunner {
     /// (`settleSplitTimedBuffers`).
     func rotate(_ cb: inout MTLCommandBuffer, role: String) throws {
         guard stagedCommitsActive else { return }
-        if !splitKernelTiming, let roles = Self.decodeStageRoles, !roles.contains(role) {
+        if !splitKernelTiming, let roles = activeStageRoles, !roles.contains(role) {
             return
         }
         cb.commit()
