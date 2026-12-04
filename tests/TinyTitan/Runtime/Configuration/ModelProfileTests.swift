@@ -68,7 +68,13 @@ import TinyTitanRepackCore
                                                weightBits: bits, environment: [:])
             #expect(inkling.isTabled && inkling.key == ModelProfile.Key("inkling-2-mini", bits))
         }
-        #expect(ModelProfile.table.count == 23)
+        // Qwen4 35B-A3B is installed from a GGUF at 4-bit only; the install's
+        // id names the quant (`qwen4-35b-a3b-ud-q4_k_m`).
+        let qwen4 = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
+                                         weightBits: 4, environment: [:])
+        #expect(qwen4.isTabled && qwen4.key == ModelProfile.Key("qwen4-35b-a3b", 4))
+        #expect(qwen4.sampling == GenerationDefaults.qwen38Thinking)
+        #expect(ModelProfile.table.count == 24)
     }
 
     /// The ids installs really carry, not the table's bare names: the
