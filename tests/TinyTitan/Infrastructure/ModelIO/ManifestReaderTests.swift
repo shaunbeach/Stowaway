@@ -222,6 +222,30 @@ import Foundation
             roleSuffix: ".mlp.gate_proj", overrides: overrides, fallback: fallback) == 4)
     }
 
+    /// Model resolves each role's width once at load instead of sorting the
+    /// overrides on every per-token call; the answers must be the lookup's.
+    @Test("Role widths resolved at load equal the per-call lookup")
+    func resolvedRoleWidthsMatchTheLookup() {
+        let overrides: [String: Int] = [
+            "model.layers.3.self_attn.q_proj": 8,
+            "model.layers.0.linear_attn.in_proj_qkv": 8,
+            "model.layers.0.attn_hyper_connection.block_inject_weight": 8,
+            "model.layers.1.ple.key_proj": 6,
+            "lm_head": 6,
+            "model.layers.0.mlp.switch_mlp.gate_proj": 5,
+        ]
+        let resolved = Model.resolveRoleOverrides(overrides)
+        #expect(resolved.count == Model.knownRoleSuffixes.count)
+        for suffix in Model.knownRoleSuffixes {
+            for fallback in [4, 8] {
+                let lookup = ManifestQuant.roleWeightBits(
+                    roleSuffix: suffix, overrides: overrides, fallback: fallback)
+                #expect((resolved[suffix] ?? nil) ?? fallback == lookup, "\(suffix)")
+            }
+        }
+        #expect(Model.resolveRoleOverrides([:]).values.allSatisfy { $0 == nil })
+    }
+
     static func quantSlot(_ bits: Int) -> [String: Any] {
         ["weightBits": bits, "scheme": "affine", "scaleType": "bf16",
          "biasType": "bf16", "groupSize": Quantization.groupSize]

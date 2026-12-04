@@ -117,9 +117,29 @@ public struct Model {
     /// dispatcher per role; `validateRuntimeSchema` refuses an install that
     /// declares otherwise rather than reading some layers at the wrong width.
     func roleWeightBits(roleSuffix: String, fallback: Int) -> Int {
-        ManifestQuant.roleWeightBits(roleSuffix: roleSuffix,
-                                     overrides: manifest.quantOverrides,
-                                     fallback: fallback)
+        if let resolved = roleOverrideBits[roleSuffix] { return resolved ?? fallback }
+        return ManifestQuant.roleWeightBits(roleSuffix: roleSuffix,
+                                            overrides: manifest.quantOverrides,
+                                            fallback: fallback)
+    }
+
+    /// The role suffixes the width getters ask about.
+    static let knownRoleSuffixes = [
+        ".lm_head", ".self_attn.q_proj", ".self_attn.wq_du", ".self_attn.k_proj",
+        ".self_attn.wk_dv", ".mlp.gate_proj", ".linear_attn.in_proj_qkv",
+        "hyper_connection.block_inject_weight", ".ple.key_proj",
+        ".self_attn.indexer.index_q_proj", ".conv.in_proj",
+    ]
+
+    /// The same answers `ManifestQuant.roleWeightBits` gives, for every known
+    /// role, from one sort.
+    static func resolveRoleOverrides(_ overrides: [String: Int]) -> [String: Int?] {
+        let sorted = overrides.sorted { $0.key < $1.key }
+        var resolved: [String: Int?] = [:]
+        for suffix in knownRoleSuffixes {
+            resolved[suffix] = .some(sorted.first { $0.key.hasSuffix(suffix) }?.value)
+        }
+        return resolved
     }
 
     /// The width the `q_proj`/`o_proj` pair is stored at. Inkling 2 names its
@@ -199,6 +219,11 @@ public struct Model {
     let residentIndex: ResidentIndex
     let packedExpertsLayout: PackedExpertsLayout
     let manifest: Manifest
+    /// Each known role's override width (nil: no override), resolved once.
+    /// `ManifestQuant.roleWeightBits` sorts every override to answer, and a
+    /// GGUF import declares hundreds; the getters below run per layer per
+    /// token, where that sort cost Qwen4 ~2 ms of CPU a token.
+    let roleOverrideBits: [String: Int?]
     let directoryURL: URL
     let modelDirectory: GTurboModelDirectory
     let sharedTargetWeights: SharedTargetWeights?
@@ -272,6 +297,7 @@ public struct Model {
         self.residentIndex = residentIndex
         self.packedExpertsLayout = packedExpertsLayout
         self.manifest = manifest
+        self.roleOverrideBits = Self.resolveRoleOverrides(manifest.quantOverrides)
         self.directoryURL = directoryURL
         self.modelDirectory = modelDirectory
         self.promotedBF16 = promotedBF16
