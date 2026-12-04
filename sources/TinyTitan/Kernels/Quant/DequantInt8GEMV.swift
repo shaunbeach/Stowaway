@@ -21,11 +21,20 @@ final class DequantInt8GEMV {
 
     private let pso: MTLComputePipelineState
     private let specializedPSOs: [Shape: MTLComputePipelineState]
+    /// The same kernels reading a weight pair as one ushort and an x pair as
+    /// one half2 (function constant 75), for aligned operands; bit-identical.
+    private let pairPSO: MTLComputePipelineState?
+    private let specializedPairPSOs: [Shape: MTLComputePipelineState]
     private static let realDecodeShapes: [Shape] = [
         Shape(m: 128, n: 2816),     // router.proj
         Shape(m: 2112, n: 2816),    // shared expert gate/up
         Shape(m: 2816, n: 2112),    // shared expert down
+        Shape(m: 2048, n: 512),     // Qwen4 shared expert down
     ]
+
+    /// `TINYTITAN_INT8_PAIR_LOADS=0` keeps the byte-at-a-time loads (A/B).
+    static let pairLoads = ProcessInfo.processInfo.environment["TINYTITAN_INT8_PAIR_LOADS"] != "0"
+    static let pairConstant = MetalFunctionConstant(index: 75, value: .bool(true))
 
     init(context: MetalContext,
          additionalShapes: [(m: Int, n: Int)] = []) throws {
@@ -35,16 +44,23 @@ final class DequantInt8GEMV {
         let shapes = Self.realDecodeShapes
             + additionalShapes.map { Shape(m: UInt32($0.m), n: UInt32($0.n)) }
         var variants: [Shape: MTLComputePipelineState] = [:]
+        var pairVariants: [Shape: MTLComputePipelineState] = [:]
         for shape in shapes {
-            variants[shape] = try context.pipeline(
-                kernelName,
-                constants: [
-                    MetalFunctionConstant(index: 70, value: .uint32(shape.m)),
-                    MetalFunctionConstant(index: 71, value: .uint32(shape.n)),
-                    MetalFunctionConstant(index: 72, value: .bool(true)),
-                ])
+            let fixed = [
+                MetalFunctionConstant(index: 70, value: .uint32(shape.m)),
+                MetalFunctionConstant(index: 71, value: .uint32(shape.n)),
+                MetalFunctionConstant(index: 72, value: .bool(true)),
+            ]
+            variants[shape] = try context.pipeline(kernelName, constants: fixed)
+            if Self.pairLoads {
+                pairVariants[shape] = try? context.pipeline(kernelName,
+                                                            constants: fixed + [Self.pairConstant])
+            }
         }
         self.specializedPSOs = variants
+        self.specializedPairPSOs = pairVariants
+        self.pairPSO = Self.pairLoads
+            ? try? context.pipeline(kernelName, constants: [Self.pairConstant]) : nil
     }
 
     /// Encodes the GEMV onto `commandBuffer`. Offsets allow passing the same
@@ -66,7 +82,13 @@ final class DequantInt8GEMV {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        enc.setComputePipelineState(specializedPSOs[Shape(m: m, n: n)] ?? pso)
+        // A pair is 2 weight bytes and 2 halves: the weights must sit at an
+        // even offset and x at a multiple of 4 (row strides are multiples
+        // of 64, buffers page-aligned).
+        let shape = Shape(m: m, n: n)
+        let paired = pairPSO != nil && weightsOffset.isMultiple(of: 2) && xOffset.isMultiple(of: 4)
+        let chosen = paired ? (specializedPairPSOs[shape] ?? pairPSO) : nil
+        enc.setComputePipelineState(chosen ?? specializedPSOs[shape] ?? pso)
         enc.setBuffer(weights, offset: weightsOffset, index: 0)
         enc.setBuffer(scales,  offset: scalesOffset,  index: 1)
         enc.setBuffer(biases,  offset: biasesOffset,  index: 2)
