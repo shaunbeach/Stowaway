@@ -288,6 +288,25 @@ struct ReasoningFallbackTests {
         #expect(off.thinking == .off)
     }
 
+    /// An entry whose template declares its own efforts (Qwen4 on the
+    /// Flash-Next family: low|high|xhigh, default high) is fitted against
+    /// those, not the family's low|medium|xhigh.
+    @Test func anEntrysOwnControlDecidesTheChoice() throws {
+        let qwen4 = ModelCatalog.Entry(
+            id: "qwen4", name: "qwen4", kind: .gpu(.qwen38flash), quant: 4,
+            path: URL(fileURLWithPath: "/nonexistent"),
+            sampling: GenerationDefaults.qwen38Thinking,
+            reasoningControl: .thinkingWithEffortLevels(defaultEffort: .high,
+                                                        levels: [.low, .high, .xhigh]))
+        let on = try ReasoningFallback.choice(for: qwen4, requested: .on)
+        #expect(on.effective == .high && on.effort == .high)
+        let medium = try ReasoningFallback.choice(for: qwen4, requested: .medium)
+        #expect(medium.effective == .low)
+        let profile = ModelRouter.profile(for: qwen4, choice: on)
+        #expect(profile.control == qwen4.reasoningControl)
+        #expect(profile.effectiveEffort == .high)
+    }
+
     @Test func singleModelModeWithoutReasoningKeepsTheOldFlagsVerbatim() throws {
         let arguments = try ServerArguments.parse(
             ["--model", "/nonexistent", "--thinking", "on", "--reasoning-effort", "low"],

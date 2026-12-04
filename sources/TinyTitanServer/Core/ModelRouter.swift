@@ -90,9 +90,23 @@ public enum ReasoningFallback {
 
     public static func choice(for kind: ModelCatalog.Kind,
                               requested: ReasoningLevel) throws -> ReasoningChoice {
-        let effective = effectiveLevel(requested, supported: kind.supportedReasoningLevels,
-                                       whenOn: kind.levelWhenOn)
-        let runtime = try kind.runtimeReasoning(for: effective)
+        try choice(control: kind.reasoningControl, family: kind.familyName,
+                   requested: requested)
+    }
+
+    /// The same fit against an install's own control (its template may
+    /// declare other efforts than its family's).
+    public static func choice(for entry: ModelCatalog.Entry,
+                              requested: ReasoningLevel) throws -> ReasoningChoice {
+        try choice(control: entry.reasoningControl, family: entry.kind.familyName,
+                   requested: requested)
+    }
+
+    public static func choice(control: ModelReasoningControl, family: String,
+                              requested: ReasoningLevel) throws -> ReasoningChoice {
+        let effective = effectiveLevel(requested, supported: control.supportedLevels,
+                                       whenOn: control.levelWhenOn)
+        let runtime = try control.runtimeReasoning(for: effective, family: family)
         return ReasoningChoice(requested: requested, effective: effective,
                                thinking: runtime.thinking, effort: runtime.effort)
     }
@@ -184,7 +198,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         /// Registers an entry under its own id, and remembers it for the
         /// `/v1/models` listing only once per install.
         func register(_ entry: ModelCatalog.Entry, into servedList: inout [ServedModel]) throws {
-            let choice = try ReasoningFallback.choice(for: entry.kind, requested: reasoning)
+            let choice = try ReasoningFallback.choice(for: entry, requested: reasoning)
             choices[entry.id] = choice
             entries[entry.id] = entry
             servedList.append(ServedModel(
@@ -212,7 +226,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
                 if entry.engines.count > 1, engine != entry.backend {
                     try register(alias, into: &served)
                 } else {
-                    let choice = try ReasoningFallback.choice(for: alias.kind,
+                    let choice = try ReasoningFallback.choice(for: alias,
                                                               requested: reasoning)
                     choices[alias.id] = choice
                     entries[alias.id] = alias
@@ -257,7 +271,8 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         case .cpu: family = .qwen36
         }
         return ServerReasoningProfile(family: family, thinkingMode: choice.thinking,
-                                      reasoningEffort: choice.effort)
+                                      reasoningEffort: choice.effort,
+                                      control: entry.reasoningControl)
     }
 
     public func reasoningChoice(for id: String) -> ReasoningChoice? { choices[id] }
@@ -579,7 +594,14 @@ extension ServerArguments {
         let kind: ModelCatalog.Kind = cpu
             ? .cpu(try ModelCatalog.snapshotFamily(directory))
             : .gpu(try ManifestReader.peekFamily(directoryURL: directory))
-        let choice = try ReasoningFallback.choice(for: kind, requested: reasoningLevel)
+        let control: ModelReasoningControl
+        if case .gpu(let family) = kind {
+            control = family.reasoningControl(forInstall: directory)
+        } else {
+            control = kind.reasoningControl
+        }
+        let choice = try ReasoningFallback.choice(control: control, family: kind.familyName,
+                                                  requested: reasoningLevel)
         ServerLog.residency("reasoning=\(choice.effective.rawValue)"
             + (choice.effective == reasoningLevel ? "" : " (server level \(reasoningLevel.rawValue))"))
         return (choice.thinking, choice.effort)

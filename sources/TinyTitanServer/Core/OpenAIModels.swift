@@ -374,13 +374,18 @@ public struct ServerReasoningProfile: Sendable, Equatable {
     public let family: ModelFamily
     public let thinkingMode: ModelThinkingMode
     public let reasoningEffort: ModelReasoningEffort?
+    /// The levels the served install's template renders; the family's
+    /// unless its own template declares others.
+    public let control: ModelReasoningControl
 
     public init(family: ModelFamily,
                 thinkingMode: ModelThinkingMode,
-                reasoningEffort: ModelReasoningEffort?) {
+                reasoningEffort: ModelReasoningEffort?,
+                control: ModelReasoningControl? = nil) {
         self.family = family
         self.thinkingMode = thinkingMode
         self.reasoningEffort = reasoningEffort
+        self.control = control ?? family.reasoningControl
     }
 
     /// The compatible Qwen3.5-MoE baseline: binary thinking, off.
@@ -390,8 +395,7 @@ public struct ServerReasoningProfile: Sendable, Equatable {
     /// The effort the template actually applies under this profile; nil for
     /// binary families and while thinking is off.
     public var effectiveEffort: ModelReasoningEffort? {
-        family.effectiveReasoningEffort(thinkingMode: thinkingMode,
-                                        effort: reasoningEffort)
+        control.effectiveEffort(thinkingMode: thinkingMode, effort: reasoningEffort)
     }
 }
 
@@ -760,7 +764,7 @@ public enum OpenAIRequestValidator {
                           "reasoning_budget_message", "invalid_value")
         }
         if let effortRaw = requestedEffortRaw {
-            let control = reasoningProfile.family.reasoningControl
+            let control = reasoningProfile.control
             let supported = control.supportedLevels
             if let requested = ReasoningLevel.requested(effortRaw) {
                 // The same mapping the server-wide level goes through, so a

@@ -543,7 +543,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if reasoningEffort != nil,
            let family = try? ManifestReader.peekFamily(directoryURL: modelDirectory) {
             try family.validateReasoning(thinkingMode: thinkingMode,
-                                         effort: reasoningEffort)
+                                         effort: reasoningEffort,
+                                         install: modelDirectory)
         }
         let tokenizer = try await GFTokenizer.load(
             from: tokenizerFolder,

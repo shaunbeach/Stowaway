@@ -48,6 +48,15 @@ public struct ModelCatalog: Sendable {
             }
         }
 
+        /// The family's control; an `Entry` may know better from its
+        /// install's own template (`Entry.reasoningControl`).
+        public var reasoningControl: ModelReasoningControl {
+            switch self {
+            case .gpu(let family): family.reasoningControl
+            case .cpu(let family): family.reasoningControl
+            }
+        }
+
         public var supportedReasoningLevels: [ReasoningLevel] {
             switch self {
             case .gpu(let family): family.supportedReasoningLevels
@@ -97,10 +106,15 @@ public struct ModelCatalog: Sendable {
         /// property of the model. `kind` is the default; the others are named by
         /// an `@cpu` / `@gpu` suffix on the id.
         public let engines: [Backend]
+        /// The thinking levels this install's template renders: what its
+        /// own chat template declares where it declares efforts, else the
+        /// family's (`ModelFamily.reasoningControl(forInstall:)`).
+        public let reasoningControl: ModelReasoningControl
 
         public init(id: String, name: String, kind: Kind, quant: Int, path: URL,
                     sampling: GenerationDefaults.Sampling, contextLimit: Int? = nil,
-                    sizeBytes: Int64 = 0, engines: [Backend]? = nil) {
+                    sizeBytes: Int64 = 0, engines: [Backend]? = nil,
+                    reasoningControl: ModelReasoningControl? = nil) {
             self.id = id
             self.name = name
             self.kind = kind
@@ -112,6 +126,7 @@ public struct ModelCatalog: Sendable {
             // Defaulting to the entry's own engine keeps every existing caller
             // (and every earlier catalog) meaning what it meant.
             self.engines = engines ?? [kind.backend]
+            self.reasoningControl = reasoningControl ?? kind.reasoningControl
         }
 
         public var backend: Backend { kind.backend }
@@ -127,7 +142,8 @@ public struct ModelCatalog: Sendable {
                          name: "\(name) (\(backend.rawValue.uppercased()))",
                          kind: kind, quant: quant, path: path, sampling: sampling,
                          contextLimit: contextLimit, sizeBytes: sizeBytes,
-                         engines: engines)
+                         engines: engines,
+                         reasoningControl: backend == self.backend ? reasoningControl : nil)
         }
     }
 
@@ -251,7 +267,8 @@ public struct ModelCatalog: Sendable {
             path: directory,
             sampling: ModelProfile.resolve(identity: identity).sampling,
             sizeBytes: sizeOnDisk(directory),
-            engines: identity.family == .qwen35Dense ? [.gpu, .cpu] : nil))
+            engines: identity.family == .qwen35Dense ? [.gpu, .cpu] : nil,
+            reasoningControl: identity.family.reasoningControl(forInstall: directory)))
     }
 
     private static func probeSnapshot(_ directory: URL) -> Result<Entry, ProbeFailure> {
@@ -402,7 +419,7 @@ public struct ModelCatalog: Sendable {
     }
 
     private static func json(for entry: Entry) throws -> String {
-        let thinking = try entry.kind.supportedReasoningLevels.map { try quoted($0.rawValue) }
+        let thinking = try entry.reasoningControl.supportedLevels.map { try quoted($0.rawValue) }
         let sampling = "{\"temperature\":\(decimal(entry.sampling.temperature, places: 4)),"
             + "\"top_p\":\(decimal(entry.sampling.topP, places: 4)),"
             + "\"top_k\":\(entry.sampling.topK)}"
@@ -417,7 +434,7 @@ public struct ModelCatalog: Sendable {
             ("thinking", "[" + thinking.joined(separator: ",") + "]"),
             // The level a bare "on" loads; the launcher maps --thinking on
             // through it so it matches the server.
-            ("thinking_on", try quoted(entry.kind.levelWhenOn.rawValue)),
+            ("thinking_on", try quoted(entry.reasoningControl.levelWhenOn.rawValue)),
             ("sampling", sampling),
             ("size_gb", decimal(Double(entry.sizeBytes) / 1e9, places: 1)),
         ]

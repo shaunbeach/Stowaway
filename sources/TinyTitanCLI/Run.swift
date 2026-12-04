@@ -58,7 +58,8 @@ public func run(args: Args,
         if args.reasoningEffort != nil,
            let family = try? ManifestReader.peekFamily(directoryURL: modelURL) {
             try family.validateReasoning(thinkingMode: args.thinkingMode,
-                                         effort: args.reasoningEffort)
+                                         effort: args.reasoningEffort,
+                                         install: modelURL)
         }
         let tokenizer = try await GFTokenizer.load(
             forModelDirectory: modelURL,

@@ -47,7 +47,7 @@ public enum CPUModelFamily: String, Sendable, CaseIterable {
     /// Qwen3.5's template defines only the binary `enable_thinking` switch
     /// (and, unlike Qwen 3.6, treats an absent switch as off; the tokenizer
     /// always sets it, so that default never decides anything here).
-    var reasoningControl: ModelReasoningControl {
+    public var reasoningControl: ModelReasoningControl {
         switch self {
         case .qwen35Dense: return .binaryThinking
         }

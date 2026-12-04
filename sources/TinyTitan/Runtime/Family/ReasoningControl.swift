@@ -55,6 +55,22 @@ extension ModelFamily {
         }
     }
 
+    /// The control an install really has: the efforts its own
+    /// `tokenizer/chat_template.jinja` declares, where it declares them, else
+    /// the family's. One architecture can ship with different templates --
+    /// Qwen4 runs on the Flash-Next family but accepts xhigh|high|low
+    /// (default high) where Flash-Next took low|medium|xhigh (default xhigh)
+    /// -- and a level its template raises on must not be offered.
+    public func reasoningControl(forInstall directory: URL) -> ModelReasoningControl {
+        let family = reasoningControl
+        guard case .thinkingWithEffortLevels = family else { return family }
+        let url = directory.appendingPathComponent("tokenizer/chat_template.jinja")
+        guard let text = try? String(contentsOf: url, encoding: .utf8),
+              let declared = ModelReasoningControl.declared(byTemplate: text)
+        else { return family }
+        return declared
+    }
+
     public var reasoningControl: ModelReasoningControl {
         switch self {
         case .qwen36, .qwen36MTP, .qwen35Dense, .gemma4, .flint, .maxwell:
@@ -83,11 +99,7 @@ extension ModelFamily {
         thinkingMode: ModelThinkingMode,
         effort: ModelReasoningEffort?
     ) -> ModelReasoningEffort? {
-        guard thinkingMode.isEnabled,
-              case .thinkingWithEffortLevels(let defaultEffort, _) = reasoningControl else {
-            return nil
-        }
-        return effort ?? defaultEffort
+        reasoningControl.effectiveEffort(thinkingMode: thinkingMode, effort: effort)
     }
 
     /// Rejects a reasoning-effort request this family's template does not
@@ -95,21 +107,17 @@ extension ModelFamily {
     /// the template's own default level for effort-aware families.
     public func validateReasoning(thinkingMode: ModelThinkingMode,
                                   effort: ModelReasoningEffort?) throws {
-        guard let effort else { return }
-        switch reasoningControl {
-        case .binaryThinking:
-            throw ModelReasoningControlError.effortUnsupported(
-                family: self, effort: effort)
-        case .thinkingWithEffortLevels(_, let levels):
-            guard thinkingMode.isEnabled else {
-                throw ModelReasoningControlError.effortRequiresThinkingOn(
-                    effort: effort)
-            }
-            guard levels.contains(effort) else {
-                throw ModelReasoningControlError.effortNotDefined(
-                    family: self, effort: effort, defined: levels)
-            }
-        }
+        try reasoningControl.validate(thinkingMode: thinkingMode, effort: effort,
+                                      family: self)
+    }
+
+    /// `validateReasoning` against what the install's own template declares.
+    public func validateReasoning(thinkingMode: ModelThinkingMode,
+                                  effort: ModelReasoningEffort?,
+                                  install directory: URL) throws {
+        guard effort != nil else { return }
+        try reasoningControl(forInstall: directory)
+            .validate(thinkingMode: thinkingMode, effort: effort, family: self)
     }
 
     /// Levels this family's chat template actually honours, `.off` first.
@@ -224,6 +232,75 @@ public enum ReasoningLevelError: Error, Equatable, CustomStringConvertible {
 }
 
 extension ModelReasoningControl {
+    /// The effort a template with this control applies: the explicit
+    /// override, else its default, else nil (binary, or thinking off).
+    public func effectiveEffort(thinkingMode: ModelThinkingMode,
+                                effort: ModelReasoningEffort?) -> ModelReasoningEffort? {
+        guard thinkingMode.isEnabled,
+              case .thinkingWithEffortLevels(let defaultEffort, _) = self else {
+            return nil
+        }
+        return effort ?? defaultEffort
+    }
+
+    /// Rejects an effort this control does not define. A nil effort always
+    /// passes: the binary switch, or the template's own default level.
+    public func validate(thinkingMode: ModelThinkingMode,
+                         effort: ModelReasoningEffort?,
+                         family: ModelFamily) throws {
+        guard let effort else { return }
+        switch self {
+        case .binaryThinking:
+            throw ModelReasoningControlError.effortUnsupported(
+                family: family, effort: effort)
+        case .thinkingWithEffortLevels(_, let levels):
+            guard thinkingMode.isEnabled else {
+                throw ModelReasoningControlError.effortRequiresThinkingOn(
+                    effort: effort)
+            }
+            guard levels.contains(effort) else {
+                throw ModelReasoningControlError.effortNotDefined(
+                    family: family, effort: effort, defined: levels)
+            }
+        }
+    }
+
+    /// The efforts a chat template declares, read from the two lines every
+    /// effort template here writes: the guard that raises on anything else,
+    /// `reasoning_effort not in ('xhigh', 'high', 'low', 'off')`, and the
+    /// default, `reasoning_effort if reasoning_effort is not none else 'high'`.
+    /// Nil unless both are there and every name is one this runtime knows
+    /// (`off` is the thinking switch, not an effort): a template it cannot
+    /// read keeps the family's list rather than a guessed one.
+    public static func declared(byTemplate text: String) -> ModelReasoningControl? {
+        guard let list = firstCapture(#"reasoning_effort\s+not\s+in\s*[\(\[]([^\)\]]*)[\)\]]"#, in: text),
+              let defaultName = firstCapture(
+                #"reasoning_effort\s+if\s+reasoning_effort\s+is\s+not\s+none\s+else\s+['"]([a-z]+)['"]"#,
+                in: text)
+        else { return nil }
+        var efforts: [ModelReasoningEffort] = []
+        for raw in list.split(separator: ",") {
+            let name = raw.trimmingCharacters(in: CharacterSet(charactersIn: " '\"\n\t"))
+            if name == "off" { continue }
+            guard let effort = ModelReasoningEffort(rawValue: name) else { return nil }
+            efforts.append(effort)
+        }
+        let ladder = ModelReasoningEffort.allCases
+        let levels = ladder.filter(efforts.contains)
+        guard !levels.isEmpty,
+              let defaultEffort = ModelReasoningEffort(rawValue: defaultName),
+              levels.contains(defaultEffort) else { return nil }
+        return .thinkingWithEffortLevels(defaultEffort: defaultEffort, levels: levels)
+    }
+
+    private static func firstCapture(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              match.numberOfRanges > 1,
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        return String(text[range])
+    }
+
     /// A binary template renders two prompts: the closed and the open think
     /// block. An effort template renders off plus one prompt per effort it
     /// accepts. Plain `.on` is not a level there: it selects the template's
@@ -261,7 +338,7 @@ extension ModelReasoningControl {
 
     /// Shared by the GPU and CPU families so the two cannot disagree on what
     /// a level means.
-    func runtimeReasoning(for level: ReasoningLevel, family: String) throws
+    public func runtimeReasoning(for level: ReasoningLevel, family: String) throws
         -> (thinking: ModelThinkingMode, effort: ModelReasoningEffort?) {
         let supported = supportedLevels
         guard supported.contains(level) else {
