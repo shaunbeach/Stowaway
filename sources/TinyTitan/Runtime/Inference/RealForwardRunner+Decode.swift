@@ -191,7 +191,11 @@ extension RealForwardRunner {
         // the gather can run here, before any layer needs it.
         predictivePrefetch?.beginToken()
         let tGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        try gatherPLERows(token: token)
+        if Self.pleGatherAsync && !activationDumpActive(position: position) {
+            try beginPLEGather(token: token)
+        } else {
+            try gatherPLERows(token: token)
+        }
         totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tGather
         if activationDumpActive(position: position) {
             dumpActivationToken(token, position: position)
@@ -682,6 +686,8 @@ extension RealForwardRunner {
             try finishPendingRoutedCommand(pending, waitIfNeeded: true)
             pendingRoutedCommand = nil
         }
+        // Normally finished by the n-gram layer already; a no-op then.
+        try finishPLEGather()
 
         kv?.advance(slot: slot, by: 1)
     }

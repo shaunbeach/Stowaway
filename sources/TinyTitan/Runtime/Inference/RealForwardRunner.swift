@@ -369,6 +369,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let decodeSpinner: CompletionSpinner?
     /// Buffers waited on through `decodeSpinner`, settled at the next wait.
     var decodeSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// Where the decode n-gram gather runs (`beginPLEGather`), and the one in
+    /// flight.
+    let pleGatherQueue = DispatchQueue(label: "stowaway.ple-gather", qos: .userInitiated)
+    var pendingPLEGather: PLEGatherTicket?
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?

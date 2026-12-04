@@ -650,6 +650,53 @@ extension RealForwardRunner {
         try table.gather(rows: rows, into: ple.embedding.contents())
     }
 
+    /// `TINYTITAN_PLE_GATHER=inline` keeps the decode gather on the decode
+    /// thread, as before; the rows and their bytes are the same either way.
+    static let pleGatherAsync =
+        ProcessInfo.processInfo.environment["TINYTITAN_PLE_GATHER"] != "inline"
+
+    /// Starts this token's n-gram gather on `pleGatherQueue` and returns at
+    /// once. The rows depend only on token ids, so they are known before any
+    /// layer runs, and nothing reads them until the n-gram layer (layer 1 on
+    /// Qwen4): the reads (~0.5 ms of SSD latency a token, done inline) then
+    /// overlap layer 0. `finishPLEGather` waits for them before that layer's
+    /// block is encoded, so the GPU never sees a half-written row.
+    func beginPLEGather(token: Int32) throws {
+        guard let ple = pleBlock, let hash = pleHash, let table = ngramTable
+        else { return }
+        // A gather left by a failed step must land before this one starts
+        // writing the same buffer; its error belonged to that step.
+        try? finishPLEGather()
+        pleContext.insert(token, at: 0)
+        if pleContext.count > hash.ngramSize {
+            pleContext.removeLast(pleContext.count - hash.ngramSize)
+        }
+        let rows = hash.rows(context: pleContext)
+        let ticket = PLEGatherTicket()
+        // The block's input buffer outlives the gather: the runner owns it
+        // and waits on the ticket before reusing or reading it.
+        nonisolated(unsafe) let destination = ple.embedding.contents()
+        pleGatherQueue.async {
+            do {
+                try table.gather(rows: rows, into: destination)
+                ticket.finish(nil)
+            } catch {
+                ticket.finish(error)
+            }
+        }
+        pendingPLEGather = ticket
+    }
+
+    /// Waits for the gather `beginPLEGather` started, if any, and rethrows
+    /// its failure. The wait counts toward the runner's gather time.
+    func finishPLEGather() throws {
+        guard let ticket = pendingPLEGather else { return }
+        pendingPLEGather = nil
+        let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        defer { totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 }
+        try ticket.wait()
+    }
+
     /// Rewinds the n-gram block's carried state after a speculative pass whose
     /// rows were not all accepted.
     func rewindPLE(acceptedRows: Int, passRows: Int) {
@@ -665,6 +712,7 @@ extension RealForwardRunner {
     /// the token context it hashes. Leaving either in place would let one
     /// prompt's trailing n-grams open the next one.
     func resetPLEState() {
+        try? finishPLEGather()
         pleContext.removeAll(keepingCapacity: true)
         pleBlock?.resetState()
     }
@@ -674,6 +722,7 @@ extension RealForwardRunner {
                          layer: Int, position: Int, eps: Float) throws {
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
+        try finishPLEGather()
         if activationDumpActive(position: position) {
             dumpActivation("L\(layer)_ple_pre", hidden, count: residualWidth, position: position)
         }
