@@ -13,6 +13,11 @@ extension RealForwardRunner {
     static let int8VectorizedGEMV =
         ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
 
+    /// TINYTITAN_GDN_AB_FUSED=0 keeps bf16 `a`/`b` out of the fused input
+    /// projection (four separate GEMVs), for an A/B; output is identical.
+    static let gdnFuseBF16AB =
+        ProcessInfo.processInfo.environment["TINYTITAN_GDN_AB_FUSED"] != "0"
+
     func encodeLinearAttentionDecode(_ cb: inout MTLCommandBuffer, layer L: Int,
                                      slot: Int = 0) throws {
         guard let gdn, let gdnState, let gdnQKVRaw, let gdnConvOut,
@@ -41,10 +46,22 @@ extension RealForwardRunner {
         // The 8-bit fused kernel covers the calibrated UD layout (GDN
         // projections at 8 bits): one dispatch instead of four 8-bit GEMVs.
         // TINYTITAN_INT8_GEMV=affine keeps the four separate generic GEMVs.
-        let allAffine = qkvW.dtype == 0 && zW.dtype == 0 && aW.dtype == 0 && bW.dtype == 0
-        let fusedBits: Int? = !allAffine ? nil
-            : model.attentionWeightBits == 4 ? 4
-            : (model.gdnProjectionWeightBits == 8 && Self.int8VectorizedGEMV) ? 8
+        //
+        // `a` and `b` may instead be bf16 together (a GGUF import keeps
+        // ssm_alpha / ssm_beta unquantized): the 8-bit fused kernel then
+        // reads those two slots with the bf16 row body of the separate GEMV
+        // (`abBF16`, fixed at load from `gdnABIsBF16`), so the result is the
+        // same bit for bit. 30 dispatches a token instead of 120 on Qwen4's
+        // GGUF install. The 4-bit kernel has the same branch, but the dense
+        // Qwen 3.5 installs that would take it are not checked, so it keeps
+        // affine a/b only.
+        let abAffine = aW.dtype == 0 && bW.dtype == 0 && !model.gdnABIsBF16
+        let abBF16 = Self.gdnFuseBF16AB && aW.dtype == 1 && bW.dtype == 1 && model.gdnABIsBF16
+        let qkvZAffine = qkvW.dtype == 0 && zW.dtype == 0
+        let fusedBits: Int? = !qkvZAffine ? nil
+            : model.attentionWeightBits == 4 ? (abAffine ? 4 : nil)
+            : (model.gdnProjectionWeightBits == 8 && Self.int8VectorizedGEMV
+               && (abAffine || abBF16)) ? 8
             : nil
         if let fusedBits {
             if !ablated("inproj") {

@@ -379,6 +379,16 @@ kernel void gdn_in_proj_gemv_i8(
     const uint NN  = gdn_in_fc_n(N);
     const uint global_row = tg_idx * rows_per_tg + sg_idx;
     if (global_row >= QKV + Z + 2u * AB) return;
+    if (global_row >= QKV + Z && gdn_ab_bf16()) {
+        // a and b kept at the checkpoint's bf16 (a GGUF import's ssm_alpha /
+        // ssm_beta): the same row body as `bf16_gemv_simd`, which is what the
+        // separate GEMV ran for them.
+        const bool isA = global_row < QKV + Z + AB;
+        const uint local_row = global_row - QKV - Z - (isA ? 0u : AB);
+        gdn_bf16_gemv_body((device const bfloat*)(isA ? aW : bW), x, isA ? aY : bY,
+                           NN, local_row, lane);
+        return;
+    }
     if (global_row < QKV) {
         gdn_dequant_int8_gemv_vec_body(qkvW, qkvS, qkvB, x, qkvY, NN, global_row, lane);
     } else if (global_row < QKV + Z) {
