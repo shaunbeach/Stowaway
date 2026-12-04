@@ -197,16 +197,46 @@ extension RealForwardRunner {
                     tokenCount: tokens)
                 return
             }
-            try prefillQMM.encode(commandBuffer: commandBuffer,
-                                  weights: weights.weights,
-                                  weightsOffset: weights.weightsOffset,
-                                  scales: weights.scales,
-                                  scalesOffset: weights.scalesOffset,
-                                  biases: weights.biases,
-                                  biasesOffset: weights.biasesOffset,
-                                  x: x, y: y,
-                                  t: tokens, n: rows, k: columns)
+            try encodeGatePrefillGEMM(commandBuffer: commandBuffer,
+                                      weights: weights.weights,
+                                      weightsOffset: weights.weightsOffset,
+                                      scales: weights.scales,
+                                      scalesOffset: weights.scalesOffset,
+                                      biases: weights.biases,
+                                      biasesOffset: weights.biasesOffset,
+                                      x: x, y: y,
+                                      t: tokens, n: rows, k: columns)
         }
+    }
+
+    /// `TINYTITAN_PREFILL_GATES_MPP=1` sends the hyper-connection gates' and
+    /// the n-gram block's affine prefill GEMMs to the MPP tensor kernel the
+    /// attention projections already use (same width: these weights are the
+    /// attention slot's). The tensor kernel sums in its own order, so the
+    /// output is not bit-identical to the simdgroup QMM: opt-in until its
+    /// quality has been compared and the user has agreed.
+    static let prefillGatesMPP =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_GATES_MPP"] == "1"
+
+    func encodeGatePrefillGEMM(commandBuffer: MTLCommandBuffer,
+                               weights: MTLBuffer, weightsOffset: Int,
+                               scales: MTLBuffer, scalesOffset: Int,
+                               biases: MTLBuffer, biasesOffset: Int,
+                               x: MTLBuffer, y: MTLBuffer,
+                               t: Int, n: Int, k: Int) throws {
+        if Self.prefillGatesMPP, t >= 32, let mpp = prefillMPPAffineInt4 {
+            let path = try mpp.encode(commandBuffer: commandBuffer,
+                                      weights: weights, weightsOffset: weightsOffset,
+                                      scales: scales, scalesOffset: scalesOffset,
+                                      biases: biases, biasesOffset: biasesOffset,
+                                      x: x, y: y, m: t, n: n, k: k)
+            if path == .affineThreadgroupF16 { return }
+        }
+        try prefillQMM.encode(commandBuffer: commandBuffer,
+                              weights: weights, weightsOffset: weightsOffset,
+                              scales: scales, scalesOffset: scalesOffset,
+                              biases: biases, biasesOffset: biasesOffset,
+                              x: x, y: y, t: t, n: n, k: k)
     }
 
     /// Residual -> block input, for a prefill chunk of `tokens` rows.
@@ -865,15 +895,15 @@ extension RealForwardRunner {
                 }
                 return
             }
-            try prefillQMM.encode(commandBuffer: cb,
-                                  weights: proj.weights,
-                                  weightsOffset: proj.weightsOffset,
-                                  scales: proj.scales,
-                                  scalesOffset: proj.scalesOffset,
-                                  biases: proj.biases,
-                                  biasesOffset: proj.biasesOffset,
-                                  x: x, y: y,
-                                  t: count, n: rows, k: columns)
+            try encodeGatePrefillGEMM(commandBuffer: cb,
+                                      weights: proj.weights,
+                                      weightsOffset: proj.weightsOffset,
+                                      scales: proj.scales,
+                                      scalesOffset: proj.scalesOffset,
+                                      biases: proj.biases,
+                                      biasesOffset: proj.biasesOffset,
+                                      x: x, y: y,
+                                      t: count, n: rows, k: columns)
         }
     }
 
