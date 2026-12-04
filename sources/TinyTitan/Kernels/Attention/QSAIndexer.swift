@@ -29,6 +29,27 @@ import Metal
 /// `apply_rotary_pos_emb` rotates `cos.shape[-1]` dims; llama.cpp's
 /// `qwen4exp` ropes it with the model's `n_rot`. The rest pass through.
 final class QSAIndexer {
+    /// Where rope positions come from when they are not the KV index.
+    ///
+    /// After an image a token's rotary position is its index plus the slot's
+    /// mRoPE delta (`offset`); while a prompt with images is prefilled, every
+    /// row has its own (temporal, height, width) position instead (`mrope`).
+    /// The indexer turns with the attention's cos/sin in both cases, as
+    /// Transformers' `Qwen4MoeTextQSAIndexer` does, and a pooled block takes
+    /// its first member's position, all three components of it.
+    struct RopePositions {
+        /// Added to every 1-D position.
+        var offset: Int = 0
+        var mrope: MRoPE?
+
+        struct MRoPE {
+            /// The chunk's rows, one `SIMD4<Int32>` each.
+            let rows: MRoPEChunkPositions
+            /// Indexed by absolute block number: each block's first member.
+            let blocks: MTLBuffer
+        }
+    }
+
     struct Weights {
         let queryProjection: TensorView
         let keyProjection: TensorView
@@ -52,6 +73,8 @@ final class QSAIndexer {
     private let selectPSO: MTLComputePipelineState?
     private let rms: RMSNorm
     private let rope: RoPE
+    /// The interleaved-mRoPE kernel the attention uses, for image prompts.
+    private let mrope: PrefillRoPE
     private let gemv: SlotGEMV
 
     /// `[heads * headDim]` query scratch, normed and roped in place.
@@ -106,6 +129,7 @@ final class QSAIndexer {
         self.selectPSO = try? context.pipeline("qsa_select_decode")
         self.rms = try RMSNorm(context: context)
         self.rope = try RoPE(context: context)
+        self.mrope = try PrefillRoPE(context: context)
         self.gemv = try SlotGEMV(context: context, weightBits: weightBits)
         let f16 = MemoryLayout<Float16>.stride
         guard let query = context.device.makeBuffer(
@@ -191,7 +215,7 @@ final class QSAIndexer {
     /// in. `position` is the token's absolute position.
     func encodeAppendKey(commandBuffer: MTLCommandBuffer,
                          hidden: MTLBuffer, hiddenOffset: Int = 0,
-                         weights: Weights, layer: Int, position: Int,
+                         weights: Weights, layer: Int, position: Int, ropeOffset: Int = 0,
                          eps: Float) throws {
         precondition(position < capacity,
                      "QSA indexer capacity \(capacity) exceeded at \(position)")
@@ -225,7 +249,7 @@ final class QSAIndexer {
         try rope.encodeNeoxSubdim(commandBuffer: commandBuffer,
                               data: buffers.pooled,
                               dataOffset: block * headDim * MemoryLayout<Float16>.stride,
-                              position: UInt32(first),
+                              position: UInt32(first + ropeOffset),
                               headDim: UInt32(headDim), numHeads: UInt32(1),
                               rotaryDim: UInt32(rotaryDim), theta: ropeTheta)
     }
@@ -266,7 +290,7 @@ final class QSAIndexer {
     func encodePoolPrefill(commandBuffer: MTLCommandBuffer,
                            weights: Weights, layer: Int,
                            startPosition: Int, tokens: Int,
-                           eps: Float) throws {
+                           eps: Float, rope positions: RopePositions = RopePositions()) throws {
         precondition(startPosition + tokens <= capacity,
                      "QSA indexer capacity \(capacity) exceeded at "
                          + "\(startPosition + tokens)")
@@ -288,11 +312,25 @@ final class QSAIndexer {
                                    outOffset: firstBlock * headDim * f16,
                                    headDim: UInt32(headDim),
                                    numHeads: blockCount, eps: eps)
+        if let image = positions.mrope {
+            try mrope.encodeMRoPENeoxSubdim(
+                commandBuffer: commandBuffer,
+                data: buffers.pooled,
+                dataOffset: firstBlock * headDim * f16,
+                positions: image.blocks,
+                positionsOffset: firstBlock * MemoryLayout<SIMD4<Int32>>.stride,
+                sections: image.rows.sections,
+                queryCount: UInt32(blockCount),
+                headDim: UInt32(headDim), numHeads: 1,
+                rotaryDim: UInt32(rotaryDim),
+                tokenStrideElements: UInt32(headDim), theta: ropeTheta)
+            return
+        }
         try rope.encodeNeoxSubdimStrided(
             commandBuffer: commandBuffer,
             data: buffers.pooled,
             dataOffset: firstBlock * headDim * f16,
-            position: UInt32(firstBlock * compressRatio),
+            position: UInt32(firstBlock * compressRatio + positions.offset),
             headDim: UInt32(headDim), numHeads: 1,
             rotaryDim: UInt32(rotaryDim), numTokens: UInt32(blockCount),
             stride: UInt32(compressRatio), theta: ropeTheta)
@@ -334,7 +372,7 @@ final class QSAIndexer {
     /// Scores every block against this token's indexer query.
     func encodeScores(commandBuffer: MTLCommandBuffer,
                       hidden: MTLBuffer, hiddenOffset: Int = 0,
-                      weights: Weights, layer: Int, position: Int,
+                      weights: Weights, layer: Int, position: Int, ropeOffset: Int = 0,
                       eps: Float) throws {
         let buffers = try layerBuffers(layer)
         let query = weights.queryProjection
@@ -355,7 +393,7 @@ final class QSAIndexer {
                                    eps: eps)
         try rope.encodeNeoxSubdim(commandBuffer: commandBuffer,
                               data: queryBuf,
-                              position: UInt32(position),
+                              position: UInt32(position + ropeOffset),
                               headDim: UInt32(headDim), numHeads: UInt32(heads),
                               rotaryDim: UInt32(rotaryDim), theta: ropeTheta)
 
@@ -387,6 +425,7 @@ final class QSAIndexer {
                              weights: Weights, layer: Int,
                              startPosition: Int, tokens: Int,
                              eps: Float,
+                             rope positions: RopePositions = RopePositions(),
                              project: (MTLCommandBuffer, TensorView, MTLBuffer,
                                        MTLBuffer, Int, Int, Int) throws -> Void) throws {
         let buffers = try layerBuffers(layer)
@@ -401,12 +440,22 @@ final class QSAIndexer {
                                    out: queryRowsBuf!,
                                    headDim: UInt32(headDim),
                                    numHeads: heads * tokens, eps: eps)
-        try rope.encodeNeoxSubdimStrided(
-            commandBuffer: commandBuffer, data: queryRowsBuf!,
-            position: UInt32(startPosition),
-            headDim: UInt32(headDim), numHeads: UInt32(heads),
-            rotaryDim: UInt32(rotaryDim), numTokens: UInt32(tokens),
-            stride: 1, theta: ropeTheta)
+        if let image = positions.mrope {
+            try mrope.encodeMRoPENeoxSubdim(
+                commandBuffer: commandBuffer, data: queryRowsBuf!,
+                positions: image.rows.buffer, positionsOffset: image.rows.offset,
+                sections: image.rows.sections, queryCount: UInt32(tokens),
+                headDim: UInt32(headDim), numHeads: UInt32(heads),
+                rotaryDim: UInt32(rotaryDim),
+                tokenStrideElements: UInt32(heads * headDim), theta: ropeTheta)
+        } else {
+            try rope.encodeNeoxSubdimStrided(
+                commandBuffer: commandBuffer, data: queryRowsBuf!,
+                position: UInt32(startPosition + positions.offset),
+                headDim: UInt32(headDim), numHeads: UInt32(heads),
+                rotaryDim: UInt32(rotaryDim), numTokens: UInt32(tokens),
+                stride: 1, theta: ropeTheta)
+        }
 
         let blocks = (startPosition + tokens - 1) / compressRatio + 1
         try growScoreScratch(count: blocks * tokens)

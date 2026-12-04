@@ -415,6 +415,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var prefillMRoPEChunk: MRoPEChunkPositions?
     /// Reused `SIMD4<Int32>` position buffer for vision prefill chunks.
     var prefillMRoPEBuffer: MTLBuffer?
+    /// While a prompt with images is prefilled on a sparse-attention model:
+    /// each indexer block's first-member mRoPE position, by block number.
+    var qsaVisionBlockPositions: MTLBuffer?
     /// Per-slot distance between a token's rotary position and its KV index,
     /// left by a vision prefill (an image's grid advances the position by
     /// max(h, w), not h * w). Zero for any text-only sequence.

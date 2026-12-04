@@ -1675,7 +1675,7 @@ extension RealForwardRunner {
         let qsaSelection = try encodeQSAPrefill(
             cb: &cb, blockInput: scratch.normed,
             layer: L, startPosition: startPosition,
-            tokens: t, eps: eps)
+            tokens: t, slot: slot, eps: eps)
         if cfg.layerIsShortConv(L) {
             try encodeShortConvPrefill(cb: cb, layer: L, scratch: scratch,
                                        tokenCount: t, hiddenSize: D, slot: slot)

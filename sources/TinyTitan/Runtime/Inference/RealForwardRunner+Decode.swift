@@ -297,7 +297,7 @@ extension RealForwardRunner {
                 keepMask = try encodeQSAEntryAndSelect(
                     passthrough: &attnCB,
                     hidden: hidden, norm: inNorm, out: normed,
-                    layer: L, position: position, eps: eps)
+                    layer: L, position: position, slot: slot, eps: eps)
             } else {
                 try encodeResidualEntryDecode(commandBuffer: attnCB,
                                               hidden: hidden, norm: inNorm,

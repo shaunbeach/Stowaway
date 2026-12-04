@@ -50,8 +50,10 @@ extension ModelFamily {
     public var acceptsImages: Bool {
         switch self {
         // Inkling 2 reads images through its own mmproj (`inkling2v`).
-        case .qwen36, .qwen35Dense, .gemma4, .inkling2: return true
-        case .qwen36MTP, .qwen38flash, .qwen38flashMTP, .lfm2moe, .flint, .maxwell: return false
+        // Qwen4 runs on the Flash-Next family; a text-only Flash-Next has no
+        // vision tokens in its config, so no mmproj loads for it.
+        case .qwen36, .qwen35Dense, .gemma4, .inkling2, .qwen38flash: return true
+        case .qwen36MTP, .qwen38flashMTP, .lfm2moe, .flint, .maxwell: return false
         }
     }
 

@@ -364,8 +364,10 @@ extension RealForwardRunner {
                                  out: MTLBuffer,
                                  layer: Int,
                                  position: Int,
+                                 slot: Int = 0,
                                  eps: Float) throws -> MTLBuffer? {
         guard let indexer = qsaIndexer else { return nil }
+        let ropeOffset = ropePositionOffset(slot: slot)
         let weights = try indexerWeights(layer: layer)
         let selecting = qsaSelectionNeeded(layer: layer, position: position)
         guard selecting else {
@@ -378,7 +380,7 @@ extension RealForwardRunner {
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             return nil
         }
         let gpuSelect = qsaGPUSelectEnabled && indexer.canSelectOnGPU
@@ -392,11 +394,11 @@ extension RealForwardRunner {
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.entry_append")
             try indexer.encodeScores(commandBuffer: passthrough, hidden: out,
                                      weights: weights, layer: layer,
-                                     position: position, eps: eps)
+                                     position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.scores")
             let mask = try indexer.encodeSelectKeys(commandBuffer: passthrough,
                                                     visibleKeys: position + 1)
@@ -412,10 +414,10 @@ extension RealForwardRunner {
             // crossing the boundary later must not find holes behind it.
             try indexer.encodeAppendKey(commandBuffer: cb, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             try indexer.encodeScores(commandBuffer: cb, hidden: out,
                                      weights: weights, layer: layer,
-                                     position: position, eps: eps)
+                                     position: position, ropeOffset: ropeOffset, eps: eps)
             if gpuSelect {
                 _ = try indexer.encodeSelectKeys(commandBuffer: cb,
                                                  visibleKeys: position + 1)
@@ -519,6 +521,7 @@ extension RealForwardRunner {
     func encodeQSAPrefill(cb: inout MTLCommandBuffer,
                           blockInput: MTLBuffer,
                           layer: Int, startPosition: Int, tokens: Int,
+                          slot: Int = 0,
                           eps: Float) throws -> QSASelection? {
         guard let indexer = qsaIndexer,
               cfg.fullAttentionLayerMask[layer] == 1 else { return nil }
@@ -562,10 +565,11 @@ extension RealForwardRunner {
                                   n: indexer.headDim,
                                   k: Int(key.shape.1))
         }
+        let ropePositions = qsaRopePositions(slot: slot)
         try indexer.encodePoolPrefill(commandBuffer: commandBuffer,
                                       weights: weights, layer: layer,
                                       startPosition: startPosition,
-                                      tokens: tokens, eps: eps)
+                                      tokens: tokens, eps: eps, rope: ropePositions)
 
         // Nothing to choose while the chunk's longest query still sees
         // everything, so no scoring pass and no barrier.
@@ -577,6 +581,7 @@ extension RealForwardRunner {
             commandBuffer: commandBuffer, blockInput: blockInput,
             weights: weights, layer: layer,
             startPosition: startPosition, tokens: tokens, eps: eps,
+            rope: ropePositions,
             project: { cb, view, x, y, rows, columns, count in
                 // Same promoted-projection branch as the key path above.
                 if view.dtype == 1 {

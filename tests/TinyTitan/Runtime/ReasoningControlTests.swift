@@ -192,10 +192,11 @@ struct ReasoningControlTests {
     /// that read the listing hide image input.
     @Test("Families with a vision path accept images")
     func familiesWithVisionAcceptImages() {
-        for family in [ModelFamily.qwen36, .qwen35Dense, .gemma4, .inkling2] {
+        // Qwen4 runs on the Flash-Next family (`qwen38flash`).
+        for family in [ModelFamily.qwen36, .qwen35Dense, .gemma4, .inkling2, .qwen38flash] {
             #expect(family.acceptsImages, "\(family.rawValue)")
         }
-        for family in [ModelFamily.qwen38flash, .lfm2moe] {
+        for family in [ModelFamily.qwen38flashMTP, .lfm2moe] {
             #expect(!family.acceptsImages, "\(family.rawValue)")
         }
     }
