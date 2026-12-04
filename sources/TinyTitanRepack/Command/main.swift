@@ -60,14 +60,11 @@ private struct Arguments {
             case "--help":
                 throw ParseError.help
             case "--overwrite":
-                parsed.overwrite = true
-                index += 1
+                parsed.overwrite = true; index += 1
             case "--snapshot-only":
-                parsed.snapshotOnly = true
-                index += 1
+                parsed.snapshotOnly = true; index += 1
             case "--resume":
-                parsed.resume = true
-                index += 1
+                parsed.resume = true; index += 1
             case "--discard-partial":
                 parsed.discardPartial = true
                 index += 1
@@ -132,9 +129,6 @@ private struct Arguments {
                 throw ParseError.invalidMode("--discard-partial only accepts --output")
             }
             return parsed
-        }
-        if parsed.snapshotOnly, parsed.inputGGUF == nil {
-            throw ParseError.invalidMode("--snapshot-only goes with --input-gguf")
         }
         if parsed.inputGGUF != nil || parsed.configDir != nil {
             try parsed.validateGGUFImport()
@@ -269,6 +263,10 @@ private func run(_ values: [String]) async -> Int32 {
         return 0
     } catch {
         printError("error: \(error)\n\n\(usage)")
+        return 2
+    }
+    if arguments.snapshotOnly, arguments.inputGGUF == nil {
+        printError("error: --snapshot-only goes with --input-gguf\n\n\(usage)")
         return 2
     }
 
