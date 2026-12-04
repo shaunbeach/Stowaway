@@ -159,6 +159,59 @@ was measured before it. The qwen4-4 longdoc golden (~8k tokens) changes with
 it; the other three prompts stay identical. Qwen3.8 Flash-Next shares the code
 and the reference rule but is not installed, so it is untested.
 
+## Decode overheads (2026-12-04)
+
+Six suggested changes, each checked against the code, built behind a switch and
+measured on the GGUF install. Server, 1,833-token document cold then warm and
+a code prompt, 256 tokens each, temperature 0, `--ram-budget 10G`, 2
+interleaved rounds with 75 s cool-down, `TINYTITAN_KERNEL_STATS=1` in every
+arm. With HotRod off every arm's output was byte-identical; with HotRod the
+text differs run to run by design, so the code prompt varies by about 5%.
+
+| Change | Switch (default) | HotRod 0.05: cold / warm / code tok/s | HotRod off | Verdict |
+|---|---|---|---|---|
+| before (all switches off) | | 13.53 / 14.58 / 12.80 | 8.55 / 9.99 / 5.12 | |
+| GDN bf16 a/b in the fused 8-bit projection | `TINYTITAN_GDN_AB_FUSED` (on) | within noise; GDN in_proj GPU 9.1 -> 8.35 ms a token | identical | kept: 30 dispatches instead of 120, bit-identical |
+| Spinner for the router and head waits | `TINYTITAN_DECODE_WAIT` (spin on Qwen4) | warm +2%, code +2% | within noise | kept |
+| n-gram gather overlaps layer 0 | `TINYTITAN_PLE_GATHER` (async) | gather 0.55 -> 0.01 ms a token, wall +0.5% | same | kept |
+| Coarse staged commits | `TINYTITAN_DECODE_STAGES` (coarse under HotRod) | 13.91 / 15.72 / 13.34 against 13.50 / 14.83 / ~12.95 | -15% (code 8.19 -> 6.91) | kept under HotRod only |
+| Early-heavy slot layout | `TINYTITAN_SLOT_LAYOUT` (uniform) | within noise | -0 to -3%; hit rate unchanged (code 0.7280 vs 0.7283) | not enabled |
+| HotRod budget 0.05 by default | `--hotrod-budget` | KLD 0.0938 (unbounded was 0.170) | n/a | kept; `--hotrod-budget 1e30` is the old Max |
+
+Final defaults (commit 00612ba4) against the old behaviour under plain
+`--hotrod`, 2 interleaved rounds: warm document 14.27 -> 15.57 tok/s (+9%),
+cold 13.37 -> 13.61 (+2%), code 12.57 -> 13.17 (+5%). KLD (measured with the
+first coarse set, without the attention output boundary; HotRod text depends
+on timing, not on where buffers are split): HotRod off 0.0367 (unchanged),
+budget 0.05 0.0938. Warm document, per token: decode GPU 50.4 -> 49.7 ms, wall
+60.3 -> 56.3 ms, GPU wait 49.3 -> 46.1 ms, so the GPU idles ~11% of a token
+instead of ~16%.
+
+What the measurements said about each idea:
+
+- **Coarse commits help only when nearly every expert is cached.** Under
+  HotRod (98.5% hits on the warm document) fewer, larger command buffers cut
+  the GPU's idle gaps. With misses the same sets lose: HotRod off, code prompt
+  (73% hits), 8.19 tok/s at every boundary against 6.91 coarse and 7.56 with
+  the tail's boundaries added. The coarse set is the layer's first piece, the
+  attention core and output, and the routed phase 1.
+- **The tail's commit points are not free to drop on their own.** They commit
+  part of the tail buffer before the attention buffer's own final commit, so a
+  set that keeps them but not the attention output (`gdn.outproj`,
+  `qsa.oproj`) let the GPU read the attention output before it was written:
+  different text, with HotRod off. The switch takes presets for that reason.
+- **The spinner gains less than the ~4.5 ms the wake-ups add up to,** because
+  the shared expert already runs on the GPU during the router wait. Under the
+  spinner the head is queued behind the last routed command, one wake-up a
+  token instead of two.
+- **The a/b fusion is real GPU time (-0.7 ms a token)** but does not show in
+  wall time beyond noise; it is bit-identical and stays.
+- **Early-heavy changed nothing here.** The claimed cache-hit win on code
+  prompts was not reproduced (hit rates equal to four places).
+- **Largest gap left:** the GPU idles ~10.6 ms a token between the shared
+  expert and the routed MoE, while the CPU reads the router and plans the
+  experts.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -175,6 +228,11 @@ and the reference rule but is not installed, so it is untested.
 | a90d8811 | `prepare_qwen4_calibrated.py`, `merge_qwen4_snapshot.py` | the builds above | n/a |
 | f7131b5f | Indexer rope over the attention's 64 rotary dims, not 128 | KLD 0.0401 -> 0.0367 | changes past 2,051 keys (longdoc) |
 | 40e9afe4 | Images for Qwen4: mRoPE in the indexer, gate opened for the family | images, checked against llama.cpp | text-only identical |
+| 5ebc9330 | GDN bf16 a/b ride the 8-bit fused input projection | 120 -> 30 dispatches a token, GDN in_proj GPU -0.7 ms | identical |
+| 4c3752fe | HotRod budget 0.05 by default on Qwen4 | KLD 0.170 -> 0.094 under plain `--hotrod` | HotRod output changes (by design) |
+| be5fc543 | Spinner for the router and head waits | +2% warm under HotRod | identical |
+| 152a7a87 | n-gram gather overlaps layer 0 | gather 0.55 -> 0.01 ms a token | identical |
+| d8b5ca81, 00612ba4 | Coarse staged commits under HotRod | warm doc +6%, cold +3%, code ~+3% (HotRod 0.05) | identical (HotRod off unaffected) |
 
 ## How to go back
 
@@ -184,7 +242,11 @@ and the reference rule but is not installed, so it is untested.
 - Models: the GGUF install is unchanged and still the best quality; the
   hybrid's snapshot is its backup. The model log (`tools/model_manager.sh
   log`) records each build, copy and deletion.
-- HotRod: no default was changed. `--hotrod-budget 0.05` is a flag.
+- HotRod: plain `--hotrod` is budget 0.05 on Qwen4 since 4c3752fe;
+  `--hotrod-budget 1e30` gives the old unbounded behaviour (Arc's Max entries
+  pass it). Every decode change of 2026-12-04 has a switch:
+  `TINYTITAN_DECODE_WAIT=block`, `TINYTITAN_GDN_AB_FUSED=0`,
+  `TINYTITAN_PLE_GATHER=inline`, `TINYTITAN_DECODE_STAGES=all`.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
   captured at 4246d137. mutex, code and reasoning still pass; longdoc changes
   with the indexer rope fix (f7131b5f) and waits on a decision to re-capture.
