@@ -27,6 +27,9 @@ final class HyperConnection {
     let dim: Int
     let streams: Int
     let lowRank: Int
+    /// The gates' slot width. The fused kernels decode int4 only, so any
+    /// other width (Qwen4's GGUF gates are 8-bit) must take the composed path.
+    let weightBits: Int
 
     private let rms: RMSNorm
     private let gemv: SlotGEMV
@@ -64,6 +67,7 @@ final class HyperConnection {
         self.dim = dim
         self.streams = streams
         self.lowRank = lowRank
+        self.weightBits = weightBits
         self.rms = try RMSNorm(context: context)
         self.gemv = try SlotGEMV(context: context, weightBits: weightBits)
         self.elementwise = try Elementwise(context: context)
@@ -271,14 +275,14 @@ final class HyperConnection {
     /// the fused read path has measured anything, and `hc_inject_int4` — 32
     /// bytes of threadgroup memory — is the only one of the two that can build.
     func canFuseRead(down: Weights, up: Weights) -> Bool {
-        psoReadPhase1 != nil && psoReadPhase2 != nil
+        psoReadPhase1 != nil && psoReadPhase2 != nil && weightBits == 4
             && !down.isBF16 && !up.isBF16
             && dim * streams <= 10_240 && dim * streams % 64 == 0
             && lowRank % 64 == 0 && 8 % streams == 0
     }
 
     func canFuseWrite(inject: Weights) -> Bool {
-        psoInject != nil && !inject.isBF16 && streams <= 8
+        psoInject != nil && weightBits == 4 && !inject.isBF16 && streams <= 8
             && dim * streams % 64 == 0 && (dim * streams) % 256 == 0
     }
 

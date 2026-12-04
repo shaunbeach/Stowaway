@@ -33,6 +33,22 @@ struct HyperConnectionTests {
         _ = try context.pipeline("hc_read_phase1_int4")
     }
 
+    /// The fused kernels decode int4. Qwen4's GGUF install stores its gates
+    /// 8-bit, and with TINYTITAN_HC_FUSED=1 the int4 inject read those bytes
+    /// as nibbles: a 256-token answer stopped after 2 tokens. The width is
+    /// now part of the check, so an 8-bit gate takes the composed path.
+    @Test("The fused gates serve 4-bit weights only")
+    func fusedGatesRequireFourBitWeights() throws {
+        let context = try MetalContext()
+        let buffer = try #require(context.device.makeBuffer(length: 64, options: .storageModeShared))
+        let gate = HyperConnection.Weights(weights: buffer, scales: buffer, biases: buffer)
+        let int4 = try HyperConnection(context: context, dim: 2048, streams: 4, lowRank: 64, weightBits: 4)
+        let int8 = try HyperConnection(context: context, dim: 2048, streams: 4, lowRank: 64, weightBits: 8)
+        #expect(int4.canFuseWrite(inject: gate))
+        #expect(!int8.canFuseWrite(inject: gate))
+        #expect(!int8.canFuseRead(down: gate, up: gate))
+    }
+
     @Test("Gated read averages mix-weighted streams")
     func mixReduceMatchesReference() throws {
         var rng = SeedTree(0x11C0).key("hc-mix-reduce")
