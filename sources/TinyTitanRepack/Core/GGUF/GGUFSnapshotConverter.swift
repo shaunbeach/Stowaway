@@ -31,6 +31,7 @@ public enum GGUFSnapshotConverter {
         }
         let geometry: GGUFLinearAttentionGeometry?
         let tensors: [GGUFImportTensor], skipped: [String]
+        var pleConstants: [String: Any]?
         switch model.architecture {
         case "qwen35moe":
             try crossCheck(model: model, text: text, numLayers: numLayers)
@@ -44,6 +45,11 @@ public enum GGUFSnapshotConverter {
             try GGUFGemma4Map.crossCheck(model: model, text: text, numLayers: numLayers)
             geometry = nil
             (tensors, skipped) = try GGUFGemma4Map.plan(model: model, numLayers: numLayers)
+        case "qwen4exp":
+            try GGUFQwen4ExpMap.crossCheck(model: model, text: text, numLayers: numLayers)
+            geometry = try GGUFQwen35MoEMap.geometry(model)
+            (tensors, skipped) = try GGUFQwen4ExpMap.plan(model: model, numLayers: numLayers)
+            pleConstants = try GGUFQwen4ExpMap.pleConstants(model)
         default:
             throw GGUFImportError.unsupportedArchitecture(model.architecture ?? "(none)")
         }
@@ -65,6 +71,10 @@ public enum GGUFSnapshotConverter {
         try writeJSON(["metadata": ["format": "pt", "source": "gguf"], "weight_map": weightMap],
                       to: (stagingDir as NSString).appendingPathComponent("model.safetensors.index.json"))
         try copySidecars(from: configDir, to: stagingDir)
+        if let pleConstants {
+            try writeNgramTable(model: model, stagingDir: stagingDir, log: log)
+            try writeJSON(pleConstants, to: (stagingDir as NSString).appendingPathComponent("ple_constants.json"))
+        }
         return Result(tensorCount: tensors.count, expertLayers: expertLayers, skippedTensors: skipped)
     }
 
@@ -231,8 +241,13 @@ public enum GGUFSnapshotConverter {
             try writeAffine(tensor, rows: rows, columns: columns, reader: reader,
                             writer: writer, geometry: geometry)
         case .bf16(let shape):
-            let rows = source.dimensions.count > 1 ? Int(source.dimensions.dropFirst().reduce(1, *)) : 1
-            var values = try reader.decode(tensor.source, rows: 0..<rows)
+            let sourceRows = source.dimensions.count > 1 ? Int(source.dimensions.dropFirst().reduce(1, *)) : 1
+            let range = tensor.sourceRows ?? 0..<sourceRows
+            guard range.upperBound <= sourceRows else {
+                throw GGUFImportError.mismatch("\(tensor.source) has \(sourceRows) rows, \(tensor.name) wants \(range)")
+            }
+            let rows = range.count
+            var values = try reader.decode(tensor.source, rows: range)
             try GGUFQwen35MoEMap.apply(tensor.transforms, to: &values, rows: rows,
                                        columns: Int(source.dimensions[0]), geometry: geometry)
             guard values.count == shape.reduce(1, *) else {
@@ -251,13 +266,17 @@ public enum GGUFSnapshotConverter {
                             geometry: GGUFLinearAttentionGeometry?) throws {
         let stem = String(tensor.name.dropLast(".weight".count))
         let chunkRows = tensor.transforms.isEmpty ? max(1, (1 << 23) / columns) : rows
+        let first = tensor.sourceRows?.lowerBound ?? 0
+        if let range = tensor.sourceRows, range.count != rows {
+            throw GGUFImportError.mismatch("\(tensor.name): \(range.count) source rows for \(rows) rows")
+        }
         var scales: [UInt16] = []
         var biases: [UInt16] = []
         var start = 0
         while start < rows {
             let end = min(rows, start + chunkRows)
             try autoreleasepool {
-                var values = try reader.decode(tensor.source, rows: start..<end)
+                var values = try reader.decode(tensor.source, rows: (first + start)..<(first + end))
                 try GGUFQwen35MoEMap.apply(tensor.transforms, to: &values, rows: end - start,
                                            columns: columns, geometry: geometry)
                 let q = values.withUnsafeBufferPointer {
@@ -363,6 +382,35 @@ public enum GGUFSnapshotConverter {
         var biases = [UInt32](repeating: 0, count: experts * 4)
         for e in 0..<experts { biases[e * 4] = matrixScales[e].bitPattern }
         try writer.write(biases.withUnsafeBytes { Data($0) }, for: stem + ".biases")
+    }
+
+    /// Qwen4's n-gram table: the GGUF's IQ4_NL blocks as they are, the
+    /// runtime decoding each gathered row. Written last and through a
+    /// temporary name, so a table that is present is a whole one.
+    static func writeNgramTable(model: GGUFModel, stagingDir: String, log: (String) -> Void) throws {
+        let path = (stagingDir as NSString).appendingPathComponent("ngram_table.bin")
+        let partial = path + ".partial"
+        try? FileManager.default.removeItem(atPath: partial)
+        guard FileManager.default.createFile(atPath: partial, contents: nil) else {
+            throw GGUFImportError.mismatch("cannot create \(partial)")
+        }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: partial))
+        let reader = try GGUFTensorReader(model: model)
+        var written: UInt64 = 0
+        var reported: UInt64 = 0
+        try reader.copyRaw(GGUFQwen4ExpMap.tableTensor) { data in
+            try handle.write(contentsOf: data)
+            written += UInt64(data.count)
+            if written - reported >= 1 << 30 {
+                reported = written
+                log("[gguf] ngram_table.bin \(written >> 30) GiB")
+            }
+        }
+        try handle.synchronize()
+        try handle.close()
+        try? FileManager.default.removeItem(atPath: path)
+        try FileManager.default.moveItem(atPath: partial, toPath: path)
+        log("[gguf] wrote ngram_table.bin (\(written) bytes, IQ4_NL)")
     }
 
     static func writeJSON(_ object: Any, to path: String) throws {
