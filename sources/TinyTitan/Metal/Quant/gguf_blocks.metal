@@ -47,6 +47,25 @@ static inline float gguf_fp16(device const uchar* p) {
     return float(as_type<half>(ushort(uint(p[0]) | (uint(p[1]) << 8))));
 }
 
+/// Sixteen bytes at `p` as four words: byte l is (q[l / 4] >> 8 (l % 4)).
+/// `p` must be 4-byte aligned: the Q4_K, Q5_K and IQ4_XS blocks (144, 176,
+/// 136 bytes) keep every 16-byte run they read at a multiple of 4 from the
+/// row, and rows start 4-aligned. The values are the bytes, so a decoder that
+/// reads them this way computes exactly what the bytewise one did.
+static inline void gguf_load16_u32(device const uchar* p, thread uint* q) {
+    device const uint* w = (device const uint*)p;
+    q[0] = w[0]; q[1] = w[1]; q[2] = w[2]; q[3] = w[3];
+}
+
+/// The same from a 2-aligned address (Q6_K's 210-byte blocks), as eight
+/// halfwords repacked into four words.
+static inline void gguf_load16_u16(device const uchar* p, thread uint* q) {
+    device const ushort* h = (device const ushort*)p;
+    for (uint k = 0u; k < 4u; ++k) q[k] = uint(h[2u * k]) | (uint(h[2u * k + 1u]) << 16);
+}
+
+static inline uint gguf_byte(thread const uint* q, uint l) { return (q[l >> 2] >> (8u * (l & 3u))) & 0xFFu; }
+
 /// Bytes in one row of `columns` values.
 static inline uint gguf_row_bytes(uint format, uint columns) {
     switch (format) {
@@ -125,9 +144,11 @@ inline void gguf_chunk16<kGGUFFormatQ4K>(device const uchar* row, uint col, thre
     gguf_scale_min_k4(2u * j + high, b + 4u, sc, m);
     const float d1 = gguf_fp16(b) * sc;
     const float m1 = gguf_fp16(b + 2u) * m;
-    device const uchar* q = b + 16u + j * 32u + l0;
+    uint q[4];
+    gguf_load16_u32(b + 16u + j * 32u + l0, q);
     for (uint l = 0u; l < 16u; ++l) {
-        const uint v = high != 0u ? (q[l] >> 4) : (q[l] & 0x0Fu);
+        const uint byte = gguf_byte(q, l);
+        const uint v = high != 0u ? (byte >> 4) : (byte & 0x0Fu);
         w[l] = d1 * float(v) - m1;
     }
 }
@@ -144,10 +165,12 @@ inline void gguf_chunk16<kGGUFFormatQ5K>(device const uchar* row, uint col, thre
     gguf_scale_min_k4(is, b + 4u, sc, m);
     const float d1 = gguf_fp16(b) * sc;
     const float m1 = gguf_fp16(b + 2u) * m;
-    device const uchar* qh = b + 16u + l0;
-    device const uchar* q = b + 48u + j * 32u + l0;
+    uint qh[4], q[4];
+    gguf_load16_u32(b + 16u + l0, qh);
+    gguf_load16_u32(b + 48u + j * 32u + l0, q);
     for (uint l = 0u; l < 16u; ++l) {
-        const uint v = (high != 0u ? (q[l] >> 4) : (q[l] & 0x0Fu)) + (((qh[l] >> is) & 1u) << 4);
+        const uint byte = gguf_byte(q, l);
+        const uint v = (high != 0u ? (byte >> 4) : (byte & 0x0Fu)) + (((gguf_byte(qh, l) >> is) & 1u) << 4);
         w[l] = d1 * float(v) - m1;
     }
 }
@@ -161,12 +184,14 @@ inline void gguf_chunk16<kGGUFFormatQ6K>(device const uchar* row, uint col, thre
     const uint c = (col % 256u) / 16u;
     const uint n = c / 8u, qd = (c % 8u) / 2u, l0 = (c % 2u) * 16u;
     const float dl = gguf_fp16(b + 208u) * float(as_type<char>(b[192u + c]));
-    device const uchar* ql = b + n * 64u + (qd % 2u) * 32u + l0;
-    device const uchar* qh = b + 128u + n * 32u + l0;
+    uint ql[4], qh[4];
+    gguf_load16_u16(b + n * 64u + (qd % 2u) * 32u + l0, ql);
+    gguf_load16_u16(b + 128u + n * 32u + l0, qh);
     const uint lowShift = qd >= 2u ? 4u : 0u;
     const uint highShift = 2u * qd;
     for (uint l = 0u; l < 16u; ++l) {
-        const int v = int(((ql[l] >> lowShift) & 0x0Fu) | (((qh[l] >> highShift) & 3u) << 4)) - 32;
+        const int v = int(((gguf_byte(ql, l) >> lowShift) & 0x0Fu)
+                          | (((gguf_byte(qh, l) >> highShift) & 3u) << 4)) - 32;
         w[l] = dl * float(v);
     }
 }
@@ -335,9 +360,10 @@ inline void gguf_chunk16<kGGUFFormatIQ4_XS>(device const uchar* row, uint col, t
     const uint low = (b[4u + ib / 2u] >> (4u * (ib % 2u))) & 0x0Fu;
     const uint high = (gguf_u16(b + 2u) >> (2u * ib)) & 3u;
     const float dl = gguf_fp16(b) * float(int(low | (high << 4)) - 32);
-    device const uchar* qs = b + 8u + ib * 16u;
+    uint qs[4];
+    gguf_load16_u32(b + 8u + ib * 16u, qs);
     const uint shift = (c % 2u) == 1u ? 4u : 0u;
-    for (uint l = 0u; l < 16u; ++l) w[l] = dl * float(gguf_kvalues_iq4nl[(qs[l] >> shift) & 0x0Fu]);
+    for (uint l = 0u; l < 16u; ++l) w[l] = dl * float(gguf_kvalues_iq4nl[(gguf_byte(qs, l) >> shift) & 0x0Fu]);
 }
 
 // The legacy 32-value formats (values 0-15 low nibbles, 16-31 high).
