@@ -1,0 +1,11 @@
+# prompt:      Explain what a mutex is and when you would use one.
+# max-new:     96
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      4246d137
+---
+
+
+A mutex (mutual exclusion object) is a synchronization primitive used in concurrent programming to establish mutual exclusion. It functions as a lock that allows only one thread at a time to access a shared resource or execute a critical section of code. When a thread acquires the mutex, any other thread attempting to acquire it must wait until the mutex is released by the owning thread. This mechanism prevents race conditions where multiple threads simultaneously modify shared data, which could lead to inconsistent states or data

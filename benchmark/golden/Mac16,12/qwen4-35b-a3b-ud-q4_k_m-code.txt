@@ -1,0 +1,27 @@
+# prompt:      Write a Python function that merges overlapping intervals in a list, with a docstring and three example calls.
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      4246d137
+---
+
+
+```python
+def merge_intervals(intervals):
+    """Merge overlapping intervals.
+
+    Args:
+        intervals: A list of [start, end] pairs.
+
+    Returns:
+        A new list of merged [start, end] pairs, sorted by start time.
+    """
+    if not intervals:
+        return []
+    ordered = sorted(intervals, key=lambda x: x[0])
+    merged = [list(ordered[0])]
+    for start, end in ordered[1:]:
+        if start <= merged[-1][1]:
+            merged[-1][1

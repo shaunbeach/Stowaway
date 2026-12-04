@@ -1,0 +1,15 @@
+# prompt:      benchmark/golden/prompts/long-document.txt + summary request
+# max-new:     128
+# temperature: 0 (greedy)
+# seed:        1234
+# target:      qwen4-4 (4-bit)
+# captured-on: Mac16,12, 16 GB, macOS 26.7.1
+# commit:      4246d137
+---
+
+
+Each bullet must name the specific mechanism, not the general area.
+
+<parameter name="assistant">Here are the five decisions, each tied to the mechanism that carries it:
+
+- **Wire the expert slot cache with `mlock` at the handover, not at allocation.** Wiring costs ~136 ms (40 calls over 4.2 GiB at 4-bit) and recovers decode from -32.2% to -2.4% at 8-bit, but at 4-bit it taxes prefill 175.68 → 244.52 s
