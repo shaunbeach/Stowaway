@@ -177,10 +177,14 @@ public struct ModelProfile: Sendable, Equatable {
         // Unsloth's GGUF. Budget, prefetch depth and wired cache are Qwen
         // 3.6's by inference, not measured on this install. Sampling is the
         // checkpoint's `generation_config.json` (temperature 1.0, top-k 20,
-        // top-p 0.95), Flash-Next's thinking row.
+        // top-p 0.95), Flash-Next's thinking row. Fused hyper-connection gates
+        // on (2026-12-04): their int4/int8 kernels are bit-identical to the
+        // composed path (HyperConnectionTests; qwen4-4 golden identical) and
+        // measured +0.3-1.3% decode on the C1-style build with HotRod.
+        // TINYTITAN_HC_FUSED=0 restores the composed path.
         Key("qwen4-35b-a3b", 4): (9 << 30, 1, 4_096,
                                   GenerationDefaults.qwen38Thinking,
-                                  true, true, false, false, true),
+                                  true, true, true, false, true),
         Key("flint-40b-a2.5b", 4): (9 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),

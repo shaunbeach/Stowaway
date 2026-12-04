@@ -125,6 +125,15 @@ import TinyTitanRepackCore
         #expect(q38b.prefetchDepth == 1)
         #expect(q38.sampling.temperature == 1.0 && q38.sampling.topP == 0.95)
         #expect(!q38.hcFused && !q38.qsaGPUSelect)
+        // Qwen4 takes the fused gates (bit-identical, 2026-12-04), its GGUF
+        // import included; the environment can still turn them off.
+        for id in ["qwen4-35b-a3b", "qwen4-35b-a3b-ud-q4_k_m"] {
+            let q4 = ModelProfile.resolve(modelID: id, family: .qwen38flash, weightBits: 4, environment: [:])
+            #expect(q4.isTabled && q4.hcFused, "\(id)")
+        }
+        let q4off = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
+                                         environment: ["TINYTITAN_HC_FUSED": "0"])
+        #expect(!q4off.hcFused)
         let q36 = ModelProfile.resolve(modelID: "qwen3.6-35b-a3b", family: .qwen36, weightBits: 8, environment: [:])
         #expect(q36.expertCacheBudgetBytes == 10 << 30)
         #expect(q36.keepExpertCacheWired)
