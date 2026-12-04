@@ -27,16 +27,18 @@ final class HyperConnection {
     let dim: Int
     let streams: Int
     let lowRank: Int
-    /// The gates' slot width. The fused kernels decode int4 only, so any
-    /// other width (Qwen4's GGUF gates are 8-bit) must take the composed path.
+    /// The gates' slot width. The fused kernels come in int4 and int8 twins
+    /// (Qwen4's gates are 8-bit); each mirrors the composed GEMV of its width.
     let weightBits: Int
 
     private let rms: RMSNorm
     private let gemv: SlotGEMV
     private let elementwise: Elementwise
     /// Fused decode gates: three dispatches for read+write instead of seven.
-    /// Optional because the kernels are int4-only; a promoted (bf16) gate or a
-    /// non-4-bit slot falls back to the composed path.
+    /// Optional because a kernel may fail to build; a promoted (bf16) gate
+    /// falls back to the composed path. The int8 twins match the composed
+    /// path's default 8-bit GEMV (`dequant_int8_gemv_vec`), not the generic
+    /// one `TINYTITAN_INT8_GEMV=affine` selects.
     private let psoReadPhase1: MTLComputePipelineState?
     private let psoReadPhase2: MTLComputePipelineState?
     private let psoInject: MTLComputePipelineState?
@@ -71,9 +73,10 @@ final class HyperConnection {
         self.rms = try RMSNorm(context: context)
         self.gemv = try SlotGEMV(context: context, weightBits: weightBits)
         self.elementwise = try Elementwise(context: context)
-        self.psoReadPhase1 = try? context.pipeline("hc_read_phase1_int4")
-        self.psoReadPhase2 = try? context.pipeline("hc_read_phase2_int4")
-        self.psoInject = try? context.pipeline("hc_inject_int4")
+        let width = weightBits == 8 ? "int8" : "int4"
+        self.psoReadPhase1 = try? context.pipeline("hc_read_phase1_\(width)")
+        self.psoReadPhase2 = try? context.pipeline("hc_read_phase2_\(width)")
+        self.psoInject = try? context.pipeline("hc_inject_\(width)")
         let wide = dim * streams * maxRows * MemoryLayout<Float16>.stride
         guard let normed = context.device.makeBuffer(
                   length: wide, options: .storageModeShared),
@@ -274,15 +277,19 @@ final class HyperConnection {
     /// the limit and makes the clause live again. Until then, no measurement of
     /// the fused read path has measured anything, and `hc_inject_int4` — 32
     /// bytes of threadgroup memory — is the only one of the two that can build.
+    /// Widths with fused kernels. The 8-bit twins read x as half4 like
+    /// `dequant_int8_gemv_vec`, the kernel the composed path runs for them.
+    static let fusedWidths: Set<Int> = [4, 8]
+
     func canFuseRead(down: Weights, up: Weights) -> Bool {
-        psoReadPhase1 != nil && psoReadPhase2 != nil && weightBits == 4
+        psoReadPhase1 != nil && psoReadPhase2 != nil && Self.fusedWidths.contains(weightBits)
             && !down.isBF16 && !up.isBF16
             && dim * streams <= 10_240 && dim * streams % 64 == 0
             && lowRank % 64 == 0 && 8 % streams == 0
     }
 
     func canFuseWrite(inject: Weights) -> Bool {
-        psoInject != nil && weightBits == 4 && !inject.isBF16 && streams <= 8
+        psoInject != nil && Self.fusedWidths.contains(weightBits) && !inject.isBF16 && streams <= 8
             && dim * streams % 64 == 0 && (dim * streams) % 256 == 0
     }
 

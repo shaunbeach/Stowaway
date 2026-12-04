@@ -301,6 +301,54 @@ static inline float hc_int4_row_dot_dev(device const uint8_t* W_row,
     return simd_sum(acc);
 }
 
+// int8-affine row dots for Qwen4's 8-bit gates. Mirror
+// dequant_int8_gemv_vec_body term for term (8 contiguous bytes a lane, 4 groups
+// a pass, the same fma chain and s*dot + b*sum factoring), which is the kernel
+// SlotGEMV dispatches for an 8-bit slot at an aligned x, so the fused gates
+// produce the composed path's floats exactly.
+#define HC_INT8_ROW_DOT(NAME, XSPACE)                                                  \
+static inline float NAME(device const uint8_t* W_row,                                 \
+                         device const bfloat* s_row,                                  \
+                         device const bfloat* b_row,                                  \
+                         XSPACE const half* x,                                        \
+                         uint N, uint lane) {                                         \
+    const uint n_groups = N / kHCGroup;                                               \
+    const uint full_blocks = n_groups / 4u;                                           \
+    float acc = 0.0f;                                                                 \
+    for (uint blk = 0; blk < full_blocks; ++blk) {                                    \
+        const uint base = blk * 256u + lane * 8u;                                     \
+        device const ushort* wp = (device const ushort*)(W_row + base);               \
+        const uint w0 = wp[0], w1 = wp[1], w2 = wp[2], w3 = wp[3];                    \
+        const uint g = blk * 4u + (lane >> 3);                                        \
+        const float s = float(s_row[g]);                                              \
+        const float b = float(b_row[g]);                                              \
+        const half4 xa = *((XSPACE const half4*)(x + base));                          \
+        const half4 xb = *((XSPACE const half4*)(x + base + 4u));                     \
+        const float e0 = float(xa.x), e1 = float(xa.y), e2 = float(xa.z), e3 = float(xa.w); \
+        const float e4 = float(xb.x), e5 = float(xb.y), e6 = float(xb.z), e7 = float(xb.w); \
+        float dot = 0.0f;                                                             \
+        dot = fma(float(w0 & 0xFFu), e0, dot); dot = fma(float(w0 >> 8), e1, dot);    \
+        dot = fma(float(w1 & 0xFFu), e2, dot); dot = fma(float(w1 >> 8), e3, dot);    \
+        dot = fma(float(w2 & 0xFFu), e4, dot); dot = fma(float(w2 >> 8), e5, dot);    \
+        dot = fma(float(w3 & 0xFFu), e6, dot); dot = fma(float(w3 >> 8), e7, dot);    \
+        const float sum = e0 + e1 + e2 + e3 + e4 + e5 + e6 + e7;                      \
+        acc = fma(s, dot, acc);                                                       \
+        acc = fma(b, sum, acc);                                                       \
+    }                                                                                 \
+    for (uint g = full_blocks * 4u; g < n_groups; ++g) {                              \
+        const uint i0 = g * kHCGroup + lane * 2u;                                     \
+        const float x0 = float(x[i0]);                                                \
+        const float x1 = float(x[i0 + 1u]);                                           \
+        const float dot = float(uint(W_row[i0])) * x0 + float(uint(W_row[i0 + 1u])) * x1; \
+        acc = fma(float(s_row[g]), dot, acc);                                         \
+        acc = fma(float(b_row[g]), x0 + x1, acc);                                     \
+    }                                                                                 \
+    return simd_sum(acc);                                                             \
+}
+HC_INT8_ROW_DOT(hc_int8_row_dot_tg, threadgroup)
+HC_INT8_ROW_DOT(hc_int8_row_dot_dev, device)
+#undef HC_INT8_ROW_DOT
+
 /// Phase 1: grouped RMSNorm of the S streams, then the down-projection and
 /// its silu. Every threadgroup builds the whole normed vector in threadgroup
 /// memory, because its GEMV rows need all of it and a dispatch cannot wait on
@@ -438,6 +486,138 @@ void hc_inject_int4(
     const uint n_groups = wide / kHCGroup;
     if (sg < S) {
         const float acc = hc_int4_row_dot_dev(injW + sg * (wide / 2u),
+                                              injS + sg * n_groups,
+                                              injB + sg * n_groups,
+                                              normed, wide, lane);
+        if (lane == 0) inj[sg] = half(acc);   // GEMV output rounds to half
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint e = tg * kHCThreads + lid;
+    if (e >= wide) return;
+    const uint s = e / D;
+    const uint d = e - s * D;
+    const half g = half(2.0f / (1.0f + exp(-float(inj[s]) * inScale)));
+    streams[e] = half(float(streams[e]) + float(blockOut[d]) * float(g));
+}
+
+// 8-bit twins of the three kernels above (Qwen4's gates are 8-bit). Only the
+// row dot and the row stride differ.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void hc_read_phase1_int8(
+    device const half*    streams   [[buffer(0)]],   // [S * D]
+    device const bfloat*  hcNorm    [[buffer(1)]],   // [S * D]
+    device const uint8_t* downW     [[buffer(2)]],   // [lowRank, S*D] int8
+    device const bfloat*  downS     [[buffer(3)]],
+    device const bfloat*  downB     [[buffer(4)]],
+    device       half*    normed    [[buffer(5)]],   // [S * D] out
+    device       half*    lowRank   [[buffer(6)]],   // [lowRank] out, silu applied
+    constant     uint&    D         [[buffer(7)]],
+    constant     uint&    S         [[buffer(8)]],
+    constant     uint&    R         [[buffer(9)]],   // lowRank
+    constant     float&   eps       [[buffer(10)]],
+    constant     float&   inScale   [[buffer(11)]],  // 1/S inside the silu
+    uint tg   [[threadgroup_position_in_grid]],
+    uint lid  [[thread_position_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]],
+    uint sgs  [[simdgroups_per_threadgroup]]
+) {
+    // As hc_read_phase1_int4; only the weight width differs.
+    threadgroup half  nrm[kHCMaxWide];
+    threadgroup float partial[kHCThreads / 32u];
+    const uint wide = S * D;
+    // Per-stream inverse RMS, identical reduction to rmsnorm_bf16w_grouped.
+    for (uint s = 0; s < S; ++s) {
+        const float inv = hc_rms_inv(streams + s * D, D, eps, lid, kHCThreads, lane, sg, sgs, partial);
+        for (uint i = lid; i < D; i += kHCThreads) {
+            const float xv = float(streams[s * D + i]);
+            const float wv = float(hcNorm[s * D + i]);
+            nrm[s * D + i] = half(xv * inv * wv);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tg == 0) {
+        for (uint i = lid; i < wide; i += kHCThreads) normed[i] = nrm[i];
+    }
+    const uint row = tg * 8u + sg;
+    if (row >= R) return;
+    const uint n_groups = wide / kHCGroup;
+    const float acc = hc_int8_row_dot_tg(downW + row * wide,
+                                         downS + row * n_groups,
+                                         downB + row * n_groups,
+                                         nrm, wide, lane);
+    if (lane == 0) {
+        // GEMV writes half, silu reads it back: reproduce both roundings.
+        const float v = float(half(acc)) * inScale;
+        lowRank[row] = half(v / (1.0f + exp(-v)));
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void hc_read_phase2_int8(
+    device const uint8_t* upW       [[buffer(0)]],   // [S*D, lowRank] int8
+    device const bfloat*  upS       [[buffer(1)]],
+    device const bfloat*  upB       [[buffer(2)]],
+    device const half*    lowRank   [[buffer(3)]],   // [lowRank]
+    device const half*    normed    [[buffer(4)]],   // [S * D]
+    device       half*    blockIn   [[buffer(5)]],   // [D] out
+    constant     uint&    D         [[buffer(6)]],
+    constant     uint&    S         [[buffer(7)]],
+    constant     uint&    R         [[buffer(8)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint lid  [[thread_position_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]]
+) {
+    threadgroup float mixv[8];
+    const uint dPer = 8u / S;                 // d-values per threadgroup
+    const uint dLocal = sg / S;
+    const uint s = sg - dLocal * S;
+    const uint d = tg * dPer + dLocal;
+    const uint n_groups = R / kHCGroup;
+    float m = 0.0f;
+    if (d < D) {
+        const uint row = s * D + d;
+        m = hc_int8_row_dot_dev(upW + row * R, upS + row * n_groups,
+                                upB + row * n_groups, lowRank, R, lane);
+    }
+    if (lane == 0) mixv[sg] = float(half(m));   // GEMV output rounds to half
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid < dPer) {
+        const uint dd = tg * dPer + lid;
+        if (dd < D) {
+            float acc = 0.0f;
+            for (uint ss = 0; ss < S; ++ss) {
+                // read gate: half(sigmoid(mix)) as hc_stream_mix_reduce_fp16
+                const half g = half(1.0f / (1.0f + exp(-mixv[lid * S + ss])));
+                acc += float(g) * float(normed[ss * D + dd]);
+            }
+            blockIn[dd] = half(acc / float(S));
+        }
+    }
+}
+
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void hc_inject_int8(
+    device       half*    streams   [[buffer(0)]],   // [S * D], updated
+    device const half*    normed    [[buffer(1)]],   // [S * D]
+    device const uint8_t* injW      [[buffer(2)]],   // [S, S*D] int8
+    device const bfloat*  injS      [[buffer(3)]],
+    device const bfloat*  injB      [[buffer(4)]],
+    device const half*    blockOut  [[buffer(5)]],   // [D]
+    constant     uint&    D         [[buffer(6)]],
+    constant     uint&    S         [[buffer(7)]],
+    constant     float&   inScale   [[buffer(8)]],
+    uint tg   [[threadgroup_position_in_grid]],
+    uint lid  [[thread_position_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]],
+    uint sg   [[simdgroup_index_in_threadgroup]]
+) {
+    threadgroup half inj[8];
+    const uint wide = S * D;
+    const uint n_groups = wide / kHCGroup;
+    if (sg < S) {
+        const float acc = hc_int8_row_dot_dev(injW + sg * wide,
                                               injS + sg * n_groups,
                                               injB + sg * n_groups,
                                               normed, wide, lane);

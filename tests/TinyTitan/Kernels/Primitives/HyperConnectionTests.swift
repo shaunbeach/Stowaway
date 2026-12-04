@@ -37,16 +37,76 @@ struct HyperConnectionTests {
     /// 8-bit, and with TINYTITAN_HC_FUSED=1 the int4 inject read those bytes
     /// as nibbles: a 256-token answer stopped after 2 tokens. The width is
     /// now part of the check, so an 8-bit gate takes the composed path.
-    @Test("The fused gates serve 4-bit weights only")
-    func fusedGatesRequireFourBitWeights() throws {
+    @Test("Fused gates exist for 4- and 8-bit weights, never for bf16")
+    func fusedGateWidths() throws {
         let context = try MetalContext()
         let buffer = try #require(context.device.makeBuffer(length: 64, options: .storageModeShared))
         let gate = HyperConnection.Weights(weights: buffer, scales: buffer, biases: buffer)
-        let int4 = try HyperConnection(context: context, dim: 2048, streams: 4, lowRank: 64, weightBits: 4)
-        let int8 = try HyperConnection(context: context, dim: 2048, streams: 4, lowRank: 64, weightBits: 8)
-        #expect(int4.canFuseWrite(inject: gate))
-        #expect(!int8.canFuseWrite(inject: gate))
-        #expect(!int8.canFuseRead(down: gate, up: gate))
+        let bf16 = HyperConnection.Weights(weights: buffer, scales: buffer, biases: buffer, isBF16: true)
+        for bits in [4, 8] {
+            let hc = try HyperConnection(context: context, dim: 2048, streams: 4, lowRank: 64, weightBits: bits)
+            #expect(hc.canFuseWrite(inject: gate))
+            #expect(hc.canFuseRead(down: gate, up: gate))
+            #expect(!hc.canFuseWrite(inject: bf16))
+        }
+    }
+
+    /// Random affine weights of `bits`, rows x cols, with bf16 scales/biases.
+    private static func affineWeights(_ context: MetalContext, rows: Int, cols: Int, bits: Int,
+                                      rng: inout SplitMix64) throws -> HyperConnection.Weights {
+        let bytes = rows * cols * bits / 8
+        let groups = rows * cols / 64
+        let w = (0..<bytes).map { _ in UInt8(truncatingIfNeeded: rng.next() >> 56) }
+        let sb = (0..<groups).map { _ in Quantization.bf16Bits(rng.uniform(0.001, 0.02)) }
+        let bb = (0..<groups).map { _ in Quantization.bf16Bits(rng.uniform(-0.1, 0.1)) }
+        let wBuf = try #require(context.device.makeBuffer(bytes: w, length: bytes, options: .storageModeShared))
+        let sBuf = try #require(context.device.makeBuffer(bytes: sb, length: groups * 2, options: .storageModeShared))
+        let bBuf = try #require(context.device.makeBuffer(bytes: bb, length: groups * 2, options: .storageModeShared))
+        return HyperConnection.Weights(weights: wBuf, scales: sBuf, biases: bBuf)
+    }
+
+    @Test("Fused read and write match the composed path bit for bit", arguments: [4, 8])
+    func fusedMatchesComposed(bits: Int) throws {
+        let context = try MetalContext()
+        let dim = 2048, streams = 4, lowRank = 256, wide = dim * streams
+        var rng = SeedTree(0x4C8).key("hc-fused-\(bits)")
+        let down = try Self.affineWeights(context, rows: lowRank, cols: wide, bits: bits, rng: &rng)
+        let up = try Self.affineWeights(context, rows: wide, cols: lowRank, bits: bits, rng: &rng)
+        let inject = try Self.affineWeights(context, rows: streams, cols: wide, bits: bits, rng: &rng)
+        let resid = (0..<wide).map { _ in Float16(rng.uniform(-3.0, 3.0)) }
+        let normW = (0..<wide).map { _ in Quantization.bf16Bits(rng.uniform(0.5, 1.5)) }
+        let blockOut = (0..<dim).map { _ in Float16(rng.uniform(-1.0, 1.0)) }
+        let normBuf = try #require(context.device.makeBuffer(bytes: normW, length: wide * 2, options: .storageModeShared))
+        let outBuf = try #require(Fp16Buffer.make(context.device, halves: blockOut))
+
+        func run(fused: Bool) throws -> (input: [Float16], streams: [Float16]) {
+            let hc = try HyperConnection(context: context, dim: dim, streams: streams,
+                                         lowRank: lowRank, weightBits: bits)
+            #expect(hc.canFuseRead(down: down, up: up) && hc.canFuseWrite(inject: inject))
+            let streamsBuf = try #require(Fp16Buffer.make(context.device, halves: resid))
+            let inputBuf = try #require(Fp16Buffer.make(context.device, count: dim))
+            let cb = try #require(context.queue.makeCommandBuffer())
+            if fused {
+                try hc.encodeReadFused(commandBuffer: cb, streamsBuffer: streamsBuf, hcNorm: normBuf,
+                                       down: down, up: up, blockInput: inputBuf, eps: 1e-6)
+                try hc.encodeWriteFused(commandBuffer: cb, streamsBuffer: streamsBuf,
+                                        inject: inject, blockOut: outBuf)
+            } else {
+                try hc.encodeRead(commandBuffer: cb, streamsBuffer: streamsBuf, hcNorm: normBuf,
+                                  down: down, up: up, blockInput: inputBuf, eps: 1e-6)
+                try hc.encodeWrite(commandBuffer: cb, streamsBuffer: streamsBuf,
+                                   inject: inject, blockOut: outBuf)
+            }
+            cb.commit(); cb.waitUntilCompleted()
+            return (Fp16Buffer.readHalf(inputBuf, count: dim), Fp16Buffer.readHalf(streamsBuf, count: wide))
+        }
+        let composed = try run(fused: false)
+        let fused = try run(fused: true)
+        let inputSame = composed.input.map(\.bitPattern) == fused.input.map(\.bitPattern)
+        let streamsSame = composed.streams.map(\.bitPattern) == fused.streams.map(\.bitPattern)
+        #expect(inputSame, "block input differs at \(zip(composed.input, fused.input).filter { $0.bitPattern != $1.bitPattern }.count) of \(dim)")
+        #expect(streamsSame, "streams differ at \(zip(composed.streams, fused.streams).filter { $0.bitPattern != $1.bitPattern }.count) of \(wide)")
+        #expect(composed.input.contains { $0 != 0 })
     }
 
     @Test("Gated read averages mix-weighted streams")
