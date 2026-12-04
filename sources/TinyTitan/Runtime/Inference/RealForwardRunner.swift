@@ -361,6 +361,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Buffers waited on through `inklingSpinner`, whose timestamps and error
     /// state are read once they are certainly complete.
     var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// The same low-latency wait in the shared decode loop, for the router
+    /// readback of every layer and the head: hyper-connection families
+    /// (Qwen4) by default, any family under `TINYTITAN_DECODE_WAIT=spin`,
+    /// none under `block`. Keys are the layer index, plus `numLayers` for
+    /// the head.
+    let decodeSpinner: CompletionSpinner?
+    /// Buffers waited on through `decodeSpinner`, settled at the next wait.
+    var decodeSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?
@@ -1153,6 +1161,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingAttnPartials = nil
             self.inklingSpinner = nil
         }
+        let spinDecode = CompletionSpinner.forcedOn
+            || (CompletionSpinner.enabled && cfg.hyperConnections.enabled)
+        self.decodeSpinner = cfg.family != .inkling2 && spinDecode
+            ? CompletionSpinner(device: ctx.device, keys: cfg.numLayers + 1) : nil
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
                 length: Self.mtpChunkCapacity * MemoryLayout<UInt32>.stride,

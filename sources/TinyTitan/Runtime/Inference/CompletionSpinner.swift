@@ -41,6 +41,10 @@ final class CompletionSpinner {
     /// runs; output is identical either way.
     static let enabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] != "block"
 
+    /// `TINYTITAN_DECODE_WAIT=spin` also spins in the shared decode loop of
+    /// families that block by default, for A/B runs.
+    static let forcedOn = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] == "spin"
+
     init?(device: MTLDevice, keys: Int) {
         guard let event = device.makeSharedEvent() else { return nil }
         event.label = "decode.completionSpinner"
