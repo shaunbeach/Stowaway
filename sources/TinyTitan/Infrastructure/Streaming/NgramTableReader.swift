@@ -31,6 +31,13 @@ public final class NgramTableReader: @unchecked Sendable {
         /// 4-bit indices into `kvalues_iq4nl` (18 bytes). Unsloth ships Qwen4's
         /// table this way in every quant up to Q4_K_XL.
         case iq4NL = "iq4_nl"
+        /// llama.cpp Q8_0: per 32 values an fp16 scale and 32 int8 (34 bytes).
+        /// Unsloth's most precise quantized table (relative RMSE 0.005 against
+        /// BF16, against IQ4_NL's 0.076), in their Q6/Q8 quants and `engram/`.
+        case q8_0 = "q8_0"
+        /// llama.cpp Q5_1: per 32 values fp16 scale and minimum, 4 bytes of
+        /// high bits and 16 of low nibbles (24 bytes); relative RMSE 0.038.
+        case q5_1 = "q5_1"
 
         /// Bytes one row of `rowDim` values occupies, or nil when the format
         /// cannot hold a row that wide.
@@ -39,9 +46,29 @@ public final class NgramTableReader: @unchecked Sendable {
             case .float16:
                 let (bytes, overflow) = rowDim.multipliedReportingOverflow(by: MemoryLayout<Float16>.stride)
                 return overflow ? nil : bytes
-            case .iq4NL:
+            case .iq4NL, .q8_0, .q5_1:
                 guard rowDim % 32 == 0 else { return nil }
-                return rowDim / 32 * 18
+                return rowDim / 32 * blockBytes
+            }
+        }
+
+        /// Bytes per 32-value block of a GGUF row format.
+        private var blockBytes: Int {
+            switch self {
+            case .float16: return 64
+            case .iq4NL: return 18
+            case .q8_0: return 34
+            case .q5_1: return 24
+            }
+        }
+
+        /// The GGUF type that decodes a row, or nil for raw fp16.
+        var ggufType: GGUFType? {
+            switch self {
+            case .float16: return nil
+            case .iq4NL: return .iq4NL
+            case .q8_0: return .q8_0
+            case .q5_1: return .q5_1
             }
         }
     }
@@ -178,12 +205,12 @@ public final class NgramTableReader: @unchecked Sendable {
                 try readConcurrently(rows: rows) { i in base.advanced(by: i * stride) }
             }
         }
-        guard format == .iq4NL else { return }
+        guard let type = format.ggufType else { return }
         for (i, row) in rows.enumerated() {
             let values: [Float]
             do {
                 values = try GGUFDequant.decode(
-                    type: .iq4NL, bytes: raw[(i * stride)..<((i + 1) * stride)])
+                    type: type, bytes: raw[(i * stride)..<((i + 1) * stride)])
             } catch {
                 throw Failure.decodeFailed(row: row, detail: "\(error)")
             }
@@ -209,7 +236,7 @@ public final class NgramTableReader: @unchecked Sendable {
             // iteration writes only its own row's bytes and its own slot.
             nonisolated(unsafe) let slots = slots
             nonisolated(unsafe) let targets = (0..<rows.count).map(target)
-            nonisolated(unsafe) let reader = self
+            let reader = self
             parallelFor(iterations: rows.count) { i in
                 do { try reader.read(row: rows[i], into: targets[i]) } catch { slots[i] = error }
             }

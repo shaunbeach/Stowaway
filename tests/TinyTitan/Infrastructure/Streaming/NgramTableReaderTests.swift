@@ -226,6 +226,95 @@ struct NgramTableReaderIQ4NLTests {
         #expect(try constants(nil).tableRowFormat() == .float16)
         #expect(try constants("float16").tableRowFormat() == .float16)
         #expect(try constants("iq4_nl").tableRowFormat() == .iq4NL)
-        #expect(throws: (any Error).self) { try constants("q8_0").tableRowFormat() }
+        #expect(try constants("q8_0").tableRowFormat() == .q8_0)
+        #expect(try constants("q5_1").tableRowFormat() == .q5_1)
+        #expect(throws: (any Error).self) { try constants("q4_k").tableRowFormat() }
+    }
+}
+
+/// Unsloth's more precise tables (`engram/`): Q8_0 and Q5_1 blocks, decoded
+/// to fp16 by the gather. Values depend on row, block and position, so a wrong
+/// row, block or bit placement produces a value no correct decode can.
+@Suite("N-gram table reader, Q8_0 and Q5_1 rows")
+struct NgramTableReaderQ8Q5Tests {
+    private static let rowDim = 64
+    private static let rowCount: UInt64 = 24
+
+    private static func fp16(_ v: Float) -> [UInt8] {
+        let bits = Float16(v).bitPattern
+        return [UInt8(bits & 0xFF), UInt8(bits >> 8)]
+    }
+
+    private static func write(_ bytes: [UInt8], _ tag: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ngram-\(tag)-\(UUID().uuidString).bin")
+        try Data(bytes).write(to: url)
+        return url
+    }
+
+    /// Q8_0 value j of block b in row r: a signed level spanning -128...127.
+    private static func q8(_ r: Int, _ b: Int, _ j: Int) -> Int8 { Int8(truncatingIfNeeded: (r * 37 + b * 11 + j * 9) % 256 - 128) }
+    /// Q5_1 level (0...31).
+    private static func q5(_ r: Int, _ b: Int, _ j: Int) -> UInt8 { UInt8((r * 7 + b * 5 + j * 3) % 32) }
+    private static func scale(_ r: Int, _ b: Int) -> Float { Float(Float16(Float(r + 1) / 128 + Float(b) / 512)) }
+    private static func minimum(_ r: Int, _ b: Int) -> Float { Float(Float16(-Float(r) / 16 - Float(b) / 8)) }
+
+    private static func gather(_ url: URL, _ format: NgramTableReader.RowFormat, _ rows: [UInt32]) throws -> [Float16] {
+        let reader = try NgramTableReader(path: url.path, rowDim: rowDim, rowCount: rowCount,
+                                          format: format, bypassCache: false)
+        var out = [Float16](repeating: 0, count: rows.count * rowDim)
+        try out.withUnsafeMutableBytes { try reader.gather(rows: rows, into: $0.baseAddress!) }
+        return out
+    }
+
+    @Test("Q8_0 rows decode to scale x level")
+    func q8Rows() throws {
+        var bytes: [UInt8] = []
+        for r in 0..<Int(Self.rowCount) {
+            for b in 0..<(Self.rowDim / 32) {
+                bytes += Self.fp16(Self.scale(r, b))
+                for j in 0..<32 { bytes.append(UInt8(bitPattern: Self.q8(r, b, j))) }
+            }
+        }
+        let url = try Self.write(bytes, "q8")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rows: [UInt32] = [3, 23, 0, 3]
+        let got = try Self.gather(url, .q8_0, rows)
+        for (slot, r) in rows.enumerated() {
+            for b in 0..<(Self.rowDim / 32) {
+                for j in 0..<32 {
+                    let want = Float16(Self.scale(Int(r), b) * Float(Self.q8(Int(r), b, j)))
+                    #expect(got[slot * Self.rowDim + b * 32 + j] == want, "row \(r) block \(b) value \(j)")
+                }
+            }
+        }
+    }
+
+    @Test("Q5_1 rows decode to scale x level + minimum")
+    func q5Rows() throws {
+        var bytes: [UInt8] = []
+        for r in 0..<Int(Self.rowCount) {
+            for b in 0..<(Self.rowDim / 32) {
+                bytes += Self.fp16(Self.scale(r, b)) + Self.fp16(Self.minimum(r, b))
+                var qh: UInt32 = 0
+                for j in 0..<32 where Self.q5(r, b, j) & 0x10 != 0 { qh |= 1 << UInt32(j) }
+                bytes += [UInt8(qh & 0xFF), UInt8((qh >> 8) & 0xFF), UInt8((qh >> 16) & 0xFF), UInt8(qh >> 24)]
+                for k in 0..<16 {
+                    bytes.append((Self.q5(r, b, k) & 0x0F) | ((Self.q5(r, b, k + 16) & 0x0F) << 4))
+                }
+            }
+        }
+        let url = try Self.write(bytes, "q5")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rows: [UInt32] = [9, 1, 22]
+        let got = try Self.gather(url, .q5_1, rows)
+        for (slot, r) in rows.enumerated() {
+            for b in 0..<(Self.rowDim / 32) {
+                for j in 0..<32 {
+                    let want = Float16(Self.scale(Int(r), b) * Float(Self.q5(Int(r), b, j)) + Self.minimum(Int(r), b))
+                    #expect(got[slot * Self.rowDim + b * 32 + j] == want, "row \(r) block \(b) value \(j)")
+                }
+            }
+        }
     }
 }
