@@ -14,12 +14,16 @@ says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
 | C1-style, `qwen4-35b-a3b` | 4-bit affine, imatrix-calibrated (1.77 MB) | 8-bit affine | 20 GB |
 | res4, `qwen4-35b-a3b-q4_res4` | the C1-style build's (hard-linked) | as the hybrid | ~2.5 GB of its own |
 
-The three built ones read the GGUF install's n-gram table through
-`ngram_table.location` (same SHA-256), and their expert files are hard links
-to the install they came from, so deleting either keeps the other whole.
-Full copies, each with its own table, are on the T7 under
-`/Volumes/T7/tinytitan/models/qwen4-35b-a3b-{c1,hyb,res4}`, and their
-snapshots under `/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/snap-*`.
+The hybrid reads the GGUF install's n-gram table through
+`ngram_table.location` (same SHA-256), and its expert files are hard links to
+the GGUF install's, so deleting either keeps the other whole. Its snapshot,
+`/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/snap-hyb`, is the backup (reinstall:
+`TinyTitanRepack --input-snapshot`, ~10 minutes).
+
+The C1-style and res4 builds lost to these two on both quality and speed and
+were deleted on 2026-12-04 with their snapshots; the commands below rebuild
+them from `qwen-src` (the BF16 release, kept on the T7 with the Q8_0
+reference and its logits).
 
 ## Quality
 
@@ -130,9 +134,9 @@ convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
 - Code: tag `qwen4-pre-hc8` is the tree before the fused-gate work;
   `TINYTITAN_HC_FUSED=0` turns the gates off at run time. Every change above is
   its own commit and reverts alone.
-- Models: the GGUF install is unchanged and still the best quality. Every
-  built install has a full copy on the T7 and its snapshot beside it; the
-  model log (`tools/model_manager.sh log`) records each step.
+- Models: the GGUF install is unchanged and still the best quality; the
+  hybrid's snapshot is its backup. The model log (`tools/model_manager.sh
+  log`) records each build, copy and deletion.
 - HotRod: no default was changed. `--hotrod-budget 0.05` is a flag.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
   captured at 4246d137 and still pass.
