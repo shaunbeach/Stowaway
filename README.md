@@ -285,6 +285,13 @@ llama.cpp on the same file: mean KLD 0.022 over 4,094 WikiText-2 positions
 Gemma 4's 99.0%; where the difference comes from is still open
 ([docs/parity.md](docs/parity.md#qwen4)).
 
+Speed and quality on a 16 GB M4 Air: the UD-Q4_K_M install decodes 10.8 tok/s
+on a warm 1.8k-token document (KLD 0.040 against Unsloth's Q8_0), 15.2 with
+`--hotrod` (KLD 0.170), 14.9 with `--hotrod --hotrod-budget 0.05` (0.097). A
+hybrid build, Unsloth's experts with imatrix-calibrated 4-bit residents,
+reaches 17.8 at budget 0.05 (0.153) and 18.2 unbounded (0.234). Builds, the
+full table and how each was made: [docs/qwen4.md](docs/qwen4.md).
+
 ### Gemma 4
 
 Gemma 4 26B-A4B runs from turbo-fieldfare's install of
