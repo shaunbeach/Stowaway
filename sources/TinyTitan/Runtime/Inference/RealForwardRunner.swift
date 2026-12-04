@@ -510,12 +510,18 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// code, cache at --ram 10): off 0.030 / 0.026, 1 0.033 / 0.029, 2 0.037
     /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
     /// at 2; HotRod gains that install little speed (decode is GPU-bound in
-    /// the IQ kernels), so it is best run without. Families not yet measured
-    /// keep the former unbounded budget.
+    /// the IQ kernels), so it is best run without. Qwen4 35B-A3B (the
+    /// hyper-connection build of the Qwen3.8 family) takes 0.05: KLD against
+    /// Unsloth's Q8_0 (4 x 4,096 tokens) 0.097 on the UD-Q4_K_M install
+    /// against 0.170 unbounded and 0.040 off, for 14.9 against 15.2 tok/s on
+    /// a warm document (docs/qwen4.md, 2026-12-04). Families not yet measured
+    /// keep the former unbounded budget; `--hotrod-budget 1e30` restores it.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
-                                    nvfp4Experts: Bool = false) -> Float {
+                                    nvfp4Experts: Bool = false,
+                                    hyperConnections: Bool = false) -> Float {
         switch family {
         case .inkling2: return nvfp4Experts ? 2 : (attentionBits >= 8 ? 1 : 0.25)
+        case .qwen38flash where hyperConnections: return 0.05
         default: return 1e30
         }
     }
@@ -582,7 +588,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
             ?? Self.defaultHotRodBudget(for: model.config.family,
                                         attentionBits: model.qoProjectionWeightBits,
-                                        nvfp4Experts: nvfp4Layers.contains(true))
+                                        nvfp4Experts: nvfp4Layers.contains(true),
+                                        hyperConnections: model.config.hyperConnections.enabled)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
