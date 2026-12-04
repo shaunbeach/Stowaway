@@ -52,16 +52,19 @@ def rms_norm(x, gamma):
     return x / np.sqrt((x ** 2).mean(axis=-1, keepdims=True) + EPS) * gamma
 
 
-def rope_full(vec, position):
-    """NeoX rotation over the whole vector (the indexer ropes all 128 dims)."""
-    half = vec.shape[-1] // 2
-    inv = ROPE_THETA ** (-np.arange(half, dtype=np.float64) / half)
+def rope_indexer(vec, position):
+    """NeoX rotation over the first N_ROT dims of an indexer head, the rest
+    unrotated: Transformers' qwen4_exp hands the indexer the attention's
+    cos/sin (head_dim * partial_rotary_factor = 64 wide) and rotates only
+    that many of its 128 dims, as llama.cpp's qwen4exp does with n_rot."""
+    half = N_ROT // 2
+    inv = ROPE_THETA ** (-np.arange(half, dtype=np.float64) * 2.0 / N_ROT)
     angle = position * inv
     cos, sin = np.cos(angle), np.sin(angle)
     out = vec.copy()
-    a, b = vec[:half], vec[half:]
+    a, b = vec[:half], vec[half:N_ROT]
     out[:half] = a * cos - b * sin
-    out[half:] = a * sin + b * cos
+    out[half:N_ROT] = a * sin + b * cos
     return out
 
 
@@ -212,12 +215,12 @@ class Reference:
             pooled[b] = members.mean(axis=0)
         pooled = rms_norm(pooled, g(prefix + "k_layernorm"))
         for b in range(n_blocks):
-            pooled[b] = rope_full(pooled[b], b * r)
+            pooled[b] = rope_indexer(pooled[b], b * r)
 
         q = (g(prefix + "index_q_proj.weight") @ x).reshape(
             INDEXER_HEADS, INDEXER_DIM)
         q = rms_norm(q, g(prefix + "q_layernorm"))
-        q = np.stack([rope_full(q[h], self.position) for h in range(INDEXER_HEADS)])
+        q = np.stack([rope_indexer(q[h], self.position) for h in range(INDEXER_HEADS)])
         scores = np.maximum(q @ pooled.T, 0.0).sum(axis=0)      # [n_blocks]
 
         keep = np.zeros(n_kv, dtype=bool)

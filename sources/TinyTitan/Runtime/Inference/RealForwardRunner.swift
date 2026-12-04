@@ -849,6 +849,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                              config: cfg.sparseIndexer,
                              budget: Self.qsaBudget(cfg.sparseIndexer),
                              ropeTheta: Float(cfg.fullRopeTheta),
+                             rotaryDim: QSAIndexer.rotaryDim(for: cfg),
                              capacity: maxContext,
                              weightBits: model.qsaIndexerWeightBits)
             : nil

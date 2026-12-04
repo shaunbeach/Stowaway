@@ -21,6 +21,13 @@ import Metal
 ///
 /// The block's rope position is `blockIndex * compressRatio` -- the position
 /// of its first member, not the query's.
+///
+/// Rope covers the first `rotaryDim` dims of each indexer head: the main
+/// attention's rotary width (`head_dim * partial_rotary_factor`, 64 for
+/// Qwen3.8 and Qwen4), not the indexer's own head width. Transformers'
+/// `qwen4_exp` and `qwen4_moe` hand the indexer the attention's cos/sin, and
+/// `apply_rotary_pos_emb` rotates `cos.shape[-1]` dims; llama.cpp's
+/// `qwen4exp` ropes it with the model's `n_rot`. The rest pass through.
 final class QSAIndexer {
     struct Weights {
         let queryProjection: TensorView
@@ -34,6 +41,7 @@ final class QSAIndexer {
     let compressRatio: Int
     let budget: Int
     let ropeTheta: Float
+    let rotaryDim: Int
 
     private let ctx: MetalContext
     private let poolPSO: MTLComputePipelineState
@@ -78,15 +86,18 @@ final class QSAIndexer {
 
     init(context: MetalContext, config: SparseIndexerConfig,
          budget: Int? = nil,
-         ropeTheta: Float, capacity: Int, weightBits: Int = 4) throws {
+         ropeTheta: Float, rotaryDim: Int, capacity: Int, weightBits: Int = 4) throws {
         precondition(config.enabled, "QSAIndexer requires a configured indexer")
         precondition(capacity > 0)
+        precondition(rotaryDim > 0 && rotaryDim <= config.headDim && rotaryDim.isMultiple(of: 2),
+                     "indexer rotary width \(rotaryDim) must be even and within its \(config.headDim)-wide heads")
         self.ctx = context
         self.heads = config.numHeads
         self.headDim = config.headDim
         self.compressRatio = config.compressRatio
         self.budget = budget ?? config.budget
         self.ropeTheta = ropeTheta
+        self.rotaryDim = rotaryDim
         self.capacity = capacity
         self.poolPSO = try context.pipeline("qsa_pool_block")
         self.poolRangePSO = try context.pipeline("qsa_pool_blocks")
@@ -216,7 +227,7 @@ final class QSAIndexer {
                               dataOffset: block * headDim * MemoryLayout<Float16>.stride,
                               position: UInt32(first),
                               headDim: UInt32(headDim), numHeads: UInt32(1),
-                              rotaryDim: UInt32(headDim), theta: ropeTheta)
+                              rotaryDim: UInt32(rotaryDim), theta: ropeTheta)
     }
 
     /// Columns of a `[rows, columns]` projection, from the recorded shape.
@@ -283,7 +294,7 @@ final class QSAIndexer {
             dataOffset: firstBlock * headDim * f16,
             position: UInt32(firstBlock * compressRatio),
             headDim: UInt32(headDim), numHeads: 1,
-            rotaryDim: UInt32(headDim), numTokens: UInt32(blockCount),
+            rotaryDim: UInt32(rotaryDim), numTokens: UInt32(blockCount),
             stride: UInt32(compressRatio), theta: ropeTheta)
     }
 
@@ -346,7 +357,7 @@ final class QSAIndexer {
                               data: queryBuf,
                               position: UInt32(position),
                               headDim: UInt32(headDim), numHeads: UInt32(heads),
-                              rotaryDim: UInt32(headDim), theta: ropeTheta)
+                              rotaryDim: UInt32(rotaryDim), theta: ropeTheta)
 
         let blocks = position / compressRatio + 1
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
@@ -394,7 +405,7 @@ final class QSAIndexer {
             commandBuffer: commandBuffer, data: queryRowsBuf!,
             position: UInt32(startPosition),
             headDim: UInt32(headDim), numHeads: UInt32(heads),
-            rotaryDim: UInt32(headDim), numTokens: UInt32(tokens),
+            rotaryDim: UInt32(rotaryDim), numTokens: UInt32(tokens),
             stride: 1, theta: ropeTheta)
 
         let blocks = (startPosition + tokens - 1) / compressRatio + 1
@@ -628,4 +639,12 @@ final class QSAIndexer {
         return Array(UnsafeBufferPointer(start: p, count: count))
     }
 
+}
+
+extension QSAIndexer {
+    /// Dims of each indexer head that rope rotates: the main attention's
+    /// rotary width, not the indexer's head width (see the type's comment).
+    static func rotaryDim(for cfg: ArchConfig) -> Int {
+        Int(Double(cfg.fullHeadDim) * cfg.partialRotaryFactor)
+    }
 }

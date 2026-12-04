@@ -18,7 +18,7 @@ struct QSAIndexerTests {
 
     private static func makeIndexer(capacity: Int = 512) throws -> QSAIndexer {
         try QSAIndexer(context: try MetalContext(), config: config,
-                       ropeTheta: 10_000_000, capacity: capacity)
+                       ropeTheta: 10_000_000, rotaryDim: 64, capacity: capacity)
     }
 
     /// Writes block scores straight into the indexer's scratch, standing in
@@ -97,5 +97,26 @@ struct QSAIndexerTests {
         #expect(kept.count == 67)
         #expect(kept.first == 0)
         #expect(kept.last == 66)
+    }
+
+    @Test("Rope covers the attention's rotary width, not the indexer's head width")
+    func rotaryWidthFollowsAttention() throws {
+        // Transformers' qwen4_exp / qwen4_moe rotate cos.shape[-1] dims of the
+        // indexer heads, and that cos is the attention's (256 * 0.25 = 64).
+        #expect(QSAIndexer.rotaryDim(for: .qwen38FlashNext) == 64)
+        #expect(ArchConfig.qwen38FlashNext.sparseIndexer.headDim == 128)
+        // Dims past the width pass through the kernel the indexer uses.
+        let ctx = try MetalContext()
+        let rope = try RoPE(context: ctx)
+        let values = (0..<128).map { Float16(Float($0 % 17) * 0.05 - 0.4) }
+        let buffer = try #require(ctx.device.makeBuffer(
+            bytes: values, length: values.count * 2, options: .storageModeShared))
+        let cb = try #require(ctx.queue.makeCommandBuffer())
+        try rope.encodeNeoxSubdim(commandBuffer: cb, data: buffer, position: 1234,
+                                  headDim: 128, numHeads: 1, rotaryDim: 64, theta: 10_000_000)
+        cb.commit(); cb.waitUntilCompleted()
+        let out = buffer.contents().bindMemory(to: Float16.self, capacity: 128)
+        #expect((64..<128).allSatisfy { out[$0] == values[$0] })
+        #expect((0..<64).contains { out[$0] != values[$0] })
     }
 }
