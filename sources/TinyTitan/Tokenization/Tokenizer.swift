@@ -420,6 +420,15 @@ public struct GFTokenizer: @unchecked Sendable {
          reasoningEffort: ModelReasoningEffort? = nil,
          chatTemplate: String? = nil) throws {
         self.tokenizer = tokenizer
+        // Qwen4's tokenizer flags its think and tool markers special, where
+        // every earlier ChatML tokenizer has them as plain added tokens. The
+        // runtime reads them as text (the reasoning split and the tool-call
+        // parsers find them in the decoded stream), so they are read as
+        // literals here. A tokenizer that already has them literal is
+        // unchanged; Inkling's markers are not ChatML's and are left alone.
+        let byteLevelDecoderConfiguration = Self.specialTokenID(tokenizer, "<|message_user|>") == nil
+            ? byteLevelDecoderConfiguration.readingAsLiterals(Self.chatMLLiteralMarkers)
+            : byteLevelDecoderConfiguration
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
         self.controlTokens = byteLevelDecoderConfiguration.addedTokens
             .filter { $0.value.special && !$0.value.content.isEmpty }
@@ -574,6 +583,11 @@ public struct GFTokenizer: @unchecked Sendable {
         let stopTokenIDs: Set<Int32>
         let vocabSize: Int
     }
+
+    /// The markers a ByteLevel ChatML-family stream carries as text.
+    static let chatMLLiteralMarkers: Set<String> = [
+        "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
+    ]
 
     private static func validateStreamingDecoder(
         _ decoder: GFByteLevelDecoderConfiguration,

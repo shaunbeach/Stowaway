@@ -85,6 +85,9 @@ public final class NgramTableReader: @unchecked Sendable {
     public let rowDim: Int
     /// Bytes a row occupies on disk.
     public let rowBytes: Int
+    /// Bytes a row occupies once gathered: `rowDim` fp16 values, whatever the
+    /// format on disk. Stride a destination by this, never by `rowBytes`.
+    public var gatheredRowBytes: Int { rowDim * MemoryLayout<Float16>.stride }
     public let format: RowFormat
     public let rowCount: UInt64
 
@@ -161,7 +164,7 @@ public final class NgramTableReader: @unchecked Sendable {
     /// is head order — the caller concatenates them into the PLE input.
     public func gather(rows: [UInt32],
                        into destination: UnsafeMutableRawPointer) throws {
-        let outBytes = rowDim * MemoryLayout<Float16>.stride
+        let outBytes = gatheredRowBytes
         var raw = format == .float16 ? [] : [UInt8](repeating: 0, count: rowBytes)
         for (i, row) in rows.enumerated() {
             let target = destination.advanced(by: i * outBytes)

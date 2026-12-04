@@ -694,7 +694,9 @@ extension RealForwardRunner {
     func gatherPLERowsPrefill(tokens: ArraySlice<Int32>) throws {
         guard let ple = pleBlock, let hash = pleHash, let table = ngramTable
         else { return }
-        let rowBytes = hash.headCount * table.rowBytes
+        // The gathered (fp16) width, not the table's on-disk row: an IQ4_NL
+        // row is 72 bytes on disk and 256 once decoded.
+        let rowBytes = hash.headCount * table.gatheredRowBytes
         for (index, token) in tokens.enumerated() {
             pleContext.insert(token, at: 0)
             if pleContext.count > hash.ngramSize {
