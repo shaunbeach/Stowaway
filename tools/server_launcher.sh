@@ -199,6 +199,20 @@ REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
 # tools/tinytitan_models.sh is shared with the coder benchmark, which rejects
 # any kind that is not `coder` or `editor` and asserts the id set exactly.
 WEB=0
+# Defined before the argument parse, which takes a positional thinking level
+# by asking this; defined after it (as it was), the call failed with its
+# error discarded and every positional level was silently dropped.
+normalize_level() {
+  local word
+  word="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  case "$word" in
+    0|off|nothink|false|no) echo off ;;
+    1|on|think|true|yes) echo on ;;
+    minimal|low|medium|high|max) echo "$word" ;;
+    xhigh|extra-high|"extra high") echo xhigh ;;
+    *) return 1 ;;
+  esac
+}
 # The tiers are the sizes a person can reason about, not the runtime's own
 # slot rungs. Defined here, before the positional parse, because the
 # unlabelled RAM value is read there: with the definition further down the
@@ -680,17 +694,6 @@ has_level() {
   local level
   for level in "${levels[@]+"${levels[@]}"}"; do [[ "$level" == "$1" ]] && return 0; done
   return 1
-}
-normalize_level() {
-  local word
-  word="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
-  case "$word" in
-    0|off|nothink|false|no) echo off ;;
-    1|on|think|true|yes) echo on ;;
-    minimal|low|medium|high|max) echo "$word" ;;
-    xhigh|extra-high|"extra high") echo xhigh ;;
-    *) return 1 ;;
-  esac
 }
 # "on" has no exact match on a model with effort levels, so it takes the
 # level the catalog says the template applies by itself (high for Inkling 2,
