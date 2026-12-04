@@ -873,7 +873,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     ?? model.directoryURL.appendingPathComponent(
                         Qwen38FlashTensors.ngramTableFile).path,
                 rowDim: constants.pleHeadDim,
-                rowCount: constants.tableRowCount)
+                rowCount: constants.tableRowCount,
+                format: try constants.tableRowFormat())
             self.pleBlock = try PLEBlock(
                 context: context,
                 dim: cfg.hiddenSize,
