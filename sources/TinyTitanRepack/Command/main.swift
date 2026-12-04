@@ -8,6 +8,7 @@ Usage:
   TinyTitanRepack [--model <\(supportedModelNames)>] --output <model.gturbo> [--overwrite] [--resume]
   TinyTitanRepack --input-snapshot <affine-safetensors-dir> --model-id <id> --output <model.gturbo> [--overwrite]
   TinyTitanRepack --input-gguf <model.gguf> --config-dir <original-repo-dir> --model-id <id> --output <model.gturbo> [--overwrite]
+  TinyTitanRepack --input-gguf <model.gguf> --config-dir <original-repo-dir> --snapshot-only --output <snapshot-dir>
   TinyTitanRepack --discard-partial --output <model.gturbo>
   TinyTitanRepack --verify-install --input-gturbo <model.gturbo>
   TinyTitanRepack --help
@@ -27,7 +28,10 @@ Qwen 3.5/3.6 35B-A3B, Ornith; inkling2_loop: Inkling 2 Mini; gemma4: Gemma 4
 26B-A4B). Routed experts keep the GGUF's own blocks (K-quants, Q8_0, the legacy
 Q4/Q5 types, IQ2-IQ4); the other weights are requantized to 8-bit.
 --config-dir holds the original model's config.json, tokenizer and chat
-template. A split GGUF is named by any of its shards.
+template. A split GGUF is named by any of its shards. --snapshot-only writes
+the converted snapshot to --output and stops before installing, for building
+a snapshot from parts (e.g. the GGUF's experts with residents from elsewhere)
+that --input-snapshot then installs.
 """
 
 private struct Arguments {
@@ -35,6 +39,7 @@ private struct Arguments {
     var modelExplicit = false
     var output: String?
     var overwrite = false
+    var snapshotOnly = false
     var resume = false
     var discardPartial = false
     var verifyInstall = false
@@ -56,6 +61,9 @@ private struct Arguments {
                 throw ParseError.help
             case "--overwrite":
                 parsed.overwrite = true
+                index += 1
+            case "--snapshot-only":
+                parsed.snapshotOnly = true
                 index += 1
             case "--resume":
                 parsed.resume = true
@@ -125,6 +133,9 @@ private struct Arguments {
             }
             return parsed
         }
+        if parsed.snapshotOnly, parsed.inputGGUF == nil {
+            throw ParseError.invalidMode("--snapshot-only goes with --input-gguf")
+        }
         if parsed.inputGGUF != nil || parsed.configDir != nil {
             try parsed.validateGGUFImport()
             return parsed
@@ -172,12 +183,15 @@ extension Arguments {
     func validateGGUFImport() throws {
         guard inputGGUF != nil else { throw ParseError.missingRequired("--input-gguf") }
         guard configDir != nil else { throw ParseError.missingRequired("--config-dir") }
-        guard localModelID != nil else { throw ParseError.missingRequired("--model-id") }
+        guard localModelID != nil || snapshotOnly else { throw ParseError.missingRequired("--model-id") }
         guard output != nil else { throw ParseError.missingRequired("--output") }
+        guard !(snapshotOnly && overwrite) else {
+            throw ParseError.invalidMode("--snapshot-only writes a new directory; it takes no --overwrite")
+        }
         guard inputSnapshot == nil, inputGTurbo == nil, !modelExplicit, !resume,
               !discardPartial, !verifyInstall, !draftHead, !shareNgramTable else {
             throw ParseError.invalidMode(
-                "GGUF import accepts only --input-gguf, --config-dir, --model-id, --output and --overwrite")
+                "GGUF import accepts only --input-gguf, --config-dir, --model-id, --output, --overwrite and --snapshot-only")
         }
     }
 }
@@ -186,8 +200,13 @@ extension Arguments {
 /// and removes the staging directory once the install is complete.
 private func runGGUFImport(_ arguments: Arguments) async -> Int32 {
     guard let gguf = arguments.inputGGUF, let configDir = arguments.configDir,
-          let modelID = arguments.localModelID, let output = arguments.output else { return 2 }
-    let staging = output + ".gguf-staging"
+          let output = arguments.output else { return 2 }
+    // --snapshot-only: the snapshot is the product, written where asked.
+    let staging = arguments.snapshotOnly ? output : output + ".gguf-staging"
+    if arguments.snapshotOnly, FileManager.default.fileExists(atPath: output) {
+        printError("--snapshot-only: \(output) already exists; give a new directory")
+        return 2
+    }
     do {
         let started = Date()
         let converted = try GGUFSnapshotConverter.convert(gguf: gguf, configDir: configDir,
@@ -201,9 +220,14 @@ private func runGGUFImport(_ arguments: Arguments) async -> Int32 {
                   + converted.skippedTensors.prefix(3).joined(separator: ", ")
                   + (converted.skippedTensors.count > 3 ? ", ..." : ""))
         }
+        if arguments.snapshotOnly {
+            print("Snapshot: \(staging)")
+            return 0
+        }
         let result = try await RemoteStreamingRepacker.runLocalSnapshot(
             options: LocalSnapshotRepackOptions(inputSnapshotDir: staging, outputDir: output,
-                                                modelID: modelID, overwrite: arguments.overwrite))
+                                                modelID: arguments.localModelID ?? "",
+                                                overwrite: arguments.overwrite))
         try? FileManager.default.removeItem(atPath: staging)
         print("Installed GGUF")
         print("Model: \(result.outputDir)")
