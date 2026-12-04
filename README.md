@@ -4,7 +4,7 @@ Stowaway runs mixture-of-experts models that are bigger than your Mac's memory:
 most of the model rides along on the SSD, and only the experts a token needs
 are brought aboard. It is a Swift and Metal engine for Apple Silicon with a
 local OpenAI- and Anthropic-compatible server, and it serves Qwen 3.5/3.6,
-Ornith, MiniCPM-V 4.7 and Gemma 4, with images.
+Qwen4 35B-A3B, Ornith, MiniCPM-V 4.7 and Gemma 4, with images.
 
 Stowaway began as a fork of **[TinyTitan](https://github.com/Pummelchen/TinyTitan)**
 by André Borchert, taken at release 5.10, which is itself a fork of
@@ -257,6 +257,33 @@ from the vendor's NVFP4/MXFP8 checkpoint with
 [Images](#images)), with thinking and tool calls. On this Mac it decodes at
 about 11 tok/s after a 3.7k-token prompt with `--hotrod`, 4.7 without. Build choices, quality numbers
 and what was tried: [docs/inkling-2-mini.md](docs/inkling-2-mini.md).
+
+### Qwen4 35B-A3B
+
+Qwen4-35B-A3B (`qwen4_moe`, the Flash-Next architecture: hyper-connection
+streams, sparse-indexed attention every fourth layer, 256 experts top-8, and
+a hashed n-gram embedding at layer 1) installs from Unsloth's GGUF. Its
+n-gram table ships as the second file of the split, an 11.5 GB IQ4_NL
+tensor, which the install keeps as `ngram_table.bin` and reads a few rows
+per token; the converter-built fp16 table would be 41 GB. The tokenizer,
+`config.json` and chat template come from Qwen's repository:
+
+```bash
+TinyTitanRepack --input-gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+  --config-dir <Qwen/Qwen4-35B-A3B config, generation_config, tokenizer files, chat_template.jinja> \
+  --model-id qwen4-35b-a3b-ud-q4_k_m --output <models>/qwen4-35b-a3b-ud-q4_k_m
+```
+
+`add_model.sh` does not take this route yet. The UD-Q4_K_M install is
+32.4 GB. Thinking levels are what its template defines: off, low, high (the
+default for "on") and xhigh. Its template writes a system line on every chat
+("Reasoning effort is set to off."), compact `<think></think>`, and tool
+results as a `tool` turn, so every Qwen4 chat is rendered through the
+template, which matches transformers on all 20 parity prompts. Against
+llama.cpp on the same file: mean KLD 0.022 over 4,094 WikiText-2 positions
+(PPL 7.28 against 7.22) and 97.6% the same top token in chat turns, short of
+Gemma 4's 99.0%; where the difference comes from is still open
+([docs/parity.md](docs/parity.md#qwen4)).
 
 ### Gemma 4
 

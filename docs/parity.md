@@ -56,6 +56,36 @@ Inside a chat turn the two agree:
 | Install (same GGUF both sides) | Positions | Same top token | Top-10 KL mean / median / p99 |
 |---|---|---|---|
 | Gemma 4 26B-A4B UD-IQ4_XS | 604 | 99.01% | 0.0021 / 0.0000 / 0.035 |
+| Qwen4 35B-A3B UD-Q4_K_M | 593 | 97.64% | 0.0189 / 0.0001 / 0.374 |
 
 The six disagreements are at llama.cpp margins of 0.05-0.25 nats. Results and
 logs: `/Volumes/T7/LLMs/parity-2026-11-30` on the maintainer's drive.
+
+### Qwen4
+
+Measured 2026-12-04, dev build on branch `qwen4-gguf`, the install on the
+internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
+
+- Chat turns (`tools/llama_parity.py`, the table above): 97.64% the same
+  top token. Unlike Gemma's, several disagreements are at llama.cpp margins
+  of 0.5-1.1 nats, and the German prompt's first answer token has the top
+  two at p 0.91 / 0.05 here against 0.51 / 0.39 in llama.cpp.
+- Raw text (`llama-perplexity --kl-divergence-base`, 2 chunks of 4,096
+  tokens of WikiText-2, then `TinyTitanCLI --kld-base`): mean KLD 0.0225,
+  median 0.0080, 99% 0.254, same top 93.5%, PPL 7.279 against 7.224. With a
+  16-bit KV cache the first chunk scores 0.02547 against 0.02546 at 8-bit, so
+  the cache is not the cause.
+- Where it is not: per-layer dumps on the German prompt (llama.cpp's
+  `llama-eval-callback` against `TINYTITAN_ACT_DUMP`) agree at each attention
+  layer to 1-4% for every row; layer 3's router, recomputed from the GGUF's
+  F32 weights and from bf16-rounded ones, picks llama.cpp's experts for every
+  row checked; the n-gram hash constants and the EOS cut match llama.cpp's;
+  the sparse indexer keeps every key block at these lengths. The difference
+  grows gradually through the 40 layers instead of entering at one stage.
+- Not yet tried: keeping `ple_value` (BF16 in the GGUF) at bf16 rather than
+  8-bit; the router in F32 (bf16 here); the hyper-connection mixing and its
+  four residual streams in f32.
+
+Logs: `/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/{kld,parity}` on the maintainer's
+drive.
+
