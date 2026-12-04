@@ -171,19 +171,18 @@ extension RealForwardRunner {
                              outScale: embedOutScale,
                              vocab: UInt32(cfg.vocabSize))
             }
-        }
-        guard embedCB != nil else {
-            throw ModelError.residentBufferWrapFailed
-        }
-        // Entry to a hyper-connection stack: every stream starts from the
-        // token embedding. The embed kernel wrote stream 0; replicate it.
-        if cfg.hyperConnections.enabled {
-            _ = try runSync { cb in
+            // Entry to a hyper-connection stack: every stream starts from the
+            // token embedding. The embed kernel wrote stream 0; replicate it
+            // in the same command buffer (it was a second synchronous one).
+            if cfg.hyperConnections.enabled {
                 try elementwise!.encodeHCBroadcast(
                     commandBuffer: cb, streams: hidden,
                     dim: cfg.hiddenSize,
                     streamCount: cfg.hyperConnections.count)
             }
+        }
+        guard embedCB != nil else {
+            throw ModelError.residentBufferWrapFailed
         }
         if let embedCB { recordKernelGPU(role: "embed", embedCB) }
         totalEmbedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tEmbed
