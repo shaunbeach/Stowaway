@@ -772,40 +772,52 @@ extension RealForwardRunner {
     /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
     /// The `rotate` boundaries that commit under HotRod on a
     /// hyper-connection family (Qwen4): the layer's first piece, the
-    /// attention core, and the routed phase 1, instead of every kernel group.
-    /// Qwen4 GGUF at budget 0.05, server, 2 interleaved rounds (2026-12-04):
-    /// warm 1.8k-token document 14.76 -> 15.66 tok/s, cold 13.44 -> 13.98,
-    /// code prompt 12.89 -> 12.80 (HotRod text differs run to run there),
-    /// the GPU wait 49.5 -> 45.8 ms a token. With HotRod off the same set
-    /// cost 15% (warm 10.03 -> 8.50, output identical), so every boundary
-    /// still commits there. Committing only the first piece and phase 1
-    /// measured 15.8 warm but 11.2 on the code prompt.
+    /// attention core, the attention output, and the routed phase 1, instead
+    /// of every kernel group. Qwen4 GGUF at budget 0.05, server, 4 runs over
+    /// 2 interleaved batches (2026-12-04), against every boundary: warm
+    /// 1.8k-token document 14.83 -> 15.72 tok/s, cold 13.50 -> 13.91, code
+    /// prompt ~12.95 -> 13.34 (HotRod text differs run to run there, +-5%),
+    /// the GPU wait ~49 -> ~46 ms a token. Without the attention output
+    /// boundary: 15.70 / 13.76 / 13.00; with the tail's boundaries as well:
+    /// 14.97 / 13.28 / 13.20. With HotRod off every coarse set measured
+    /// slower, output identical (code prompt 8.19 tok/s at every boundary,
+    /// 6.91 with this set, 7.56 with the tail's added), so every boundary
+    /// commits there.
+    ///
+    /// The tail's boundaries (`glue.*`) commit pieces of `tailCB` before
+    /// `attnCB`'s own final commit, so they are safe only when the attention
+    /// output boundary has already committed `attnCB`'s last work: a set
+    /// with a tail boundary but without `gdn.outproj` / `qsa.oproj` lets the
+    /// GPU read the attention output before it is written (measured: wrong
+    /// text). Hence presets, not free-form lists.
     static let hotrodCoarseStageRoles: Set<String> = [
         "glue.entry_attn", "qsa.select", "gdn.delta", "qsa.attention",
-        "moe_phase1", "attn_norm_qkv", "shortconv",
+        "gdn.outproj", "qsa.oproj", "moe_phase1", "attn_norm_qkv", "shortconv",
     ]
 
-    /// The boundaries a runner commits at by default, nil for all of them.
-    static func defaultStageRoles(hotrod: Bool, hyperConnections: Bool) -> Set<String>? {
-        hotrod && hyperConnections ? hotrodCoarseStageRoles : nil
+    /// The boundaries that commit, nil for all of them.
+    enum DecodeStages: String {
+        case all, coarse
+
+        var roles: Set<String>? { self == .coarse ? RealForwardRunner.hotrodCoarseStageRoles : nil }
+
+        /// Coarse under HotRod on a hyper-connection family, else all.
+        static func defaultFor(hotrod: Bool, hyperConnections: Bool) -> DecodeStages {
+            hotrod && hyperConnections ? .coarse : .all
+        }
     }
 
-    /// `TINYTITAN_DECODE_STAGE_ROLES=<role>,<role>,...` commits only at the
-    /// named `rotate` boundaries (the rest ride the next piece), `all` at
-    /// every one, for A/B runs. Splitting a buffer never changes what runs or
-    /// in which order.
-    static let decodeStageRolesSetting =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGE_ROLES"]
-    static let decodeStageRolesOverride: Set<String>? = decodeStageRolesSetting.flatMap {
-        $0 == "all" ? nil : Set($0.split(separator: ",").map { String($0) })
-    }
+    /// `TINYTITAN_DECODE_STAGES=all|coarse` overrides the default, for A/B
+    /// runs. Splitting a buffer at these boundaries never changes what runs
+    /// or in which order.
+    static let decodeStagesOverride = ProcessInfo.processInfo
+        .environment["TINYTITAN_DECODE_STAGES"].flatMap(DecodeStages.init(rawValue:))
 
     /// The boundaries that commit in this runner, nil for all of them.
     var activeStageRoles: Set<String>? {
-        Self.decodeStageRolesSetting != nil
-            ? Self.decodeStageRolesOverride
-            : Self.defaultStageRoles(hotrod: hotrodMode,
-                                     hyperConnections: cfg.hyperConnections.enabled)
+        (Self.decodeStagesOverride
+            ?? DecodeStages.defaultFor(hotrod: hotrodMode,
+                                       hyperConnections: cfg.hyperConnections.enabled)).roles
     }
 
     var stagedCommitsActive: Bool {
