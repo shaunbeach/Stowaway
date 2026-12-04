@@ -114,6 +114,51 @@ cache unwired, no prefill chunk); it was re-imported as `qwen4-35b-a3b`, the
 convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
 `qwen4-35b-a3b-q4_res4` reach the row through the quant-suffix rule.
 
+## Images
+
+Qwen4 reads images through Unsloth's `mmproj-F16.gguf` (revision 85a51187,
+SHA-256 `3805de49…7ac6`, 0.9 GB), kept in `~/Documents/GGUFs/qwen4-35b-a3b/`
+and linked as `~/.tinytitan/mmproj/<model ID>.gguf` for both installs. Its
+tower is a `qwen3vl_merger` with Qwen 3.6's geometry (27 blocks of 1152, patch
+16, merge 2, 2048 out, no deepstack), so the existing encoder loads it; the
+weights are Qwen4's own.
+
+What the text side needed (Transformers' `qwen4_moe` is the reference):
+
+- The image rows replace the token embedding before it is widened into the
+  four hyper-connection streams, which the prefill already did.
+- The n-gram table hashes the placeholder ids at image positions, which it
+  already did: the reference takes the ids before the image scatter.
+- The sparse-attention indexer turns with the attention's interleaved mRoPE:
+  its query rows take each row's (t, h, w) position, a pooled block takes its
+  first member's, and after an image every 1-D position adds the slot's
+  offset. `QSAIndexer.RopePositions` carries both.
+
+Checked on the GGUF install against llama.cpp (same GGUF and mmproj, greedy,
+`--image-min-tokens 64` so both size images natively): the same prompt token
+counts (349 / 496 / 153) and the same facts on three images (shapes, colors and
+`HARBOR 7319`; five bars in order; a photo), at 10-17 s against llama.cpp's
+77-125 s. Correct with ~3,000 tokens of text before or after the image (4.9k
+tokens, past the indexer's 2,051-key window) and on a follow-up turn that
+reuses the cached image prompt. The hybrid with `--hotrod-budget 0.05` passes
+the same checks but once answered a photo description in Chinese.
+
+Stowaway's default scales small images up to 1,024 tokens
+(`--image-min-tokens`), as it does for Qwen 3.6, because the tower misreads
+fine text below that.
+
+## Indexer rope width
+
+The indexer's heads are 128 wide; rope turned all 128 dims. Transformers'
+`qwen4_exp` and `qwen4_moe` rotate only the attention's rotary width (256 x
+0.25 = 64) and pass the rest through, as llama.cpp's `qwen4exp` does. Fixed in
+f7131b5f. Output changes only once a query sees more than 2,051 keys; KLD
+against the Q8_0 (4 x 4,096 tokens, GGUF, HotRod off) went from 0.0401 to
+**0.0367**, same top 92.20% to 92.54%, each chunk lower. The KLD table above
+was measured before it. The qwen4-4 longdoc golden (~8k tokens) changes with
+it; the other three prompts stay identical. Qwen3.8 Flash-Next shares the code
+and the reference rule but is not installed, so it is untested.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -128,6 +173,8 @@ convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
 | 0b8a4065, 73647b1c | 8-bit fused hyper-connection gates, on for Qwen4 | +0.3-1.3% decode | identical (unit test at 4 and 8 bits, qwen4-4 golden) |
 | e023bef8, 91ae6310 | `TinyTitanRepack --snapshot-only` for GGUF imports | builds a snapshot from parts | n/a |
 | a90d8811 | `prepare_qwen4_calibrated.py`, `merge_qwen4_snapshot.py` | the builds above | n/a |
+| f7131b5f | Indexer rope over the attention's 64 rotary dims, not 128 | KLD 0.0401 -> 0.0367 | changes past 2,051 keys (longdoc) |
+| 40e9afe4 | Images for Qwen4: mRoPE in the indexer, gate opened for the family | images, checked against llama.cpp | text-only identical |
 
 ## How to go back
 
@@ -139,4 +186,10 @@ convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
   log`) records each build, copy and deletion.
 - HotRod: no default was changed. `--hotrod-budget 0.05` is a flag.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
-  captured at 4246d137 and still pass.
+  captured at 4246d137. mutex, code and reasoning still pass; longdoc changes
+  with the indexer rope fix (f7131b5f) and waits on a decision to re-capture.
+  The new output stops after two lines of the raw prompt's own style, where
+  the old one answered after a stray tag; KLD, not this raw-prompt hash, is
+  the quality evidence. Ornith and Gemma 4 goldens pass after the vision work.
+- Images: `--no-mmproj`, or removing the two links in `~/.tinytitan/mmproj`,
+  serves Qwen4 text-only again.
