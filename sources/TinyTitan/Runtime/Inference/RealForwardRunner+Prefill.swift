@@ -351,7 +351,10 @@ extension RealForwardRunner {
         }
         // The n-gram rows depend only on token ids, so the whole chunk's
         // gather runs before any layer needs it.
+        let tPLEGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        plePrefillWaitNanos = 0
         try gatherPLERowsPrefill(tokens: tokens)
+        let pleGatherNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPLEGather
         // A vision prefill's positions for this chunk; nil otherwise.
         try prepareVisionChunk(startPosition: startPosition, tokenCount: t)
         defer { prefillMRoPEChunk = nil; prefillBidirectionalBlock = nil }
@@ -465,6 +468,11 @@ extension RealForwardRunner {
             print("  route readback + GPU: \(String(format: "%.1f", Double(prefillRouteNanos) / 1e6)) ms")
             print("  expert fetch + tiles: \(String(format: "%.1f", Double(prefillTileNanos) / 1e6)) ms")
             print("  tail + residual:      \(String(format: "%.1f", Double(prefillTailNanos) / 1e6)) ms")
+            if pleBlock != nil {
+                print("  n-gram gather: \(String(format: "%.1f", Double(pleGatherNanos) / 1e6)) ms"
+                    + " before the layers, \(String(format: "%.1f", Double(plePrefillWaitNanos) / 1e6)) ms"
+                    + " waited at the n-gram layer")
+            }
             let perLayer = Double(prefillActiveExperts) / Double(max(1, cfg.numLayers))
             if let stager = prefillStager {
                 print("  staged experts so far: \(stager.usedCount) used of \(stager.stagedCount) read")

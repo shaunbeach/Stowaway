@@ -537,7 +537,15 @@ extension RealForwardRunner {
         // that way for an 8-bit build, and decode already branches on dtype.
         // One GEMV per row, the same shape the hyper-connection prefill
         // projections use.
-        if key.dtype == 1 {
+        if key.dtype == 1, !Self.bf16PrefillPerRow {
+            // Contiguous rows in and out: one batched dispatch, bit-identical
+            // per token to the per-row GEMV below.
+            try bf16Projection.encodeTokens(
+                commandBuffer: commandBuffer,
+                weights: key.buffer, weightsOffset: Int(key.offset),
+                x: blockInput, y: destination.buffer, yOffset: destination.offset,
+                m: UInt32(indexer.headDim), n: UInt32(key.shape.1), tokenCount: tokens)
+        } else if key.dtype == 1 {
             let half = MemoryLayout<Float16>.stride
             let columns = Int(key.shape.1)
             let rows = indexer.headDim
@@ -584,6 +592,13 @@ extension RealForwardRunner {
             rope: ropePositions,
             project: { cb, view, x, y, rows, columns, count in
                 // Same promoted-projection branch as the key path above.
+                if view.dtype == 1, !Self.bf16PrefillPerRow {
+                    try self.bf16Projection.encodeTokens(
+                        commandBuffer: cb,
+                        weights: view.buffer, weightsOffset: Int(view.offset),
+                        x: x, y: y, m: UInt32(rows), n: UInt32(columns), tokenCount: count)
+                    return
+                }
                 if view.dtype == 1 {
                     let half = MemoryLayout<Float16>.stride
                     for row in 0..<count {
@@ -650,6 +665,23 @@ extension RealForwardRunner {
         try table.gather(rows: rows, into: ple.embedding.contents())
     }
 
+    /// `TINYTITAN_BF16_PREFILL_ROWS=1` encodes the bf16 indexer and n-gram
+    /// projections of a prefill chunk one row at a time, as before, for an
+    /// A/B: on Qwen4's GGUF install `index_k_proj`, `index_q_proj` and
+    /// `ple.key_proj` are bf16, one dispatch per prompt token each. The
+    /// batched kernel's per-token arithmetic is the single-row kernel's.
+    static let bf16PrefillPerRow =
+        ProcessInfo.processInfo.environment["TINYTITAN_BF16_PREFILL_ROWS"] == "1"
+
+    /// `TINYTITAN_PLE_PREFILL_GATHER=per-token` gathers a prefill chunk one
+    /// token at a time, as before; `=sync` batched but before the layers;
+    /// unset, batched and overlapping the layers ahead of the n-gram layer.
+    /// The bytes are the same every way.
+    static let plePrefillGatherMode =
+        ProcessInfo.processInfo.environment["TINYTITAN_PLE_PREFILL_GATHER"] ?? "async"
+    static var plePrefillGatherBatched: Bool { plePrefillGatherMode != "per-token" }
+    static var plePrefillGatherAsync: Bool { plePrefillGatherMode == "async" }
+
     /// `TINYTITAN_PLE_GATHER=inline` keeps the decode gather on the decode
     /// thread, as before; the rows and their bytes are the same either way.
     static let pleGatherAsync =
@@ -657,44 +689,52 @@ extension RealForwardRunner {
 
     /// Starts this token's n-gram gather on `pleGatherQueue` and returns at
     /// once. The rows depend only on token ids, so they are known before any
-    /// layer runs, and nothing reads them until the n-gram layer (layer 1 on
+    /// layer runs, and nothing reads them until the n-gram layer (layer 2 on
     /// Qwen4): the reads (~0.5 ms of SSD latency a token, done inline) then
-    /// overlap layer 0. `finishPLEGather` waits for them before that layer's
-    /// block is encoded, so the GPU never sees a half-written row.
+    /// overlap layers 0 and 1. `finishPLEGather` waits for them before that
+    /// layer's block is encoded, so the GPU never sees a half-written row.
     func beginPLEGather(token: Int32) throws {
         guard let ple = pleBlock, let hash = pleHash, let table = ngramTable
         else { return }
         // A gather left by a failed step must land before this one starts
         // writing the same buffer; its error belonged to that step.
-        try? finishPLEGather()
+        _ = try? finishPLEGather()
         pleContext.insert(token, at: 0)
         if pleContext.count > hash.ngramSize {
             pleContext.removeLast(pleContext.count - hash.ngramSize)
         }
         let rows = hash.rows(context: pleContext)
-        let ticket = PLEGatherTicket()
         // The block's input buffer outlives the gather: the runner owns it
         // and waits on the ticket before reusing or reading it.
         nonisolated(unsafe) let destination = ple.embedding.contents()
+        startPLEGather { try table.gather(rows: rows, into: destination) }
+    }
+
+    /// Waits for the gather `beginPLEGather` (or a prefill chunk's) started,
+    /// if any, and rethrows its failure. Returns how long it waited, for the
+    /// caller's counter.
+    @discardableResult
+    func finishPLEGather() throws -> UInt64 {
+        guard let ticket = pendingPLEGather else { return 0 }
+        pendingPLEGather = nil
+        let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        try ticket.wait()
+        return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0
+    }
+
+    /// Runs `body` on `pleGatherQueue` behind a ticket `finishPLEGather`
+    /// waits on.
+    func startPLEGather(_ body: @escaping @Sendable () throws -> Void) {
+        let ticket = PLEGatherTicket()
         pleGatherQueue.async {
             do {
-                try table.gather(rows: rows, into: destination)
+                try body()
                 ticket.finish(nil)
             } catch {
                 ticket.finish(error)
             }
         }
         pendingPLEGather = ticket
-    }
-
-    /// Waits for the gather `beginPLEGather` started, if any, and rethrows
-    /// its failure. The wait counts toward the runner's gather time.
-    func finishPLEGather() throws {
-        guard let ticket = pendingPLEGather else { return }
-        pendingPLEGather = nil
-        let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        defer { totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 }
-        try ticket.wait()
     }
 
     /// Rewinds the n-gram block's carried state after a speculative pass whose
@@ -712,7 +752,7 @@ extension RealForwardRunner {
     /// the token context it hashes. Leaving either in place would let one
     /// prompt's trailing n-grams open the next one.
     func resetPLEState() {
-        try? finishPLEGather()
+        _ = try? finishPLEGather()
         pleContext.removeAll(keepingCapacity: true)
         pleBlock?.resetState()
     }
@@ -722,7 +762,7 @@ extension RealForwardRunner {
                          layer: Int, position: Int, eps: Float) throws {
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
-        try finishPLEGather()
+        totalGatherNanos &+= try finishPLEGather()
         if activationDumpActive(position: position) {
             dumpActivation("L\(layer)_ple_pre", hidden, count: residualWidth, position: position)
         }
@@ -749,6 +789,31 @@ extension RealForwardRunner {
         // The gathered (fp16) width, not the table's on-disk row: an IQ4_NL
         // row is 72 bytes on disk and 256 once decoded.
         let rowBytes = hash.headCount * table.gatheredRowBytes
+        if Self.plePrefillGatherBatched {
+            // Every row of the chunk first (the context walk is the same),
+            // then one gather: the rows land where the loop below puts them.
+            var rows: [UInt32] = []
+            rows.reserveCapacity(tokens.count * hash.headCount)
+            for token in tokens {
+                pleContext.insert(token, at: 0)
+                if pleContext.count > hash.ngramSize {
+                    pleContext.removeLast(pleContext.count - hash.ngramSize)
+                }
+                rows.append(contentsOf: hash.rows(context: pleContext))
+            }
+            if Self.plePrefillGatherAsync, activationDumpDirectory == nil {
+                // Nothing reads the rows before the n-gram layer (layer 2 on
+                // Qwen4), so the reads overlap layers 0 and 1 the way the
+                // decode gather does; `encodePLEPrefill` waits for them.
+                _ = try? finishPLEGather()
+                nonisolated(unsafe) let destination = ple.embedding.contents()
+                let chunkRows = rows
+                startPLEGather { try table.gatherMany(rows: chunkRows, into: destination) }
+                return
+            }
+            try table.gatherMany(rows: rows, into: ple.embedding.contents())
+            return
+        }
         for (index, token) in tokens.enumerated() {
             pleContext.insert(token, at: 0)
             if pleContext.count > hash.ngramSize {
@@ -766,6 +831,7 @@ extension RealForwardRunner {
                           layer: Int, tokens: Int, eps: Float) throws {
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
+        plePrefillWaitNanos &+= try finishPLEGather()
         let weights = PLEBlock.Weights(
             keyProj: projection(try model.pleKeyProj(layer: layer)),
             valueProj: projection(try model.pleValueProj(layer: layer)),
@@ -779,6 +845,13 @@ extension RealForwardRunner {
             [self] cb, proj, x, y, rows, columns, count in
             // Same reason as the hyper-connection gate: a promoted projection
             // has no scales or biases for the batched QMM to read.
+            if proj.isBF16, !Self.bf16PrefillPerRow {
+                try bf16Projection.encodeTokens(
+                    commandBuffer: cb,
+                    weights: proj.weights, weightsOffset: proj.weightsOffset,
+                    x: x, y: y, m: UInt32(rows), n: UInt32(columns), tokenCount: count)
+                return
+            }
             if proj.isBF16 {
                 let halfBytes = MemoryLayout<Float16>.stride
                 for row in 0..<count {

@@ -220,6 +220,82 @@ public final class NgramTableReader: @unchecked Sendable {
         }
     }
 
+    /// `gather` over a whole prefill chunk: `rows` token-major, row `i`
+    /// landing at `destination + i * gatheredRowBytes`, exactly the bytes
+    /// `gather` would put there. A document's n-grams repeat, so each
+    /// distinct row is read and decoded once and copied to its repeats, and
+    /// every read is in flight together rather than one token's 16 at a time
+    /// (1,833 tokens took ~0.9 s that way, most of it waiting on the SSD).
+    public func gatherMany(rows: [UInt32],
+                           into destination: UnsafeMutableRawPointer) throws {
+        let outBytes = gatheredRowBytes
+        var firstIndex: [UInt32: Int] = [:]
+        firstIndex.reserveCapacity(rows.count)
+        var unique: [Int] = []
+        unique.reserveCapacity(rows.count)
+        for (i, row) in rows.enumerated() where firstIndex[row] == nil {
+            firstIndex[row] = i
+            unique.append(i)
+        }
+        let uniqueRows = unique.map { rows[$0] }
+        if let type = format.ggufType {
+            let stride = rowBytes
+            let raw = UnsafeMutableRawPointer.allocate(byteCount: max(1, unique.count * stride),
+                                                       alignment: 16)
+            defer { raw.deallocate() }
+            try readConcurrently(rows: uniqueRows) { k in raw.advanced(by: k * stride) }
+            try decodeConcurrently(type: type, raw: raw, count: unique.count) { k in
+                destination.advanced(by: unique[k] * outBytes)
+            }
+        } else {
+            try readConcurrently(rows: uniqueRows) { k in destination.advanced(by: unique[k] * outBytes) }
+        }
+        for (i, row) in rows.enumerated() {
+            let first = firstIndex[row] ?? i
+            if first != i {
+                memcpy(destination.advanced(by: i * outBytes),
+                       destination.advanced(by: first * outBytes), outBytes)
+            }
+        }
+    }
+
+    /// Decodes `count` stored rows laid end to end at `raw` into fp16 at the
+    /// targets, in parallel. The same decode `gather` runs, row for row.
+    private func decodeConcurrently(type: GGUFType, raw: UnsafeMutableRawPointer, count: Int,
+                                    target: (Int) -> UnsafeMutableRawPointer) throws {
+        guard count > 0 else { return }
+        let chunks = min(count, 64)
+        var failures = [Error?](repeating: nil, count: chunks)
+        let stride = rowBytes, dim = rowDim
+        failures.withUnsafeMutableBufferPointer { slots in
+            // As in `readConcurrently`: `parallelFor` returns only after every
+            // chunk has, and each chunk writes only its own rows and slot.
+            nonisolated(unsafe) let slots = slots
+            nonisolated(unsafe) let targets = (0..<count).map(target)
+            nonisolated(unsafe) let source = raw
+            parallelFor(iterations: chunks) { c in
+                var k = c
+                while k < count {
+                    do {
+                        let values = try GGUFDequant.decode(
+                            type: type,
+                            bytes: UnsafeRawBufferPointer(start: source.advanced(by: k * stride),
+                                                          count: stride))
+                        let out = targets[k].bindMemory(to: Float16.self, capacity: dim)
+                        for (j, value) in values.enumerated() { out[j] = Float16(value) }
+                    } catch {
+                        slots[c] = error
+                        return
+                    }
+                    k += chunks
+                }
+            }
+        }
+        if let failure = failures.first(where: { $0 != nil }) ?? nil {
+            throw Failure.decodeFailed(row: 0, detail: "\(failure)")
+        }
+    }
+
     /// Reads every row into the target its index names, the reads in flight
     /// together. The first failure (by row order) is rethrown.
     private func readConcurrently(rows: [UInt32],

@@ -687,7 +687,7 @@ extension RealForwardRunner {
             pendingRoutedCommand = nil
         }
         // Normally finished by the n-gram layer already; a no-op then.
-        try finishPLEGather()
+        totalGatherNanos &+= try finishPLEGather()
 
         kv?.advance(slot: slot, by: 1)
     }

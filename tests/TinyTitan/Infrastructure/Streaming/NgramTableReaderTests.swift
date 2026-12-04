@@ -50,6 +50,19 @@ struct NgramTableReaderTests {
         }
     }
 
+    @Test("fp16 rows gathered at once land where one at a time puts them")
+    func gatherManyFloat16() throws {
+        let url = try Self.makeTable()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try Self.reader(url)
+        let rows: [UInt32] = [3, 9, 3, 63, 0, 9, 9, 41]
+        var out = [Float16](repeating: .nan, count: rows.count * Self.rowDim)
+        try out.withUnsafeMutableBytes { try reader.gatherMany(rows: rows, into: $0.baseAddress!) }
+        for (slot, row) in rows.enumerated() {
+            #expect(out[(slot * Self.rowDim)..<((slot + 1) * Self.rowDim)].allSatisfy { $0 == Float16(row) })
+        }
+    }
+
     @Test("A row past the end is refused, not read out of bounds")
     func rejectsOutOfRange() throws {
         let url = try Self.makeTable()
@@ -186,6 +199,44 @@ struct NgramTableReaderIQ4NLTests {
         for (slot, row) in want.enumerated() {
             let got = Array(out[(slot * Self.rowDim)..<((slot + 1) * Self.rowDim)])
             #expect(got == Self.expected(row: Int(row)), "slot \(slot) should hold row \(row)")
+        }
+    }
+
+    /// A prefill chunk's rows, token-major, with repeats: the batched gather
+    /// must leave exactly the bytes the per-token gather leaves.
+    @Test("A chunk gathered at once matches one token at a time, repeats included")
+    func gatherManyMatchesGather() throws {
+        let url = try Self.makeTable()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try NgramTableReader(path: url.path, rowDim: Self.rowDim, rowCount: Self.rowCount,
+                                          format: .iq4NL, bypassCache: false)
+        let heads = 4
+        let chunk: [UInt32] = (0..<300).map { UInt32(($0 * 7 + $0 / 5) % 23) }   // many repeats
+        let rowValues = heads * Self.rowDim
+        var oneByOne = [Float16](repeating: .nan, count: chunk.count * Self.rowDim)
+        try oneByOne.withUnsafeMutableBytes { buffer in
+            for token in 0..<(chunk.count / heads) {
+                try reader.gather(rows: Array(chunk[(token * heads)..<((token + 1) * heads)]),
+                                  into: buffer.baseAddress!.advanced(by: token * rowValues * 2))
+            }
+        }
+        var atOnce = [Float16](repeating: .nan, count: chunk.count * Self.rowDim)
+        try atOnce.withUnsafeMutableBytes { try reader.gatherMany(rows: chunk, into: $0.baseAddress!) }
+        #expect(atOnce.map(\.bitPattern) == oneByOne.map(\.bitPattern))
+        #expect(Array(atOnce[0..<Self.rowDim]) == Self.expected(row: Int(chunk[0])))
+    }
+
+    @Test("A row past the end fails the batched gather too")
+    func gatherManyRejectsOutOfRange() throws {
+        let url = try Self.makeTable()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try NgramTableReader(path: url.path, rowDim: Self.rowDim, rowCount: Self.rowCount,
+                                          format: .iq4NL, bypassCache: false)
+        var out = [Float16](repeating: 0, count: 3 * Self.rowDim)
+        #expect(throws: NgramTableReader.Failure.self) {
+            try out.withUnsafeMutableBytes {
+                try reader.gatherMany(rows: [1, UInt32(Self.rowCount), 1], into: $0.baseAddress!)
+            }
         }
     }
 

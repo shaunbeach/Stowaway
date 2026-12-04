@@ -373,6 +373,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// flight.
     let pleGatherQueue = DispatchQueue(label: "stowaway.ple-gather", qos: .userInitiated)
     var pendingPLEGather: PLEGatherTicket?
+    /// How long the current prefill chunk's n-gram layer waited for its rows.
+    var plePrefillWaitNanos: UInt64 = 0
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?
