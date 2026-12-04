@@ -692,8 +692,16 @@ extension RealForwardRunner {
     /// and +26-30% over 512 tokens, output identical. With HotRod on, where
     /// decode is GPU-bound rather than waiting on the SSD, it measured -1 to
     /// -4%, so it stays off there. The timed split always commits.
+    ///
+    /// A hyper-connection family keeps the pieces under HotRod too. Its layer
+    /// encodes 10-15 ms of CPU work per token (four residual streams, the
+    /// gates, the sparse indexer), and in one buffer the GPU idles until all
+    /// of it is encoded: Qwen4 35B-A3B with HotRod measured 9.96 / 11.38
+    /// tok/s (document / code prompt) in one buffer against 14.52 / 14.71
+    /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
     var stagedCommitsActive: Bool {
-        splitKernelTiming || (Self.decodeStagedCommitsFlag && !hotrodMode)
+        splitKernelTiming
+            || (Self.decodeStagedCommitsFlag && (!hotrodMode || cfg.hyperConnections.enabled))
     }
 
     /// Commits the buffer at a stage boundary and continues in a new one when
