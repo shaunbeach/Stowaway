@@ -187,16 +187,14 @@ extension RealForwardRunner {
             // cannot read it. One GEMV per row instead; block_inject is four
             // rows, so there is little batching to lose.
             if weights.isBF16 {
-                let halfBytes = MemoryLayout<Float16>.stride
-                for row in 0..<tokens {
-                    try bf16Projection.encode(
-                        commandBuffer: commandBuffer,
-                        weights: weights.weights,
-                        weightsOffset: weights.weightsOffset,
-                        x: x, xOffset: row * columns * halfBytes,
-                        y: y, yOffset: row * rows * halfBytes,
-                        m: UInt32(rows), n: UInt32(columns))
-                }
+                // Same arithmetic per row as `encode`, in one dispatch.
+                try bf16Projection.encodeTokens(
+                    commandBuffer: commandBuffer,
+                    weights: weights.weights,
+                    weightsOffset: weights.weightsOffset,
+                    x: x, y: y,
+                    m: UInt32(rows), n: UInt32(columns),
+                    tokenCount: tokens)
                 return
             }
             try prefillQMM.encode(commandBuffer: commandBuffer,
