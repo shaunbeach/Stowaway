@@ -770,6 +770,15 @@ extension RealForwardRunner {
     /// of it is encoded: Qwen4 35B-A3B with HotRod measured 9.96 / 11.38
     /// tok/s (document / code prompt) in one buffer against 14.52 / 14.71
     /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
+    /// `TINYTITAN_DECODE_STAGE_ROLES=<role>,<role>,...` commits only at the
+    /// named `rotate` boundaries (the rest ride the next piece), for
+    /// measuring coarser stages; unset, every boundary commits. Splitting a
+    /// buffer never changes what runs or in which order.
+    static let decodeStageRoles: Set<String>? =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGE_ROLES"].map {
+            Set($0.split(separator: ",").map { String($0) })
+        }
+
     var stagedCommitsActive: Bool {
         splitKernelTiming
             || (Self.decodeStagedCommitsFlag && (!hotrodMode || cfg.hyperConnections.enabled))
@@ -782,6 +791,9 @@ extension RealForwardRunner {
     /// (`settleSplitTimedBuffers`).
     func rotate(_ cb: inout MTLCommandBuffer, role: String) throws {
         guard stagedCommitsActive else { return }
+        if !splitKernelTiming, let roles = Self.decodeStageRoles, !roles.contains(role) {
+            return
+        }
         cb.commit()
         splitTimedBuffers.append((role, cb))
         guard let next = ctx.queue.makeCommandBuffer() else {
