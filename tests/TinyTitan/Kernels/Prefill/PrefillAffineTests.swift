@@ -54,6 +54,40 @@ import TinyTitanValidationSupport
         return (packed, scales, biases)
     }
 
+    /// The tiled prefill QMM must reproduce the naive kernel byte for byte:
+    /// it keeps the per-output fp32 chain and only stages the operands. Run at
+    /// both widths, at sizes that are not multiples of the 32 x 32 tile, and
+    /// at Qwen4's hyper-connection gate shapes (256 x 8192, 8192 x 256, 4 x 8192).
+    @Test("Tiled prefill QMM is bit-identical to the naive kernel", arguments: [4, 8])
+    func tiledQMMMatchesNaiveBitForBit(bits: Int) throws {
+        let shapes: [(t: Int, n: Int, k: Int)] = [
+            (1, 1, 64), (7, 33, 128), (45, 70, 192), (33, 256, 8192),
+            (40, 8192, 256), (37, 4, 8192), (64, 64, 64),
+        ]
+        let ctx = try MetalContext()
+        let naive = try PrefillInt4QMM(context: ctx, weightBits: bits, tiled: false)
+        let tiled = try PrefillInt4QMM(context: ctx, weightBits: bits)
+        var rng = SeedTree(0x7113D).key("tiled-qmm-\(bits)")
+        for (t, n, k) in shapes {
+            let groups = k / Quantization.groupSize
+            let packed = (0..<(n * k * bits / 8)).map { _ in UInt8(truncatingIfNeeded: Int(rng.uniform(0, 256))) }
+            let scales = (0..<(n * groups)).map { _ in Quantization.bf16Bits(rng.uniform(0.001, 0.02)) }
+            let biases = (0..<(n * groups)).map { _ in Quantization.bf16Bits(rng.uniform(-0.1, 0.1)) }
+            let x = (0..<(t * k)).map { _ in Float16(rng.uniform(-2.0, 2.0)) }
+            let w = try #require(ctx.device.makeBuffer(bytes: packed, length: packed.count, options: .storageModeShared))
+            let sb = try #require(ctx.device.makeBuffer(bytes: scales, length: scales.count * 2, options: .storageModeShared))
+            let bb = try #require(ctx.device.makeBuffer(bytes: biases, length: biases.count * 2, options: .storageModeShared))
+            let xb = try #require(Fp16Buffer.make(ctx.device, halves: x))
+            let a = try #require(Fp16Buffer.make(ctx.device, count: t * n))
+            let b = try #require(Fp16Buffer.make(ctx.device, count: t * n))
+            let cb = try #require(ctx.queue.makeCommandBuffer())
+            try naive.encode(commandBuffer: cb, weights: w, scales: sb, biases: bb, x: xb, y: a, t: t, n: n, k: k)
+            try tiled.encode(commandBuffer: cb, weights: w, scales: sb, biases: bb, x: xb, y: b, t: t, n: n, k: k)
+            cb.commit(); cb.waitUntilCompleted()
+            #expect(memcmp(a.contents(), b.contents(), t * n * 2) == 0, "t=\(t) n=\(n) k=\(k) bits=\(bits)")
+        }
+    }
+
     private static func runQMMMatchesRepeatedGEMV(t: Int, n: Int, k: Int, seed: UInt64) throws {
         precondition(k % Quantization.groupSize == 0)
         var rng = SeedTree(seed).key("prefill-qmm-t\(t)-n\(n)-k\(k)")

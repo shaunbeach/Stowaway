@@ -1056,6 +1056,97 @@ kernel void prefill_dequant_affine_qmm_f16_block(
     Y[t * N + n] = half(acc);
 }
 
+// `prefill_dequant_affine_qmm_f16_block`, tiled. Each output keeps the naive
+// kernel's exact arithmetic -- one fp32 accumulator, k ascending, the weight
+// dequantized by the same fma -- so the result is bit-identical; what changes
+// is the memory traffic. A threadgroup owns 32 tokens x 32 rows and stages one
+// 64-wide group of both operands in threadgroup memory, so each weight is
+// dequantized once per tile instead of once per token and each activation is
+// read once per tile instead of once per row. Every thread computes 2 x 2
+// outputs. The naive kernel read everything from device memory per output:
+// Qwen4's hyper-connection gates (8-bit, 256 x 8192 over 1,833 tokens) ran at
+// about 0.1 TFLOPS.
+constant constexpr uint kQMMTile = 32;
+constant constexpr uint kQMMWPad = kPrefillGroupSize + 1;   // floats: breaks bank aliasing
+constant constexpr uint kQMMXPad = kPrefillGroupSize + 2;   // halves
+
+kernel void prefill_dequant_affine_qmm_f16_tiled(
+    device const uint8_t* W      [[buffer(0)]],
+    device const bfloat*  scales [[buffer(1)]],
+    device const bfloat*  biases [[buffer(2)]],
+    device const half*    X      [[buffer(3)]],
+    device half*          Y      [[buffer(4)]],
+    constant uint&        T      [[buffer(5)]],
+    constant uint&        N      [[buffer(6)]],
+    constant uint&        K      [[buffer(7)]],
+    uint2                 tid    [[thread_position_in_threadgroup]],
+    uint2                 tgid   [[threadgroup_position_in_grid]],
+    uint                  lid    [[thread_index_in_threadgroup]]
+) {
+    threadgroup float ws[kQMMTile * kQMMWPad];
+    threadgroup half  xs[kQMMTile * kQMMXPad];
+
+    const uint groups = K / kPrefillGroupSize;
+    const uint bits = prefill_affine_bits();
+    const uint row_bytes = K * bits / 8u;
+    const uint n_base = tgid.x * kQMMTile;
+    const uint t_base = tgid.y * kQMMTile;
+
+    // Loader: thread `lid` (0..255) stages 8 consecutive k of one row and of
+    // one token.
+    const uint load_row = lid / 8u;
+    const uint load_k = (lid % 8u) * 8u;
+    const uint ln = n_base + load_row;
+    const uint lt = t_base + load_row;
+
+    const uint r0 = tid.x, r1 = tid.x + 16u;
+    const uint t0 = tid.y, t1 = tid.y + 16u;
+    float acc00 = 0.0f, acc01 = 0.0f, acc10 = 0.0f, acc11 = 0.0f;
+
+    for (uint g = 0; g < groups; ++g) {
+        const uint group_base = g * kPrefillGroupSize;
+        if (ln < N) {
+            device const uint8_t* w_row = W + ln * row_bytes;
+            const float scale = float(scales[ln * groups + g]);
+            const float bias = float(biases[ln * groups + g]);
+            for (uint i = 0; i < 8u; ++i) {
+                const uint q = prefill_affine_value(w_row, group_base + load_k + i, bits);
+                ws[load_row * kQMMWPad + load_k + i] = fma(float(q), scale, bias);
+            }
+        } else {
+            for (uint i = 0; i < 8u; ++i) ws[load_row * kQMMWPad + load_k + i] = 0.0f;
+        }
+        if (lt < T) {
+            device const half* x_row = X + lt * K + group_base + load_k;
+            for (uint i = 0; i < 8u; ++i) xs[load_row * kQMMXPad + load_k + i] = x_row[i];
+        } else {
+            for (uint i = 0; i < 8u; ++i) xs[load_row * kQMMXPad + load_k + i] = half(0.0h);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint kk = 0; kk < kPrefillGroupSize; ++kk) {
+            const float w0 = ws[r0 * kQMMWPad + kk];
+            const float w1 = ws[r1 * kQMMWPad + kk];
+            const float x0 = float(xs[t0 * kQMMXPad + kk]);
+            const float x1 = float(xs[t1 * kQMMXPad + kk]);
+            acc00 = fma(w0, x0, acc00);
+            acc01 = fma(w1, x0, acc01);
+            acc10 = fma(w0, x1, acc10);
+            acc11 = fma(w1, x1, acc11);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const uint n0 = n_base + r0, n1 = n_base + r1;
+    const uint ta = t_base + t0, tb = t_base + t1;
+    if (ta < T) {
+        if (n0 < N) Y[ta * N + n0] = half(acc00);
+        if (n1 < N) Y[ta * N + n1] = half(acc01);
+    }
+    if (tb < T) {
+        if (n0 < N) Y[tb * N + n0] = half(acc10);
+        if (n1 < N) Y[tb * N + n1] = half(acc11);
+    }
+}
+
 static inline void prefill_rope_apply_neox_pair(
     device half* head_ptr,
     uint i,
