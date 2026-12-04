@@ -165,24 +165,56 @@ public final class NgramTableReader: @unchecked Sendable {
     public func gather(rows: [UInt32],
                        into destination: UnsafeMutableRawPointer) throws {
         let outBytes = gatheredRowBytes
-        var raw = format == .float16 ? [] : [UInt8](repeating: 0, count: rowBytes)
-        for (i, row) in rows.enumerated() {
-            let target = destination.advanced(by: i * outBytes)
-            switch format {
-            case .float16:
-                try read(row: row, into: target)
-            case .iq4NL:
-                try raw.withUnsafeMutableBytes { try read(row: row, into: $0.baseAddress!) }
-                let values: [Float]
-                do {
-                    values = try raw.withUnsafeBytes { try GGUFDequant.decode(type: .iq4NL, bytes: $0) }
-                } catch {
-                    throw Failure.decodeFailed(row: row, detail: "\(error)")
-                }
-                let out = target.bindMemory(to: Float16.self, capacity: rowDim)
-                for (j, value) in values.enumerated() { out[j] = Float16(value) }
+        // The rows are scattered over a table far larger than the page cache,
+        // so most reads go to the SSD: one at a time, a token's 16 cost ~1.4 ms
+        // of decode on Qwen4. Issued together they cost about one read.
+        var raw = [UInt8](repeating: 0, count: rows.count * rowBytes)
+        let stride = rowBytes
+        try raw.withUnsafeMutableBytes { buffer in
+            let base = buffer.baseAddress!
+            if format == .float16 {
+                try readConcurrently(rows: rows) { i in destination.advanced(by: i * outBytes) }
+            } else {
+                try readConcurrently(rows: rows) { i in base.advanced(by: i * stride) }
             }
         }
+        guard format == .iq4NL else { return }
+        for (i, row) in rows.enumerated() {
+            let values: [Float]
+            do {
+                values = try GGUFDequant.decode(
+                    type: .iq4NL, bytes: raw[(i * stride)..<((i + 1) * stride)])
+            } catch {
+                throw Failure.decodeFailed(row: row, detail: "\(error)")
+            }
+            let out = destination.advanced(by: i * outBytes)
+                .bindMemory(to: Float16.self, capacity: rowDim)
+            for (j, value) in values.enumerated() { out[j] = Float16(value) }
+        }
+    }
+
+    /// Reads every row into the target its index names, the reads in flight
+    /// together. The first failure (by row order) is rethrown.
+    private func readConcurrently(rows: [UInt32],
+                                  target: (Int) -> UnsafeMutableRawPointer) throws {
+        if rows.count <= 1 {
+            for (i, row) in rows.enumerated() { try read(row: row, into: target(i)) }
+            return
+        }
+        var failures = [Error?](repeating: nil, count: rows.count)
+        failures.withUnsafeMutableBufferPointer { slots in
+            // `parallelFor` returns only after every iteration has, so the
+            // pointers outlive the closure; Swift cannot see that and unsafe
+            // pointers are not `Sendable`, which these bindings record. Each
+            // iteration writes only its own row's bytes and its own slot.
+            nonisolated(unsafe) let slots = slots
+            nonisolated(unsafe) let targets = (0..<rows.count).map(target)
+            nonisolated(unsafe) let reader = self
+            parallelFor(iterations: rows.count) { i in
+                do { try reader.read(row: rows[i], into: targets[i]) } catch { slots[i] = error }
+            }
+        }
+        if let failure = failures.first(where: { $0 != nil }) ?? nil { throw failure }
     }
 
     /// One row's stored bytes, `rowBytes` of them, into `target`.
