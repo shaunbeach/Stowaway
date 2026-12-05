@@ -194,7 +194,38 @@ public struct LinearAttentionConfig: Sendable, Equatable {
 ///
 /// `fullAttentionLayerMask` values: 0 = sliding-window attention,
 /// 1 = full attention, 2 = gated-DeltaNet linear attention.
+/// A core loop (Looped-Qwen4): layers `start..<end` run `passes` times per
+/// token, each extra pass with its own K/V, indexer and recurrent state, then
+/// the layers after the core run once. Set by the runner from a loop adapter
+/// (`CoreLoopAdapter`), never by a manifest.
+public struct CoreLoop: Sendable, Equatable {
+    public let start: Int
+    public let end: Int
+    public let passes: Int
+
+    public init(start: Int, end: Int, passes: Int) {
+        precondition(start >= 0 && end > start && passes >= 2,
+                     "a core loop needs a non-empty core and at least two passes")
+        self.start = start
+        self.end = end
+        self.passes = passes
+    }
+
+    public var count: Int { end - start }
+    /// State layers the extra passes add after the model's own.
+    public var extraStateLayers: Int { (passes - 1) * count }
+}
+
+/// One step of the layer schedule: the layer whose weights run, and the
+/// core-loop pass it runs for.
+public struct LayerVisit: Sendable, Equatable {
+    public let layer: Int
+    public let pass: Int
+}
+
 public struct ArchConfig: Sendable, Equatable {
+    /// Set only by a runner that loads a loop adapter; nil for every install.
+    public var coreLoop: CoreLoop?
     public let hiddenSize: Int
     public let intermediateSize: Int          // shared expert FFN (== ffnIntermediate in manifest)
     public let denseIntermediateSize: Int?    // leading dense FFN (6144 for Flint)
@@ -1004,13 +1035,48 @@ public struct ArchConfig: Sendable, Equatable {
 
     public var kvLayersCount: Int {
         if family == .inkling2 { return 48 }
+        if let loop = coreLoop { return numLayers + loop.extraStateLayers }
         return numLayers
     }
 
     public func maskForKVLayer(_ layer: Int) -> UInt8 {
         if layer < numLayers { return fullAttentionLayerMask[layer] }
+        if let loop = coreLoop {
+            return fullAttentionLayerMask[loop.start + (layer - numLayers) % loop.count]
+        }
         let phys = 6 + (layer - 24) % 12
         return fullAttentionLayerMask[phys]
+    }
+
+    /// Layers that keep their own recurrent or K/V state: the model's own,
+    /// plus one copy of the core for each extra pass of a core loop.
+    public var stateLayerCount: Int { kvLayersCount }
+
+    /// Whether state layer `layer` (see `stateLayerCount`) is a
+    /// gated-DeltaNet layer.
+    public func stateLayerIsLinear(_ layer: Int) -> Bool { maskForKVLayer(layer) == 2 }
+
+    /// The state layer that layer `layer` reads and writes on pass `pass` of
+    /// a core loop. Pass 0, and every layer outside the core, keep their own
+    /// index; extra passes get the copies numbered after the model's layers.
+    public func loopStateLayer(_ layer: Int, pass: Int) -> Int {
+        guard pass > 0, let loop = coreLoop,
+              layer >= loop.start, layer < loop.end else { return layer }
+        return numLayers + (pass - 1) * loop.count + (layer - loop.start)
+    }
+
+    /// The layer visits of one forward step, with the core-loop pass each
+    /// belongs to (0 outside a loop).
+    public var executionVisits: [LayerVisit] {
+        guard let loop = coreLoop else {
+            return executionLayerSequence.map { LayerVisit(layer: $0, pass: 0) }
+        }
+        var visits = (0..<loop.start).map { LayerVisit(layer: $0, pass: 0) }
+        for pass in 0..<loop.passes {
+            visits += (loop.start..<loop.end).map { LayerVisit(layer: $0, pass: pass) }
+        }
+        visits += (loop.end..<numLayers).map { LayerVisit(layer: $0, pass: 0) }
+        return visits
     }
 
     /// Layer kind helpers over the mask encoding.

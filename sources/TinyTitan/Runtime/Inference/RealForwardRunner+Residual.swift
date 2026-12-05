@@ -410,7 +410,7 @@ extension RealForwardRunner {
                                           sublayer: .attention, layer: layer,
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
-                                        weights: weights, layer: layer,
+                                        weights: weights, layer: stateLayer(layer),
                                         position: position, ropeOffset: ropeOffset, eps: eps)
             return nil
         }
@@ -424,11 +424,11 @@ extension RealForwardRunner {
                                           sublayer: .attention, layer: layer,
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
-                                        weights: weights, layer: layer,
+                                        weights: weights, layer: stateLayer(layer),
                                         position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.entry_append")
             try indexer.encodeScores(commandBuffer: passthrough, hidden: out,
-                                     weights: weights, layer: layer,
+                                     weights: weights, layer: stateLayer(layer),
                                      position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.scores")
             let mask = try indexer.encodeSelectKeys(commandBuffer: passthrough,
@@ -444,10 +444,10 @@ extension RealForwardRunner {
             // The key is cached at every position, in or out of the window:
             // crossing the boundary later must not find holes behind it.
             try indexer.encodeAppendKey(commandBuffer: cb, hidden: out,
-                                        weights: weights, layer: layer,
+                                        weights: weights, layer: stateLayer(layer),
                                         position: position, ropeOffset: ropeOffset, eps: eps)
             try indexer.encodeScores(commandBuffer: cb, hidden: out,
-                                     weights: weights, layer: layer,
+                                     weights: weights, layer: stateLayer(layer),
                                      position: position, ropeOffset: ropeOffset, eps: eps)
             if gpuSelect {
                 _ = try indexer.encodeSelectKeys(commandBuffer: cb,
@@ -597,7 +597,7 @@ extension RealForwardRunner {
         let commandBuffer = cb
         let weights = try indexerWeights(layer: layer)
         let destination = try indexer.rawKeyDestination(
-            layer: layer, startPosition: startPosition)
+            layer: stateLayer(layer), startPosition: startPosition)
         let key = weights.keyProjection
         // Promoted (bf16) or quantized: `encodeIndexerProjection` says why
         // the two cannot share the QMM.
@@ -608,7 +608,7 @@ extension RealForwardRunner {
                                     count: tokens)
         let ropePositions = qsaRopePositions(slot: slot)
         try indexer.encodePoolPrefill(commandBuffer: commandBuffer,
-                                      weights: weights, layer: layer,
+                                      weights: weights, layer: stateLayer(layer),
                                       startPosition: startPosition,
                                       tokens: tokens, eps: eps, rope: ropePositions)
 
@@ -620,7 +620,7 @@ extension RealForwardRunner {
 
         try indexer.encodeScoresPrefill(
             commandBuffer: commandBuffer, blockInput: blockInput,
-            weights: weights, layer: layer,
+            weights: weights, layer: stateLayer(layer),
             startPosition: startPosition, tokens: tokens, eps: eps,
             rope: ropePositions,
             project: { cb, view, x, y, rows, columns, count in

@@ -426,6 +426,8 @@ extension RealForwardRunner {
         let aneChunk: ANEPrefillAttention? = {
             guard let ane = anePrefill,
                   slot == 0,
+                  // The sidecar's attention has no copies for a loop's passes.
+                  cfg.coreLoop == nil,
                   !snapshotGDNAfterFirstToken,
                   !useTwoRowProjection,
                   !pairRoutedMoE,
@@ -448,9 +450,14 @@ extension RealForwardRunner {
         var prefillTailNanos: UInt64 = 0
         var prefillActiveExperts: UInt64 = 0
 
-        for L in cfg.executionLayerSequence {
+        // Each visit sets the core-loop pass its state accesses use.
+        defer { coreLoopPass = 0 }
+        for visit in cfg.executionVisits {
+            coreLoopPass = visit.pass
+            try encodeCoreLoopProloguePrefill(commandBuffer: cb, visit: visit,
+                                              hidden: scratch.hidden, rows: t)
             try await runPrefillLayer(
-                L, cb: &cb, scratch: scratch, layerViews: layerViews,
+                visit.layer, cb: &cb, scratch: scratch, layerViews: layerViews,
                 tokens: tokens, startPosition: startPosition, t: t, D: D,
                 eps: eps, useTwoRowProjection: useTwoRowProjection,
                 snapshotGDNAfterFirstToken: snapshotGDNAfterFirstToken,

@@ -210,6 +210,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// the runtime on dense attention, which is exact only inside
     /// `QSAExactness`'s window.
     let qsaIndexer: QSAIndexer?
+    /// The loop adapter's kernels and weights when a core loop is on
+    /// (TINYTITAN_LOOP_ADAPTER; see `CoreLoopAdapter`), else nil.
+    let coreLoopKernels: CoreLoopKernels?
+    /// The core-loop pass of the layer visit being encoded; 0 outside one.
+    /// `stateLayer(_:)` reads it, so every K/V, indexer and recurrent-state
+    /// access of a visit lands in that pass's copy.
+    var coreLoopPass = 0
     let pleBlock: PLEBlock?
     let pleHash: PLEHash?
     let ngramTable: NgramTableReader?
@@ -554,7 +561,17 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 enableSpeculativeGDN: Bool = false) throws {
         self.model = model
         self.ctx = context
-        self.cfg = model.config
+        // A loop adapter turns on the core loop for this runner only: the
+        // model's own config stays as installed.
+        let coreLoopAdapter = try CoreLoopSettings.fromEnvironment()
+            .loadAdapter(config: model.config)
+        var runnerConfig = model.config
+        if let coreLoopAdapter {
+            runnerConfig.coreLoop = CoreLoop(start: coreLoopAdapter.coreStart,
+                                             end: coreLoopAdapter.coreEnd,
+                                             passes: coreLoopAdapter.passes)
+        }
+        self.cfg = runnerConfig
         self.maxContext = maxContext
         precondition(slots > 0 && slots <= KVCacheManager.maximumSlots,
                      "slots must be between 1 and \(KVCacheManager.maximumSlots)")
@@ -868,6 +885,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.mhcKernels = (cfg.family == .maxwell)
             ? try MHCKernels(context: context)
             : nil
+        self.coreLoopKernels = try coreLoopAdapter.map {
+            try CoreLoopKernels(context: context, adapter: $0)
+        }
+        if let coreLoopAdapter {
+            FileHandle.standardError.write(Data(coreLoopAdapter.summary.utf8))
+        }
         self.qsaIndexer = cfg.sparseIndexer.enabled
             ? try QSAIndexer(context: context,
                              config: cfg.sparseIndexer,

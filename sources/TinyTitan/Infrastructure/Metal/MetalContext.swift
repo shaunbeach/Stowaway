@@ -113,6 +113,8 @@ public final class MetalContext: @unchecked Sendable {
         "qsa": "Metal/Attention",
         "mhc": "Metal/MHC",
         "inkling2": "Metal/Inkling2",
+        // Not in `shaderModules`: compiled only when a core loop is on.
+        "coreloop": "Metal/Loop",
         "dequant_int4": "Metal/Quant",
         "dequant_int8": "Metal/Quant",
         "dequant_affine": "Metal/Quant",

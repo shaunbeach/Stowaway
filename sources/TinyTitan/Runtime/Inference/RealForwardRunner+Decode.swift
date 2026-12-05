@@ -206,7 +206,11 @@ extension RealForwardRunner {
             }
         }
 
-        for L in cfg.executionLayerSequence {
+        // Each visit sets the core-loop pass its state accesses use.
+        defer { coreLoopPass = 0 }
+        for visit in cfg.executionVisits {
+            let L = visit.layer
+            coreLoopPass = visit.pass
             // Dumping drains the previous layer's routed command first. The
             // residual is only settled once that has landed, and a dump taken
             // at encode time would read whatever the buffer held before the
@@ -226,6 +230,7 @@ extension RealForwardRunner {
                 }
                 dumpActivation("L\(L)_entry", hidden, count: residualWidth, position: position)
             }
+            try runCoreLoopPrologueDecode(visit: visit, position: position)
             let tBodyStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let isLinear = cfg.layerIsLinear(L)
             // A dense model has no routed mixture at all: its FFN is the
@@ -1016,7 +1021,7 @@ extension RealForwardRunner {
         vIn: MTLBuffer? = nil
     ) throws {
         let D = UInt32(cfg.hiddenSize)
-        let kLayer = kvLayer ?? L
+        let kLayer = kvLayer ?? stateLayer(L)
         let isFull = cfg.layerIsFull(kLayer)
         let headDimL = isFull ? cfg.fullHeadDim : cfg.headDim
         let numKVL   = isFull ? cfg.numFullKVHeads : cfg.numKVHeads

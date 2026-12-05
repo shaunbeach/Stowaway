@@ -95,7 +95,7 @@ extension RealForwardRunner {
         try rotate(&cb, role: "gdn.inproj")
 
         if !ablated("conv") {
-        let tail = gdnState.convTailSlot(layer: L, slot: slot)
+        let tail = gdnState.convTailSlot(layer: stateLayer(L), slot: slot)
         try gdn.encodeConvDecode(commandBuffer: cb,
                                  tail: tail.buffer, tailOffset: tail.offset,
                                  qkv: gdnQKVRaw,
@@ -109,7 +109,7 @@ extension RealForwardRunner {
         }
         try rotate(&cb, role: "gdn.qknorm")
         if !ablated("delta") {
-        let state = gdnState.stateSlot(layer: L, slot: slot)
+        let state = gdnState.stateSlot(layer: stateLayer(L), slot: slot)
         try gdn.encodeDeltaStepDecode(commandBuffer: cb,
                                       convOut: gdnConvOut,
                                       aProj: gdnA,
@@ -204,13 +204,16 @@ extension RealForwardRunner {
                 detail: "full attention requires a KV cache")
         }
         let D = UInt32(cfg.hiddenSize)
+        // The K/V rows this pass of the layer owns (its own index outside a
+        // core loop).
+        let S = stateLayer(L)
         let eps: Float = 1e-6
         let headDim = cfg.fullHeadDim
         let numKV = cfg.numFullKVHeads
         let qDim = UInt32(cfg.numHeads * headDim)
         let kvDim = UInt32(numKV * headDim)
-        let kSlot = kv.kSlot(layer: L, position: position, slot: slot)
-        let vSlot = kv.vSlot(layer: L, position: position, slot: slot)
+        let kSlot = kv.kSlot(layer: S, position: position, slot: slot)
+        let vSlot = kv.vSlot(layer: S, position: position, slot: slot)
         let quantizedKV = kv.precision.isQuantized
         let kWrite = quantizedKV ? (buffer: kStage, offset: 0) : kSlot
         let vWrite = quantizedKV ? (buffer: vStage, offset: 0) : vSlot
@@ -265,12 +268,12 @@ extension RealForwardRunner {
                               rotaryDim: rotaryDim,
                               theta: Float(cfg.fullRopeTheta))
         if quantizedKV {
-            try encodeQuantizedKV(commandBuffer: cb, kv: kv, layer: L,
+            try encodeQuantizedKV(commandBuffer: cb, kv: kv, layer: S,
                                   position: position, slot: slot, keySource: kStage,
                                   valueSource: vStage, elementCount: Int(kvDim))
         }
-        let keyView = kv.keyView(layer: L, slot: slot, validTokenCount: Int(seqLen))
-        let valueView = kv.valueView(layer: L, slot: slot, validTokenCount: Int(seqLen))
+        let keyView = kv.keyView(layer: S, slot: slot, validTokenCount: Int(seqLen))
+        let valueView = kv.valueView(layer: S, slot: slot, validTokenCount: Int(seqLen))
         try attention.encodeFull(commandBuffer: cb,
                              q: qScratch,
                              k: keyView.buffer, kOffset: keyView.offset,

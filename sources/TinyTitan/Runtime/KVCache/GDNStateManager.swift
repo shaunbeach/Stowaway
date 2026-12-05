@@ -50,8 +50,8 @@ public final class GDNStateManager {
             * linear.keyHeadDim * fp32Size
         let convTailBytes = max(0, linear.convKernelSize - 1)
             * linear.qkvDim * fp16Size
-        let linearLayers = (0..<config.numLayers)
-            .filter { config.layerIsLinear($0) }
+        let linearLayers = (0..<config.stateLayerCount)
+            .filter { config.stateLayerIsLinear($0) }
             .count
         return slots * linearLayers * (stateBytes + convTailBytes)
     }
@@ -75,13 +75,13 @@ public final class GDNStateManager {
         var tails: [MTLBuffer?] = []
         var speculativeStates: [MTLBuffer?] = []
         var speculativeTails: [MTLBuffer?] = []
-        states.reserveCapacity(config.numLayers)
-        tails.reserveCapacity(config.numLayers)
-        speculativeStates.reserveCapacity(config.numLayers)
-        speculativeTails.reserveCapacity(config.numLayers)
+        states.reserveCapacity(config.stateLayerCount)
+        tails.reserveCapacity(config.stateLayerCount)
+        speculativeStates.reserveCapacity(config.stateLayerCount)
+        speculativeTails.reserveCapacity(config.stateLayerCount)
 
-        for layer in 0..<config.numLayers {
-            guard config.layerIsLinear(layer) else {
+        for layer in 0..<config.stateLayerCount {
+            guard config.stateLayerIsLinear(layer) else {
                 states.append(nil)
                 tails.append(nil)
                 speculativeStates.append(nil)
@@ -200,7 +200,7 @@ public final class GDNStateManager {
         validateSlot(slot)
         let stateRange = slot * stateBytesPerLayer
         let tailRange = slot * convTailBytesPerLayer
-        for layer in 0..<config.numLayers {
+        for layer in 0..<config.stateLayerCount {
             if let state = stateBuffers[layer] {
                 memset(state.contents() + stateRange, 0, stateBytesPerLayer)
             }
@@ -213,7 +213,7 @@ public final class GDNStateManager {
     func snapshotSegmentLengths() -> [Int] {
         var lengths: [Int] = []
         lengths.reserveCapacity(config.numLayers * 2)
-        for layer in 0..<config.numLayers where stateBuffers[layer] != nil {
+        for layer in 0..<config.stateLayerCount where stateBuffers[layer] != nil {
             lengths.append(stateBytesPerLayer)
             lengths.append(convTailBytesPerLayer)
         }
@@ -226,7 +226,7 @@ public final class GDNStateManager {
             throw InferenceStateSnapshotError.invalidLayout
         }
         var segment = 0
-        for layer in 0..<config.numLayers {
+        for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer] else { continue }
             let stateLength = segmentLengths[segment]
@@ -243,7 +243,7 @@ public final class GDNStateManager {
     /// Restore the on-GPU state captured immediately after the confirmed row
     /// of a two-token target verification batch.
     func encodeSpeculativeRestore(commandBuffer: MTLCommandBuffer) throws {
-        for layer in 0..<config.numLayers where stateBuffers[layer] != nil {
+        for layer in 0..<config.stateLayerCount where stateBuffers[layer] != nil {
             guard speculativeStateBuffers[layer] != nil,
                   speculativeConvTailBuffers[layer] != nil else {
                 throw InferenceStateSnapshotError.invalidLayout
@@ -252,7 +252,7 @@ public final class GDNStateManager {
         guard let blit = commandBuffer.makeBlitCommandEncoder() else {
             throw ModelError.residentBufferWrapFailed
         }
-        for layer in 0..<config.numLayers {
+        for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer],
                   let speculativeState = speculativeStateBuffers[layer],
@@ -280,7 +280,7 @@ public final class GDNStateManager {
         }
         reset()
         var segment = 0
-        for layer in 0..<config.numLayers {
+        for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer] else { continue }
             try copySnapshotSegment(bytes: bytes,

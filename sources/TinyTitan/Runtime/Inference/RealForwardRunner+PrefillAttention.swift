@@ -96,7 +96,7 @@ extension RealForwardRunner {
                              yStrideElements: la.numVHeads,
                              useTwoRowProjection: useTwoRowProjection)
         let convW = linConv
-        let tail = gdnState.convTailSlot(layer: L, slot: slot)
+        let tail = gdnState.convTailSlot(layer: stateLayer(L), slot: slot)
         try gdn.encodeConvPrefill(commandBuffer: cb,
                               tail: tail.buffer, tailOffset: tail.offset,
                               qkvRows: scratch.q,
@@ -109,7 +109,7 @@ extension RealForwardRunner {
                 commandBuffer: cb,
                 tail: tail.buffer, tailOffset: tail.offset,
                 qkvRows: scratch.q,
-                checkpoint: gdnState.speculativeConvTailBuffer(layer: L))
+                checkpoint: gdnState.speculativeConvTailBuffer(layer: stateLayer(L)))
         }
         try gdn.encodeConvTailUpdate(commandBuffer: cb,
                                  tail: tail.buffer, tailOffset: tail.offset,
@@ -120,7 +120,7 @@ extension RealForwardRunner {
                          rows: t)
         let aLog = linALog
         let dtBias = linDtBias
-        let state = gdnState.stateSlot(layer: L, slot: slot)
+        let state = gdnState.stateSlot(layer: stateLayer(L), slot: slot)
         try gdn.encodeDeltaStepPrefill(commandBuffer: cb,
                                    convOut: scratch.gdnConvOut,
                                    aProj: scratch.gdnA,
@@ -131,7 +131,7 @@ extension RealForwardRunner {
                                    dtBiasOffset: Int(dtBias.offset),
                                    state: state.buffer, stateOffset: state.offset,
                                    checkpointState: snapshotGDNAfterFirstToken
-                                    ? gdnState.speculativeStateBuffer(layer: L) : nil,
+                                    ? gdnState.speculativeStateBuffer(layer: stateLayer(L)) : nil,
                                    y: scratch.gdnY,
                                    rows: t)
         let gatedNormW = linNorm
@@ -171,6 +171,9 @@ extension RealForwardRunner {
         keepMask: QSASelection? = nil,
         slot: Int = 0
     ) throws {
+        // The K/V rows this pass of the layer owns (its own index outside a
+        // core loop).
+        let S = stateLayer(L)
         let qProjRows = cfg.attnOutputGate ? 2 * qDim : qDim
         try encodeAffineProjection(commandBuffer: cb,
                              family: .q,
@@ -286,10 +289,10 @@ extension RealForwardRunner {
         // prompt-reading ring, with the window staged in before and the new
         // window copied back after attention. The kernels see the rows where
         // the layer's own ring used to hold them.
-        let compactRing = kv.map { $0.usesCompactRings && $0.layerKind(L) == .swa } ?? false
+        let compactRing = kv.map { $0.usesCompactRings && $0.layerKind(S) == .swa } ?? false
         let ringWindow = kv?.layerSlidingWindowRows ?? 0
         if let kv, compactRing {
-            try kv.encodeRingTransfer(commandBuffer: cb, layer: L, slot: slot,
+            try kv.encodeRingTransfer(commandBuffer: cb, layer: S, slot: slot,
                                       keys: max(0, startPosition - ringWindow)..<startPosition,
                                       toPrefillRing: true)
         }
@@ -297,7 +300,7 @@ extension RealForwardRunner {
             let bytes = t * kvDim * MemoryLayout<Float16>.stride
             try copyPrefillKVToCache(commandBuffer: cb,
                                      kv: kv,
-                                     layer: L,
+                                     layer: S,
                                      startPosition: startPosition,
                                      tokenCount: t,
                                      slot: slot,
@@ -306,7 +309,7 @@ extension RealForwardRunner {
                                      bytesPerToken: bytes / t,
                                      intoPrefillRing: compactRing)
         }
-        let kvView = kv?.keyView(layer: L, slot: slot,
+        let kvView = kv?.keyView(layer: S, slot: slot,
                                  validTokenCount: startPosition + t)
         let params = PrefillAttentionParams(
                 startPosition: UInt32(startPosition),
@@ -332,14 +335,14 @@ extension RealForwardRunner {
                 let keyView: KVView
                 let valueView: KVView
                 if compactRing {
-                    (keyView, valueView) = kv.prefillRingViews(layer: L, slot: slot,
+                    (keyView, valueView) = kv.prefillRingViews(layer: S, slot: slot,
                                                                validTokenCount: startPosition + t)
                 } else {
-                    keyView = kv.keyView(layer: L, slot: slot, validTokenCount: startPosition + t)
-                    valueView = kv.valueView(layer: L, slot: slot,
+                    keyView = kv.keyView(layer: S, slot: slot, validTokenCount: startPosition + t)
+                    valueView = kv.valueView(layer: S, slot: slot,
                                              validTokenCount: startPosition + t)
                 }
-                let ringCapacity = compactRing ? kv.prefillRingCapacity : kv.ringCapacity(layer: L)
+                let ringCapacity = compactRing ? kv.prefillRingCapacity : kv.ringCapacity(layer: S)
                 let activeRingCapacity = ringCapacity > 0 && startPosition + t > ringCapacity
                     ? UInt32(ringCapacity)
                     : 0
@@ -364,7 +367,7 @@ extension RealForwardRunner {
                 if compactRing {
                     // The window this chunk leaves behind goes back to the ring.
                     let end = startPosition + t
-                    try kv.encodeRingTransfer(commandBuffer: cb, layer: L, slot: slot,
+                    try kv.encodeRingTransfer(commandBuffer: cb, layer: S, slot: slot,
                                               keys: max(0, end - ringWindow)..<end,
                                               toPrefillRing: false)
                 }
