@@ -311,6 +311,27 @@ kernel at half speed dropped per setup where it happened). KLD: `TinyTitanCLI
   `--expert-cache-slots` replaces it at load without changing that line (the
   HotRod-off hit rates matched the 80-slot runs exactly).
 
+### HotRod budget below 0.05 (2026-12-05)
+
+UD-Q4_K_M at Coder's 80 slots. Speed as above (server, prompt cache off,
+`--ram-budget 10.5G --no-mmproj` = 80 slots, 120 s cool-down, orders
+0.01 / 0.02 / 0.05 then reversed, 2 runs each); HotRod off is the Precise runs
+from the same morning. KLD with `--expert-cache-slots 80`.
+
+| Budget | KLD | median | 99% | same top | PPL | code tok/s | cold tok/s | warm tok/s |
+|---|---|---|---|---|---|---|---|---|
+| off | 0.0367 | 0.0112 | 0.44 | 92.5% | 5.630 | 5.7-5.9 | 9.8-10.1 | 12.0-12.2 |
+| 0.01 | 0.0459 | 0.0143 | 0.49 | 91.7% | 5.617 | 6.9-7.2 | 10.4-10.7 | 12.3-14.5 |
+| 0.02 | 0.0581 | 0.0183 | 0.63 | 91.2% | 5.648 | 8.8-9.2 | 11.5-12.2 | 13.6-15.5 |
+| 0.05 | 0.0805 | 0.0249 | 0.90 | 89.7% | 5.671 | 12.1-12.4 | 13.5-13.7 | 15.4-15.6 |
+
+(PPL of the Q8_0 reference: 5.613.) There is no knee: the code prompt, where
+22% of the needed experts are missing with HotRod off, gains about 2.5% speed
+for every 0.001 of KLD given up, at every step. The warm document varies
+between runs at 0.01 and 0.02 (one fast run, one slow), so the code and cold
+columns are the ones to compare. Hit rates (cold / warm / code): 0.01
+0.918 / 0.970 / 0.855, 0.02 0.934 / 0.982 / 0.898, 0.05 0.953 / 0.991 / 0.940.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
