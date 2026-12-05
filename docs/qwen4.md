@@ -212,6 +212,72 @@ What the measurements said about each idea:
   expert and the routed MoE, while the CPU reads the router and plans the
   experts.
 
+## Tier 2: kernels and prefill (2026-12-04/05)
+
+Thirteen suggestions from a second list, each checked against the code, built
+behind a switch and measured on the GGUF install. Tier 1 is 13ded259 (tag
+`qwen4-pre-tier2`), built in a worktree; tier 2 is b0bcf47f. Server,
+1,833-token document cold then warm and a code prompt, 256 tokens each,
+temperature 0, `--ram-budget 10G`, arms interleaved with 120 s cool-down.
+Kernel times are `TINYTITAN_KERNEL_STATS=1 TINYTITAN_KERNEL_SPLIT=1`, GPU ms a
+token on the warm document under HotRod, two runs each.
+
+| Suggestion | What the code showed | Result | Verdict |
+|---|---|---|---|
+| bf16 inject, so the write gate fuses | true: the GGUF inject is bf16 and never fused | attention write 1.79 -> 1.37 ms, MLP write (in moe_phase2) -0.17 | kept, bit-identical |
+| phase-1 occupancy, the norm rebuilt per threadgroup | true | 2 rows a simdgroup and a one-pass norm: entry reads 3.22 / 3.32 -> 2.97 / 3.02; 4 rows and 8 passes were 11-13% slower | kept, bit-identical |
+| inject recomputing its GEMV in 32 threadgroups | partly | one element a thread 1.36-1.38, four 1.38-1.42 | kept |
+| phase 2: more than 2 lanes a row, wider loads | | 2 passes a simdgroup best of 1, 2, 4 | kept |
+| vectorize the int8 kernels | the main GEMVs already use `dequant_int8_gemv_vec`; only the shared expert's are scalar, and wider loads would change the sum order | ushort / half2 pair loads instead: shared expert 2.35 -> 2.02 | kept, bit-identical |
+| Qwen4 shapes (512, 2048), (2048, 512) | | added with the pair loads | kept |
+| function-constant `dequant_int8_gemv_vec` at 5 shapes | | qsa.qkv 3.00-3.25 and gdn.inproj 8.45-8.62 either way | dropped (noise) |
+| GGUF down: 4 rows per 1,024-thread group, acts staged | | moe_phase2 5.90-6.18 at 1 row (the old kernel), 7.63-7.87 at 4, 8.25-8.50 at 2 | dropped (slower) |
+| 32-bit word loads for Q4_K, Q5_K, Q6_K, IQ4_XS | true: bytes loaded one at a time | moe_phase1 6.42 -> 5.93, moe_phase2 6.52 -> 5.94; cold TTFT -2.4% | kept, bit-identical |
+| bf16 prefill row loops -> `encodeTokens` | true | in the prefill total below | kept, bit-identical |
+| parallel `gatherPLERowsPrefill` | true: one token's 16 rows at a time, 825-842 ms | each distinct row read once, all in flight: 419 ms (the SSD's ~58k random rows/s), overlapped with layers 0-1, 260-340 ms left at layer 2 | kept, bit-identical |
+| MPP for the gates and `ple.value_proj` | a numerics change (the tensor kernel sums in its own order) | GPU stage 5.32-5.48 -> 4.38-4.54 s, but the expert reads it hid behind grew 0.6-0.9 s: TTFT cold -0.6%, warm -2%; KLD 0.0367 -> 0.0375, same top 92.54 -> 92.29% | opt-in only (`TINYTITAN_PREFILL_GATES_MPP=1`), not worth it |
+| `TINYTITAN_QSA_GPU_SELECT=verify` past 2,051 keys | | 40 of 40 checks matched on a 9,223-token prompt; HotRod-off text identical; HotRod 10.55-10.91 vs 9.30-10.06 tok/s on the CPU (+12%) | on for Qwen4 |
+
+Tier 1 against tier 2:
+
+| | Tier 1 | Tier 2 | |
+|---|---|---|---|
+| TTFT, document cold (11 runs) | 13.23 s | 12.07 s | -8.7% |
+| TTFT, document warm | 10.55 s | 9.22 s | -12.6% |
+| TTFT, code prompt | 4.13 s | 4.06 s | -1.9% |
+| decode, HotRod off, cold / warm / code (2 rounds) | 8.19 / 9.60 / 4.93 | 8.44 / 9.88 / 5.08 | +3%, output identical |
+| decode, HotRod 0.05, warm, median of 12 | 15.47 | 15.03 | see below |
+| decode, HotRod 0.05, cold / code, median of 12 | 13.17 / 11.6 | 12.22 / 10.55 | see below |
+| decode GPU time, split, warm (sum of roles) | 50.3 ms | 48.0 ms | -4.6% |
+| KLD, HotRod off | 0.036721 | 0.036721 | identical |
+| KLD, HotRod 0.05 | 0.0938 | 0.0927 | same within noise |
+
+**HotRod decode is not settled.** Tier 2's warm-document runs split into two
+groups: six at 15.75-15.79 tok/s (faster than any tier-1 run but one) and six
+at 13.6-14.3; tier 1 stayed at 15.0-15.9. The code prompt was slower on tier 2
+in most rounds (median 10.55 against 11.6). Switching the new kernels off did
+not explain it: with the row kernels and pair loads both off the code prompt
+gave 11.0-11.9, but in the last session tier 2 itself was the fastest build on
+every warm run (15.75-15.79 against 15.53-15.65) while that switch-off arm
+ranged 15.21-16.05. Prefill-path and word-load switch-offs were inside the
+same spread. The differences are smaller than the variance below.
+
+**A slow state that hits every build.** Some requests run with every GPU
+kernel and the CPU's command encoding about twice as slow for the whole
+request (head 6 -> 9-11 ms a token, encode 0.5 -> 1.1-1.6 ms), down to 5.6-7.4
+tok/s. Over these runs: tier 1 2 of 36 requests, tier 2 4 of 36, the
+switch-off variants 3 of 48. It is not heat: the chassis stays cool, and this
+Mac has run models for 20+ hours without slowing. The sampler (2 s, ioreg and
+vm_stat) shows no swap-ins and the same paging in slow and normal requests.
+Both CPU and GPU slowing together points at system power management; seeing
+it needs `sudo powermetrics --samplers cpu_power,gpu_power -i 500` during a
+HotRod run, which the job could not run.
+
+Goldens at 29522d7d: ornith-4, qwen36-4, gemma4-4 and inkling-nvfp4 identical
+(16 of 16); qwen4-4 mutex, code and reasoning identical, longdoc identical to
+the post-rope-fix output (the stored file still waits on a re-capture), and
+again at b0bcf47f with GPU selection on.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -233,6 +299,12 @@ What the measurements said about each idea:
 | be5fc543 | Spinner for the router and head waits | +2% warm under HotRod | identical |
 | 152a7a87 | n-gram gather overlaps layer 0 | gather 0.55 -> 0.01 ms a token | identical |
 | d8b5ca81, 00612ba4 | Coarse staged commits under HotRod | warm doc +6%, cold +3%, code ~+3% (HotRod 0.05) | identical (HotRod off unaffected) |
+| 1d5dd0f1 | Prefill n-gram rows batched and overlapped; bf16 projections batched | TTFT warm 10.55 -> 9.22 s with the rows below | identical |
+| 14f73b12 | GGUF Q4_K / Q5_K / Q6_K / IQ4_XS chunks read whole words | moe phases -0.5 ms each a token, cold TTFT -2.4% | identical |
+| 5b25c45e | Opt-in MPP for the gates and n-gram value in prefill | TTFT -0.6 to -2% | changes output (KLD +0.0008); off |
+| e2b4f2ba | int8 pair loads, Qwen4 shared-expert shapes | shared expert 2.35 -> 2.02 ms a token | identical |
+| 29522d7d | Hyper-connection row layouts; bf16 inject fused | gate reads -8%, attention write -23% | identical |
+| b0bcf47f | Decode key selection on the GPU for Qwen4 | +12% at 9.2k tokens under HotRod | identical (verified 40/40) |
 
 ## How to go back
 
@@ -247,6 +319,12 @@ What the measurements said about each idea:
   pass it). Every decode change of 2026-12-04 has a switch:
   `TINYTITAN_DECODE_WAIT=block`, `TINYTITAN_GDN_AB_FUSED=0`,
   `TINYTITAN_PLE_GATHER=inline`, `TINYTITAN_DECODE_STAGES=all`.
+- Tier 2: tag `qwen4-pre-tier2` (13ded259) is the tree before it. Switches:
+  `TINYTITAN_PLE_PREFILL_GATHER=per-token` (or `sync`),
+  `TINYTITAN_BF16_PREFILL_ROWS=1`, `TINYTITAN_HC_ROWS=0` (the layout itself:
+  `TINYTITAN_HC_P1_ROWS`, `_P2_STEPS`, `_INJ`), `TINYTITAN_INT8_PAIR_LOADS=0`,
+  `TINYTITAN_QSA_GPU_SELECT=0`. The word loads have no switch; revert
+  14f73b12.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
   captured at 4246d137. mutex, code and reasoning still pass; longdoc changes
   with the indexer rope fix (f7131b5f) and waits on a decision to re-capture.
