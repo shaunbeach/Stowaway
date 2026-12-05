@@ -549,6 +549,44 @@ extension RealForwardRunner {
 /// Fills the indexer's caches for a prefill chunk, so decode can cross the
 /// dense-exact boundary later without finding holes behind it.
 extension RealForwardRunner {
+    /// One indexer projection over a prefill chunk's contiguous rows.
+    ///
+    /// A promoted (bf16) projection has no scales or biases, and the
+    /// quantized QMM cannot read one: it would take the first k bytes of each
+    /// 2k-byte bf16 row as 8-bit codes and multiply by scales read from
+    /// offset 0. `prepare_qwen38.py` promotes index_q_proj and index_k_proj
+    /// exactly that way for an 8-bit build, and decode already branches on
+    /// dtype. bf16 rows take one batched dispatch, bit-identical per token to
+    /// the per-row GEMV that `TINYTITAN_BF16_PREFILL_ROWS=1` restores.
+    func encodeIndexerProjection(commandBuffer: MTLCommandBuffer, view: TensorView,
+                                 x: MTLBuffer, y: MTLBuffer, yOffset: Int = 0,
+                                 rows: Int, columns: Int, count: Int) throws {
+        if view.dtype == 1, !Self.bf16PrefillPerRow {
+            try bf16Projection.encodeTokens(
+                commandBuffer: commandBuffer,
+                weights: view.buffer, weightsOffset: Int(view.offset),
+                x: x, y: y, yOffset: yOffset,
+                m: UInt32(rows), n: UInt32(columns), tokenCount: count)
+        } else if view.dtype == 1 {
+            let half = MemoryLayout<Float16>.stride
+            for row in 0..<count {
+                try bf16Projection.encode(
+                    commandBuffer: commandBuffer,
+                    weights: view.buffer, weightsOffset: Int(view.offset),
+                    x: x, xOffset: row * columns * half,
+                    y: y, yOffset: yOffset + row * rows * half,
+                    m: UInt32(rows), n: UInt32(columns))
+            }
+        } else {
+            try prefillQMM.encode(commandBuffer: commandBuffer,
+                                  weights: view.buffer, weightsOffset: Int(view.offset),
+                                  scales: view.buffer, scalesOffset: Int(view.scaleOffset),
+                                  biases: view.buffer, biasesOffset: Int(view.biasOffset),
+                                  x: x, y: y, yOffset: yOffset,
+                                  t: count, n: rows, k: columns)
+        }
+    }
+
     func encodeQSAPrefill(cb: inout MTLCommandBuffer,
                           blockInput: MTLBuffer,
                           layer: Int, startPosition: Int, tokens: Int,
@@ -561,49 +599,13 @@ extension RealForwardRunner {
         let destination = try indexer.rawKeyDestination(
             layer: layer, startPosition: startPosition)
         let key = weights.keyProjection
-        // A promoted projection has no scales or biases, and the quantized QMM
-        // cannot read one: it would take the first k bytes of each 2k-byte bf16
-        // row as 8-bit codes and multiply by scales read from offset 0.
-        // `prepare_qwen38.py` promotes index_q_proj and index_k_proj exactly
-        // that way for an 8-bit build, and decode already branches on dtype.
-        // One GEMV per row, the same shape the hyper-connection prefill
-        // projections use.
-        if key.dtype == 1, !Self.bf16PrefillPerRow {
-            // Contiguous rows in and out: one batched dispatch, bit-identical
-            // per token to the per-row GEMV below.
-            try bf16Projection.encodeTokens(
-                commandBuffer: commandBuffer,
-                weights: key.buffer, weightsOffset: Int(key.offset),
-                x: blockInput, y: destination.buffer, yOffset: destination.offset,
-                m: UInt32(indexer.headDim), n: UInt32(key.shape.1), tokenCount: tokens)
-        } else if key.dtype == 1 {
-            let half = MemoryLayout<Float16>.stride
-            let columns = Int(key.shape.1)
-            let rows = indexer.headDim
-            for row in 0..<tokens {
-                try bf16Projection.encode(
-                    commandBuffer: commandBuffer,
-                    weights: key.buffer, weightsOffset: Int(key.offset),
-                    x: blockInput, xOffset: row * columns * half,
-                    y: destination.buffer,
-                    yOffset: destination.offset + row * rows * half,
-                    m: UInt32(rows), n: UInt32(columns))
-            }
-        } else {
-            try prefillQMM.encode(commandBuffer: commandBuffer,
-                                  weights: key.buffer,
-                                  weightsOffset: Int(key.offset),
-                                  scales: key.buffer,
-                                  scalesOffset: Int(key.scaleOffset),
-                                  biases: key.buffer,
-                                  biasesOffset: Int(key.biasOffset),
-                                  x: blockInput,
-                                  y: destination.buffer,
-                                  yOffset: destination.offset,
-                                  t: tokens,
-                                  n: indexer.headDim,
-                                  k: Int(key.shape.1))
-        }
+        // Promoted (bf16) or quantized: `encodeIndexerProjection` says why
+        // the two cannot share the QMM.
+        try encodeIndexerProjection(commandBuffer: commandBuffer, view: key,
+                                    x: blockInput, y: destination.buffer,
+                                    yOffset: destination.offset,
+                                    rows: indexer.headDim, columns: Int(key.shape.1),
+                                    count: tokens)
         let ropePositions = qsaRopePositions(slot: slot)
         try indexer.encodePoolPrefill(commandBuffer: commandBuffer,
                                       weights: weights, layer: layer,
@@ -623,34 +625,8 @@ extension RealForwardRunner {
             rope: ropePositions,
             project: { cb, view, x, y, rows, columns, count in
                 // Same promoted-projection branch as the key path above.
-                if view.dtype == 1, !Self.bf16PrefillPerRow {
-                    try self.bf16Projection.encodeTokens(
-                        commandBuffer: cb,
-                        weights: view.buffer, weightsOffset: Int(view.offset),
-                        x: x, y: y, m: UInt32(rows), n: UInt32(columns), tokenCount: count)
-                    return
-                }
-                if view.dtype == 1 {
-                    let half = MemoryLayout<Float16>.stride
-                    for row in 0..<count {
-                        try self.bf16Projection.encode(
-                            commandBuffer: cb,
-                            weights: view.buffer, weightsOffset: Int(view.offset),
-                            x: x, xOffset: row * columns * half,
-                            y: y, yOffset: row * rows * half,
-                            m: UInt32(rows), n: UInt32(columns))
-                    }
-                    return
-                }
-                try self.prefillQMM.encode(commandBuffer: cb,
-                                           weights: view.buffer,
-                                           weightsOffset: Int(view.offset),
-                                           scales: view.buffer,
-                                           scalesOffset: Int(view.scaleOffset),
-                                           biases: view.buffer,
-                                           biasesOffset: Int(view.biasOffset),
-                                           x: x, y: y,
-                                           t: count, n: rows, k: columns)
+                try self.encodeIndexerProjection(commandBuffer: cb, view: view, x: x, y: y,
+                                                 rows: rows, columns: columns, count: count)
             })
         // The selection is a host computation over the scores, so the chunk's
         // command buffer has to land first. The same barrier the routed MoE
