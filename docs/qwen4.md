@@ -279,6 +279,38 @@ the post-rope-fix output, and again at b0bcf47f with GPU selection on. The
 longdoc file was re-captured at the merge into main (3b7efc21); all four
 qwen4-4 prompts pass against it.
 
+## Four client setups, measured as run (2026-12-05)
+
+The four entries a client now offers, each started through the launcher
+exactly as configured (`--ram 11`, prompt cache on), which fixes its expert
+slots, then timed and scored at those slots. Speed: server at the same slot
+count with the prompt cache off, the 1.8k-token document warm and cold and the
+code prompt, 256 tokens, 120 s cool-down, 2-4 runs (one run with every
+kernel at half speed dropped per setup where it happened). KLD: `TinyTitanCLI
+--kld-base` with `--expert-cache-slots` set to the same count.
+
+| Setup | Build | HotRod | Slots | KLD | same top | warm / cold / code tok/s | TTFT warm |
+|---|---|---|---|---|---|---|---|
+| Vision (projector loaded) | UD-Q4_K_M | 0.05 | 72 | 0.0846 | 89.3% | 16.0-16.5 / 13.8-14.4 / 12.5-13.9 | 8.9-9.1 s |
+| Chat (thinking low) | hybrid | 0.05 | 96 | 0.1261 | 85.8% | 19.2-19.5 / 15.9 / 15.6-15.8 | 8.4 s |
+| Chat, HotRod off | hybrid | off | 96 | 0.1051 | 87.4% | 15.0-15.2 / 11.8-12.0 / 7.4-7.5 | 8.3-8.4 s |
+| Coder | UD-Q4_K_M | 0.05 | 80 | 0.0805 | 89.7% | 15.5-16.5 / 13.1-14.5 / 11.9-14.4 | 8.7-8.9 s |
+| Precise | UD-Q4_K_M | off | 80 | 0.0367 | 92.5% | 12.0-12.2 / 9.8-10.1 / 5.7-5.9 | 8.7-8.9 s |
+
+- **HotRod's KLD depends on the cache size.** A larger cache leaves HotRod
+  fewer missing experts to stand in for: UD-Q4_K_M at budget 0.05 scored 0.093
+  at 64 slots, 0.085 at 72 and 0.081 at 80; the hybrid 0.155 at 64 and 0.126
+  at 96. With HotRod off the slot count changes speed only, never output.
+- **The KLD tool's own default is 64 slots** on this Mac (a third of memory,
+  rounded to the nearest tuned rung, which skips 72-88), so every earlier
+  HotRod KLD in this file is a 64-slot figure.
+- **The hybrid's HotRod-off KLD after the rope fix is 0.1051** (0.106 before).
+- `--no-mmproj` (launcher flag since 0fcf7f64) gives the projector's 0.84 GB to
+  the cache: 72 -> 80 slots for UD-Q4_K_M at `--ram 11`.
+- The server's `ram target` line reports the planned slot count;
+  `--expert-cache-slots` replaces it at load without changing that line (the
+  HotRod-off hit rates matched the 80-slot runs exactly).
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
