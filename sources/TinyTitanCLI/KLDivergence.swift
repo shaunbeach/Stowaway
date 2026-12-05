@@ -87,6 +87,9 @@ public enum KLDError: Error, CustomStringConvertible {
 /// measure the same thing against the same reference file.
 public struct KLDAccumulator {
     public private(set) var kldValues: [Float] = []
+    /// The model's negative log-likelihood of the target at each position,
+    /// in scoring order (`TINYTITAN_KLD_NLL_OUT` writes them out).
+    public private(set) var nllValues: [Float] = []
     var sumNLL = 0.0
     var sumNLLBase = 0.0
     var sameTop = 0
@@ -112,7 +115,9 @@ public struct KLDAccumulator {
             to: Float.self, capacity: 2) { ($0[0], $0[1]) }
         let q = UnsafeBufferPointer(rebasing: baseRow[4...])
 
-        sumNLL += Double(maxLogit + logSumExp - logits[target])
+        let nll = maxLogit + logSumExp - logits[target]
+        nllValues.append(nll)
+        sumNLL += Double(nll)
         sumNLLBase += Double(-(scale * Float(q[target]) + minLogProb))
 
         let logNorm = maxLogit + logSumExp
@@ -214,6 +219,14 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
                                      100 * s.sameTopFraction).utf8))
         }
         stdout.write(Data(formatKLDSummary(acc.summary()).utf8))
+        // Per-position NLL and KLD as raw little-endian float32, for paired
+        // comparisons of two runs over the same reference.
+        if let path = ProcessInfo.processInfo.environment["TINYTITAN_KLD_NLL_OUT"], !path.isEmpty {
+            let nll = acc.nllValues.withUnsafeBytes { Data($0) }
+            let kld = acc.kldValues.withUnsafeBytes { Data($0) }
+            try nll.write(to: URL(fileURLWithPath: path))
+            try kld.write(to: URL(fileURLWithPath: path + ".kld"))
+        }
         return RunResult(exitCode: 0)
     } catch is CancellationError {
         return RunResult(exitCode: 130)
