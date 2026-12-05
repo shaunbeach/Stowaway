@@ -21,6 +21,15 @@ constant bool FC_INT8_USE_FC [[function_constant(72)]];
 constant uint FC_SHARED_INT8_ROWS_PER_TG [[function_constant(73)]];
 // Unset/false = gelu_pytorch_tanh, true = silu (Qwen 3.6 SwiGLU).
 constant bool FC_SHARED_INT8_ACT_SILU [[function_constant(74)]];
+// Two weight bytes as one ushort and two x values as one half2, the host
+// having checked both are aligned for it. The values are the same bytes and
+// halves, and the arithmetic after the loads is untouched, so the result is
+// bit-identical to the byte-at-a-time loads.
+constant bool FC_INT8_PAIR_LOADS [[function_constant(75)]];
+
+static inline bool int8_pair_loads() {
+    return is_function_constant_defined(FC_INT8_PAIR_LOADS) && FC_INT8_PAIR_LOADS;
+}
 constant constexpr float kInt8GeluSqrt2OverPi = 0.7978845608028654f;
 constant constexpr float kInt8GeluCubicCoeff  = 0.044715f;
 
@@ -91,10 +100,20 @@ kernel void dequant_int8_gemv_simd(
         float b = float(b_row[g]);
         uint i0 = g * kInt8GroupSize + lane * 2;
         uint i1 = i0 + 1;
-        float q0 = float(uint(W_row[i0]));
-        float q1 = float(uint(W_row[i1]));
-        float x0 = float(x[i0]);
-        float x1 = float(x[i1]);
+        float q0, q1, x0, x1;
+        if (int8_pair_loads()) {
+            const uint w = *((device const ushort*)(W_row + i0));
+            const half2 xx = *((device const half2*)(x + i0));
+            q0 = float(w & 0xFFu);
+            q1 = float(w >> 8);
+            x0 = float(xx.x);
+            x1 = float(xx.y);
+        } else {
+            q0 = float(uint(W_row[i0]));
+            q1 = float(uint(W_row[i1]));
+            x0 = float(x[i0]);
+            x1 = float(x[i1]);
+        }
         float dot_qx = q0 * x0 + q1 * x1;
         float sum_x  = x0 + x1;
         acc = fma(s, dot_qx, acc);
@@ -223,17 +242,28 @@ kernel void shared_int8_gate_up_act_simd(
     for (uint g = 0; g < n_groups; ++g) {
         uint i0 = g * kInt8GroupSize + lane * 2u;
         uint i1 = i0 + 1u;
-        float x0 = float(x[i0]);
-        float x1 = float(x[i1]);
+        float x0, x1, g0, g1, u0, u1;
+        if (int8_pair_loads()) {
+            const half2 xx = *((device const half2*)(x + i0));
+            const uint gw = *((device const ushort*)(gate_row + i0));
+            const uint uw = *((device const ushort*)(up_row + i0));
+            x0 = float(xx.x); x1 = float(xx.y);
+            g0 = float(gw & 0xFFu); g1 = float(gw >> 8);
+            u0 = float(uw & 0xFFu); u1 = float(uw >> 8);
+        } else {
+            x0 = float(x[i0]); x1 = float(x[i1]);
+            g0 = float(uint(gate_row[i0])); g1 = float(uint(gate_row[i1]));
+            u0 = float(uint(up_row[i0])); u1 = float(uint(up_row[i1]));
+        }
         float sum_x = x0 + x1;
 
-        float gate_dot = float(uint(gate_row[i0])) * x0
-                       + float(uint(gate_row[i1])) * x1;
+        float gate_dot = g0 * x0
+                       + g1 * x1;
         gate_acc = fma(float(gate_s_row[g]), gate_dot, gate_acc);
         gate_acc = fma(float(gate_b_row[g]), sum_x, gate_acc);
 
-        float up_dot = float(uint(up_row[i0])) * x0
-                     + float(uint(up_row[i1])) * x1;
+        float up_dot = u0 * x0
+                     + u1 * x1;
         up_acc = fma(float(up_s_row[g]), up_dot, up_acc);
         up_acc = fma(float(up_b_row[g]), sum_x, up_acc);
     }

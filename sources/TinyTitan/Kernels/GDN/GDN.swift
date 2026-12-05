@@ -124,13 +124,14 @@ final class GDN {
         }
         // The 8-bit fused projection (the calibrated UD layout keeps the GDN
         // projections at 8 bits). Eight rows a threadgroup, like the int8 GEMV.
-        let int8Constants: [MetalFunctionConstant] = specializedHiddenSize.map { n in [
+        // `abBF16` as in the 4-bit kernel: a GGUF import keeps a and b at bf16.
+        let int8Constants: [MetalFunctionConstant] = (specializedHiddenSize.map { n in [
             MetalFunctionConstant(index: 90, value: .uint32(UInt32(config.qkvDim))),
             MetalFunctionConstant(index: 91, value: .uint32(UInt32(config.valueDim))),
             MetalFunctionConstant(index: 92, value: .uint32(UInt32(config.numVHeads))),
             MetalFunctionConstant(index: 93, value: .uint32(UInt32(n))),
             MetalFunctionConstant(index: 94, value: .bool(true)),
-        ] } ?? []
+        ] } ?? []) + [MetalFunctionConstant(index: 97, value: .bool(abBF16))]
         self.inProjInt8PSO = try context.pipeline("gdn_in_proj_gemv_i8",
                                                   constants: int8Constants,
                                                   maxTotalThreadsPerThreadgroup: 256)

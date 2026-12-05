@@ -1,6 +1,7 @@
 import Foundation
 import TinyTitanFormat
 import Metal
+import QuartzCore
 
 /// Single-token decode: the layer loop, both attention encoders, and the hit/fixup routed-MoE stage.
 ///
@@ -171,19 +172,18 @@ extension RealForwardRunner {
                              outScale: embedOutScale,
                              vocab: UInt32(cfg.vocabSize))
             }
-        }
-        guard embedCB != nil else {
-            throw ModelError.residentBufferWrapFailed
-        }
-        // Entry to a hyper-connection stack: every stream starts from the
-        // token embedding. The embed kernel wrote stream 0; replicate it.
-        if cfg.hyperConnections.enabled {
-            _ = try runSync { cb in
+            // Entry to a hyper-connection stack: every stream starts from the
+            // token embedding. The embed kernel wrote stream 0; replicate it
+            // in the same command buffer (it was a second synchronous one).
+            if cfg.hyperConnections.enabled {
                 try elementwise!.encodeHCBroadcast(
                     commandBuffer: cb, streams: hidden,
                     dim: cfg.hiddenSize,
                     streamCount: cfg.hyperConnections.count)
             }
+        }
+        guard embedCB != nil else {
+            throw ModelError.residentBufferWrapFailed
         }
         if let embedCB { recordKernelGPU(role: "embed", embedCB) }
         totalEmbedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tEmbed
@@ -191,7 +191,11 @@ extension RealForwardRunner {
         // the gather can run here, before any layer needs it.
         predictivePrefetch?.beginToken()
         let tGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        try gatherPLERows(token: token)
+        if Self.pleGatherAsync && !activationDumpActive(position: position) {
+            try beginPLEGather(token: token)
+        } else {
+            try gatherPLERows(token: token)
+        }
         totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tGather
         if activationDumpActive(position: position) {
             dumpActivationToken(token, position: position)
@@ -298,7 +302,7 @@ extension RealForwardRunner {
                 keepMask = try encodeQSAEntryAndSelect(
                     passthrough: &attnCB,
                     hidden: hidden, norm: inNorm, out: normed,
-                    layer: L, position: position, eps: eps)
+                    layer: L, position: position, slot: slot, eps: eps)
             } else {
                 try encodeResidualEntryDecode(commandBuffer: attnCB,
                                               hidden: hidden, norm: inNorm,
@@ -417,7 +421,10 @@ extension RealForwardRunner {
             if let attentionCB = softmaxCB {
                 attentionCB.commit()
             }
+            let spinner = splitKernelTiming ? nil : decodeSpinner
+            let tailTicket = spinner?.arm(tailCB)
             tailCB.commit()
+            let tailCommittedAt = CACurrentMediaTime()
             // Queued before the wait below, not after: the GPU runs the shared
             // MLP while the CPU blocks on tailCB for the routing.
             let overlapCompletionClock = runnerStatsEnabled ? CommandCompletionClock() : nil
@@ -427,7 +434,12 @@ extension RealForwardRunner {
                                                   completionClock: overlapCompletionClock)
                 : nil
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            try waitForCompletion(tailCB)
+            if let spinner, let tailTicket {
+                try spinner.wait(for: tailTicket, of: tailCB, key: L,
+                                 committedAt: tailCommittedAt)
+            } else {
+                try waitForCompletion(tailCB)
+            }
             // After the tail wait every attention-side buffer is settled and
             // nothing overwrites them until the next layer, so the dumps cost
             // no extra synchronization.
@@ -451,20 +463,39 @@ extension RealForwardRunner {
                 dumpActivation("L\(L)_hidden_post_attn", hidden,
                                count: residualWidth, position: position)
             }
-            recordKernelGPU(role: "attn_norm_qkv", attnCB)
-            // Staged pieces were committed ahead of attnCB on the same
-            // queue, so they completed before the tail wait above.
-            try settleSplitTimedBuffers()
-            if let attentionCB = softmaxCB {
-                recordKernelGPU(role: "attn_softmax", attentionCB)
+            if spinner != nil {
+                // A signalled buffer has executed but may not report its
+                // timestamps or error state yet. The previous layer's
+                // buffers certainly do by now; this layer's are settled at
+                // the next wait.
+                try settleDecodeSpunBuffers()
+                decodeSpunBuffers.append(contentsOf: splitTimedBuffers)
+                splitTimedBuffers.removeAll(keepingCapacity: true)
+                decodeSpunBuffers.append((role: "attn_norm_qkv", cb: attnCB))
+                if let attentionCB = softmaxCB {
+                    decodeSpunBuffers.append((role: "attn_softmax", cb: attentionCB))
+                }
+                decodeSpunBuffers.append((role: "attn_tail_router", cb: tailCB))
+            } else {
+                recordKernelGPU(role: "attn_norm_qkv", attnCB)
+                // Staged pieces were committed ahead of attnCB on the same
+                // queue, so they completed before the tail wait above.
+                try settleSplitTimedBuffers()
+                if let attentionCB = softmaxCB {
+                    recordKernelGPU(role: "attn_softmax", attentionCB)
+                }
+                recordKernelGPU(role: "attn_tail_router", tailCB)
             }
-            recordKernelGPU(role: "attn_tail_router", tailCB)
             let waitNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait
             totalWaitNanos &+= waitNanos
             var prevRoutedUs: Double = 0
             if let pending = pendingRoutedCommand {
+                // The previous layer's routed command ran ahead of this
+                // layer's buffers. After a blocking tail wait it reports
+                // completion; after a spun one it is waited for, which
+                // returns at once.
+                try finishPendingRoutedCommand(pending, waitIfNeeded: spinner != nil)
                 prevRoutedUs = (pending.cb.gpuEndTime - pending.cb.gpuStartTime) * 1_000_000
-                try finishPendingRoutedCommand(pending, waitIfNeeded: false)
                 pendingRoutedCommand = nil
             }
             totalCb1Nanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb1Start - waitNanos
@@ -539,7 +570,13 @@ extension RealForwardRunner {
                 predictedNextLayerWeights: predictedNextLayerWeights)
             }
         }
-        if let pending = pendingRoutedCommand {
+        // Under the spinner the head is queued behind the last layer's routed
+        // command rather than after the CPU has seen that command finish: one
+        // wake-up a token instead of two. The routed command is settled once
+        // the head has signalled, by when it has long completed.
+        let headFirst = decodeSpinner != nil && emitHead && !splitKernelTiming
+            && !activationDumpActive(position: position)
+        if !headFirst, let pending = pendingRoutedCommand {
             try finishPendingRoutedCommand(pending, waitIfNeeded: true)
             pendingRoutedCommand = nil
         }
@@ -621,19 +658,14 @@ extension RealForwardRunner {
             let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
             let tHead = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if useFusedHeadForThisToken {
-                if let headCB = try runSync(gFusionHead) {
-                    recordKernelGPU(role: "head_fused", headCB)
-                }
+                try runHead(gFusionHead, role: "head_fused")
                 totalHeadFusedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
                 lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
             } else {
-                guard let headCB = try runSync({ cb in
+                try runHead({ cb in
                     try gFinalNorm(cb)
                     try gLmHead(cb)
-                }) else {
-                    throw ModelError.residentBufferWrapFailed
-                }
-                recordKernelGPU(role: "head_logits", headCB)
+                }, role: "head_logits")
                 if activationDumpActive(position: position) {
                     dumpActivation("mixer_out", normed, count: cfg.hiddenSize,
                                    position: position)
@@ -650,8 +682,47 @@ extension RealForwardRunner {
                 totalHeadNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
             }
         }
+        if let pending = pendingRoutedCommand {
+            try finishPendingRoutedCommand(pending, waitIfNeeded: true)
+            pendingRoutedCommand = nil
+        }
+        // Normally finished by the n-gram layer already; a no-op then.
+        totalGatherNanos &+= try finishPLEGather()
 
         kv?.advance(slot: slot, by: 1)
+    }
+
+    /// Runs the head's command buffer to completion: through `decodeSpinner`
+    /// when there is one (settled at the next wait), else blocking.
+    func runHead(_ body: (MTLCommandBuffer) throws -> Void, role: String) throws {
+        guard let spinner = splitKernelTiming ? nil : decodeSpinner else {
+            guard let headCB = try runSync(body) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            recordKernelGPU(role: role, headCB)
+            return
+        }
+        guard let headCB = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        try body(headCB)
+        let ticket = spinner.arm(headCB)
+        headCB.commit()
+        try spinner.wait(for: ticket, of: headCB, key: cfg.numLayers,
+                         committedAt: CACurrentMediaTime())
+        decodeSpunBuffers.append((role: role, cb: headCB))
+    }
+
+    /// Checks the error state of the buffers `decodeSpinner` waited on and
+    /// records their time; call once a later buffer has signalled, so these
+    /// have completed.
+    func settleDecodeSpunBuffers() throws {
+        guard !decodeSpunBuffers.isEmpty else { return }
+        defer { decodeSpunBuffers.removeAll(keepingCapacity: true) }
+        for (role, cb) in decodeSpunBuffers {
+            try waitForCompletion(cb)
+            recordKernelGPU(role: role, cb)
+        }
     }
 
     /// Gated-DeltaNet linear attention (layer mask 2), one decode step.
@@ -692,8 +763,66 @@ extension RealForwardRunner {
     /// and +26-30% over 512 tokens, output identical. With HotRod on, where
     /// decode is GPU-bound rather than waiting on the SSD, it measured -1 to
     /// -4%, so it stays off there. The timed split always commits.
+    ///
+    /// A hyper-connection family keeps the pieces under HotRod too. Its layer
+    /// encodes 10-15 ms of CPU work per token (four residual streams, the
+    /// gates, the sparse indexer), and in one buffer the GPU idles until all
+    /// of it is encoded: Qwen4 35B-A3B with HotRod measured 9.96 / 11.38
+    /// tok/s (document / code prompt) in one buffer against 14.52 / 14.71
+    /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
+    /// The `rotate` boundaries that commit under HotRod on a
+    /// hyper-connection family (Qwen4): the layer's first piece, the
+    /// attention core, the attention output, and the routed phase 1, instead
+    /// of every kernel group. Qwen4 GGUF at budget 0.05, server, 4 runs over
+    /// 2 interleaved batches (2026-12-04), against every boundary: warm
+    /// 1.8k-token document 14.83 -> 15.72 tok/s, cold 13.50 -> 13.91, code
+    /// prompt ~12.95 -> 13.34 (HotRod text differs run to run there, +-5%),
+    /// the GPU wait ~49 -> ~46 ms a token. Without the attention output
+    /// boundary: 15.70 / 13.76 / 13.00; with the tail's boundaries as well:
+    /// 14.97 / 13.28 / 13.20. With HotRod off every coarse set measured
+    /// slower, output identical (code prompt 8.19 tok/s at every boundary,
+    /// 6.91 with this set, 7.56 with the tail's added), so every boundary
+    /// commits there.
+    ///
+    /// The tail's boundaries (`glue.*`) commit pieces of `tailCB` before
+    /// `attnCB`'s own final commit, so they are safe only when the attention
+    /// output boundary has already committed `attnCB`'s last work: a set
+    /// with a tail boundary but without `gdn.outproj` / `qsa.oproj` lets the
+    /// GPU read the attention output before it is written (measured: wrong
+    /// text). Hence presets, not free-form lists.
+    static let hotrodCoarseStageRoles: Set<String> = [
+        "glue.entry_attn", "qsa.select", "gdn.delta", "qsa.attention",
+        "gdn.outproj", "qsa.oproj", "moe_phase1", "attn_norm_qkv", "shortconv",
+    ]
+
+    /// The boundaries that commit, nil for all of them.
+    enum DecodeStages: String {
+        case all, coarse
+
+        var roles: Set<String>? { self == .coarse ? RealForwardRunner.hotrodCoarseStageRoles : nil }
+
+        /// Coarse under HotRod on a hyper-connection family, else all.
+        static func defaultFor(hotrod: Bool, hyperConnections: Bool) -> DecodeStages {
+            hotrod && hyperConnections ? .coarse : .all
+        }
+    }
+
+    /// `TINYTITAN_DECODE_STAGES=all|coarse` overrides the default, for A/B
+    /// runs. Splitting a buffer at these boundaries never changes what runs
+    /// or in which order.
+    static let decodeStagesOverride = ProcessInfo.processInfo
+        .environment["TINYTITAN_DECODE_STAGES"].flatMap(DecodeStages.init(rawValue:))
+
+    /// The boundaries that commit in this runner, nil for all of them.
+    var activeStageRoles: Set<String>? {
+        (Self.decodeStagesOverride
+            ?? DecodeStages.defaultFor(hotrod: hotrodMode,
+                                       hyperConnections: cfg.hyperConnections.enabled)).roles
+    }
+
     var stagedCommitsActive: Bool {
-        splitKernelTiming || (Self.decodeStagedCommitsFlag && !hotrodMode)
+        splitKernelTiming
+            || (Self.decodeStagedCommitsFlag && (!hotrodMode || cfg.hyperConnections.enabled))
     }
 
     /// Commits the buffer at a stage boundary and continues in a new one when
@@ -703,6 +832,9 @@ extension RealForwardRunner {
     /// (`settleSplitTimedBuffers`).
     func rotate(_ cb: inout MTLCommandBuffer, role: String) throws {
         guard stagedCommitsActive else { return }
+        if !splitKernelTiming, let roles = activeStageRoles, !roles.contains(role) {
+            return
+        }
         cb.commit()
         splitTimedBuffers.append((role, cb))
         guard let next = ctx.queue.makeCommandBuffer() else {

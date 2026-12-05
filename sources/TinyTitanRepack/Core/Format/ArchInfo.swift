@@ -199,7 +199,10 @@ struct ArchInfo: Sendable, Equatable {
         if (root["model_type"] as? String) == "qwen3_5_dense" {
             return try loadQwen35Dense(configPath: configPath, tc: tc)
         }
-        if (root["model_type"] as? String) == "qwen4_exp" {
+        // Qwen4 (`Qwen4MoeForConditionalGeneration`, `model_type: qwen4_moe`)
+        // is Flash-Next's architecture under its release name: llama.cpp maps
+        // both to one `qwen4exp` graph, and the config fields are the same.
+        if let type = root["model_type"] as? String, Self.qwen4ExpModelTypes.contains(type) {
             return try loadQwen4Exp(configPath: configPath, tc: tc, root: root)
         }
         if (root["model_type"] as? String) == "lfm2_moe" {
@@ -220,8 +223,12 @@ struct ArchInfo: Sendable, Equatable {
         throw RepackError.configJsonInvalid(
             path: configPath,
             detail: "unsupported model_type (expected qwen3_5_moe, "
-                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, lfm2_moe, flint, maxwell_moe, inkling2_loop or gemma4)")
+                + "qwen3_5_mtp, qwen3_5_dense, qwen4_exp, qwen4_moe, lfm2_moe, flint, maxwell_moe, inkling2_loop or gemma4)")
     }
+
+    /// The root `model_type`s read as the Qwen4-Exp architecture: Flash-Next's
+    /// `qwen4_exp` and the released Qwen4's `qwen4_moe` / `qwen4`.
+    static let qwen4ExpModelTypes: Set<String> = ["qwen4_exp", "qwen4_moe", "qwen4"]
 
     // MARK: - Gemma 4 (`model_type == "gemma4"`)
 

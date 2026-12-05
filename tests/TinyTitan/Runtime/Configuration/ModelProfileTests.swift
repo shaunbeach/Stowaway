@@ -68,7 +68,13 @@ import TinyTitanRepackCore
                                                weightBits: bits, environment: [:])
             #expect(inkling.isTabled && inkling.key == ModelProfile.Key("inkling-2-mini", bits))
         }
-        #expect(ModelProfile.table.count == 23)
+        // Qwen4 35B-A3B is installed from a GGUF at 4-bit only; the install's
+        // id names the quant (`qwen4-35b-a3b-ud-q4_k_m`).
+        let qwen4 = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
+                                         weightBits: 4, environment: [:])
+        #expect(qwen4.isTabled && qwen4.key == ModelProfile.Key("qwen4-35b-a3b", 4))
+        #expect(qwen4.sampling == GenerationDefaults.qwen38Thinking)
+        #expect(ModelProfile.table.count == 24)
     }
 
     /// The ids installs really carry, not the table's bare names: the
@@ -119,6 +125,20 @@ import TinyTitanRepackCore
         #expect(q38b.prefetchDepth == 1)
         #expect(q38.sampling.temperature == 1.0 && q38.sampling.topP == 0.95)
         #expect(!q38.hcFused && !q38.qsaGPUSelect)
+        // Qwen4 takes the fused gates (bit-identical, 2026-12-04), its GGUF
+        // import included; the environment can still turn them off.
+        for id in ["qwen4-35b-a3b", "qwen4-35b-a3b-ud-q4_k_m"] {
+            let q4 = ModelProfile.resolve(modelID: id, family: .qwen38flash, weightBits: 4, environment: [:])
+            #expect(q4.isTabled && q4.hcFused, "\(id)")
+            // GPU key selection too (verified against the CPU sort, 2026-12-05).
+            #expect(q4.qsaGPUSelect, "\(id)")
+        }
+        let q4cpu = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
+                                         environment: ["TINYTITAN_QSA_GPU_SELECT": "0"])
+        #expect(!q4cpu.qsaGPUSelect)
+        let q4off = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
+                                         environment: ["TINYTITAN_HC_FUSED": "0"])
+        #expect(!q4off.hcFused)
         let q36 = ModelProfile.resolve(modelID: "qwen3.6-35b-a3b", family: .qwen36, weightBits: 8, environment: [:])
         #expect(q36.expertCacheBudgetBytes == 10 << 30)
         #expect(q36.keepExpertCacheWired)

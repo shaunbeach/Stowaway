@@ -351,7 +351,10 @@ extension RealForwardRunner {
         }
         // The n-gram rows depend only on token ids, so the whole chunk's
         // gather runs before any layer needs it.
+        let tPLEGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        plePrefillWaitNanos = 0
         try gatherPLERowsPrefill(tokens: tokens)
+        let pleGatherNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPLEGather
         // A vision prefill's positions for this chunk; nil otherwise.
         try prepareVisionChunk(startPosition: startPosition, tokenCount: t)
         defer { prefillMRoPEChunk = nil; prefillBidirectionalBlock = nil }
@@ -465,6 +468,11 @@ extension RealForwardRunner {
             print("  route readback + GPU: \(String(format: "%.1f", Double(prefillRouteNanos) / 1e6)) ms")
             print("  expert fetch + tiles: \(String(format: "%.1f", Double(prefillTileNanos) / 1e6)) ms")
             print("  tail + residual:      \(String(format: "%.1f", Double(prefillTailNanos) / 1e6)) ms")
+            if pleBlock != nil {
+                print("  n-gram gather: \(String(format: "%.1f", Double(pleGatherNanos) / 1e6)) ms"
+                    + " before the layers, \(String(format: "%.1f", Double(plePrefillWaitNanos) / 1e6)) ms"
+                    + " waited at the n-gram layer")
+            }
             let perLayer = Double(prefillActiveExperts) / Double(max(1, cfg.numLayers))
             if let stager = prefillStager {
                 print("  staged experts so far: \(stager.usedCount) used of \(stager.stagedCount) read")
@@ -538,6 +546,22 @@ extension RealForwardRunner {
         //
         // The batching lost here is cheap: every promoted family is among the
         // smallest tensors in the model, which is why they were chosen.
+        //
+        // Not the dispatches, though: one per token per tensor is 110,000 a
+        // 1,833-token Qwen4 prompt (GDN in_proj_a/b, 32 rows, 30 layers). With
+        // contiguous rows the batched kernel does the same arithmetic per token
+        // in one dispatch.
+        if weights.dtype == 1, xStrideElements == columns, yStrideElements == rows {
+            tracePrefillProjection("bf16-tokens", family: family, bits: weightBits, dtype: Int(weights.dtype),
+                                   rows: rows, columns: columns, tokens: tokenCount)
+            try bf16Projection.encodeTokens(commandBuffer: commandBuffer,
+                                            weights: weights.buffer,
+                                            weightsOffset: Int(weights.offset),
+                                            x: x, y: y,
+                                            m: UInt32(rows), n: UInt32(columns),
+                                            tokenCount: tokenCount)
+            return
+        }
         if weights.dtype == 1 {
             tracePrefillProjection("bf16-per-row", family: family, bits: weightBits, dtype: Int(weights.dtype),
                                    rows: rows, columns: columns, tokens: tokenCount)
@@ -1659,7 +1683,7 @@ extension RealForwardRunner {
         let qsaSelection = try encodeQSAPrefill(
             cb: &cb, blockInput: scratch.normed,
             layer: L, startPosition: startPosition,
-            tokens: t, eps: eps)
+            tokens: t, slot: slot, eps: eps)
         if cfg.layerIsShortConv(L) {
             try encodeShortConvPrefill(cb: cb, layer: L, scratch: scratch,
                                        tokenCount: t, hiddenSize: D, slot: slot)

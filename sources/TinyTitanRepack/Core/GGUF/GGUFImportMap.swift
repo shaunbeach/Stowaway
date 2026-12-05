@@ -51,6 +51,10 @@ struct GGUFImportTensor {
     let transforms: [Transform]
     /// The decoder layer, or nil for the embedding, head and final norm.
     let layer: Int?
+    /// Rows of the source this tensor is, when llama.cpp fused it with another
+    /// (Qwen4's `attn_qkv_gate`, `ssm_beta_alpha`, `hc_*_down_inject`); nil
+    /// for all of it. The transforms then see only these rows.
+    var sourceRows: Range<Int>? = nil
 }
 
 /// One row of a gathered tensor: row `row` of GGUF tensor `source`.
@@ -82,7 +86,7 @@ enum GGUFImportError: Error, CustomStringConvertible {
         case .unsupportedArchitecture(let arch):
             return "GGUF architecture \(arch) is not one this importer maps "
                 + "(supported: qwen35moe, i.e. Qwen 3.5/3.6 35B-A3B and Ornith; inkling2_loop, "
-                + "Inkling 2 Mini; gemma4, Gemma 4 26B-A4B)"
+                + "Inkling 2 Mini; gemma4, Gemma 4 26B-A4B; qwen4exp, Qwen4 35B-A3B)"
         case .metadata(let detail): return "GGUF metadata: \(detail)"
         case .unknownTensor(let name): return "GGUF tensor \(name) has no place in the install"
         case .unsupportedExpertType(let tensor, let type):

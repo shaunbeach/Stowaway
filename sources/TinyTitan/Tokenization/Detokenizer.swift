@@ -86,6 +86,17 @@ struct GFByteLevelDecoderConfiguration: Sendable {
         return Self(addedTokens: result, kind: kind)
     }
 
+    /// The same configuration with the added tokens spelled `contents` read
+    /// as text rather than skipped as special (ByteLevel streams only).
+    func readingAsLiterals(_ contents: Set<String>) -> Self {
+        guard kind == .byteLevel else { return self }
+        var tokens = addedTokens
+        for (id, token) in tokens where token.special && contents.contains(token.content) {
+            tokens[id] = AddedToken(content: token.content, special: false)
+        }
+        return Self(addedTokens: tokens, kind: kind)
+    }
+
     /// Compatibility initializer for callers that construct `GFTokenizer`
     /// directly instead of loading its sidecar. Production loads always use
     /// `load(from:tokenizer:)`, which validates every added token.

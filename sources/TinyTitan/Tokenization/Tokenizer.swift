@@ -226,6 +226,10 @@ public struct GFTokenizer: @unchecked Sendable {
     /// A chat template rendered instead of the tokenizer folder's own; see
     /// `load(from:thinkingMode:reasoningEffort:chatTemplate:)`.
     public let chatTemplateOverride: String?
+    /// Every chat goes through the template, not the manual ChatML renderer,
+    /// because the template writes turns that renderer does not
+    /// (`writesOwnChatMLTurns`; Qwen4).
+    public let rendersChatThroughTemplate: Bool
 
     /// `chatTemplate`, when given, is rendered in place of the folder's
     /// `chat_template.jinja`: the same weights and vocabulary under another
@@ -335,11 +339,25 @@ public struct GFTokenizer: @unchecked Sendable {
     /// keeps rendering exactly as before. An install written by a route that
     /// copies the template as shipped (a GGUF import) would otherwise fail its
     /// first request with tools.
+    ///
+    /// Also the template when it writes ChatML turns the manual renderer
+    /// cannot (`rendersChatThroughTemplate`), so the tokenizer holds the text
+    /// it must render every chat through.
     static func bundledTemplateNeedingSanitizing(in folder: URL) -> String? {
         guard let text = try? String(contentsOf: folder.appendingPathComponent("chat_template.jinja"),
                                      encoding: .utf8),
-              sanitizeChatTemplate(text) != text else { return nil }
+              sanitizeChatTemplate(text) != text || writesOwnChatMLTurns(text) else { return nil }
         return text
+    }
+
+    /// A ChatML template the manual renderer does not reproduce: it gives
+    /// tool results a `tool` turn of their own (`<|im_start|>tool`), where
+    /// the Qwen 3.5/3.6 templates the manual renderer mirrors wrap them in a
+    /// user turn's `<tool_response>`. Qwen4's does, and it also opens every
+    /// chat with its own system line ("Reasoning effort is set to off.")
+    /// and writes `<think>` with no newlines.
+    static func writesOwnChatMLTurns(_ template: String) -> Bool {
+        template.contains("<|im_start|>tool")
     }
 
     /// Sanitizes Jinja chat templates for `swift-jinja` compatibility.
@@ -372,7 +390,37 @@ public struct GFTokenizer: @unchecked Sendable {
             result = regex.stringByReplacingMatches(
                 in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "tojson")
         }
-        return stripComments(result)
+        return stripComments(renamingCallVariable(result))
+    }
+
+    /// `call` is a block keyword to swift-jinja's lexer (`{% call %}`), so a
+    /// template that names a loop variable `call` -- Qwen4's tool-result
+    /// ordering does: `{%- for call in message.get('tool_calls') or [] -%}`
+    /// -- fails to parse ("Expected identifier but found call."), though
+    /// Python's Jinja reads it as a name. Inside statement tags, and only in
+    /// a template with no `{% call %}` block of its own, the name becomes
+    /// `tt_call`. A `call` touching a quote or a dot is left alone, so a
+    /// string or an attribute (`tool_call.call`) keeps its text.
+    static func renamingCallVariable(_ template: String) -> String {
+        guard template.contains("call"),
+              let block = try? NSRegularExpression(pattern: #"\{%-?\s*call\b"#),
+              block.firstMatch(in: template, range: NSRange(template.startIndex..., in: template)) == nil,
+              let tag = try? NSRegularExpression(pattern: #"\{%.*?%\}"#, options: [.dotMatchesLineSeparators]),
+              let name = try? NSRegularExpression(pattern: #"(?<![\w.'"])call(?![\w'"])"#)
+        else { return template }
+        var result = ""
+        var cursor = template.startIndex
+        for match in tag.matches(in: template, range: NSRange(template.startIndex..., in: template)) {
+            guard let range = Range(match.range, in: template) else { continue }
+            result += template[cursor..<range.lowerBound]
+            let statement = String(template[range])
+            result += name.stringByReplacingMatches(
+                in: statement, range: NSRange(statement.startIndex..., in: statement),
+                withTemplate: "tt_call")
+            cursor = range.upperBound
+        }
+        result += template[cursor...]
+        return result
     }
 
     /// Applies a comment's whitespace control (`{#-` strips the whitespace
@@ -420,6 +468,15 @@ public struct GFTokenizer: @unchecked Sendable {
          reasoningEffort: ModelReasoningEffort? = nil,
          chatTemplate: String? = nil) throws {
         self.tokenizer = tokenizer
+        // Qwen4's tokenizer flags its think and tool markers special, where
+        // every earlier ChatML tokenizer has them as plain added tokens. The
+        // runtime reads them as text (the reasoning split and the tool-call
+        // parsers find them in the decoded stream), so they are read as
+        // literals here. A tokenizer that already has them literal is
+        // unchanged; Inkling's markers are not ChatML's and are left alone.
+        let byteLevelDecoderConfiguration = Self.specialTokenID(tokenizer, "<|message_user|>") == nil
+            ? byteLevelDecoderConfiguration.readingAsLiterals(Self.chatMLLiteralMarkers)
+            : byteLevelDecoderConfiguration
         self.byteLevelDecoderConfiguration = byteLevelDecoderConfiguration
         self.controlTokens = byteLevelDecoderConfiguration.addedTokens
             .filter { $0.value.special && !$0.value.content.isEmpty }
@@ -480,6 +537,8 @@ public struct GFTokenizer: @unchecked Sendable {
         self.thinkStartID = resolved.thinkStartID
         self.thinkEndID = resolved.thinkEndID
         self.stopTokenIDs = resolved.stopTokenIDs
+        self.rendersChatThroughTemplate = dialect == .chatml
+            && (chatTemplate.map(Self.writesOwnChatMLTurns) ?? false)
         self.vocabSize = resolved.vocabSize
         self.decodableVocabSize = Self.highestDecodableID(tokenizer, below: resolved.vocabSize)
             .map { $0 + 1 } ?? resolved.vocabSize
@@ -574,6 +633,11 @@ public struct GFTokenizer: @unchecked Sendable {
         let stopTokenIDs: Set<Int32>
         let vocabSize: Int
     }
+
+    /// The markers a ByteLevel ChatML-family stream carries as text.
+    static let chatMLLiteralMarkers: Set<String> = [
+        "<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>",
+    ]
 
     private static func validateStreamingDecoder(
         _ decoder: GFByteLevelDecoderConfiguration,
@@ -936,6 +1000,8 @@ public struct GFTokenizer: @unchecked Sendable {
 
     private func encodeChatRendered(_ messages: [Message]) throws -> [Int32] {
         switch dialect {
+        case .chatml where rendersChatThroughTemplate:
+            return try encodeToolChatRendered(messages: messages, tools: [])
         case .chatml:
             return encode(try applyChatTemplate(messages), addBOS: false)
         case .gemma, .lfm, .flint, .maxwell, .inkling:
@@ -1128,6 +1194,11 @@ public struct GFTokenizer: @unchecked Sendable {
         // renderer: `encodeChat` sends it through its template.
         guard dialect == .chatml else {
             throw GFTokenizerError.unsupportedForDialect("manual chat rendering (use encodeChat)")
+        }
+        if rendersChatThroughTemplate {
+            return tokenizer.decode(
+                tokens: try encodeToolChatRendered(messages: messages, tools: []).map(Int.init),
+                skipSpecialTokens: false)
         }
         return try chatMLChatTemplate(messages)
     }

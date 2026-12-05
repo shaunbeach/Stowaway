@@ -35,8 +35,14 @@ extension RealForwardRunner {
     /// towers belong to), or Gemma 4; neither with hyper-connections or a
     /// sparse indexer.
     public var visionUnsupportedReason: String? {
-        if cfg.hyperConnections.enabled { return "it uses hyper-connections" }
-        if qsaIndexer != nil { return "it uses sparse attention" }
+        // Qwen4 (the Flash-Next family): an image's rows land in the
+        // embedding before it is widened into the hyper-connection streams,
+        // and the sparse-attention indexer turns with the same mRoPE
+        // positions as the attention (`qsaRopePositions`). Other families
+        // with either have not been checked.
+        let qwen4Exp = cfg.family == .qwen38flash
+        if cfg.hyperConnections.enabled && !qwen4Exp { return "it uses hyper-connections" }
+        if qsaIndexer != nil && !qwen4Exp { return "it uses sparse attention" }
         if visionUsesOrdinaryPositions { return nil }
         if !cfg.ropeNeoxSubdim { return "its rotary embedding is not the Qwen sub-dim form" }
         if !cfg.attnOutputGate { return "its full attention is not the gated Qwen form" }
@@ -76,6 +82,7 @@ extension RealForwardRunner {
         pendingVision = nil
         activeVisionPositions = nil
         prefillMRoPEChunk = nil
+        qsaVisionBlockPositions = nil
         visionPrefillActive = false
         prefillBidirectionalBlock = nil
     }
@@ -135,8 +142,13 @@ extension RealForwardRunner {
             throw VisionError.unsupportedPrefill("an image lies outside the tokens being prefilled")
         }
         if !visionUsesOrdinaryPositions {
-            activeVisionPositions = try MRoPEPositions.plan(
+            let plan = try MRoPEPositions.plan(
                 tokenCount: tokenCount, images: input.images.map(\.span), style: input.style)
+            activeVisionPositions = plan
+            if let indexer = qsaIndexer {
+                qsaVisionBlockPositions = try Self.blockPositions(
+                    plan.positions, compressRatio: indexer.compressRatio, device: ctx.device)
+            }
         }
         visionPrefillActive = true
         visionKVSlots.insert(slot)
@@ -164,6 +176,31 @@ extension RealForwardRunner {
                                          keepingWhole: input.images.map {
                                              ($0.span.tokenStart - startPosition)..<($0.span.tokenEnd - startPosition)
                                          })
+    }
+
+    /// Each indexer block's rope position: its first member's, all three
+    /// components (Transformers keeps "group-start M-RoPE"), one
+    /// `SIMD4<Int32>` per block.
+    static func blockPositions(_ positions: [SIMD4<Int32>], compressRatio: Int,
+                               device: MTLDevice) throws -> MTLBuffer {
+        let firsts = stride(from: 0, to: positions.count, by: compressRatio).map { positions[$0] }
+        guard let buffer = firsts.withUnsafeBytes({
+            device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)
+        }) else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        buffer.label = "qsa.visionBlockPositions"
+        return buffer
+    }
+
+    /// The indexer's rope positions for the next prefill chunk or decode
+    /// step of `slot`: per-row mRoPE while a prompt with images is
+    /// prefilled, else the slot's offset (non-zero after an image).
+    func qsaRopePositions(slot: Int) -> QSAIndexer.RopePositions {
+        if let rows = prefillMRoPEChunk, let blocks = qsaVisionBlockPositions {
+            return QSAIndexer.RopePositions(offset: 0, mrope: .init(rows: rows, blocks: blocks))
+        }
+        return QSAIndexer.RopePositions(offset: ropePositionOffset(slot: slot))
     }
 
     /// Leave the slot's rotary offset behind for decode and forget the input.

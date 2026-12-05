@@ -83,14 +83,28 @@ final class PrefillRMSNorm {
 
 final class PrefillInt4QMM {
     private let pso: MTLComputePipelineState
+    /// The tiled kernel: the same per-output arithmetic, bit for bit, with
+    /// the operands staged in threadgroup memory. Nil keeps the naive one.
+    private let tiledPSO: MTLComputePipelineState?
 
-    init(context: MetalContext, weightBits: Int = 4) throws {
+    /// `tiled: false` builds only the naive kernel, which the equivalence test
+    /// compares the tiled one against.
+    init(context: MetalContext, weightBits: Int = 4, tiled: Bool = true) throws {
         precondition([4, 8].contains(weightBits))
-        self.pso = try context.pipeline(
-            "prefill_dequant_affine_qmm_f16_block",
-            constants: [MetalFunctionConstant(index: 78,
-                                               value: .uint32(UInt32(weightBits)))])
+        let constants = [MetalFunctionConstant(index: 78,
+                                               value: .uint32(UInt32(weightBits)))]
+        self.pso = try context.pipeline("prefill_dequant_affine_qmm_f16_block",
+                                        constants: constants)
+        self.tiledPSO = tiled && !Self.naiveFlag
+            ? try context.pipeline("prefill_dequant_affine_qmm_f16_tiled",
+                                   constants: constants,
+                                   maxTotalThreadsPerThreadgroup: 256)
+            : nil
     }
+
+    /// TINYTITAN_PREFILL_QMM_NAIVE=1 keeps the naive kernel, for an A/B.
+    static let naiveFlag =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_QMM_NAIVE"] == "1"
 
     func encode(commandBuffer: MTLCommandBuffer,
                        weights: MTLBuffer, weightsOffset: Int = 0,
@@ -106,7 +120,7 @@ final class PrefillInt4QMM {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
-        enc.setComputePipelineState(pso)
+        enc.setComputePipelineState(tiledPSO ?? pso)
         enc.setBuffer(weights, offset: weightsOffset, index: 0)
         enc.setBuffer(scales, offset: scalesOffset, index: 1)
         enc.setBuffer(biases, offset: biasesOffset, index: 2)
@@ -118,9 +132,15 @@ final class PrefillInt4QMM {
         enc.setBytes(&tVar, length: MemoryLayout<UInt32>.size, index: 5)
         enc.setBytes(&nVar, length: MemoryLayout<UInt32>.size, index: 6)
         enc.setBytes(&kVar, length: MemoryLayout<UInt32>.size, index: 7)
-        enc.dispatchThreadgroups(
-            MTLSize(width: (n + 7) / 8, height: (t + 7) / 8, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        if tiledPSO != nil {
+            enc.dispatchThreadgroups(
+                MTLSize(width: (n + 31) / 32, height: (t + 31) / 32, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        } else {
+            enc.dispatchThreadgroups(
+                MTLSize(width: (n + 7) / 8, height: (t + 7) / 8, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+        }
         enc.endEncoding()
     }
 }

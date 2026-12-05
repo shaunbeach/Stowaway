@@ -56,12 +56,21 @@ final class SharedExpertInt8 {
     private let int8: DequantInt8GEMV
     private let fusedGateUpActPSO: MTLComputePipelineState
     private let specializedFusedGateUpActPSO: MTLComputePipelineState?
+    private let context: MetalContext
+    private let activationConstants: [MetalFunctionConstant]
+    /// Gate/up pipelines specialized to a (rows, cols) shape with pair loads,
+    /// built at first use: this class does not know the model's shapes up
+    /// front. nil means the shape could not be specialized (or the operands
+    /// are not aligned for pairs) and the generic pipeline serves it.
+    private var pairedGateUpPSOs: [Int: MTLComputePipelineState?] = [:]
 
     init(context: MetalContext, siluActivation: Bool = false) throws {
         self.int8 = try DequantInt8GEMV(context: context)
+        self.context = context
         let activationConstants: [MetalFunctionConstant] = siluActivation
             ? [MetalFunctionConstant(index: 74, value: .bool(true))]
             : []
+        self.activationConstants = activationConstants
         self.fusedGateUpActPSO = try context.pipeline(
             "shared_int8_gate_up_act_simd",
             constants: activationConstants)
@@ -178,6 +187,25 @@ final class SharedExpertInt8 {
                     m: down.rows, n: down.cols)
     }
 
+    /// The gate/up kernel specialized to this shape, reading weight and x
+    /// pairs whole; bit-identical to the generic one (same arithmetic after
+    /// the loads, rows per threadgroup unchanged at 8).
+    private func pairedGateUpPSO(rows: UInt32, cols: UInt32) -> MTLComputePipelineState? {
+        let key = Int(rows) << 32 | Int(cols)
+        if let cached = pairedGateUpPSOs[key] { return cached }
+        let pso = try? context.pipeline(
+            "shared_int8_gate_up_act_simd",
+            constants: [
+                MetalFunctionConstant(index: 70, value: .uint32(rows)),
+                MetalFunctionConstant(index: 71, value: .uint32(cols)),
+                MetalFunctionConstant(index: 72, value: .bool(true)),
+                MetalFunctionConstant(index: 73, value: .uint32(8)),
+                DequantInt8GEMV.pairConstant,
+            ] + activationConstants)
+        pairedGateUpPSOs[key] = pso
+        return pso
+    }
+
     private func encodeFusedGateUpAct(commandBuffer cb: MTLCommandBuffer,
                                       x: MTLBuffer,
                                       xOffset: Int,
@@ -188,8 +216,12 @@ final class SharedExpertInt8 {
         guard let enc = cb.makeComputeCommandEncoder() else {
             throw SharedExpertInt8Error.dimensionMismatch("encoder alloc failed")
         }
+        let aligned = DequantInt8GEMV.pairLoads
+            && gate.weightsOffset.isMultiple(of: 2) && up.weightsOffset.isMultiple(of: 2)
+            && xOffset.isMultiple(of: 4)
         enc.setComputePipelineState(
-            (gate.rows == 2112 && gate.cols == 2816 ? specializedFusedGateUpActPSO : nil)
+            (aligned ? pairedGateUpPSO(rows: gate.rows, cols: gate.cols) : nil)
+            ?? (gate.rows == 2112 && gate.cols == 2816 ? specializedFusedGateUpActPSO : nil)
             ?? fusedGateUpActPSO)
         enc.setBuffer(gate.weights, offset: gate.weightsOffset, index: 0)
         enc.setBuffer(gate.scales,  offset: gate.scalesOffset,  index: 1)

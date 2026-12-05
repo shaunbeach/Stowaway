@@ -15,6 +15,10 @@ public struct PLEConstants: Decodable, Sendable {
     public let headsPerNgram: Int
     public let pleNumHeads: Int
     public let pleHeadDim: Int
+    /// How the table's rows are stored (`table_dtype`): `float16`, which every
+    /// converter-built table is and which an absent key means, or `iq4_nl`
+    /// for a table kept in a GGUF's blocks.
+    public var tableDType: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case layerMultipliers = "layer_multipliers"
@@ -25,6 +29,17 @@ public struct PLEConstants: Decodable, Sendable {
         case headsPerNgram = "heads_per_ngram"
         case pleNumHeads = "ple_n_heads"
         case pleHeadDim = "ple_head_dim"
+        case tableDType = "table_dtype"
+    }
+
+    /// The table's row format, or a report naming the value nothing reads.
+    public func tableRowFormat() throws -> NgramTableReader.RowFormat {
+        guard let name = tableDType else { return .float16 }
+        guard let format = NgramTableReader.RowFormat(rawValue: name) else {
+            throw ModelError.archMismatch(field: "ple_constants.json table_dtype",
+                                          expected: "float16 or iq4_nl", actual: name)
+        }
+        return format
     }
 
     public static func load(directoryURL: URL) throws -> PLEConstants {

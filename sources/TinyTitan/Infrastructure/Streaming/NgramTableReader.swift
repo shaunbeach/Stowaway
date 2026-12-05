@@ -1,9 +1,13 @@
 import Foundation
+import TinyTitanFormat
 
 /// Row gather over Qwen3.8-Flash-Next's n-gram embedding table.
 ///
 /// The table is ~320M rows of `embedDim / heads` fp16 values — 102 GB at the
-/// production geometry, far past anything that could be resident. It is read
+/// production geometry, far past anything that could be resident. Qwen4's
+/// 20.5B-value table also installs from a GGUF as IQ4_NL blocks (4.5 bits a
+/// value, 11.5 GB instead of 41): those rows are decoded to fp16 here, after
+/// the read, so everything downstream of the gather is unchanged. It is read
 /// the way routed experts are: bypassing the page cache, so the declared
 /// memory budget stays the real footprint.
 ///
@@ -19,10 +23,61 @@ import Foundation
 /// are never mutated afterwards, and `pread` does not move a shared file
 /// offset, so concurrent gathers only read.
 public final class NgramTableReader: @unchecked Sendable {
+    /// How a row is stored on disk. The gather always delivers fp16.
+    public enum RowFormat: String, Sendable {
+        /// `rowDim` fp16 values.
+        case float16
+        /// llama.cpp IQ4_NL blocks: per 32 values an fp16 scale and 16 bytes of
+        /// 4-bit indices into `kvalues_iq4nl` (18 bytes). Unsloth ships Qwen4's
+        /// table this way in every quant up to Q4_K_XL.
+        case iq4NL = "iq4_nl"
+        /// llama.cpp Q8_0: per 32 values an fp16 scale and 32 int8 (34 bytes).
+        /// Unsloth's most precise quantized table (relative RMSE 0.005 against
+        /// BF16, against IQ4_NL's 0.076), in their Q6/Q8 quants and `engram/`.
+        case q8_0 = "q8_0"
+        /// llama.cpp Q5_1: per 32 values fp16 scale and minimum, 4 bytes of
+        /// high bits and 16 of low nibbles (24 bytes); relative RMSE 0.038.
+        case q5_1 = "q5_1"
+
+        /// Bytes one row of `rowDim` values occupies, or nil when the format
+        /// cannot hold a row that wide.
+        func rowBytes(rowDim: Int) -> Int? {
+            switch self {
+            case .float16:
+                let (bytes, overflow) = rowDim.multipliedReportingOverflow(by: MemoryLayout<Float16>.stride)
+                return overflow ? nil : bytes
+            case .iq4NL, .q8_0, .q5_1:
+                guard rowDim % 32 == 0 else { return nil }
+                return rowDim / 32 * blockBytes
+            }
+        }
+
+        /// Bytes per 32-value block of a GGUF row format.
+        private var blockBytes: Int {
+            switch self {
+            case .float16: return 64
+            case .iq4NL: return 18
+            case .q8_0: return 34
+            case .q5_1: return 24
+            }
+        }
+
+        /// The GGUF type that decodes a row, or nil for raw fp16.
+        var ggufType: GGUFType? {
+            switch self {
+            case .float16: return nil
+            case .iq4NL: return .iq4NL
+            case .q8_0: return .q8_0
+            case .q5_1: return .q5_1
+            }
+        }
+    }
+
     public enum Failure: Error, CustomStringConvertible {
         case openFailed(path: String, errno: Int32)
         case sizeMismatch(path: String, expected: UInt64, actual: UInt64)
         case invalidGeometry(rowDim: Int, rowCount: UInt64)
+        case decodeFailed(row: UInt32, detail: String)
         case rowOutOfRange(row: UInt32, rowCount: UInt64)
         case readFailed(row: UInt32, errno: Int32)
         case shortRead(row: UInt32, expected: Int, got: Int)
@@ -39,6 +94,8 @@ public final class NgramTableReader: @unchecked Sendable {
                 return "n-gram table geometry is not usable: rowDim \(rowDim), "
                     + "rowCount \(count). Both come from ple_constants.json, so "
                     + "the sidecar is corrupt or built for another model"
+            case .decodeFailed(let row, let detail):
+                return "n-gram row \(row) could not be decoded: \(detail)"
             case .rowOutOfRange(let row, let count):
                 return "n-gram row \(row) is outside the table's \(count) rows"
             case .readFailed(let row, let e):
@@ -53,7 +110,12 @@ public final class NgramTableReader: @unchecked Sendable {
     public let path: String
     /// Values per row: `embedDim / totalHeads` (160 in production).
     public let rowDim: Int
+    /// Bytes a row occupies on disk.
     public let rowBytes: Int
+    /// Bytes a row occupies once gathered: `rowDim` fp16 values, whatever the
+    /// format on disk. Stride a destination by this, never by `rowBytes`.
+    public var gatheredRowBytes: Int { rowDim * MemoryLayout<Float16>.stride }
+    public let format: RowFormat
     public let rowCount: UInt64
 
     /// - Parameters:
@@ -63,7 +125,9 @@ public final class NgramTableReader: @unchecked Sendable {
     ///     data from the wrong rows.
     ///   - bypassCache: keep the gather out of the page cache. Default on,
     ///     because a bounded footprint is the point of streaming.
+    ///   - format: how rows are stored; `ple_constants.json`'s `table_dtype`.
     public init(path: String, rowDim: Int, rowCount: UInt64,
+                format: RowFormat = .float16,
                 bypassCache: Bool = true) throws {
         // Thrown, not a precondition: both values come from `ple_constants.json`,
         // which is a file on disk rather than a fact of the build. A corrupt or
@@ -87,15 +151,15 @@ public final class NgramTableReader: @unchecked Sendable {
         // Checked, not wrapping. `rowCount &* bytes` could wrap to a small
         // number, which collapses `expected` and lets the size guard below
         // accept a table built for a completely different geometry.
-        let (rowBytes, byteOverflow) = rowDim.multipliedReportingOverflow(
-            by: MemoryLayout<Float16>.stride)
-        guard !byteOverflow, rowBytes > 0 else {
+        guard let rowBytes = format.rowBytes(rowDim: rowDim), rowBytes > 0 else {
+            close(opened)
             throw Failure.invalidGeometry(rowDim: rowDim, rowCount: rowCount)
         }
         let bytes = rowBytes
         let (expected, sizeOverflow) = rowCount.multipliedReportingOverflow(
             by: UInt64(bytes))
         guard !sizeOverflow else {
+            close(opened)
             throw Failure.invalidGeometry(rowDim: rowDim, rowCount: rowCount)
         }
         // The checkpoint pads the table past its last addressable row (the
@@ -117,6 +181,7 @@ public final class NgramTableReader: @unchecked Sendable {
         self.rowDim = rowDim
         self.rowBytes = bytes
         self.rowCount = rowCount
+        self.format = format
     }
 
     deinit { close(fd) }
@@ -126,31 +191,159 @@ public final class NgramTableReader: @unchecked Sendable {
     /// is head order — the caller concatenates them into the PLE input.
     public func gather(rows: [UInt32],
                        into destination: UnsafeMutableRawPointer) throws {
+        let outBytes = gatheredRowBytes
+        // The rows are scattered over a table far larger than the page cache,
+        // so most reads go to the SSD: one at a time, a token's 16 cost ~1.4 ms
+        // of decode on Qwen4. Issued together they cost about one read.
+        var raw = [UInt8](repeating: 0, count: rows.count * rowBytes)
+        let stride = rowBytes
+        try raw.withUnsafeMutableBytes { buffer in
+            let base = buffer.baseAddress!
+            if format == .float16 {
+                try readConcurrently(rows: rows) { i in destination.advanced(by: i * outBytes) }
+            } else {
+                try readConcurrently(rows: rows) { i in base.advanced(by: i * stride) }
+            }
+        }
+        guard let type = format.ggufType else { return }
         for (i, row) in rows.enumerated() {
-            guard UInt64(row) < rowCount else {
-                throw Failure.rowOutOfRange(row: row, rowCount: rowCount)
+            let values: [Float]
+            do {
+                values = try GGUFDequant.decode(
+                    type: type, bytes: raw[(i * stride)..<((i + 1) * stride)])
+            } catch {
+                throw Failure.decodeFailed(row: row, detail: "\(error)")
             }
-            let offset = UInt64(row) &* UInt64(rowBytes)
-            let target = destination.advanced(by: i * rowBytes)
-            var moved = 0
-            while moved < rowBytes {
-                let n = pread(fd, target.advanced(by: moved),
-                              rowBytes - moved, off_t(offset) + off_t(moved))
-                if n < 0 {
-                    if errno == EINTR { continue }
-                    throw Failure.readFailed(row: row, errno: errno)
-                }
-                if n == 0 {
-                    throw Failure.shortRead(row: row, expected: rowBytes,
-                                            got: moved)
-                }
-                moved += n
+            let out = destination.advanced(by: i * outBytes)
+                .bindMemory(to: Float16.self, capacity: rowDim)
+            for (j, value) in values.enumerated() { out[j] = Float16(value) }
+        }
+    }
+
+    /// `gather` over a whole prefill chunk: `rows` token-major, row `i`
+    /// landing at `destination + i * gatheredRowBytes`, exactly the bytes
+    /// `gather` would put there. A document's n-grams repeat, so each
+    /// distinct row is read and decoded once and copied to its repeats, and
+    /// every read is in flight together rather than one token's 16 at a time
+    /// (1,833 tokens took ~0.9 s that way, most of it waiting on the SSD).
+    public func gatherMany(rows: [UInt32],
+                           into destination: UnsafeMutableRawPointer) throws {
+        let outBytes = gatheredRowBytes
+        var firstIndex: [UInt32: Int] = [:]
+        firstIndex.reserveCapacity(rows.count)
+        var unique: [Int] = []
+        unique.reserveCapacity(rows.count)
+        for (i, row) in rows.enumerated() where firstIndex[row] == nil {
+            firstIndex[row] = i
+            unique.append(i)
+        }
+        let uniqueRows = unique.map { rows[$0] }
+        if let type = format.ggufType {
+            let stride = rowBytes
+            let raw = UnsafeMutableRawPointer.allocate(byteCount: max(1, unique.count * stride),
+                                                       alignment: 16)
+            defer { raw.deallocate() }
+            try readConcurrently(rows: uniqueRows) { k in raw.advanced(by: k * stride) }
+            try decodeConcurrently(type: type, raw: raw, count: unique.count) { k in
+                destination.advanced(by: unique[k] * outBytes)
             }
+        } else {
+            try readConcurrently(rows: uniqueRows) { k in destination.advanced(by: unique[k] * outBytes) }
+        }
+        for (i, row) in rows.enumerated() {
+            let first = firstIndex[row] ?? i
+            if first != i {
+                memcpy(destination.advanced(by: i * outBytes),
+                       destination.advanced(by: first * outBytes), outBytes)
+            }
+        }
+    }
+
+    /// Decodes `count` stored rows laid end to end at `raw` into fp16 at the
+    /// targets, in parallel. The same decode `gather` runs, row for row.
+    private func decodeConcurrently(type: GGUFType, raw: UnsafeMutableRawPointer, count: Int,
+                                    target: (Int) -> UnsafeMutableRawPointer) throws {
+        guard count > 0 else { return }
+        let chunks = min(count, 64)
+        var failures = [Error?](repeating: nil, count: chunks)
+        let stride = rowBytes, dim = rowDim
+        failures.withUnsafeMutableBufferPointer { slots in
+            // As in `readConcurrently`: `parallelFor` returns only after every
+            // chunk has, and each chunk writes only its own rows and slot.
+            nonisolated(unsafe) let slots = slots
+            nonisolated(unsafe) let targets = (0..<count).map(target)
+            nonisolated(unsafe) let source = raw
+            parallelFor(iterations: chunks) { c in
+                var k = c
+                while k < count {
+                    do {
+                        let values = try GGUFDequant.decode(
+                            type: type,
+                            bytes: UnsafeRawBufferPointer(start: source.advanced(by: k * stride),
+                                                          count: stride))
+                        let out = targets[k].bindMemory(to: Float16.self, capacity: dim)
+                        for (j, value) in values.enumerated() { out[j] = Float16(value) }
+                    } catch {
+                        slots[c] = error
+                        return
+                    }
+                    k += chunks
+                }
+            }
+        }
+        if let failure = failures.first(where: { $0 != nil }) ?? nil {
+            throw Failure.decodeFailed(row: 0, detail: "\(failure)")
+        }
+    }
+
+    /// Reads every row into the target its index names, the reads in flight
+    /// together. The first failure (by row order) is rethrown.
+    private func readConcurrently(rows: [UInt32],
+                                  target: (Int) -> UnsafeMutableRawPointer) throws {
+        if rows.count <= 1 {
+            for (i, row) in rows.enumerated() { try read(row: row, into: target(i)) }
+            return
+        }
+        var failures = [Error?](repeating: nil, count: rows.count)
+        failures.withUnsafeMutableBufferPointer { slots in
+            // `parallelFor` returns only after every iteration has, so the
+            // pointers outlive the closure; Swift cannot see that and unsafe
+            // pointers are not `Sendable`, which these bindings record. Each
+            // iteration writes only its own row's bytes and its own slot.
+            nonisolated(unsafe) let slots = slots
+            nonisolated(unsafe) let targets = (0..<rows.count).map(target)
+            let reader = self
+            parallelFor(iterations: rows.count) { i in
+                do { try reader.read(row: rows[i], into: targets[i]) } catch { slots[i] = error }
+            }
+        }
+        if let failure = failures.first(where: { $0 != nil }) ?? nil { throw failure }
+    }
+
+    /// One row's stored bytes, `rowBytes` of them, into `target`.
+    private func read(row: UInt32, into target: UnsafeMutableRawPointer) throws {
+        guard UInt64(row) < rowCount else {
+            throw Failure.rowOutOfRange(row: row, rowCount: rowCount)
+        }
+        let offset = UInt64(row) &* UInt64(rowBytes)
+        var moved = 0
+        while moved < rowBytes {
+            let n = pread(fd, target.advanced(by: moved),
+                          rowBytes - moved, off_t(offset) + off_t(moved))
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw Failure.readFailed(row: row, errno: errno)
+            }
+            if n == 0 {
+                throw Failure.shortRead(row: row, expected: rowBytes, got: moved)
+            }
+            moved += n
         }
     }
 
     /// Bytes one token's gather moves, for budgeting. At the production
     /// geometry this is 16 x 320 B = 5 KiB per token — three orders of
-    /// magnitude under a routed-expert token's traffic.
+    /// magnitude under a routed-expert token's traffic (Qwen4's IQ4_NL table:
+    /// 16 x 72 B).
     public func gatherBytes(headCount: Int) -> Int { headCount * rowBytes }
 }

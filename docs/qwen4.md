@@ -1,0 +1,335 @@
+# Qwen4 35B-A3B on Stowaway
+
+What was done to make Qwen4 fast on the 16 GB M4 Air, what each step measured,
+and how to go back. Measurements follow AGENTS.md's protocol unless a line
+says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
+`--ram 10`, KV 8-bit, prompt cache off, temperature 0.
+
+## Installs
+
+| Install (model ID) | Experts | Residents | Size on the internal drive |
+|---|---|---|---|
+| `qwen4-35b-a3b-ud-q4_k_m` | Unsloth UD-Q4_K_M: IQ4_XS gate/up, Q5_K down, Q5_K/Q6_K in the last layers (~5.0 bits a weight, 1.97 MB an expert on average) | 8-bit affine | 32.4 GB, holds the 11.5 GB IQ4_NL n-gram table |
+| hybrid, `qwen4-35b-a3b-ud-q4_k_m_r4` | the GGUF install's, byte for byte (hard-linked) | 4-bit affine, imatrix-calibrated; embedding, LM head, routers 8-bit | ~1.5 GB of its own |
+| C1-style, `qwen4-35b-a3b` | 4-bit affine, imatrix-calibrated (1.77 MB) | 8-bit affine | 20 GB |
+| res4, `qwen4-35b-a3b-q4_res4` | the C1-style build's (hard-linked) | as the hybrid | ~2.5 GB of its own |
+
+The hybrid reads the GGUF install's n-gram table through
+`ngram_table.location` (same SHA-256), and its expert files are hard links to
+the GGUF install's, so deleting either keeps the other whole. Its snapshot,
+`/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/snap-hyb`, is the backup (reinstall:
+`TinyTitanRepack --input-snapshot`, ~10 minutes).
+
+The C1-style and res4 builds lost to these two on both quality and speed and
+were deleted on 2026-12-04 with their snapshots; the commands below rebuild
+them from `qwen-src` (the BF16 release, kept on the T7 with the Q8_0
+reference and its logits).
+
+## Quality
+
+Mean KLD against Unsloth's Q8_0 (llama.cpp logits, WikiText-2, 4 chunks of
+4,096 tokens, 8,188 scored positions; `TinyTitanCLI --kld-base`). The Q8_0
+reference itself: PPL 5.622.
+
+| Build | HotRod | mean KLD | same top | PPL |
+|---|---|---|---|---|
+| GGUF UD-Q4_K_M | off | **0.040** | 92.2% | 5.621 |
+| C1-style | off | 0.063 | 91.0% | 5.654 |
+| hybrid | off | 0.106 | 87.2% | 5.667 |
+| res4 | off | 0.124 | 86.9% | 5.715 |
+| GGUF UD-Q4_K_M | budget 0.05 | 0.097 | 88.5% | 5.700 |
+| GGUF UD-Q4_K_M | unbounded | 0.170 | 85.1% | 5.916 |
+| hybrid | budget 0.05 | 0.153 | 84.6% | 5.793 |
+| hybrid | unbounded | 0.234 | 82.2% | 6.093 |
+
+What this says:
+
+- **The C1 recipe does not beat Unsloth's GGUF here.** On Qwen 3.6 the
+  calibrated build was compared with a plain MLX 4-bit build (0.018 against
+  0.073). Unsloth's UD-Q4_K_M is itself imatrix-calibrated and spends ~0.5
+  bits a weight more on the experts (5-bit down projections, larger quants in
+  the last layers) than 4-bit affine with bf16 scales can. Affine experts are
+  4 or 8 bits, one width for all three roles, so matching it would need 5-bit
+  affine kernels.
+- **4-bit residents cost about +0.065 KLD** on either set of experts, even
+  calibrated (the search cut each tensor's weighted error by a median 29%).
+- **HotRod is the largest quality cost.** Unbounded (every family's default
+  but Inkling's) takes the GGUF install from 0.040 to 0.170. Budget 0.05
+  (`--hotrod-budget 0.05`: at most 5% of a token's routing weight per layer
+  is served by a stand-in expert) halves that, as it did on Qwen 3.6 C1.
+
+## Speed
+
+Server, current build (fused gates off in this run; they add ~1%), 1,833-token
+document cold then warm, and a code prompt, 256 tokens each, 2 interleaved
+rounds with 75 s cool-down, commit a90d8811:
+
+| Build | HotRod | tok/s doc warm / cold / code | prefill, cold doc |
+|---|---|---|---|
+| GGUF | off | 10.8-10.9 / 9.3-9.4 / 5.7 | 13.2 s |
+| GGUF | budget 0.05 | 14.9 / 13.8-13.9 / 13.2-13.7 | 13.3 s |
+| GGUF | unbounded | 15.2 / 14.8-14.9 / 15.0 | 13.1 s |
+| hybrid | off | 13.9 / 11.5-11.6 / 7.4-7.5 | 12.5 s |
+| hybrid | budget 0.05 | 17.8 / 16.3 / 15.4-15.6 | 12.5-12.8 s |
+| hybrid | unbounded | 18.2 / 17.6 / 18.1-18.2 | 12.5 s |
+
+C1-style, earlier run under the family-default profile (commit 9647811c):
+HotRod on 16.2-16.7, off 11.2-12.9 (code 7.7). The hybrid at budget 0.05 is
+both better (0.153 against 0.170) and faster (16.3-17.8 against 14.9-15.2)
+than the GGUF install under today's default (unbounded).
+
+### Where the time goes
+
+With HotRod the expert hit rate is 99.7% and exposed I/O under 1 ms, so a
+token is GPU-bound. Per role on the C1-style build (`TINYTITAN_KERNEL_STATS=1`,
+ms per token): GDN in_proj 9.1, routed experts 8.0, LM head 5.3, GDN out_proj
+3.4, hyper-connection reads 6.4, QSA q/k/v + o 4.0, shared expert 2.3, the
+rest ~6. Almost all of it is reading resident weights, which is why 4-bit
+residents buy ~20%. The next ~2.6 ms would be a 4-bit LM head; not tried.
+
+## Building the hybrid
+
+```bash
+D=/Volumes/T7/LLMs/gguf/qwen4-35b-a3b
+# 1. calibrated 4-bit residents (the experts are reused, not quantized again)
+python3.13 benchmark/prepare_qwen4_calibrated.py --source $D/qwen-src --tokenizer $D/config-dir \
+  --ngram-from <install with the table> --imatrix $D/imatrix_unsloth.gguf_file \
+  --experts-from $D/snap-c1 --resident-bits 4 --out $D/snap-r4
+# 2. the GGUF as a snapshot, without installing it
+TinyTitanRepack --input-gguf $D/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
+  --config-dir $D/config-dir --snapshot-only --output $D/snap-gguf
+# 3. merge and install
+python3 benchmark/merge_qwen4_snapshot.py --experts-from $D/snap-gguf --residents-from $D/snap-r4 --out $D/snap-hyb
+TinyTitanRepack --input-snapshot $D/snap-hyb --model-id qwen4-35b-a3b-ud-q4_k_m_r4 --output <install>
+```
+
+`--experts-from` needs some finished snapshot's experts only to skip the
+40-minute expert search; with `--imatrix` alone the script searches them.
+
+## Model ID
+
+A build is tuned by its profile row, found from the model ID. The C1-style
+build first ran as `qwen4-35b-a3b-c1`, which no row matches (12 GiB budget,
+cache unwired, no prefill chunk); it was re-imported as `qwen4-35b-a3b`, the
+convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
+`qwen4-35b-a3b-q4_res4` reach the row through the quant-suffix rule.
+
+## Images
+
+Qwen4 reads images through Unsloth's `mmproj-F16.gguf` (revision 85a51187,
+SHA-256 `3805de49…7ac6`, 0.9 GB), kept in `~/Documents/GGUFs/qwen4-35b-a3b/`
+and linked as `~/.tinytitan/mmproj/<model ID>.gguf` for both installs. Its
+tower is a `qwen3vl_merger` with Qwen 3.6's geometry (27 blocks of 1152, patch
+16, merge 2, 2048 out, no deepstack), so the existing encoder loads it; the
+weights are Qwen4's own.
+
+What the text side needed (Transformers' `qwen4_moe` is the reference):
+
+- The image rows replace the token embedding before it is widened into the
+  four hyper-connection streams, which the prefill already did.
+- The n-gram table hashes the placeholder ids at image positions, which it
+  already did: the reference takes the ids before the image scatter.
+- The sparse-attention indexer turns with the attention's interleaved mRoPE:
+  its query rows take each row's (t, h, w) position, a pooled block takes its
+  first member's, and after an image every 1-D position adds the slot's
+  offset. `QSAIndexer.RopePositions` carries both.
+
+Checked on the GGUF install against llama.cpp (same GGUF and mmproj, greedy,
+`--image-min-tokens 64` so both size images natively): the same prompt token
+counts (349 / 496 / 153) and the same facts on three images (shapes, colors and
+`HARBOR 7319`; five bars in order; a photo), at 10-17 s against llama.cpp's
+77-125 s. Correct with ~3,000 tokens of text before or after the image (4.9k
+tokens, past the indexer's 2,051-key window) and on a follow-up turn that
+reuses the cached image prompt. The hybrid with `--hotrod-budget 0.05` passes
+the same checks but once answered a photo description in Chinese.
+
+Stowaway's default scales small images up to 1,024 tokens
+(`--image-min-tokens`), as it does for Qwen 3.6, because the tower misreads
+fine text below that.
+
+## Indexer rope width
+
+The indexer's heads are 128 wide; rope turned all 128 dims. Transformers'
+`qwen4_exp` and `qwen4_moe` rotate only the attention's rotary width (256 x
+0.25 = 64) and pass the rest through, as llama.cpp's `qwen4exp` does. Fixed in
+f7131b5f. Output changes only once a query sees more than 2,051 keys; KLD
+against the Q8_0 (4 x 4,096 tokens, GGUF, HotRod off) went from 0.0401 to
+**0.0367**, same top 92.20% to 92.54%, each chunk lower. The KLD table above
+was measured before it. The qwen4-4 longdoc golden (~8k tokens) changes with
+it; the other three prompts stay identical. Qwen3.8 Flash-Next shares the code
+and the reference rule but is not installed, so it is untested.
+
+## Decode overheads (2026-12-04)
+
+Six suggested changes, each checked against the code, built behind a switch and
+measured on the GGUF install. Server, 1,833-token document cold then warm and
+a code prompt, 256 tokens each, temperature 0, `--ram-budget 10G`, 2
+interleaved rounds with 75 s cool-down, `TINYTITAN_KERNEL_STATS=1` in every
+arm. With HotRod off every arm's output was byte-identical; with HotRod the
+text differs run to run by design, so the code prompt varies by about 5%.
+
+| Change | Switch (default) | HotRod 0.05: cold / warm / code tok/s | HotRod off | Verdict |
+|---|---|---|---|---|
+| before (all switches off) | | 13.53 / 14.58 / 12.80 | 8.55 / 9.99 / 5.12 | |
+| GDN bf16 a/b in the fused 8-bit projection | `TINYTITAN_GDN_AB_FUSED` (on) | within noise; GDN in_proj GPU 9.1 -> 8.35 ms a token | identical | kept: 30 dispatches instead of 120, bit-identical |
+| Spinner for the router and head waits | `TINYTITAN_DECODE_WAIT` (spin on Qwen4) | warm +2%, code +2% | within noise | kept |
+| n-gram gather overlaps layer 0 | `TINYTITAN_PLE_GATHER` (async) | gather 0.55 -> 0.01 ms a token, wall +0.5% | same | kept |
+| Coarse staged commits | `TINYTITAN_DECODE_STAGES` (coarse under HotRod) | 13.91 / 15.72 / 13.34 against 13.50 / 14.83 / ~12.95 | -15% (code 8.19 -> 6.91) | kept under HotRod only |
+| Early-heavy slot layout | `TINYTITAN_SLOT_LAYOUT` (uniform) | within noise | -0 to -3%; hit rate unchanged (code 0.7280 vs 0.7283) | not enabled |
+| HotRod budget 0.05 by default | `--hotrod-budget` | KLD 0.0938 (unbounded was 0.170) | n/a | kept; `--hotrod-budget 1e30` is the old Max |
+
+Final defaults (commit 00612ba4) against the old behaviour under plain
+`--hotrod`, 2 interleaved rounds: warm document 14.27 -> 15.57 tok/s (+9%),
+cold 13.37 -> 13.61 (+2%), code 12.57 -> 13.17 (+5%). KLD (measured with the
+first coarse set, without the attention output boundary; HotRod text depends
+on timing, not on where buffers are split): HotRod off 0.0367 (unchanged),
+budget 0.05 0.0938. Warm document, per token: decode GPU 50.4 -> 49.7 ms, wall
+60.3 -> 56.3 ms, GPU wait 49.3 -> 46.1 ms, so the GPU idles ~11% of a token
+instead of ~16%.
+
+What the measurements said about each idea:
+
+- **Coarse commits help only when nearly every expert is cached.** Under
+  HotRod (98.5% hits on the warm document) fewer, larger command buffers cut
+  the GPU's idle gaps. With misses the same sets lose: HotRod off, code prompt
+  (73% hits), 8.19 tok/s at every boundary against 6.91 coarse and 7.56 with
+  the tail's boundaries added. The coarse set is the layer's first piece, the
+  attention core and output, and the routed phase 1.
+- **The tail's commit points are not free to drop on their own.** They commit
+  part of the tail buffer before the attention buffer's own final commit, so a
+  set that keeps them but not the attention output (`gdn.outproj`,
+  `qsa.oproj`) let the GPU read the attention output before it was written:
+  different text, with HotRod off. The switch takes presets for that reason.
+- **The spinner gains less than the ~4.5 ms the wake-ups add up to,** because
+  the shared expert already runs on the GPU during the router wait. Under the
+  spinner the head is queued behind the last routed command, one wake-up a
+  token instead of two.
+- **The a/b fusion is real GPU time (-0.7 ms a token)** but does not show in
+  wall time beyond noise; it is bit-identical and stays.
+- **Early-heavy changed nothing here.** The claimed cache-hit win on code
+  prompts was not reproduced (hit rates equal to four places).
+- **Largest gap left:** the GPU idles ~10.6 ms a token between the shared
+  expert and the routed MoE, while the CPU reads the router and plans the
+  experts.
+
+## Tier 2: kernels and prefill (2026-12-04/05)
+
+Thirteen suggestions from a second list, each checked against the code, built
+behind a switch and measured on the GGUF install. Tier 1 is 13ded259 (tag
+`qwen4-pre-tier2`), built in a worktree; tier 2 is b0bcf47f. Server,
+1,833-token document cold then warm and a code prompt, 256 tokens each,
+temperature 0, `--ram-budget 10G`, arms interleaved with 120 s cool-down.
+Kernel times are `TINYTITAN_KERNEL_STATS=1 TINYTITAN_KERNEL_SPLIT=1`, GPU ms a
+token on the warm document under HotRod, two runs each.
+
+| Suggestion | What the code showed | Result | Verdict |
+|---|---|---|---|
+| bf16 inject, so the write gate fuses | true: the GGUF inject is bf16 and never fused | attention write 1.79 -> 1.37 ms, MLP write (in moe_phase2) -0.17 | kept, bit-identical |
+| phase-1 occupancy, the norm rebuilt per threadgroup | true | 2 rows a simdgroup and a one-pass norm: entry reads 3.22 / 3.32 -> 2.97 / 3.02; 4 rows and 8 passes were 11-13% slower | kept, bit-identical |
+| inject recomputing its GEMV in 32 threadgroups | partly | one element a thread 1.36-1.38, four 1.38-1.42 | kept |
+| phase 2: more than 2 lanes a row, wider loads | | 2 passes a simdgroup best of 1, 2, 4 | kept |
+| vectorize the int8 kernels | the main GEMVs already use `dequant_int8_gemv_vec`; only the shared expert's are scalar, and wider loads would change the sum order | ushort / half2 pair loads instead: shared expert 2.35 -> 2.02 | kept, bit-identical |
+| Qwen4 shapes (512, 2048), (2048, 512) | | added with the pair loads | kept |
+| function-constant `dequant_int8_gemv_vec` at 5 shapes | | qsa.qkv 3.00-3.25 and gdn.inproj 8.45-8.62 either way | dropped (noise) |
+| GGUF down: 4 rows per 1,024-thread group, acts staged | | moe_phase2 5.90-6.18 at 1 row (the old kernel), 7.63-7.87 at 4, 8.25-8.50 at 2 | dropped (slower) |
+| 32-bit word loads for Q4_K, Q5_K, Q6_K, IQ4_XS | true: bytes loaded one at a time | moe_phase1 6.42 -> 5.93, moe_phase2 6.52 -> 5.94; cold TTFT -2.4% | kept, bit-identical |
+| bf16 prefill row loops -> `encodeTokens` | true | in the prefill total below | kept, bit-identical |
+| parallel `gatherPLERowsPrefill` | true: one token's 16 rows at a time, 825-842 ms | each distinct row read once, all in flight: 419 ms (the SSD's ~58k random rows/s), overlapped with layers 0-1, 260-340 ms left at layer 2 | kept, bit-identical |
+| MPP for the gates and `ple.value_proj` | a numerics change (the tensor kernel sums in its own order) | GPU stage 5.32-5.48 -> 4.38-4.54 s, but the expert reads it hid behind grew 0.6-0.9 s: TTFT cold -0.6%, warm -2%; KLD 0.0367 -> 0.0375, same top 92.54 -> 92.29% | opt-in only (`TINYTITAN_PREFILL_GATES_MPP=1`), not worth it |
+| `TINYTITAN_QSA_GPU_SELECT=verify` past 2,051 keys | | 40 of 40 checks matched on a 9,223-token prompt; HotRod-off text identical; HotRod 10.55-10.91 vs 9.30-10.06 tok/s on the CPU (+12%) | on for Qwen4 |
+
+Tier 1 against tier 2:
+
+| | Tier 1 | Tier 2 | |
+|---|---|---|---|
+| TTFT, document cold (11 runs) | 13.23 s | 12.07 s | -8.7% |
+| TTFT, document warm | 10.55 s | 9.22 s | -12.6% |
+| TTFT, code prompt | 4.13 s | 4.06 s | -1.9% |
+| decode, HotRod off, cold / warm / code (2 rounds) | 8.19 / 9.60 / 4.93 | 8.44 / 9.88 / 5.08 | +3%, output identical |
+| decode, HotRod 0.05, warm, median of 12 | 15.47 | 15.03 | see below |
+| decode, HotRod 0.05, cold / code, median of 12 | 13.17 / 11.6 | 12.22 / 10.55 | see below |
+| decode GPU time, split, warm (sum of roles) | 50.3 ms | 48.0 ms | -4.6% |
+| KLD, HotRod off | 0.036721 | 0.036721 | identical |
+| KLD, HotRod 0.05 | 0.0938 | 0.0927 | same within noise |
+
+**HotRod decode is not settled.** Tier 2's warm-document runs split into two
+groups: six at 15.75-15.79 tok/s (faster than any tier-1 run but one) and six
+at 13.6-14.3; tier 1 stayed at 15.0-15.9. The code prompt was slower on tier 2
+in most rounds (median 10.55 against 11.6). Switching the new kernels off did
+not explain it: with the row kernels and pair loads both off the code prompt
+gave 11.0-11.9, but in the last session tier 2 itself was the fastest build on
+every warm run (15.75-15.79 against 15.53-15.65) while that switch-off arm
+ranged 15.21-16.05. Prefill-path and word-load switch-offs were inside the
+same spread. The differences are smaller than the variance below.
+
+**A slow state that hits every build.** Some requests run with every GPU
+kernel and the CPU's command encoding about twice as slow for the whole
+request (head 6 -> 9-11 ms a token, encode 0.5 -> 1.1-1.6 ms), down to 5.6-7.4
+tok/s. Over these runs: tier 1 2 of 36 requests, tier 2 4 of 36, the
+switch-off variants 3 of 48. It is not heat: the chassis stays cool, and this
+Mac has run models for 20+ hours without slowing. The sampler (2 s, ioreg and
+vm_stat) shows no swap-ins and the same paging in slow and normal requests.
+Both CPU and GPU slowing together points at system power management; seeing
+it needs `sudo powermetrics --samplers cpu_power,gpu_power -i 500` during a
+HotRod run, which the job could not run.
+
+Goldens at 29522d7d: ornith-4, qwen36-4, gemma4-4 and inkling-nvfp4 identical
+(16 of 16); qwen4-4 mutex, code and reasoning identical, longdoc identical to
+the post-rope-fix output (the stored file still waits on a re-capture), and
+again at b0bcf47f with GPU selection on.
+
+## Fixes made for Qwen4
+
+| Commit | Change | Effect | Output |
+|---|---|---|---|
+| fe0756b6 | Staged commits stay on under HotRod for hyper-connection models | HotRod 10.0/11.4 -> 14.5/14.7 tok/s (GGUF) | HotRod output is timing-dependent by design; HotRod-off identical |
+| c11e5e45 | Fused hyper-connection gates refuse weights they cannot decode | `TINYTITAN_HC_FUSED=1` no longer stops after 2 tokens | n/a (was opt-in) |
+| 051b2436 | Each role's weight width resolved once at load | ~2 ms CPU per token less | identical |
+| 25965225 | A token's n-gram rows read concurrently | gather 1.8 -> 0.5 ms | identical |
+| 1784f0d1, 6e2ed131 | Tiled affine prefill QMM; bf16 projections batched over tokens | 1,833-token prefill 24-25 s -> 13.1 s | identical (20/20 goldens, 5 models) |
+| 9647811c | n-gram tables at Q8_0 and Q5_1 | Unsloth's more precise tables load | n/a |
+| cd4b8aff | Embed and stream broadcast in one command buffer | one GPU round trip less per token | identical |
+| 0b8a4065, 73647b1c | 8-bit fused hyper-connection gates, on for Qwen4 | +0.3-1.3% decode | identical (unit test at 4 and 8 bits, qwen4-4 golden) |
+| e023bef8, 91ae6310 | `TinyTitanRepack --snapshot-only` for GGUF imports | builds a snapshot from parts | n/a |
+| a90d8811 | `prepare_qwen4_calibrated.py`, `merge_qwen4_snapshot.py` | the builds above | n/a |
+| f7131b5f | Indexer rope over the attention's 64 rotary dims, not 128 | KLD 0.0401 -> 0.0367 | changes past 2,051 keys (longdoc) |
+| 40e9afe4 | Images for Qwen4: mRoPE in the indexer, gate opened for the family | images, checked against llama.cpp | text-only identical |
+| 5ebc9330 | GDN bf16 a/b ride the 8-bit fused input projection | 120 -> 30 dispatches a token, GDN in_proj GPU -0.7 ms | identical |
+| 4c3752fe | HotRod budget 0.05 by default on Qwen4 | KLD 0.170 -> 0.094 under plain `--hotrod` | HotRod output changes (by design) |
+| be5fc543 | Spinner for the router and head waits | +2% warm under HotRod | identical |
+| 152a7a87 | n-gram gather overlaps layer 0 | gather 0.55 -> 0.01 ms a token | identical |
+| d8b5ca81, 00612ba4 | Coarse staged commits under HotRod | warm doc +6%, cold +3%, code ~+3% (HotRod 0.05) | identical (HotRod off unaffected) |
+| 1d5dd0f1 | Prefill n-gram rows batched and overlapped; bf16 projections batched | TTFT warm 10.55 -> 9.22 s with the rows below | identical |
+| 14f73b12 | GGUF Q4_K / Q5_K / Q6_K / IQ4_XS chunks read whole words | moe phases -0.5 ms each a token, cold TTFT -2.4% | identical |
+| 5b25c45e | Opt-in MPP for the gates and n-gram value in prefill | TTFT -0.6 to -2% | changes output (KLD +0.0008); off |
+| e2b4f2ba | int8 pair loads, Qwen4 shared-expert shapes | shared expert 2.35 -> 2.02 ms a token | identical |
+| 29522d7d | Hyper-connection row layouts; bf16 inject fused | gate reads -8%, attention write -23% | identical |
+| b0bcf47f | Decode key selection on the GPU for Qwen4 | +12% at 9.2k tokens under HotRod | identical (verified 40/40) |
+
+## How to go back
+
+- Code: tag `qwen4-pre-hc8` is the tree before the fused-gate work;
+  `TINYTITAN_HC_FUSED=0` turns the gates off at run time. Every change above is
+  its own commit and reverts alone.
+- Models: the GGUF install is unchanged and still the best quality; the
+  hybrid's snapshot is its backup. The model log (`tools/model_manager.sh
+  log`) records each build, copy and deletion.
+- HotRod: plain `--hotrod` is budget 0.05 on Qwen4 since 4c3752fe;
+  `--hotrod-budget 1e30` gives the old unbounded behaviour (Arc's Max entries
+  pass it). Every decode change of 2026-12-04 has a switch:
+  `TINYTITAN_DECODE_WAIT=block`, `TINYTITAN_GDN_AB_FUSED=0`,
+  `TINYTITAN_PLE_GATHER=inline`, `TINYTITAN_DECODE_STAGES=all`.
+- Tier 2: tag `qwen4-pre-tier2` (13ded259) is the tree before it. Switches:
+  `TINYTITAN_PLE_PREFILL_GATHER=per-token` (or `sync`),
+  `TINYTITAN_BF16_PREFILL_ROWS=1`, `TINYTITAN_HC_ROWS=0` (the layout itself:
+  `TINYTITAN_HC_P1_ROWS`, `_P2_STEPS`, `_INJ`), `TINYTITAN_INT8_PAIR_LOADS=0`,
+  `TINYTITAN_QSA_GPU_SELECT=0`. The word loads have no switch; revert
+  14f73b12.
+- Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
+  captured at 4246d137. mutex, code and reasoning still pass; longdoc changes
+  with the indexer rope fix (f7131b5f) and waits on a decision to re-capture.
+  The new output stops after two lines of the raw prompt's own style, where
+  the old one answered after a stray tag; KLD, not this raw-prompt hash, is
+  the quality evidence. Ornith and Gemma 4 goldens pass after the vision work.
+- Images: `--no-mmproj`, or removing the two links in `~/.tinytitan/mmproj`,
+  serves Qwen4 text-only again.

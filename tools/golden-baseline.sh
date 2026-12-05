@@ -10,7 +10,8 @@
 #
 # Targets: ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8,
 # agentworld-4, agentworld-8, katcoder-4, katcoder-8, and the dense
-# qwen35-{2b,4b,9b}-{4,8}, inkling-4, inkling-mixed, inkling-nvfp4 and gemma4-4. The katcoder and qwen35 targets are declared whether
+# qwen35-{2b,4b,9b}-{4,8}, inkling-4, inkling-mixed, inkling-nvfp4, gemma4-4
+# and qwen4-4. The katcoder and qwen35 targets are declared whether
 # or not their install is present: a target is inert until the directory is
 # there, and release.sh demands the baseline as soon as it is.
 # Bare 4 and 8 still mean
@@ -20,6 +21,9 @@
 # hyper-connections, the PLE block and the QSA indexer, and at 8-bit it is the
 # only one exercising the affine GEMV path through them. Ornith reaches none
 # of that, so an Ornith-only baseline can pass while those kernels are wrong.
+# Qwen4 35B-A3B (qwen4-4, the Unsloth UD-Q4_K_M GGUF install) runs the same
+# architecture with GGUF K-quant experts and an IQ4_NL n-gram table, and is
+# the gate for those kernels on a Mac without the Qwen3.8 install.
 #
 # Determinism comes from greedy decoding: --temperature 0 with a fixed seed and
 # a fixed prompt. Greedy means the sampler never draws, so the only inputs are
@@ -334,7 +338,10 @@ for t in "${targets[@]+"${targets[@]}"}"; do
     # Gemma 4 26B-A4B: sandwich norms, per-expert router scales, sliding-window
     # and K=V full attention, logit softcap. No Qwen target reaches those.
     gemma4-4)   dir="gemma-4_26B_A4B_4Bit"; file="gemma-4-26b-a4b-4bit.txt"; q=4 ;;
-    *) echo "unknown target: $t (ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8, agentworld-4, agentworld-8, katcoder-4, katcoder-8, qwen35-2b-4, qwen35-2b-8, qwen35-4b-4, qwen35-4b-8, qwen35-9b-4, qwen35-9b-8, inkling-4, inkling-mixed, inkling-nvfp4, gemma4-4)" >&2
+    # Qwen4 35B-A3B from Unsloth's UD-Q4_K_M GGUF: hyper-connections, the QSA
+    # indexer and the PLE block, with K-quant experts and the IQ4_NL table.
+    qwen4-4)    dir="qwen4-35b-a3b-ud-q4_k_m"; file="qwen4-35b-a3b-ud-q4_k_m.txt"; q=4 ;;
+    *) echo "unknown target: $t (ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8, agentworld-4, agentworld-8, katcoder-4, katcoder-8, qwen35-2b-4, qwen35-2b-8, qwen35-4b-4, qwen35-4b-8, qwen35-9b-4, qwen35-9b-8, inkling-4, inkling-mixed, inkling-nvfp4, gemma4-4, qwen4-4)" >&2
        status=1; continue ;;
   esac
   model="$MODELS_DIR/$dir"

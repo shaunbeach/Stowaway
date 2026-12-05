@@ -361,6 +361,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Buffers waited on through `inklingSpinner`, whose timestamps and error
     /// state are read once they are certainly complete.
     var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// The same low-latency wait in the shared decode loop, for the router
+    /// readback of every layer and the head: hyper-connection families
+    /// (Qwen4) by default, any family under `TINYTITAN_DECODE_WAIT=spin`,
+    /// none under `block`. Keys are the layer index, plus `numLayers` for
+    /// the head.
+    let decodeSpinner: CompletionSpinner?
+    /// Buffers waited on through `decodeSpinner`, settled at the next wait.
+    var decodeSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// Where the decode n-gram gather runs (`beginPLEGather`), and the one in
+    /// flight.
+    let pleGatherQueue = DispatchQueue(label: "stowaway.ple-gather", qos: .userInitiated)
+    var pendingPLEGather: PLEGatherTicket?
+    /// How long the current prefill chunk's n-gram layer waited for its rows.
+    var plePrefillWaitNanos: UInt64 = 0
     // Inkling 2 Prefill Buffers
     var inklingPrefillChunkCapacity: Int = 0
     var inklingPrefillBlocks: MTLBuffer?
@@ -415,6 +429,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var prefillMRoPEChunk: MRoPEChunkPositions?
     /// Reused `SIMD4<Int32>` position buffer for vision prefill chunks.
     var prefillMRoPEBuffer: MTLBuffer?
+    /// While a prompt with images is prefilled on a sparse-attention model:
+    /// each indexer block's first-member mRoPE position, by block number.
+    var qsaVisionBlockPositions: MTLBuffer?
     /// Per-slot distance between a token's rotary position and its KV index,
     /// left by a vision prefill (an image's grid advances the position by
     /// max(h, w), not h * w). Zero for any text-only sequence.
@@ -507,12 +524,18 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// code, cache at --ram 10): off 0.030 / 0.026, 1 0.033 / 0.029, 2 0.037
     /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
     /// at 2; HotRod gains that install little speed (decode is GPU-bound in
-    /// the IQ kernels), so it is best run without. Families not yet measured
-    /// keep the former unbounded budget.
+    /// the IQ kernels), so it is best run without. Qwen4 35B-A3B (the
+    /// hyper-connection build of the Qwen3.8 family) takes 0.05: KLD against
+    /// Unsloth's Q8_0 (4 x 4,096 tokens) 0.097 on the UD-Q4_K_M install
+    /// against 0.170 unbounded and 0.040 off, for 14.9 against 15.2 tok/s on
+    /// a warm document (docs/qwen4.md, 2026-12-04). Families not yet measured
+    /// keep the former unbounded budget; `--hotrod-budget 1e30` restores it.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
-                                    nvfp4Experts: Bool = false) -> Float {
+                                    nvfp4Experts: Bool = false,
+                                    hyperConnections: Bool = false) -> Float {
         switch family {
         case .inkling2: return nvfp4Experts ? 2 : (attentionBits >= 8 ? 1 : 0.25)
+        case .qwen38flash where hyperConnections: return 0.05
         default: return 1e30
         }
     }
@@ -579,7 +602,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodBudget = runtimeConfiguration.hotrodBudget
             ?? Self.defaultHotRodBudget(for: model.config.family,
                                         attentionBits: model.qoProjectionWeightBits,
-                                        nvfp4Experts: nvfp4Layers.contains(true))
+                                        nvfp4Experts: nvfp4Layers.contains(true),
+                                        hyperConnections: model.config.hyperConnections.enabled)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
@@ -849,6 +873,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                              config: cfg.sparseIndexer,
                              budget: Self.qsaBudget(cfg.sparseIndexer),
                              ropeTheta: Float(cfg.fullRopeTheta),
+                             rotaryDim: QSAIndexer.rotaryDim(for: cfg),
                              capacity: maxContext,
                              weightBits: model.qsaIndexerWeightBits)
             : nil
@@ -873,7 +898,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     ?? model.directoryURL.appendingPathComponent(
                         Qwen38FlashTensors.ngramTableFile).path,
                 rowDim: constants.pleHeadDim,
-                rowCount: constants.tableRowCount)
+                rowCount: constants.tableRowCount,
+                format: try constants.tableRowFormat())
             self.pleBlock = try PLEBlock(
                 context: context,
                 dim: cfg.hiddenSize,
@@ -1141,6 +1167,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingAttnPartials = nil
             self.inklingSpinner = nil
         }
+        let spinDecode = CompletionSpinner.forcedOn
+            || (CompletionSpinner.enabled && cfg.hyperConnections.enabled)
+        self.decodeSpinner = cfg.family != .inkling2 && spinDecode
+            ? CompletionSpinner(device: ctx.device, keys: cfg.numLayers + 1) : nil
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
                 length: Self.mtpChunkCapacity * MemoryLayout<UInt32>.stride,

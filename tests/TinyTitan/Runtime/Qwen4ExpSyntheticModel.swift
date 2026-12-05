@@ -33,6 +33,9 @@ struct Qwen4ExpSyntheticModel {
     var indexerRatio: Int = 4
     var ngramSize: Int = 3
     var headsPerNgram: Int = 8
+    /// Write the n-gram table as IQ4_NL blocks (`table_dtype: iq4_nl`), as a
+    /// GGUF import installs Qwen4's; needs `pleHeadDim` a multiple of 32.
+    var iq4NLTable = false
     let groupSize = 64
     let convKernel = 4
 
@@ -192,8 +195,22 @@ struct Qwen4ExpSyntheticModel {
                   "eos_token_id": vocab - 1, "ngram_size": ngramSize,
                   "heads_per_ngram": headsPerNgram, "ple_n_heads": pleHeads,
                   "ple_head_dim": pleHeadDim, "table_file": "ngram_table.bin",
-                  "table_dtype": "float16"],
+                  "table_dtype": iq4NLTable ? "iq4_nl" : "float16"],
                  to: dir + "/ple_constants.json")
+        if iq4NLTable {
+            precondition(pleHeadDim % 32 == 0, "IQ4_NL rows are whole 32-value blocks")
+            // Per block an fp16 scale (levels reach +-127, so ~0.0008 keeps
+            // values near +-0.1) and sixteen bytes of random 4-bit indices.
+            var blocks: [UInt8] = []
+            blocks.reserveCapacity(total * pleHeadDim / 32 * 18)
+            for _ in 0..<(total * pleHeadDim / 32) {
+                let scale = Float16(0.0005 + rng.uniform() * 0.0005).bitPattern
+                blocks += [UInt8(scale & 0xFF), UInt8(scale >> 8)]
+                for _ in 0..<16 { blocks.append(UInt8(truncatingIfNeeded: rng.next())) }
+            }
+            try Data(blocks).write(to: URL(fileURLWithPath: dir + "/ngram_table.bin"))
+            return
+        }
         var table = [UInt8](repeating: 0, count: total * pleHeadDim * 2)
         table.withUnsafeMutableBytes { raw in
             let halves = raw.bindMemory(to: Float16.self)

@@ -187,28 +187,56 @@ extension RealForwardRunner {
             // cannot read it. One GEMV per row instead; block_inject is four
             // rows, so there is little batching to lose.
             if weights.isBF16 {
-                let halfBytes = MemoryLayout<Float16>.stride
-                for row in 0..<tokens {
-                    try bf16Projection.encode(
-                        commandBuffer: commandBuffer,
-                        weights: weights.weights,
-                        weightsOffset: weights.weightsOffset,
-                        x: x, xOffset: row * columns * halfBytes,
-                        y: y, yOffset: row * rows * halfBytes,
-                        m: UInt32(rows), n: UInt32(columns))
-                }
+                // Same arithmetic per row as `encode`, in one dispatch.
+                try bf16Projection.encodeTokens(
+                    commandBuffer: commandBuffer,
+                    weights: weights.weights,
+                    weightsOffset: weights.weightsOffset,
+                    x: x, y: y,
+                    m: UInt32(rows), n: UInt32(columns),
+                    tokenCount: tokens)
                 return
             }
-            try prefillQMM.encode(commandBuffer: commandBuffer,
-                                  weights: weights.weights,
-                                  weightsOffset: weights.weightsOffset,
-                                  scales: weights.scales,
-                                  scalesOffset: weights.scalesOffset,
-                                  biases: weights.biases,
-                                  biasesOffset: weights.biasesOffset,
-                                  x: x, y: y,
-                                  t: tokens, n: rows, k: columns)
+            try encodeGatePrefillGEMM(commandBuffer: commandBuffer,
+                                      weights: weights.weights,
+                                      weightsOffset: weights.weightsOffset,
+                                      scales: weights.scales,
+                                      scalesOffset: weights.scalesOffset,
+                                      biases: weights.biases,
+                                      biasesOffset: weights.biasesOffset,
+                                      x: x, y: y,
+                                      t: tokens, n: rows, k: columns)
         }
+    }
+
+    /// `TINYTITAN_PREFILL_GATES_MPP=1` sends the hyper-connection gates' and
+    /// the n-gram block's affine prefill GEMMs to the MPP tensor kernel the
+    /// attention projections already use (same width: these weights are the
+    /// attention slot's). The tensor kernel sums in its own order, so the
+    /// output is not bit-identical to the simdgroup QMM: opt-in until its
+    /// quality has been compared and the user has agreed.
+    static let prefillGatesMPP =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_GATES_MPP"] == "1"
+
+    func encodeGatePrefillGEMM(commandBuffer: MTLCommandBuffer,
+                               weights: MTLBuffer, weightsOffset: Int,
+                               scales: MTLBuffer, scalesOffset: Int,
+                               biases: MTLBuffer, biasesOffset: Int,
+                               x: MTLBuffer, y: MTLBuffer,
+                               t: Int, n: Int, k: Int) throws {
+        if Self.prefillGatesMPP, t >= 32, let mpp = prefillMPPAffineInt4 {
+            let path = try mpp.encode(commandBuffer: commandBuffer,
+                                      weights: weights, weightsOffset: weightsOffset,
+                                      scales: scales, scalesOffset: scalesOffset,
+                                      biases: biases, biasesOffset: biasesOffset,
+                                      x: x, y: y, m: t, n: n, k: k)
+            if path == .affineThreadgroupF16 { return }
+        }
+        try prefillQMM.encode(commandBuffer: commandBuffer,
+                              weights: weights, weightsOffset: weightsOffset,
+                              scales: scales, scalesOffset: scalesOffset,
+                              biases: biases, biasesOffset: biasesOffset,
+                              x: x, y: y, t: t, n: n, k: k)
     }
 
     /// Residual -> block input, for a prefill chunk of `tokens` rows.
@@ -354,8 +382,9 @@ extension RealForwardRunner {
     /// it should be made against this as the reference.
     /// Decode key selection on the GPU (qsa_select_decode) instead of a
     /// CPU sort behind a command-buffer round trip per full-attention layer.
-    /// Off until verified: TINYTITAN_QSA_GPU_SELECT=1 turns it on, =verify runs
-    /// both and reports any mask difference.
+    /// On per model in the profile table (Qwen4 since 2026-12-05, after
+    /// =verify matched on a 9k-token prompt): TINYTITAN_QSA_GPU_SELECT=1 or 0
+    /// overrides it, =verify runs both and reports any mask difference.
     var qsaGPUSelectEnabled: Bool { profile.qsaGPUSelect }
     static let qsaSelectVerifyFlag = ProcessInfo.processInfo.environment["TINYTITAN_QSA_GPU_SELECT"] == "verify"
     var qsaSelectVerify: Bool { Self.qsaSelectVerifyFlag }
@@ -366,8 +395,10 @@ extension RealForwardRunner {
                                  out: MTLBuffer,
                                  layer: Int,
                                  position: Int,
+                                 slot: Int = 0,
                                  eps: Float) throws -> MTLBuffer? {
         guard let indexer = qsaIndexer else { return nil }
+        let ropeOffset = ropePositionOffset(slot: slot)
         let weights = try indexerWeights(layer: layer)
         let selecting = qsaSelectionNeeded(layer: layer, position: position)
         guard selecting else {
@@ -380,7 +411,7 @@ extension RealForwardRunner {
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             return nil
         }
         let gpuSelect = qsaGPUSelectEnabled && indexer.canSelectOnGPU
@@ -394,11 +425,11 @@ extension RealForwardRunner {
                                           eps: eps)
             try indexer.encodeAppendKey(commandBuffer: passthrough, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.entry_append")
             try indexer.encodeScores(commandBuffer: passthrough, hidden: out,
                                      weights: weights, layer: layer,
-                                     position: position, eps: eps)
+                                     position: position, ropeOffset: ropeOffset, eps: eps)
             try rotate(&passthrough, role: "qsa.scores")
             let mask = try indexer.encodeSelectKeys(commandBuffer: passthrough,
                                                     visibleKeys: position + 1)
@@ -414,10 +445,10 @@ extension RealForwardRunner {
             // crossing the boundary later must not find holes behind it.
             try indexer.encodeAppendKey(commandBuffer: cb, hidden: out,
                                         weights: weights, layer: layer,
-                                        position: position, eps: eps)
+                                        position: position, ropeOffset: ropeOffset, eps: eps)
             try indexer.encodeScores(commandBuffer: cb, hidden: out,
                                      weights: weights, layer: layer,
-                                     position: position, eps: eps)
+                                     position: position, ropeOffset: ropeOffset, eps: eps)
             if gpuSelect {
                 _ = try indexer.encodeSelectKeys(commandBuffer: cb,
                                                  visibleKeys: position + 1)
@@ -518,9 +549,48 @@ extension RealForwardRunner {
 /// Fills the indexer's caches for a prefill chunk, so decode can cross the
 /// dense-exact boundary later without finding holes behind it.
 extension RealForwardRunner {
+    /// One indexer projection over a prefill chunk's contiguous rows.
+    ///
+    /// A promoted (bf16) projection has no scales or biases, and the
+    /// quantized QMM cannot read one: it would take the first k bytes of each
+    /// 2k-byte bf16 row as 8-bit codes and multiply by scales read from
+    /// offset 0. `prepare_qwen38.py` promotes index_q_proj and index_k_proj
+    /// exactly that way for an 8-bit build, and decode already branches on
+    /// dtype. bf16 rows take one batched dispatch, bit-identical per token to
+    /// the per-row GEMV that `TINYTITAN_BF16_PREFILL_ROWS=1` restores.
+    func encodeIndexerProjection(commandBuffer: MTLCommandBuffer, view: TensorView,
+                                 x: MTLBuffer, y: MTLBuffer, yOffset: Int = 0,
+                                 rows: Int, columns: Int, count: Int) throws {
+        if view.dtype == 1, !Self.bf16PrefillPerRow {
+            try bf16Projection.encodeTokens(
+                commandBuffer: commandBuffer,
+                weights: view.buffer, weightsOffset: Int(view.offset),
+                x: x, y: y, yOffset: yOffset,
+                m: UInt32(rows), n: UInt32(columns), tokenCount: count)
+        } else if view.dtype == 1 {
+            let half = MemoryLayout<Float16>.stride
+            for row in 0..<count {
+                try bf16Projection.encode(
+                    commandBuffer: commandBuffer,
+                    weights: view.buffer, weightsOffset: Int(view.offset),
+                    x: x, xOffset: row * columns * half,
+                    y: y, yOffset: yOffset + row * rows * half,
+                    m: UInt32(rows), n: UInt32(columns))
+            }
+        } else {
+            try prefillQMM.encode(commandBuffer: commandBuffer,
+                                  weights: view.buffer, weightsOffset: Int(view.offset),
+                                  scales: view.buffer, scalesOffset: Int(view.scaleOffset),
+                                  biases: view.buffer, biasesOffset: Int(view.biasOffset),
+                                  x: x, y: y, yOffset: yOffset,
+                                  t: count, n: rows, k: columns)
+        }
+    }
+
     func encodeQSAPrefill(cb: inout MTLCommandBuffer,
                           blockInput: MTLBuffer,
                           layer: Int, startPosition: Int, tokens: Int,
+                          slot: Int = 0,
                           eps: Float) throws -> QSASelection? {
         guard let indexer = qsaIndexer,
               cfg.fullAttentionLayerMask[layer] == 1 else { return nil }
@@ -529,45 +599,18 @@ extension RealForwardRunner {
         let destination = try indexer.rawKeyDestination(
             layer: layer, startPosition: startPosition)
         let key = weights.keyProjection
-        // A promoted projection has no scales or biases, and the quantized QMM
-        // cannot read one: it would take the first k bytes of each 2k-byte bf16
-        // row as 8-bit codes and multiply by scales read from offset 0.
-        // `prepare_qwen38.py` promotes index_q_proj and index_k_proj exactly
-        // that way for an 8-bit build, and decode already branches on dtype.
-        // One GEMV per row, the same shape the hyper-connection prefill
-        // projections use.
-        if key.dtype == 1 {
-            let half = MemoryLayout<Float16>.stride
-            let columns = Int(key.shape.1)
-            let rows = indexer.headDim
-            for row in 0..<tokens {
-                try bf16Projection.encode(
-                    commandBuffer: commandBuffer,
-                    weights: key.buffer, weightsOffset: Int(key.offset),
-                    x: blockInput, xOffset: row * columns * half,
-                    y: destination.buffer,
-                    yOffset: destination.offset + row * rows * half,
-                    m: UInt32(rows), n: UInt32(columns))
-            }
-        } else {
-            try prefillQMM.encode(commandBuffer: commandBuffer,
-                                  weights: key.buffer,
-                                  weightsOffset: Int(key.offset),
-                                  scales: key.buffer,
-                                  scalesOffset: Int(key.scaleOffset),
-                                  biases: key.buffer,
-                                  biasesOffset: Int(key.biasOffset),
-                                  x: blockInput,
-                                  y: destination.buffer,
-                                  yOffset: destination.offset,
-                                  t: tokens,
-                                  n: indexer.headDim,
-                                  k: Int(key.shape.1))
-        }
+        // Promoted (bf16) or quantized: `encodeIndexerProjection` says why
+        // the two cannot share the QMM.
+        try encodeIndexerProjection(commandBuffer: commandBuffer, view: key,
+                                    x: blockInput, y: destination.buffer,
+                                    yOffset: destination.offset,
+                                    rows: indexer.headDim, columns: Int(key.shape.1),
+                                    count: tokens)
+        let ropePositions = qsaRopePositions(slot: slot)
         try indexer.encodePoolPrefill(commandBuffer: commandBuffer,
                                       weights: weights, layer: layer,
                                       startPosition: startPosition,
-                                      tokens: tokens, eps: eps)
+                                      tokens: tokens, eps: eps, rope: ropePositions)
 
         // Nothing to choose while the chunk's longest query still sees
         // everything, so no scoring pass and no barrier.
@@ -579,29 +622,11 @@ extension RealForwardRunner {
             commandBuffer: commandBuffer, blockInput: blockInput,
             weights: weights, layer: layer,
             startPosition: startPosition, tokens: tokens, eps: eps,
+            rope: ropePositions,
             project: { cb, view, x, y, rows, columns, count in
                 // Same promoted-projection branch as the key path above.
-                if view.dtype == 1 {
-                    let half = MemoryLayout<Float16>.stride
-                    for row in 0..<count {
-                        try self.bf16Projection.encode(
-                            commandBuffer: cb,
-                            weights: view.buffer, weightsOffset: Int(view.offset),
-                            x: x, xOffset: row * columns * half,
-                            y: y, yOffset: row * rows * half,
-                            m: UInt32(rows), n: UInt32(columns))
-                    }
-                    return
-                }
-                try self.prefillQMM.encode(commandBuffer: cb,
-                                           weights: view.buffer,
-                                           weightsOffset: Int(view.offset),
-                                           scales: view.buffer,
-                                           scalesOffset: Int(view.scaleOffset),
-                                           biases: view.buffer,
-                                           biasesOffset: Int(view.biasOffset),
-                                           x: x, y: y,
-                                           t: count, n: rows, k: columns)
+                try self.encodeIndexerProjection(commandBuffer: cb, view: view, x: x, y: y,
+                                                 rows: rows, columns: columns, count: count)
             })
         // The selection is a host computation over the scores, so the chunk's
         // command buffer has to land first. The same barrier the routed MoE
@@ -647,6 +672,78 @@ extension RealForwardRunner {
         try table.gather(rows: rows, into: ple.embedding.contents())
     }
 
+    /// `TINYTITAN_BF16_PREFILL_ROWS=1` encodes the bf16 indexer and n-gram
+    /// projections of a prefill chunk one row at a time, as before, for an
+    /// A/B: on Qwen4's GGUF install `index_k_proj`, `index_q_proj` and
+    /// `ple.key_proj` are bf16, one dispatch per prompt token each. The
+    /// batched kernel's per-token arithmetic is the single-row kernel's.
+    static let bf16PrefillPerRow =
+        ProcessInfo.processInfo.environment["TINYTITAN_BF16_PREFILL_ROWS"] == "1"
+
+    /// `TINYTITAN_PLE_PREFILL_GATHER=per-token` gathers a prefill chunk one
+    /// token at a time, as before; `=sync` batched but before the layers;
+    /// unset, batched and overlapping the layers ahead of the n-gram layer.
+    /// The bytes are the same every way.
+    static let plePrefillGatherMode =
+        ProcessInfo.processInfo.environment["TINYTITAN_PLE_PREFILL_GATHER"] ?? "async"
+    static var plePrefillGatherBatched: Bool { plePrefillGatherMode != "per-token" }
+    static var plePrefillGatherAsync: Bool { plePrefillGatherMode == "async" }
+
+    /// `TINYTITAN_PLE_GATHER=inline` keeps the decode gather on the decode
+    /// thread, as before; the rows and their bytes are the same either way.
+    static let pleGatherAsync =
+        ProcessInfo.processInfo.environment["TINYTITAN_PLE_GATHER"] != "inline"
+
+    /// Starts this token's n-gram gather on `pleGatherQueue` and returns at
+    /// once. The rows depend only on token ids, so they are known before any
+    /// layer runs, and nothing reads them until the n-gram layer (layer 2 on
+    /// Qwen4): the reads (~0.5 ms of SSD latency a token, done inline) then
+    /// overlap layers 0 and 1. `finishPLEGather` waits for them before that
+    /// layer's block is encoded, so the GPU never sees a half-written row.
+    func beginPLEGather(token: Int32) throws {
+        guard let ple = pleBlock, let hash = pleHash, let table = ngramTable
+        else { return }
+        // A gather left by a failed step must land before this one starts
+        // writing the same buffer; its error belonged to that step.
+        _ = try? finishPLEGather()
+        pleContext.insert(token, at: 0)
+        if pleContext.count > hash.ngramSize {
+            pleContext.removeLast(pleContext.count - hash.ngramSize)
+        }
+        let rows = hash.rows(context: pleContext)
+        // The block's input buffer outlives the gather: the runner owns it
+        // and waits on the ticket before reusing or reading it.
+        nonisolated(unsafe) let destination = ple.embedding.contents()
+        startPLEGather { try table.gather(rows: rows, into: destination) }
+    }
+
+    /// Waits for the gather `beginPLEGather` (or a prefill chunk's) started,
+    /// if any, and rethrows its failure. Returns how long it waited, for the
+    /// caller's counter.
+    @discardableResult
+    func finishPLEGather() throws -> UInt64 {
+        guard let ticket = pendingPLEGather else { return 0 }
+        pendingPLEGather = nil
+        let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        try ticket.wait()
+        return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0
+    }
+
+    /// Runs `body` on `pleGatherQueue` behind a ticket `finishPLEGather`
+    /// waits on.
+    func startPLEGather(_ body: @escaping @Sendable () throws -> Void) {
+        let ticket = PLEGatherTicket()
+        pleGatherQueue.async {
+            do {
+                try body()
+                ticket.finish(nil)
+            } catch {
+                ticket.finish(error)
+            }
+        }
+        pendingPLEGather = ticket
+    }
+
     /// Rewinds the n-gram block's carried state after a speculative pass whose
     /// rows were not all accepted.
     func rewindPLE(acceptedRows: Int, passRows: Int) {
@@ -662,6 +759,7 @@ extension RealForwardRunner {
     /// the token context it hashes. Leaving either in place would let one
     /// prompt's trailing n-grams open the next one.
     func resetPLEState() {
+        _ = try? finishPLEGather()
         pleContext.removeAll(keepingCapacity: true)
         pleBlock?.resetState()
     }
@@ -671,6 +769,7 @@ extension RealForwardRunner {
                          layer: Int, position: Int, eps: Float) throws {
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
+        totalGatherNanos &+= try finishPLEGather()
         if activationDumpActive(position: position) {
             dumpActivation("L\(layer)_ple_pre", hidden, count: residualWidth, position: position)
         }
@@ -694,7 +793,34 @@ extension RealForwardRunner {
     func gatherPLERowsPrefill(tokens: ArraySlice<Int32>) throws {
         guard let ple = pleBlock, let hash = pleHash, let table = ngramTable
         else { return }
-        let rowBytes = hash.headCount * table.rowBytes
+        // The gathered (fp16) width, not the table's on-disk row: an IQ4_NL
+        // row is 72 bytes on disk and 256 once decoded.
+        let rowBytes = hash.headCount * table.gatheredRowBytes
+        if Self.plePrefillGatherBatched {
+            // Every row of the chunk first (the context walk is the same),
+            // then one gather: the rows land where the loop below puts them.
+            var rows: [UInt32] = []
+            rows.reserveCapacity(tokens.count * hash.headCount)
+            for token in tokens {
+                pleContext.insert(token, at: 0)
+                if pleContext.count > hash.ngramSize {
+                    pleContext.removeLast(pleContext.count - hash.ngramSize)
+                }
+                rows.append(contentsOf: hash.rows(context: pleContext))
+            }
+            if Self.plePrefillGatherAsync, activationDumpDirectory == nil {
+                // Nothing reads the rows before the n-gram layer (layer 2 on
+                // Qwen4), so the reads overlap layers 0 and 1 the way the
+                // decode gather does; `encodePLEPrefill` waits for them.
+                _ = try? finishPLEGather()
+                nonisolated(unsafe) let destination = ple.embedding.contents()
+                let chunkRows = rows
+                startPLEGather { try table.gatherMany(rows: chunkRows, into: destination) }
+                return
+            }
+            try table.gatherMany(rows: rows, into: ple.embedding.contents())
+            return
+        }
         for (index, token) in tokens.enumerated() {
             pleContext.insert(token, at: 0)
             if pleContext.count > hash.ngramSize {
@@ -712,6 +838,7 @@ extension RealForwardRunner {
                           layer: Int, tokens: Int, eps: Float) throws {
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
+        plePrefillWaitNanos &+= try finishPLEGather()
         let weights = PLEBlock.Weights(
             keyProj: projection(try model.pleKeyProj(layer: layer)),
             valueProj: projection(try model.pleValueProj(layer: layer)),
@@ -725,6 +852,13 @@ extension RealForwardRunner {
             [self] cb, proj, x, y, rows, columns, count in
             // Same reason as the hyper-connection gate: a promoted projection
             // has no scales or biases for the batched QMM to read.
+            if proj.isBF16, !Self.bf16PrefillPerRow {
+                try bf16Projection.encodeTokens(
+                    commandBuffer: cb,
+                    weights: proj.weights, weightsOffset: proj.weightsOffset,
+                    x: x, y: y, m: UInt32(rows), n: UInt32(columns), tokenCount: count)
+                return
+            }
             if proj.isBF16 {
                 let halfBytes = MemoryLayout<Float16>.stride
                 for row in 0..<count {
@@ -738,15 +872,15 @@ extension RealForwardRunner {
                 }
                 return
             }
-            try prefillQMM.encode(commandBuffer: cb,
-                                  weights: proj.weights,
-                                  weightsOffset: proj.weightsOffset,
-                                  scales: proj.scales,
-                                  scalesOffset: proj.scalesOffset,
-                                  biases: proj.biases,
-                                  biasesOffset: proj.biasesOffset,
-                                  x: x, y: y,
-                                  t: count, n: rows, k: columns)
+            try encodeGatePrefillGEMM(commandBuffer: cb,
+                                      weights: proj.weights,
+                                      weightsOffset: proj.weightsOffset,
+                                      scales: proj.scales,
+                                      scalesOffset: proj.scalesOffset,
+                                      biases: proj.biases,
+                                      biasesOffset: proj.biasesOffset,
+                                      x: x, y: y,
+                                      t: count, n: rows, k: columns)
         }
     }
 

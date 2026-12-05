@@ -264,7 +264,8 @@ public struct ModelSessionPlan: Sendable {
         let family = try ManifestReader.peekIdentity(directoryURL: modelDirectory).family
         return ServerReasoningProfile(family: family,
                                       thinkingMode: thinkingMode,
-                                      reasoningEffort: reasoningEffort)
+                                      reasoningEffort: reasoningEffort,
+                                      control: family.reasoningControl(forInstall: modelDirectory))
     }
 
     public func previewFacts(modelIDOverride: String? = nil) throws -> ModelSessionFacts {
@@ -273,7 +274,8 @@ public struct ModelSessionPlan: Sendable {
         // Fail a lazy-load server at launch, not on the first request, when
         // the installed family's template defines no effort levels.
         try family.validateReasoning(thinkingMode: thinkingMode,
-                                     effort: reasoningEffort)
+                                     effort: reasoningEffort,
+                                     install: modelDirectory)
         let defaultModelID = ServerModelIdentity.apiModelID(
             manifestModelID: identity.modelID,
             family: family,

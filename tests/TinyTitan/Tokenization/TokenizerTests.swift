@@ -254,16 +254,20 @@ struct TokenizerTests {
         }
     }
 
-    @Test("Structured markers must remain literal ByteLevel barriers")
-    func structuredMarkerContract() {
+    /// The structured markers must stream as text. A tokenizer that flags
+    /// them special -- Qwen4's flags `<think>`, `<tool_call>` and the tool
+    /// response markers -- is read with them literal rather than refused,
+    /// so the barrier holds by construction.
+    @Test("Structured markers flagged special are read as literal ByteLevel barriers")
+    func structuredMarkerContract() throws {
         var added = tok.byteLevelDecoderConfiguration.addedTokens
         added[tok.toolCallStartID] = .init(content: "<tool_call>", special: true)
-        let incompatible = GFByteLevelDecoderConfiguration(addedTokens: added)
-        #expect(throws: GFTokenizerError.self) {
-            _ = try GFTokenizer(
-                tokenizer: tok.tokenizer,
-                byteLevelDecoderConfiguration: incompatible)
-        }
+        let flagged = GFByteLevelDecoderConfiguration(addedTokens: added)
+        let read = try GFTokenizer(tokenizer: tok.tokenizer,
+                                   byteLevelDecoderConfiguration: flagged)
+        #expect(read.byteLevelDecoderConfiguration.addedTokens[read.toolCallStartID]?.special == false)
+        var detok = GFDetokenizer(tokenizer: read)
+        #expect(try detok.push(read.toolCallStartID) + detok.flush() == "<tool_call>")
     }
 
     // MARK: - Helpers
