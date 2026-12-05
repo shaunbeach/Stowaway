@@ -275,8 +275,9 @@ HotRod run, which the job could not run.
 
 Goldens at 29522d7d: ornith-4, qwen36-4, gemma4-4 and inkling-nvfp4 identical
 (16 of 16); qwen4-4 mutex, code and reasoning identical, longdoc identical to
-the post-rope-fix output (the stored file still waits on a re-capture), and
-again at b0bcf47f with GPU selection on.
+the post-rope-fix output, and again at b0bcf47f with GPU selection on. The
+longdoc file was re-captured at the merge into main (3b7efc21); all four
+qwen4-4 prompts pass against it.
 
 ## Fixes made for Qwen4
 
@@ -326,10 +327,11 @@ again at b0bcf47f with GPU selection on.
   `TINYTITAN_QSA_GPU_SELECT=0`. The word loads have no switch; revert
   14f73b12.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
-  captured at 4246d137. mutex, code and reasoning still pass; longdoc changes
-  with the indexer rope fix (f7131b5f) and waits on a decision to re-capture.
+  captured at 4246d137, and longdoc again at 3b7efc21 (agreed 2026-12-05),
+  because the indexer rope fix (f7131b5f, KLD 0.0401 -> 0.0367) changes it.
   The new output stops after two lines of the raw prompt's own style, where
   the old one answered after a stray tag; KLD, not this raw-prompt hash, is
-  the quality evidence. Ornith and Gemma 4 goldens pass after the vision work.
+  the quality evidence. To compare against the old file: `git show
+  4246d137:"benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m-longdoc.txt"`. Ornith and Gemma 4 goldens pass after the vision work.
 - Images: `--no-mmproj`, or removing the two links in `~/.tinytitan/mmproj`,
   serves Qwen4 text-only again.
