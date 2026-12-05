@@ -60,6 +60,9 @@
 #              eighths of this Mac's physical memory is warned about, not refused
 #   --context <n|native|max> native 262144, or 524288/1048576 with --yarn
 #   --kv <4|8|16>   KV-cache precision (default 8)
+#   --no-mmproj     text only: skip the vision projector a model would load from
+#              ~/.tinytitan/mmproj. Under a --ram target its memory (0.84 GB for
+#              Qwen4) goes to the expert cache instead
 #   --yarn          enable YaRN context scaling
 #   --port <n>      default 8080 (TINYTITAN_PORT overrides)
 #   --concurrency <n>  generations served at once through one model (default 1:
@@ -192,6 +195,7 @@ CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
 CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
 HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
+NO_MMPROJ=0
 REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
 # --web: after the server is up, hand the terminal over to TinyTitan's own
 # DeepSeek Harness, which opens a prompt box in the default browser. It is a
@@ -281,6 +285,7 @@ while [[ $# -gt 0 ]]; do
     --reasoning-budget-message)
       [[ $# -ge 2 ]] || { echo "--reasoning-budget-message needs a value" >&2; exit 2; }
       REASONING_BUDGET_MESSAGE="$2"; REASONING_BUDGET_MESSAGE_SET=1; shift 2 ;;
+    --no-mmproj) NO_MMPROJ=1; shift ;;
     --memory)   MEMORY=1; shift ;;
     --web)      WEB=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
@@ -1200,6 +1205,11 @@ if (( HOTROD )); then
     server_cmd+=(--hotrod-budget "$HOTROD_BUDGET")
     runtime_note="$runtime_note (budget $HOTROD_BUDGET)"
   fi
+fi
+
+if (( NO_MMPROJ )); then
+  server_cmd+=(--no-mmproj)
+  runtime_note="$runtime_note | text only (no vision projector)"
 fi
 
 # Thinking budget (llama.cpp's --reasoning-budget): off unless asked for; a
