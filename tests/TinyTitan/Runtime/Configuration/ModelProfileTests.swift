@@ -130,7 +130,12 @@ import TinyTitanRepackCore
         for id in ["qwen4-35b-a3b", "qwen4-35b-a3b-ud-q4_k_m"] {
             let q4 = ModelProfile.resolve(modelID: id, family: .qwen38flash, weightBits: 4, environment: [:])
             #expect(q4.isTabled && q4.hcFused, "\(id)")
+            // GPU key selection too (verified against the CPU sort, 2026-12-05).
+            #expect(q4.qsaGPUSelect, "\(id)")
         }
+        let q4cpu = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
+                                         environment: ["TINYTITAN_QSA_GPU_SELECT": "0"])
+        #expect(!q4cpu.qsaGPUSelect)
         let q4off = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
                                          environment: ["TINYTITAN_HC_FUSED": "0"])
         #expect(!q4off.hcFused)

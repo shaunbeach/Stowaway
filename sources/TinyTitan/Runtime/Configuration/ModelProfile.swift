@@ -181,10 +181,16 @@ public struct ModelProfile: Sendable, Equatable {
         // on (2026-12-04): their int4/int8 kernels are bit-identical to the
         // composed path (HyperConnectionTests; qwen4-4 golden identical) and
         // measured +0.3-1.3% decode on the C1-style build with HotRod.
-        // TINYTITAN_HC_FUSED=0 restores the composed path.
+        // TINYTITAN_HC_FUSED=0 restores the composed path. Decode key
+        // selection on the GPU on (2026-12-05): TINYTITAN_QSA_GPU_SELECT=verify
+        // matched the CPU selection on all 40 checks of a 9,223-token prompt,
+        // and HotRod-off output was the same text; under HotRod that prompt
+        // decoded 10.55-10.91 tok/s against 9.30-10.06 on the CPU (3 rounds,
+        // the router stage 14 -> 2.6 ms a token). TINYTITAN_QSA_GPU_SELECT=0
+        // restores the CPU sort.
         Key("qwen4-35b-a3b", 4): (9 << 30, 1, 4_096,
                                   GenerationDefaults.qwen38Thinking,
-                                  true, true, true, false, true),
+                                  true, true, true, true, true),
         Key("flint-40b-a2.5b", 4): (9 << 30, 1, 4_096,
                                     GenerationDefaults.Sampling(temperature: 0.6, topK: GenerationDefaults.topK, topP: 0.95),
                                     true, true, false, false, true),

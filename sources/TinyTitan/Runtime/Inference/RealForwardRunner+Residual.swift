@@ -382,8 +382,9 @@ extension RealForwardRunner {
     /// it should be made against this as the reference.
     /// Decode key selection on the GPU (qsa_select_decode) instead of a
     /// CPU sort behind a command-buffer round trip per full-attention layer.
-    /// Off until verified: TINYTITAN_QSA_GPU_SELECT=1 turns it on, =verify runs
-    /// both and reports any mask difference.
+    /// On per model in the profile table (Qwen4 since 2026-12-05, after
+    /// =verify matched on a 9k-token prompt): TINYTITAN_QSA_GPU_SELECT=1 or 0
+    /// overrides it, =verify runs both and reports any mask difference.
     var qsaGPUSelectEnabled: Bool { profile.qsaGPUSelect }
     static let qsaSelectVerifyFlag = ProcessInfo.processInfo.environment["TINYTITAN_QSA_GPU_SELECT"] == "verify"
     var qsaSelectVerify: Bool { Self.qsaSelectVerifyFlag }
