@@ -42,6 +42,10 @@ final class HyperConnection {
     private let psoReadPhase1: MTLComputePipelineState?
     private let psoReadPhase2: MTLComputePipelineState?
     private let psoInject: MTLComputePipelineState?
+    private let psoReadPhase1Rows: MTLComputePipelineState?
+    private let psoReadPhase2Rows: MTLComputePipelineState?
+    private let psoInjectRows: MTLComputePipelineState?
+    private let psoInjectBF16: MTLComputePipelineState?
 
     /// [streams * dim] normalized residual, shared by the read gate, the
     /// stream reduction, and the write gate.
@@ -77,6 +81,17 @@ final class HyperConnection {
         self.psoReadPhase1 = try? context.pipeline("hc_read_phase1_\(width)")
         self.psoReadPhase2 = try? context.pipeline("hc_read_phase2_\(width)")
         self.psoInject = try? context.pipeline("hc_inject_\(width)")
+        if Self.rowsLayout {
+            self.psoReadPhase1Rows = try? context.pipeline("hc_read_phase1_rows_\(width)")
+            self.psoReadPhase2Rows = try? context.pipeline("hc_read_phase2_rows_\(width)")
+            self.psoInjectRows = try? context.pipeline("hc_inject_rows_\(width)")
+            self.psoInjectBF16 = try? context.pipeline("hc_inject_rows_bf16")
+        } else {
+            self.psoReadPhase1Rows = nil
+            self.psoReadPhase2Rows = nil
+            self.psoInjectRows = nil
+            self.psoInjectBF16 = nil
+        }
         let wide = dim * streams * maxRows * MemoryLayout<Float16>.stride
         guard let normed = context.device.makeBuffer(
                   length: wide, options: .storageModeShared),
@@ -289,9 +304,38 @@ final class HyperConnection {
     }
 
     func canFuseWrite(inject: Weights) -> Bool {
-        psoInject != nil && Self.fusedWidths.contains(weightBits) && !inject.isBF16 && streams <= 8
+        let kernel = inject.isBF16 ? psoInjectBF16 : (psoInjectRows ?? psoInject)
+        return kernel != nil && Self.fusedWidths.contains(weightBits) && streams <= 8
             && dim * streams % 64 == 0 && (dim * streams) % 256 == 0
     }
+
+    /// `TINYTITAN_HC_ROWS=0` dispatches the fused gates one row a simdgroup
+    /// per threadgroup, as before 2026-12-04 (and has no bf16 inject, so a
+    /// bf16 write gate goes back to the composed path). Same bits either way.
+    static let rowsLayout = ProcessInfo.processInfo.environment["TINYTITAN_HC_ROWS"] != "0"
+    /// The row-layout factors: rows a phase-1 simdgroup takes
+    /// (`TINYTITAN_HC_P1_ROWS`), passes a phase-2 simdgroup makes
+    /// (`TINYTITAN_HC_P2_STEPS`, at most 8) and stream elements an inject
+    /// thread updates (`TINYTITAN_HC_INJ`). Any value gives the same bits.
+    ///
+    /// Measured on the Qwen4 GGUF install (M4 Air, warm document, HotRod,
+    /// split kernel timing, GPU ms a token for the attention / MLP entry
+    /// read): one row a simdgroup as before 3.10-3.23 / 3.30-3.36; rows 1
+    /// with the single-pass norm 3.26-3.32 / 3.45-3.55; rows 2 3.04-3.14 /
+    /// 3.10-3.22; rows 4 with 8 passes 3.49-3.62 / 3.72-3.84; rows 2 with 2
+    /// passes 2.97-3.01 / 3.01-3.06, the default. Inject (bf16 on GGUF, the
+    /// composed path before): 1.78-1.83 -> 1.36-1.38 at one element a thread
+    /// (32 threadgroups), 1.38-1.42 at four.
+    static func layoutFactor(_ name: String, default value: Int, max: Int) -> Int {
+        guard let v = ProcessInfo.processInfo.environment[name].flatMap(Int.init), v >= 1 else { return value }
+        return min(v, max)
+    }
+    static let phase1RowsPerSG = layoutFactor("TINYTITAN_HC_P1_ROWS", default: 2, max: 32)
+    static let phase2Steps = layoutFactor("TINYTITAN_HC_P2_STEPS", default: 2, max: 8)
+    static let injectPerThread = layoutFactor("TINYTITAN_HC_INJ", default: 1, max: 32)
+    /// This instance's layout (tests compare several on one instance).
+    var layout = (p1Rows: HyperConnection.phase1RowsPerSG, p2Steps: HyperConnection.phase2Steps,
+                  injectPerThread: HyperConnection.injectPerThread)
 
     /// Same result as `encodeRead` in two dispatches. See fused.metal for the
     /// rounding points reproduced.
@@ -301,7 +345,9 @@ final class HyperConnection {
                          down: Weights, up: Weights,
                          blockInput: MTLBuffer, blockInputOffset: Int = 0,
                          eps: Float) throws {
-        guard let p1 = psoReadPhase1, let p2 = psoReadPhase2 else {
+        let rows = psoReadPhase1Rows != nil && psoReadPhase2Rows != nil
+        guard let p1 = rows ? psoReadPhase1Rows : psoReadPhase1,
+              let p2 = rows ? psoReadPhase2Rows : psoReadPhase2 else {
             throw MetalError.noDevice
         }
         var d = UInt32(dim), s = UInt32(streams), r = UInt32(lowRank)
@@ -320,7 +366,11 @@ final class HyperConnection {
         enc1.setBytes(&r, length: 4, index: 9)
         enc1.setBytes(&e, length: 4, index: 10)
         enc1.setBytes(&inScale, length: 4, index: 11)
-        enc1.dispatchThreadgroups(MTLSize(width: (lowRank + 7) / 8, height: 1, depth: 1),
+        var rowsPerSG = UInt32(layout.p1Rows)
+        if rows { enc1.setBytes(&rowsPerSG, length: 4, index: 12) }
+        let rowsPerGroup = rows ? 8 * layout.p1Rows : 8
+        enc1.dispatchThreadgroups(MTLSize(width: (lowRank + rowsPerGroup - 1) / rowsPerGroup,
+                                          height: 1, depth: 1),
                                   threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc1.endEncoding()
         guard let enc2 = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.noDevice }
@@ -334,7 +384,9 @@ final class HyperConnection {
         enc2.setBytes(&d, length: 4, index: 6)
         enc2.setBytes(&s, length: 4, index: 7)
         enc2.setBytes(&r, length: 4, index: 8)
-        let dPer = 8 / streams
+        var steps = UInt32(min(layout.p2Steps, 8))
+        if rows { enc2.setBytes(&steps, length: 4, index: 9) }
+        let dPer = (8 / streams) * (rows ? Int(steps) : 1)
         enc2.dispatchThreadgroups(MTLSize(width: (dim + dPer - 1) / dPer, height: 1, depth: 1),
                                   threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc2.endEncoding()
@@ -345,7 +397,12 @@ final class HyperConnection {
                           streamsBuffer: MTLBuffer, streamsOffset: Int = 0,
                           inject: Weights,
                           blockOut: MTLBuffer, blockOutOffset: Int = 0) throws {
-        guard let p = psoInject else { throw MetalError.noDevice }
+        guard let p = inject.isBF16 ? psoInjectBF16 : (psoInjectRows ?? psoInject) else {
+            throw MetalError.noDevice
+        }
+        let rowsKernel = inject.isBF16 || psoInjectRows != nil
+        let perGroup = rowsKernel ? 256 * layout.injectPerThread : 256
+        var perThread = UInt32(layout.injectPerThread)
         var d = UInt32(dim), s = UInt32(streams), inScale = gateInputScale
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.noDevice }
         enc.setComputePipelineState(p)
@@ -358,7 +415,9 @@ final class HyperConnection {
         enc.setBytes(&d, length: 4, index: 6)
         enc.setBytes(&s, length: 4, index: 7)
         enc.setBytes(&inScale, length: 4, index: 8)
-        enc.dispatchThreadgroups(MTLSize(width: (dim * streams) / 256, height: 1, depth: 1),
+        if rowsKernel { enc.setBytes(&perThread, length: 4, index: 9) }
+        enc.dispatchThreadgroups(MTLSize(width: (dim * streams + perGroup - 1) / perGroup,
+                                         height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
         enc.endEncoding()
     }

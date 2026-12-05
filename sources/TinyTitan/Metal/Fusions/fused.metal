@@ -633,6 +633,231 @@ void hc_inject_int8(
 }
 
 
+// ---------------------------------------------------------------------------
+// The same three gates laid out for this GPU's eight cores (2026-12-04).
+//
+// The kernels above give each threadgroup one row a simdgroup, so phase 1
+// runs 32 threadgroups that each rebuild the whole normed vector (four
+// RMSNorms, twelve barriers) for 8 rows; with 20 KB of threadgroup memory
+// apiece at most a couple are resident a core, and the rebuild repeats
+// serially. Phase 2 runs 1,024 threadgroups of one 256-value row a
+// simdgroup; the inject 32 threadgroups that each recompute its S-row GEMV.
+// These versions keep every row dot, every reduction tree and every rounding
+// point -- each row is still one simdgroup's `hc_*_row_dot_*` -- and change
+// only which threadgroup does it. The host chooses how many rows a
+// phase-1 simdgroup takes, how many passes a phase-2 simdgroup makes and how
+// many stream elements an inject thread updates (HyperConnection.swift has
+// the measured defaults); phase 1 also sums the four streams in one pass.
+// The inject also has a bf16 twin, for the GGUF install whose write gate is
+// bf16, mirroring `bf16_gemv_simd` term for term.
+// ---------------------------------------------------------------------------
+
+// Layout bounds; the host picks each value at run time within them.
+constant constexpr uint kHCPhase2MaxSteps  = 8u;   // row passes a simdgroup
+
+/// One bf16 row dot over x in device memory: `bf16_gemv_simd`'s loop.
+static inline float hc_bf16_row_dot_dev(device const bfloat* w, device const half* x,
+                                        uint N, uint lane) {
+    float acc = 0.0f;
+    for (uint base = 0; base < N; base += 64u) {
+        const uint first = base + lane * 2u;
+        acc = fma(float(w[first]), float(x[first]), acc);
+        acc = fma(float(w[first + 1u]), float(x[first + 1u]), acc);
+    }
+    return simd_sum(acc);
+}
+
+/// Row `row` of an affine matrix of N columns, width W (4 or 8), x staged.
+template <uint W>
+static inline float hc_affine_row_tg(device const uint8_t* Wb, device const bfloat* Sb,
+                                     device const bfloat* Bb, threadgroup const half* x,
+                                     uint row, uint N, uint lane) {
+    const uint ng = N / kHCGroup;
+    if (W == 8u) return hc_int8_row_dot_tg(Wb + row * N, Sb + row * ng, Bb + row * ng, x, N, lane);
+    return hc_int4_row_dot_tg(Wb + row * (N / 2u), Sb + row * ng, Bb + row * ng, x, N, lane);
+}
+
+/// The same with x in device memory; W 16 is a bf16 matrix (no scales).
+template <uint W>
+static inline float hc_affine_row_dev(device const uint8_t* Wb, device const bfloat* Sb,
+                                      device const bfloat* Bb, device const half* x,
+                                      uint row, uint N, uint lane) {
+    const uint ng = N / kHCGroup;
+    if (W == 16u) return hc_bf16_row_dot_dev((device const bfloat*)Wb + row * N, x, N, lane);
+    if (W == 8u) return hc_int8_row_dot_dev(Wb + row * N, Sb + row * ng, Bb + row * ng, x, N, lane);
+    return hc_int4_row_dot_dev(Wb + row * (N / 2u), Sb + row * ng, Bb + row * ng, x, N, lane);
+}
+
+template <uint W>
+static inline void hc_read_phase1_rows_body(
+    device const half* streams, device const bfloat* hcNorm,
+    device const uint8_t* downW, device const bfloat* downS, device const bfloat* downB,
+    device half* normed, device half* lowRank,
+    uint D, uint S, uint R, float eps, float inScale, uint rowsPerSG,
+    uint tg, uint lid, uint lane, uint sg, uint sgs,
+    threadgroup half* nrm, threadgroup float* partial, threadgroup float* invs) {
+    const uint wide = S * D;
+    // Each stream's sum of squares: per thread the same stride and fma order
+    // as `hc_rms_inv`, per simdgroup the same simd_sum, the same final
+    // reduction by simdgroup 0 -- only all streams share the barriers.
+    float acc[8];
+    for (uint s = 0; s < 8u; ++s) {
+        acc[s] = 0.0f;
+        if (s >= S) continue;
+        for (uint i = lid; i < D; i += kHCThreads) {
+            const float v = float(streams[s * D + i]);
+            acc[s] = fma(v, v, acc[s]);
+        }
+    }
+    for (uint s = 0; s < 8u; ++s) {
+        if (s >= S) continue;
+        const float total = simd_sum(acc[s]);
+        if (lane == 0) partial[s * 8u + sg] = total;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0) {
+        for (uint s = 0; s < S; ++s) {
+            float v = (lane < sgs) ? partial[s * 8u + lane] : 0.0f;
+            v = simd_sum(v);
+            if (lane == 0) invs[s] = rsqrt(v / float(D) + eps);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 0; s < S; ++s) {
+        const float inv = invs[s];
+        for (uint i = lid; i < D; i += kHCThreads) {
+            const float xv = float(streams[s * D + i]);
+            const float wv = float(hcNorm[s * D + i]);
+            nrm[s * D + i] = half(xv * inv * wv);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tg == 0) {
+        for (uint i = lid; i < wide; i += kHCThreads) normed[i] = nrm[i];
+    }
+    for (uint k = 0; k < rowsPerSG; ++k) {
+        const uint row = (tg * rowsPerSG + k) * 8u + sg;
+        if (row >= R) return;
+        const float dot = hc_affine_row_tg<W>(downW, downS, downB, nrm, row, wide, lane);
+        if (lane == 0) {
+            const float v = float(half(dot)) * inScale;
+            lowRank[row] = half(v / (1.0f + exp(-v)));
+        }
+    }
+}
+
+template <uint W>
+static inline void hc_read_phase2_rows_body(
+    device const uint8_t* upW, device const bfloat* upS, device const bfloat* upB,
+    device const half* lowRank, device const half* normed, device half* blockIn,
+    uint D, uint S, uint R, uint steps, uint tg, uint lid, uint lane, uint sg,
+    threadgroup float* mixv) {
+    const uint dPer = 8u / S;                     // d-values a pass
+    const uint dTG = dPer * steps;                // d-values a threadgroup
+    const uint dLocal = sg / S;
+    const uint s = sg - dLocal * S;
+    for (uint k = 0; k < steps; ++k) {
+        const uint d = tg * dTG + k * dPer + dLocal;
+        float m = 0.0f;
+        if (d < D) m = hc_affine_row_dev<W>(upW, upS, upB, lowRank, s * D + d, R, lane);
+        if (lane == 0) mixv[k * 8u + sg] = float(half(m));   // GEMV output rounds to half
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid < dTG) {
+        const uint dd = tg * dTG + lid;
+        if (dd < D) {
+            const uint base = (lid / dPer) * 8u + (lid % dPer) * S;
+            float acc = 0.0f;
+            for (uint ss = 0; ss < S; ++ss) {
+                const half g = half(1.0f / (1.0f + exp(-mixv[base + ss])));
+                acc += float(g) * float(normed[ss * D + dd]);
+            }
+            blockIn[dd] = half(acc / float(S));
+        }
+    }
+}
+
+template <uint W>
+static inline void hc_inject_rows_body(
+    device half* streams, device const half* normed,
+    device const uint8_t* injW, device const bfloat* injS, device const bfloat* injB,
+    device const half* blockOut, uint D, uint S, float inScale, uint perThread,
+    uint tg, uint lid, uint lane, uint sg, threadgroup half* inj) {
+    const uint wide = S * D;
+    if (sg < S) {
+        const float acc = hc_affine_row_dev<W>(injW, injS, injB, normed, sg, wide, lane);
+        if (lane == 0) inj[sg] = half(acc);   // GEMV output rounds to half
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint k = 0; k < perThread; ++k) {
+        const uint e = (tg * perThread + k) * kHCThreads + lid;
+        if (e >= wide) return;
+        const uint s = e / D;
+        const uint d = e - s * D;
+        const half g = half(2.0f / (1.0f + exp(-float(inj[s]) * inScale)));
+        streams[e] = half(float(streams[e]) + float(blockOut[d]) * float(g));
+    }
+}
+
+#define HC_ROWS_KERNELS(SUFFIX, W)                                                     \
+[[kernel, max_total_threads_per_threadgroup(256)]]                                     \
+void hc_read_phase1_rows_##SUFFIX(                                                     \
+    device const half* streams [[buffer(0)]], device const bfloat* hcNorm [[buffer(1)]], \
+    device const uint8_t* downW [[buffer(2)]], device const bfloat* downS [[buffer(3)]], \
+    device const bfloat* downB [[buffer(4)]], device half* normed [[buffer(5)]],       \
+    device half* lowRank [[buffer(6)]], constant uint& D [[buffer(7)]],                \
+    constant uint& S [[buffer(8)]], constant uint& R [[buffer(9)]],                    \
+    constant float& eps [[buffer(10)]], constant float& inScale [[buffer(11)]],        \
+    constant uint& rowsPerSG [[buffer(12)]],                                           \
+    uint tg [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]], \
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]], \
+    uint sgs [[simdgroups_per_threadgroup]]) {                                         \
+    threadgroup half nrm[kHCMaxWide];                                                  \
+    threadgroup float partial[8u * (kHCThreads / 32u)];                                \
+    threadgroup float invs[8];                                                         \
+    hc_read_phase1_rows_body<W>(streams, hcNorm, downW, downS, downB, normed, lowRank, \
+                                D, S, R, eps, inScale, rowsPerSG,                      \
+                                tg, lid, lane, sg, sgs,                                \
+                                nrm, partial, invs);                                   \
+}                                                                                      \
+[[kernel, max_total_threads_per_threadgroup(256)]]                                     \
+void hc_read_phase2_rows_##SUFFIX(                                                     \
+    device const uint8_t* upW [[buffer(0)]], device const bfloat* upS [[buffer(1)]],   \
+    device const bfloat* upB [[buffer(2)]], device const half* lowRank [[buffer(3)]],  \
+    device const half* normed [[buffer(4)]], device half* blockIn [[buffer(5)]],       \
+    constant uint& D [[buffer(6)]], constant uint& S [[buffer(7)]],                    \
+    constant uint& R [[buffer(8)]], constant uint& steps [[buffer(9)]],                \
+    uint tg [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]], \
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) { \
+    threadgroup float mixv[8u * kHCPhase2MaxSteps];                                    \
+    hc_read_phase2_rows_body<W>(upW, upS, upB, lowRank, normed, blockIn, D, S, R,      \
+                                min(steps, kHCPhase2MaxSteps), tg, lid, lane, sg, mixv); \
+}
+
+#define HC_INJECT_ROWS_KERNEL(SUFFIX, W)                                               \
+[[kernel, max_total_threads_per_threadgroup(256)]]                                     \
+void hc_inject_rows_##SUFFIX(                                                          \
+    device half* streams [[buffer(0)]], device const half* normed [[buffer(1)]],       \
+    device const uint8_t* injW [[buffer(2)]], device const bfloat* injS [[buffer(3)]], \
+    device const bfloat* injB [[buffer(4)]], device const half* blockOut [[buffer(5)]], \
+    constant uint& D [[buffer(6)]], constant uint& S [[buffer(7)]],                    \
+    constant float& inScale [[buffer(8)]], constant uint& perThread [[buffer(9)]],     \
+    uint tg [[threadgroup_position_in_grid]], uint lid [[thread_position_in_threadgroup]], \
+    uint lane [[thread_index_in_simdgroup]], uint sg [[simdgroup_index_in_threadgroup]]) { \
+    threadgroup half inj[8];                                                           \
+    hc_inject_rows_body<W>(streams, normed, injW, injS, injB, blockOut, D, S, inScale, \
+                           perThread, tg, lid, lane, sg, inj);                         \
+}
+
+HC_ROWS_KERNELS(int4, 4u)
+HC_ROWS_KERNELS(int8, 8u)
+HC_INJECT_ROWS_KERNEL(int4, 4u)
+HC_INJECT_ROWS_KERNEL(int8, 8u)
+HC_INJECT_ROWS_KERNEL(bf16, 16u)
+#undef HC_ROWS_KERNELS
+#undef HC_INJECT_ROWS_KERNEL
+
+
 // ============================================================================
 // Gemma 4 sandwich-norm decode fusions (ArchConfig.ffnSandwichNorms), ported
 // from TurboFieldfare, where this engine's Gemma path began:
