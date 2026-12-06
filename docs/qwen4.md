@@ -332,6 +332,106 @@ between runs at 0.01 and 0.02 (one fast run, one slow), so the code and cold
 columns are the ones to compare. Hit rates (cold / warm / code): 0.01
 0.918 / 0.970 / 0.855, 0.02 0.934 / 0.982 / 0.898, 0.05 0.953 / 0.991 / 0.940.
 
+## Smaller Unsloth quants: UD-Q3_K_XL and UD-Q2_K_XL (2026-12-05/06)
+
+Do smaller experts beat the Q4 setups on quality against speed? Builds from
+the dev checkout at `5bc831e6` (branch `qwen4-loop`); scripts, logs and raw
+results in `~/Documents/stowaway-bench/qwen4-quants-2026-12-05/` on the
+maintainer's Mac.
+
+| Install | Experts (gate/up; down) | Expert stride | Slots at `--ram 11 --no-mmproj` |
+|---|---|---|---|
+| `qwen4-35b-a3b-ud-q4_k_m` | IQ4_XS/Q4_K/Q5_K; Q5_K/Q6_K | 2,310,144 | 80 |
+| `qwen4-35b-a3b-ud-q3_k_xl` | IQ3_S/IQ4_XS; Q4_K | 1,703,936 | 96 |
+| `qwen4-35b-a3b-ud-q2_k_xl` | IQ3_XXS; IQ3_S/IQ4_XS | 1,359,872 | 112 |
+
+Unsloth's "Q2_K_XL" has no 2-bit experts. Residents are Q8_0 in all three
+GGUFs and 8-bit affine after import, as for Q4. The Q3 install on the
+internal drive reads the Q4 install's n-gram table through
+`ngram_table.location` (same SHA-256), so it needs the Q4 install to stay;
+full installs of both with their own tables are on the T7. A GGUF import
+stages a full snapshot on the destination drive first (about twice the
+install), which did not fit the internal drive, so the Q3 was installed to
+the T7 from a staged snapshot and copied without the table.
+
+**Quality.** KLD against Unsloth's Q8_0 (llama.cpp logits) at each install's
+slot count: WikiText-2, 4 x 4,096 tokens, as in the tables above; and a
+held-out code text, 4 x 4,096 tokens, whose Q8_0 reference (PPL 1.2876) was
+made for this test (`code-q8-c4096x4.bin`).
+
+| Build | HotRod | WikiText KLD | same top | code KLD | same top |
+|---|---|---|---|---|---|
+| Q4 | off | 0.0367 | 92.5% | 0.0069 | 98.4% |
+| Q4 | 0.02 | 0.0581 | 91.2% | 0.0115 | 97.9% |
+| Q4 | 0.05 | 0.0805 | 89.7% | 0.0143 | 97.8% |
+| Q3 | off | 0.0553 | 90.7% | 0.0108 | 97.9% |
+| Q3 | 0.02 | 0.0665 | 89.7% | 0.0136 | 97.7% |
+| Q3 | 0.05 | 0.0798 | 89.4% | 0.0160 | 97.7% |
+| Q2 | off | 0.0973 | 88.1% | not run | |
+| Q2 | 0.02 | 0.1019 | 87.7% | not run | |
+| Q2 | 0.05 | 0.1089 | 87.8% | not run | |
+
+Paired per position on the code text (Q3 minus Q4, same budget): off
++0.0039 (SE 0.0004), 0.02 +0.0020 (0.0006), 0.05 +0.0017 (0.0007). On
+WikiText, Q3 at 0.05 and Q4 at 0.05 are equal; on code Q3 is ~12% worse.
+
+**The Q3 import is faithful.** llama.cpp scoring the same Q3 GGUF against
+the same Q8_0 logits gives mean KLD 0.0554, same top 90.95%, PPL 5.391;
+Stowaway gives 0.0553, 90.73%, 5.410. So Q3's WikiText PPL below the
+Q8_0's (5.61, also -4.0% in llama.cpp) belongs to the quant, not the import,
+and KLD is the yardstick. The same comparison for Q4 is in `parity.md`.
+
+**Speed.** Server at each install's slots (`--ram-budget 10.5G
+--no-mmproj`), prompt cache off, greedy, 256 tokens; the 1.8k-token document
+cold then warm, then the code prompt; 120 s cool-down; 2 rounds, the second
+in reverse order.
+
+| Build | HotRod | warm / cold / code tok/s | TTFT doc / code | hit rate cold / warm / code | code MiB read |
+|---|---|---|---|---|---|
+| Q4 | off | 12.0 / 9.7-9.9 / 5.7-5.8 | 12.3 / 3.8 s | 0.879 / 0.939 / 0.784 | 35,000 |
+| Q4 | 0.02 | 15.5 / 12.6-12.8 / 8.6-9.1 | 12.2 / 3.7 s | 0.934 / 0.982 / 0.894 | 17,100 |
+| Q4 | 0.05 | 16.2 / 13.8-14.3 / 14.0-14.4 | 12.2 / 3.8 s | 0.952 / 0.991 / 0.938 | 10,100 |
+| Q3 | off | 14.3-14.4 / 11.8 / 8.0 | 11.0 / 3.1 s | 0.905 / 0.964 / 0.837 | 20,900 |
+| Q3 | 0.02 | 17.0-17.3 / 14.1-14.5 / 11.2-11.9 | 10.7 / 2.9 s | 0.944 / 0.991 / 0.922 | 10,000 |
+| Q3 | 0.05 | 17.2-17.7 / 13.9-15.9 / 16.0 | 10.9 / 3.0 s | 0.957 / 0.996 / 0.950 | 6,300 |
+| Q2 | off | 15.8 / 13.4-13.5 / 12.1 | 9.4 / 2.1 s | 0.917 / 0.978 / 0.866 | 14,300 |
+| Q2 | 0.02 | 17.6-18.0 / 14.0-15.0 / 7.1-8.8 | 9.4 / 2.1 s | 0.949 / 0.995 / 0.947 | 5,600 |
+| Q2 | 0.05 | 17.9-18.0 / 16.2-16.7 / 13.4-17.1 | 9.4 / 2.1 s | 0.959 / 0.998 / 0.962 | 4,000 |
+
+Both Q2 at 0.02 code runs were in the slow state (CPU encode and LM head
+1.4-3x slower, little I/O), and the slower Q2 at 0.05 code run (13.4) shows
+it more mildly; they were kept, so those cells are low. With HotRod on,
+output depends on timing, so its code runs differ between rounds. The code
+request is a 71-token prompt asking for a Python LRU cache module with
+tests, reasoning off, so all 256 timed tokens are code; it follows the
+document, so its experts start out of the cache (the hardest case).
+
+What this says:
+
+- **Q2 loses.** Its WikiText KLD (0.097 off) is worse than Q4 at 0.05, and
+  it is no faster than Q3 with HotRod on. Not worth an entry.
+- **Q3 is faster at every budget**: its experts are 26% smaller and 16 more
+  slots raise the hit rate, so the code prompt reads 38-42% fewer bytes.
+  TTFT is 1.3-1.5 s shorter on the document.
+- **Q3 at 0.05 against Coder (Q4 at 0.05):** same WikiText KLD, +0.0017 on
+  code (0.0160 against 0.0143); 11-14% faster on code, 6-9% warm, TTFT 1.3 s
+  shorter.
+- **Q3 at 0.02 is a new point between Precise and Coder.** Against Coder:
+  lower KLD on WikiText (0.0665 against 0.0805) and on code (0.0136 against
+  0.0143, inside noise), faster on the warm document and TTFT, but 15-22%
+  slower on code generation (11.2-11.9 against 14.0-14.4).
+- **Q3 off against Q4 at 0.02:** about the same on both texts and speeds,
+  with exact routing (reproducible output).
+- **Precise (Q4 off) stays the most accurate** by a clear margin on both
+  texts.
+- **Against the Chat entry** (hybrid at 0.05, 96 slots, measured on 2026-12-05
+  by the same protocol): Q3 at 0.05 has much lower KLD (0.0798
+  against 0.1261), the same code speed (16.0 against 15.6-15.8), and ~10%
+  slower warm (17.2-17.7 against 19.2-19.5).
+
+The client entries are unchanged; which of these to offer is the user's
+choice.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
