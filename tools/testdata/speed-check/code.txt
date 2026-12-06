@@ -1,0 +1,1 @@
+Write a Python module that implements an LRU cache with a maximum size and an optional time-to-live per entry. Include type hints, a thread-safe get/put/delete API, eviction statistics, and a short set of pytest tests.

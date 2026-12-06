@@ -1,0 +1,121 @@
+# TinyTitan post-v4.6 optimization inventory
+
+Status of the eight items identified after the v4.6 release. Five are
+implemented and merged, two are closed on evidence without building what they
+proposed, and one is not started. **Throughput qualification for the merged
+items is still outstanding** — see "Pending measurement" at the end.
+
+Item 3 (chunk-1024 variants) shipped after the others, when the ANE work moved
+past the qwen36 family and the band between 1,024 and 4,095 tokens turned out to
+have no shape at all to run. Its entry below records what it measures.
+
+Baseline for every figure below: M3, 24 GB, macOS 26.6.2, the published
+512-token continuous-generation protocol (4-bit 22.53 tok/s, 8-bit
+9.40 tok/s) and the 6,103-token prefill workload, all measured on a
+verified-idle machine.
+
+## The decode token, after v4.6
+
+| | 4-bit | 8-bit |
+| --- | ---: | ---: |
+| token | 60.04 ms (instrumented) | 119.39 ms |
+| GPU busy | 28.20 ms | 50.27 ms |
+| exposed expert I/O | 8.50 ms (14.2%) | 36.87 ms (30.9%) |
+| expert GPU compute | 7.96 ms | 13.45 ms |
+| expert bytes read | 31.4 MiB/token | 128.1 MiB/token |
+| **effective read bandwidth** | **3.61 GB/s** | **3.39 GB/s** |
+| cache hit rate | 94.31% | 87.70% |
+
+The bandwidth row is the load-bearing one; see item 7.
+
+## Item 1 — ANE model preload · SHIPPED
+
+The ANE path reloaded a Core ML model per layer-chunk (~0.5 s), serialized in
+front of the next prediction. It now preloads the next covered layer as soon
+as the current prediction returns, overlapping the MoE stage that follows.
+At most one preload is outstanding and it becomes resident only at the moment
+the previous model is dropped, so the one-arena rule that keeps the expert
+cache in RAM is intact.
+
+### The release at decode is not what that ~0.5 s costs · CLOSED ON EVIDENCE
+
+The obvious follow-on — "stop releasing the ANE models when prefill hands over
+to decode, and the next request skips the reload" — is wrong, and it was
+measured rather than argued. `RealForwardRunner+Decode.swift` times the release
+and prints `[wire] releaseModels X ms` above 1 ms under `TINYTITAN_WIRE_TRACE=1`;
+on the dense 2B it printed **nothing**, so the release is under a millisecond.
+The ~0.5 s is the one-resident-model design itself — `model(layer:history:)`
+loads a Core ML model per (layer, chunk) on every request, whatever the release
+policy does — and that design is what bounds the ANE footprint to one ~1 GB
+arena so the expert slot cache survives. Keeping models resident would be a
+bounded cache trading arena memory against those loads: a real decision, not a
+free win, and not this item.
+
+## Item 2 — 8-bit ANE prefill · SHIPPED (exporter fix + sidecar)
+
+This was scoped as "zero new code" and that was wrong: the exporter hardcoded
+4-bit nibble unpacking, while 8-bit attention weights are one byte each. It
+would have silently misread every weight. The exporter now reads `weightBits`
+from the manifest and handles both. The 8-bit sidecar is exported (541 MB,
+`sourceWeightBits: 8`) and loads; its throughput is not yet qualified.
+
+## Item 3 — chunk-1024 ANE variants · SHIPPED
+
+Extends ANE prefill coverage below 4,096 tokens, where the sidecar used to
+decline because padding a short prompt to a full chunk costs more than the whole
+GPU prefill. The exporter gained `--chunk` (restricted to the sizes the runtime
+accepts as a prefill chunk) and a non-default width is written to its own
+directory — `ane_prefill-1024` beside `ane_prefill` — because the width that
+wins depends on the prompt. The runtime resolves the directory from its
+configured prefill chunk and then insists the sidecar found there was built for
+exactly that chunk: the graph's shapes are fixed, so a nearer width is refused,
+not approximated. `tools/ane_sidecars.sh` exports and verifies either width, and
+the runbook's wiring points are nine.
+
+Measured on the dense 2B 4-bit, ~2,500-token prompt, chunk 1,024, interleaved
+arms: **GPU 23.33 s → ANE 17.88 s, 1.30×** — a band that previously fell back to
+the GPU for every prompt in it. Each width's graph is verified against an
+independent NumPy implementation of the same attention block (1,024: 0.585 %
+mean relative error; 4,096: 0.672 %), which is the check a wrong geometry cannot
+pass.
+
+## Item 4 — MoE prefill tiles · NOT STARTED
+
+After the ANE path removes the attention block, the routed-MoE tiles become
+the largest single prefill cost. From the 6,103-token GPU profile the per-role
+totals were attention 84.3 s, MoE tiles 27.6 s, GDN 13.3 s, shared expert
+6.1 s; with attention offloaded the tiles are roughly half of what remains.
+They have never been profiled with GPU counters, and the standing explanation
+for the ~435 GFLOP/s they achieve is 4-bit dequant ALU cost — the same wall
+prefill hit everywhere else. Worth one counter profile before any kernel work.
+
+## Item 5 — sidecar integrity · SHIPPED, design corrected
+
+The proposal was to cover the sidecar in the model's install receipt. That is
+wrong: the receipt attests the *downloaded* payload and is bound to the
+manifest, while the sidecar is generated afterwards by a local tool. Adding it
+would have broken the receipt's meaning and its moved-directory semantics.
+
+The real risk is a sidecar exported from *different weights* — it computes
+plausible-looking but wrong attention and nothing downstream would catch it.
+So the sidecar records the manifest digest of the `model_weights.bin` it was
+built from, and the runtime refuses a mismatch. The manifest is itself
+receipt-bound, so its digest is a trustworthy identity. With no digest
+available the runtime says the binding is unverified rather than trusting it
+silently.
+
+## Item 6 — tiled softmax · SHIPPED
+
+The softcap+softmax front-end was still running two full-vocabulary passes in
+a single 256-thread threadgroup — the same pathology the Top-K half lost in
+v4.6. It is now a tiled reduction (4,096-entry tiles → (max, sum-of-exp)
+pairs → merge → device-wide normalize), selected by the existing
+`TINYTITAN_SAMPLER_PATH` control so an A/B still measures both halves of the
+sampler. Pinned against the single-threadgroup form at the production
+vocabulary and at tile-boundary sizes; worst elementwise difference < 1e-5.
+
+## Item 7 — 8-bit expert I/O · CLOSED: the SSD is already saturated
+
+Expert I/O is 30.9% of the 8-bit token and only 14.5% of it is hidden, which
+
+Summarize the document above in detail, in about 300 words, covering every decision it records.
