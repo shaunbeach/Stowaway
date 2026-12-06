@@ -55,8 +55,10 @@ What this says:
   calibrated (the search cut each tensor's weighted error by a median 29%).
 - **HotRod is the largest quality cost.** Unbounded (every family's default
   but Inkling's) takes the GGUF install from 0.040 to 0.170. Budget 0.05
-  (`--hotrod-budget 0.05`: at most 5% of a token's routing weight per layer
-  is served by a stand-in expert) halves that, as it did on Qwen 3.6 C1.
+  (`--hotrod-budget 0.05`: a missing pick at router rank 1 or later is
+  replaced by the resident expert with the highest router logit only when
+  its routing weight times the logit gap is at most 0.05; `HotRodPlan.swift`)
+  halves that, as it did on Qwen 3.6 C1.
 
 ## Speed
 
@@ -345,8 +347,13 @@ maintainer's Mac.
 | `qwen4-35b-a3b-ud-q3_k_xl` | IQ3_S/IQ4_XS; Q4_K | 1,703,936 | 96 |
 | `qwen4-35b-a3b-ud-q2_k_xl` | IQ3_XXS; IQ3_S/IQ4_XS | 1,359,872 | 112 |
 
-Unsloth's "Q2_K_XL" has no 2-bit experts. Residents are Q8_0 in all three
-GGUFs and 8-bit affine after import, as for Q4. The Q3 install on the
+Unsloth's "Q2_K_XL" has no 2-bit experts. Most residents are Q8_0 in all
+three GGUFs, but Q3 and Q2 store the LM head as Q6_K and the embedding as
+IQ4_NL (Q4: Q8_0 and Q5_K), and Q2 the GDN input projections as Q5_K.
+Stowaway turns every resident into 8-bit affine on import, which keeps what
+the source has and cannot restore what it lost. All three share one n-gram
+table (`per_layer_token_embd`, IQ4_NL); the Q8_0 reference has its own at
+Q8_0. The Q3 install on the
 internal drive reads the Q4 install's n-gram table through
 `ngram_table.location` (same SHA-256), so it needs the Q4 install to stay;
 full installs of both with their own tables are on the T7. A GGUF import
