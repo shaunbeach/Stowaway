@@ -547,6 +547,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
     }
     public internal(set) var totalHotRodSubstitutions: UInt64 = 0
+    /// Stand-ins by the router rank of the pick they replaced (0 = top pick),
+    /// for diagnostics; grows to top-k on the first stand-in.
+    public internal(set) var hotRodSubstitutionsByRank: [UInt64] = []
     let predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool

@@ -90,6 +90,12 @@ public struct KLDAccumulator {
     /// The model's negative log-likelihood of the target at each position,
     /// in scoring order (`TINYTITAN_KLD_NLL_OUT` writes them out).
     public private(set) var nllValues: [Float] = []
+    /// The model's top token and its log-probability at each position.
+    public private(set) var topIDs: [Int32] = []
+    public private(set) var topLogProbs: [Float] = []
+    /// HotRod stand-ins in the forward pass that produced each position's
+    /// logits (filled by the scorer, not by `add`).
+    public var standIns: [UInt32] = []
     var sumNLL = 0.0
     var sumNLLBase = 0.0
     var sameTop = 0
@@ -117,6 +123,8 @@ public struct KLDAccumulator {
 
         let nll = maxLogit + logSumExp - logits[target]
         nllValues.append(nll)
+        topIDs.append(Int32(imax))
+        topLogProbs.append(-logSumExp)
         sumNLL += Double(nll)
         sumNLLBase += Double(-(scale * Float(q[target]) + minLogProb))
 
@@ -226,6 +234,20 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
             let kld = acc.kldValues.withUnsafeBytes { Data($0) }
             try nll.write(to: URL(fileURLWithPath: path))
             try kld.write(to: URL(fileURLWithPath: path + ".kld"))
+            // Per position: the model's top token (int32), its log-probability
+            // (float32) and the HotRod stand-ins behind it (uint32).
+            try acc.topIDs.withUnsafeBytes { Data($0) }
+                .write(to: URL(fileURLWithPath: path + ".top"))
+            try acc.topLogProbs.withUnsafeBytes { Data($0) }
+                .write(to: URL(fileURLWithPath: path + ".toplp"))
+            try acc.standIns.withUnsafeBytes { Data($0) }
+                .write(to: URL(fileURLWithPath: path + ".standins"))
+        }
+        if runner.totalHotRodSubstitutions > 0 {
+            let ranks = runner.hotRodSubstitutionsByRank.enumerated()
+                .map { "r\($0.offset)=\($0.element)" }.joined(separator: " ")
+            stdout.write(Data(("hotrod stand-ins \(runner.totalHotRodSubstitutions) by router rank: "
+                               + ranks + "\n").utf8))
         }
         return RunResult(exitCode: 0)
     } catch is CancellationError {
@@ -265,11 +287,14 @@ private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRu
     guard result.seed == .logitsWritten else {
         throw KLDError.mismatch("prefill returned \(result.seed) instead of logits")
     }
+    acc.standIns.append(0)
     score(0)
     for r in 1..<base.rowsPerChunk {
         let position = base.firstScored + r
+        let before = runner.totalHotRodSubstitutions
         try await runner.produce(token: tokens[tokens.startIndex + position],
                                  position: position, into: logitsBuffer)
+        acc.standIns.append(UInt32(clamping: runner.totalHotRodSubstitutions &- before))
         score(r)
     }
 }

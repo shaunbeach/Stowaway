@@ -1389,6 +1389,15 @@ extension RealForwardRunner {
         let plan = HotRodPlan.applyStandIns(
             experts: experts, weight: weight, logit: { logits[$0] },
             available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        if plan.substitutions > 0 {
+            if hotRodSubstitutionsByRank.count < experts.count {
+                hotRodSubstitutionsByRank += [UInt64](
+                    repeating: 0, count: experts.count - hotRodSubstitutionsByRank.count)
+            }
+            for i in experts.indices where experts[i] != plan.experts[i] {
+                hotRodSubstitutionsByRank[i] &+= 1
+            }
+        }
         experts = plan.experts
         totalHotRodSubstitutions &+= UInt64(plan.substitutions)
     }
