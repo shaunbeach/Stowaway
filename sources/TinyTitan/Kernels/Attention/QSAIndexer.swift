@@ -218,17 +218,10 @@ public final class QSAIndexer {
         rawKeys.values.reduce(0) { $0 + $1.length } + pooled.values.reduce(0) { $0 + $1.length }
     }
 
-    /// The size a sequence starts at: the K/V cache's first step, or, with
-    /// `TINYTITAN_QSA_PREALLOCATE=1`, the whole context as before (for A/B
-    /// checks of the growth path; never needed otherwise).
+    /// The size a sequence starts at: the K/V cache's first step.
     private static func initialTokens(capacity: Int) -> Int {
-        preallocates ? capacity : KVCacheManager.capacity(toHold: 1, maxContext: capacity)
+        KVCacheManager.capacity(toHold: 1, maxContext: capacity)
     }
-
-    /// `TINYTITAN_QSA_PREALLOCATE=1`: the old full-context caches, never resized.
-    private static let preallocates =
-        ProcessInfo.processInfo.environment["TINYTITAN_QSA_PREALLOCATE"] == "1"
-
 
     /// Makes room for positions `0..<tokens` in every layer's caches, copying
     /// what they hold, and gives memory back when they hold far more than the
@@ -240,7 +233,6 @@ public final class QSAIndexer {
     /// tokens. Rows at and past `tokens` are not live -- a prefill starting
     /// there overwrites them -- so a shrink keeps only what fits.
     func reserve(tokens: Int) throws {
-        if Self.preallocates { return }
         let needed = min(max(tokens, 1), capacity)
         let fit = KVCacheManager.capacity(toHold: needed, maxContext: capacity)
         let target: Int

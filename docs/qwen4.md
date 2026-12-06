@@ -448,7 +448,8 @@ follow the K/V cache: 8,192 tokens at the start of a sequence, the same growth
 ladder and shrink slack, reserved where the K/V is (before anything is
 encoded), dropped on reset, and counted in the plan's K/V allowance (~0.1 GB at
 the covered 32,768 tokens; the `kv=` figure in the `ram target` line went from
-0.39G to 0.49G). `TINYTITAN_QSA_PREALLOCATE=1` restores the old allocation.
+0.39G to 0.49G). The A/B switch for the old allocation
+(`TINYTITAN_QSA_PREALLOCATE`, 6742e384) was removed in the 2026-12-06 cleanup.
 
 Greedy output is unchanged: golden qwen4-4 passes, and an 8,150-token prompt +
 100 tokens (growth during decode) and a 12,000-token prompt (growth during
