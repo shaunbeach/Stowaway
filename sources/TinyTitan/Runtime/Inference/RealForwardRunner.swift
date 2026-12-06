@@ -510,6 +510,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let expertIOBackend: ExpertIOBackend
     let hotrodMode: Bool
     let hotrodMinRank: Int
+    let hotrodWeightMode: HotRodPlan.WeightMode
     let hotrodBudget: Float
 
     /// The HotRod budget used when none is given. Its units depend on a
@@ -616,6 +617,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
+        self.hotrodWeightMode = runtimeConfiguration.hotrodWeightMode
         let nvfp4Layers = model.routedExpertNVFP4Layers()
         self.routedExpertNVFP4 = nvfp4Layers
         self.routedExpertGGUF = model.routedExpertGGUFLayers()
@@ -625,7 +627,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                         nvfp4Experts: nvfp4Layers.contains(true),
                                         hyperConnections: model.config.hyperConnections.enabled)
         if hotrodMode {
-            FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
+            FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget) weight=\(hotrodWeightMode.rawValue)\n".utf8))
         }
         if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
             || ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {

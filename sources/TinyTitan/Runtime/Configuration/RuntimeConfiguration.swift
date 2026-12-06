@@ -497,6 +497,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     /// HotRod's stand-in budget (routing weight x router-logit gap), or nil
     /// for the family's measured default (`RealForwardRunner.defaultHotRodBudget`).
     public let hotrodBudget: Float?
+    /// The routing weight a stand-in is computed with (`HotRodPlan.WeightMode`;
+    /// `TINYTITAN_HOTROD_WEIGHT`, experimental). Default: the replaced pick's.
+    public let hotrodWeightMode: HotRodPlan.WeightMode
 
     public init(expertCacheSlots: Int = 64,
                 expertCachePolicy: RuntimeExpertCachePolicy = .lfu,
@@ -546,6 +549,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
 
         let envBudget = env["TINYTITAN_HOTROD_BUDGET"].flatMap(Float.init)
         self.hotrodBudget = hotrodBudget ?? envBudget
+
+        self.hotrodWeightMode = env["TINYTITAN_HOTROD_WEIGHT"]
+            .flatMap(HotRodPlan.WeightMode.init(rawValue:)) ?? .inherit
     }
 
     public func validate(maxContext: Int) throws {

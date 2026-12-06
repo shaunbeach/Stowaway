@@ -1391,6 +1391,10 @@ extension RealForwardRunner {
         let plan = HotRodPlan.applyStandIns(
             experts: experts, weight: weight, logit: { logits[$0] },
             available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        if plan.substitutions > 0, hotrodWeightMode != .inherit {
+            try writeStandInWeights(original: experts, final: plan.experts,
+                                    logit: { logits[$0] }, weight: weight)
+        }
         if plan.substitutions > 0 {
             if hotRodSubstitutionsByRank.count < experts.count {
                 hotRodSubstitutionsByRank += [UInt64](
@@ -1402,6 +1406,28 @@ extension RealForwardRunner {
         }
         experts = plan.experts
         totalHotRodSubstitutions &+= UInt64(plan.substitutions)
+    }
+
+    /// Rewrites the routing weights of ranks that got a stand-in, per
+    /// `hotrodWeightMode`. The router wrote them and its indices were just read
+    /// back, so the GPU is done with them; this layer's phase 2, encoded after
+    /// this, reads them. Experimental (`TINYTITAN_HOTROD_WEIGHT`).
+    private func writeStandInWeights(original: [Int], final: [Int],
+                                     logit: (Int) -> Float,
+                                     weight: (Int) -> Float) throws {
+        let k = cfg.topKExperts
+        let before = (0..<k).map(weight)
+        let after = HotRodPlan.standInWeights(
+            weights: before, logits: original.map(logit),
+            standInLogits: (0..<k).map { original[$0] == final[$0] ? nil : logit(final[$0]) },
+            mode: hotrodWeightMode)
+        if outWeights.length >= k * MemoryLayout<Float>.stride {
+            let p = outWeights.contents().bindMemory(to: Float.self, capacity: k)
+            for i in 0..<k { p[i] = after[i] }
+        } else {
+            let p = outWeights.contents().bindMemory(to: Float16.self, capacity: k)
+            for i in 0..<k { p[i] = Float16(after[i]) }
+        }
     }
 
     /// Reads rank `i`'s routing weight from a router output buffer, which

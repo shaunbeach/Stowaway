@@ -7,7 +7,43 @@ import Foundation
 /// available (in the layer's cache, or a finished prefetch) is replaced by
 /// the available expert with the highest router logit not already in use, when
 /// `routing weight x (pick's logit - stand-in's logit) <= budget`.
-enum HotRodPlan {
+public enum HotRodPlan {
+    /// The routing weight a stand-in is computed with.
+    public enum WeightMode: String, Sendable {
+        /// The replaced pick's weight, unchanged (the shipped rule).
+        case inherit
+        /// The weight the router gives the stand-in itself under the same
+        /// softmax: the pick's weight times `exp(stand-in logit - pick logit)`.
+        /// Never more than the pick's (a stand-in ranks below every pick), so
+        /// the layer's weights then sum to less than they did.
+        case own
+        /// `own`, then every weight of the token scaled so they sum to what
+        /// they summed to before: the softmax over the final picks' logits
+        /// when the router normalizes its top k.
+        case ownNormalized = "own-norm"
+    }
+
+    /// The routing weights after stand-ins: `weights[i]` and `logits[i]` are
+    /// rank i's weight and raw router logit before, `standInLogits[i]` the
+    /// stand-in's logit where rank i was replaced (nil where it was not).
+    static func standInWeights(weights: [Float], logits: [Float],
+                               standInLogits: [Float?], mode: WeightMode) -> [Float] {
+        guard mode != .inherit else { return weights }
+        var out = weights
+        for i in out.indices {
+            guard let standIn = standInLogits[i] else { continue }
+            out[i] = weights[i] * Float(exp(Double(min(0, standIn - logits[i]))))
+        }
+        if mode == .ownNormalized {
+            let before = weights.reduce(0, +), after = out.reduce(0, +)
+            if after > 0 {
+                let scale = before / after
+                for i in out.indices { out[i] *= scale }
+            }
+        }
+        return out
+    }
+
     /// The picks with stand-ins applied, and how many were replaced.
     /// `weight(rank)` is the routing weight at that rank, `logit(expert)`
     /// the router's raw logit for that expert.
