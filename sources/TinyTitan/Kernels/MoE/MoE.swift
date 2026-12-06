@@ -111,6 +111,15 @@ final class MoE {
     private let reusableRoutedArgBuffer: MTLBuffer
     private let alwaysReadyIOStatus: MTLBuffer
 
+    /// The model's slot residency set, attached by the runner that owns this
+    /// encoder; buffers it covers on `queue` need no `useResource`.
+    var slotResidency: ExpertSlotResidencySet?
+    private let queue: MTLCommandQueue
+
+    func slotResidencyCovers(_ buffer: MTLBuffer) -> Bool {
+        slotResidency?.covers(buffer, on: queue) ?? false
+    }
+
     /// `specializedD`/`specializedF`/`specializedNumExperts` describe the
     /// production shape this instance specializes for (the specialized
     /// defaults 2816/704/128 predate Qwen-only support; Qwen 3.6 passes
@@ -128,6 +137,7 @@ final class MoE {
          specializedNumExperts: UInt32 = 128,
          topKExperts: Int = 8,
          wideExpertKernels: Bool = false) throws {
+        self.queue = context.queue
         self.routerTopKSimd = routerTopKSimd
         self.realDecodeD = specializedD
         self.realDecodeF = specializedF
@@ -521,7 +531,7 @@ final class MoE {
                 ? phase1U16SpecializedPSO
                 : phase1U16PSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+        for buffer in routedBlobs where !slotResidencyCovers(buffer) {
             encoder.useResource(buffer, usage: .read)
         }
         var offsets = routedOffsets
@@ -596,7 +606,7 @@ final class MoE {
                 ? phase1SubsetU16SpecializedPSO
                 : phase1SubsetU16PSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for slot in activeSlotIndices where !ExpertResidency.shared.covers(routedBlobs[Int(slot)]) {
+        for slot in activeSlotIndices where !slotResidencyCovers(routedBlobs[Int(slot)]) {
             encoder.useResource(routedBlobs[Int(slot)], usage: .read)
         }
         var offsets = routedOffsets
@@ -653,7 +663,7 @@ final class MoE {
             // One threadgroup per output row, one simdgroup per slot.
             encoder.setComputePipelineState(phase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-            for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            for buffer in routedBlobs where !slotResidencyCovers(buffer) {
                 encoder.useResource(buffer, usage: .read)
             }
             var offsets = routedOffsets
@@ -679,7 +689,7 @@ final class MoE {
         if let widePhase2 {
             encoder.setComputePipelineState(widePhase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-            for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            for buffer in routedBlobs where !slotResidencyCovers(buffer) {
                 encoder.useResource(buffer, usage: .read)
             }
             var offsets = routedOffsets
@@ -708,7 +718,7 @@ final class MoE {
                     : phase2ReduceK8PSO)
                 : phase2ReduceKNPSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+        for buffer in routedBlobs where !slotResidencyCovers(buffer) {
             encoder.useResource(buffer, usage: .read)
         }
         var offsets = routedOffsets
@@ -779,7 +789,7 @@ final class MoE {
         }
         encoder.setComputePipelineState(pso)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+        for buffer in routedBlobs where !slotResidencyCovers(buffer) {
             encoder.useResource(buffer, usage: .read)
         }
         var offsets = routedOffsets
@@ -836,7 +846,7 @@ final class MoE {
         }
         encoder.setComputePipelineState(pso)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+        for buffer in routedBlobs where !slotResidencyCovers(buffer) {
             encoder.useResource(buffer, usage: .read)
         }
         var offsets = routedOffsets

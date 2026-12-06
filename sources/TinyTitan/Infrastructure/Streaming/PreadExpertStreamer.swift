@@ -316,7 +316,6 @@ public final class PreadExpertStreamer: @unchecked Sendable {
 
         self.slotPointers = pointers
         self.slotBuffers = buffers
-        ExpertResidency.shared.add(buffers, device: device)
         self.slotBufferOffsets = bufferOffsets
         self.slotExpert = [Int](repeating: -1, count: slotCount)
         self.slotLastUse = [Int](repeating: 0, count: slotCount)
@@ -882,6 +881,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             (slotBuffers[slot], slotBufferOffsets[slot], layout.expertStride)
         }
     }
+
+    /// Every slot buffer, for the model's slot residency set.
+    var allSlotBuffers: [MTLBuffer] { slotBuffers }
 
     public func expertResidencyResources() -> ExpertResidencyResources {
         ExpertResidencyResources(

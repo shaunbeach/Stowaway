@@ -621,7 +621,6 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
         self.hotrodWeightMode = runtimeConfiguration.hotrodWeightMode
-        ExpertResidency.shared.attach(to: context.queue)
         let nvfp4Layers = model.routedExpertNVFP4Layers()
         self.routedExpertNVFP4 = nvfp4Layers
         self.routedExpertGGUF = model.routedExpertGGUFLayers()
@@ -1339,6 +1338,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         if profile.keepExpertCacheWired {
             model.setKeepExpertCacheWired(true)
             model.setExpertCachePinned(true)
+        }
+        // Last, after everything that can throw, and paired with the
+        // `moe.slotResidency` deinit checks: an init that throws earlier
+        // leaves nothing attached.
+        if let slotResidency = model.slotResidency {
+            slotResidency.attach(to: context.queue)
+            moe.slotResidency = slotResidency
+        }
+    }
+
+    deinit {
+        // Set only together with the attach at the end of init.
+        if let slotResidency = moe.slotResidency {
+            slotResidency.detach(from: ctx.queue)
         }
     }
 

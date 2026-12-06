@@ -37,6 +37,9 @@ public struct Model {
     }
     public let device: MTLDevice
     public let config: ArchConfig
+    /// This model's expert slot buffers, resident through one residency set
+    /// (see `ExpertSlotResidencySet`); nil when turned off.
+    let slotResidency: ExpertSlotResidencySet?
     /// bf16 views of fp32 tensors the kernels read as bf16, promoted at load.
     /// Empty for every family whose checkpoints already store them as bf16.
     let promotedBF16: [String: TensorView]
@@ -281,6 +284,7 @@ public struct Model {
          promotedBF16: [String: TensorView] = [:]) {
         self.device = device
         self.config = config
+        self.slotResidency = ExpertSlotResidencySet(device: device)
         self.streamingMode = streamingMode
         switch streamingMode {
         case .pread(let slotCount):
@@ -1060,6 +1064,9 @@ public struct Model {
             eventCoordinator: expertIOEventCoordinator,
             metalStagingPool: metalStagingPool,
             metalIOService: metalIOService)
+        if let slotResidency, let streamer = streamersBox.streamers[L] {
+            slotResidency.add(streamer.allSlotBuffers)
+        }
         // A newly opened layer is not wired yet; the next pin walks again.
         // When this run holds the cache wired (`profile.keepExpertCacheWired`,
         // set through `setKeepExpertCacheWired`) it is wired here, so a cache
