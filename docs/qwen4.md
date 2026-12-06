@@ -529,6 +529,51 @@ Speed of `min_rank` 2 (2 rounds, code tok/s, shipped rule first): Q4 0.05
 the weight modes stay experimental. What does move the tail is the budget: Q4
 code p99 0.129 off, 0.21 at 0.02, 0.23-0.27 at 0.05.
 
+## Writing code end to end: six tasks, pass/fail (2026-12-06)
+
+KLD scores the next token on a fixed text; this checks free generation. The
+six C and Python tasks of the 2026-12-05 code test (ring buffer, CSV parser,
+string map; interval set, TTL cache, expression evaluator), graded against
+their hidden tests (C under ASan and UBSan, each test in its own process; the
+references pass all 88). Server as the Arc entries run (`--ram-budget 11G
+--no-mmproj`, RAM prompt cache), reasoning off, greedy, up to 8,192 tokens;
+an answer that fails gets one fix turn with the grader's output. One answer
+per task and setting, so one task either way is noise. Prompts, references
+and tests: `~/Documents/stowaway-bench/code-test-2026-12-05/tasks/`; answers,
+grades and server logs: `~/Documents/stowaway-bench/qwen4-codegen-2026-12-06/`.
+
+| Setting | ringbuf | intervals | csv | ttlcache | strmap | eval | solved first try | solved after fix | tests passed |
+|---|---|---|---|---|---|---|---|---|---|
+| Q4 off | no build -> 12/12 | 19/19 | 6 -> 7/15 | 17/18 | no build -> 7/11 | 9 -> 13/13 | 1 | 3 | 75/88 |
+| Q4 0.02 | no build -> 4/12 | 18 -> 15/19 | no build -> 15/15 | 16 -> 17/18 | no build -> 7/11 | 0 -> 13/13 | 0 | 2 | 71/88 |
+| Q4 0.05 | no build -> 4/12 | 19/19 | 14 -> 15/15 | 17 -> 18/18 | no build -> 7/11 | 7 -> 13/13 | 1 | 4 | 76/88 |
+| Q4 0.05, min_rank 2 + own | no build -> 4/12 | 19/19 | 15/15 | 12 -> 16/18 | no build -> 7/11 | 13/13 | 3 | 3 | 74/88 |
+| Q3 0.02 | no build -> 12/12 | 17 -> 19/19 | no build -> 12/15 | 17 -> 16/18 | no build -> 7/11 | 13/13 | 1 | 3 | 79/88 |
+| Q3 0.05 | no build -> 12/12 | 19/19 | no build -> 12/15 | 17/18 | no build -> 1/11 | 9 -> 13/13 | 1 | 3 | 74/88 |
+
+What it shows:
+
+- **No setting stands apart**: 2-4 of 6 solved, 71-79 of 88 tests. Precise
+  (HotRod off) is not ahead.
+- **The common failures are the model's.** Every setting first included a
+  header the task never mentions (`ringbuffer.h`, `strmap.h`), which the fix
+  turn removes. Four settings, Precise among them, end the string map at 7/11
+  with the same four failing tests (deletion and growth of the open-addressing
+  table).
+- **One failure follows HotRod on Q4.** All three Q4 HotRod settings wrote the
+  same off-by-one in `rb_push` (the count raised before the write position is
+  taken, so every value lands one slot late; 4/12), and the fix turn did not
+  find it; Q4 off and both Q3 settings wrote it correctly. With one answer each
+  this is a hint, not a measurement.
+- Q3 at 0.02 spent 8,192 tokens on its first string-map answer, rewriting the
+  whole file four times after confusing itself in the delete function.
+
+Decode speed over each session's answers (median, tok/s): Q4 off 7.8, Q4 0.02
+12.8, Q4 0.05 14.8, Q4 0.05 min_rank 2 15.9, Q3 0.05 16.7, Q3 0.02 6.6. Q3 at
+0.02 ran 7 of its 11 answers in the slow state (5.2-6.6 tok/s at 98-99% expert
+hits; 16-17 tok/s otherwise), and Q3 0.05 and Q4 0.05 one each; these are not
+a speed measurement.
+
 ## Where the GPU waits between the router and the experts (2026-12-06)
 
 The reviewer measured ~10.6 ms a token of GPU idle between the shared expert
