@@ -439,6 +439,185 @@ What this says:
 The client entries are unchanged; which of these to offer is the user's
 choice.
 
+## Memory: the sparse indexer's key caches (2026-12-06)
+
+The indexer sized each sparse layer's raw-key and pooled-block caches to the
+full context on first use: 262,144 tokens x 320 bytes = ~84 MB a layer, ~0.8
+GiB over the ten sparse layers, outside the `--ram` plan. Since 9456f987 they
+follow the K/V cache: 8,192 tokens at the start of a sequence, the same growth
+ladder and shrink slack, reserved where the K/V is (before anything is
+encoded), dropped on reset, and counted in the plan's K/V allowance (~0.1 GB at
+the covered 32,768 tokens; the `kv=` figure in the `ram target` line went from
+0.39G to 0.49G). `TINYTITAN_QSA_PREALLOCATE=1` restores the old allocation.
+
+Greedy output is unchanged: golden qwen4-4 passes, and an 8,150-token prompt +
+100 tokens (growth during decode) and a 12,000-token prompt (growth during
+prefill) give the same text with the old and the new allocation.
+
+Peak and steady footprint, server at `--ram-budget 10.5G --no-mmproj`, prompt
+cache off, the document cold and warm and the code prompt, `/metrics` polled
+every second:
+
+| Install (slots) | Old: peak / steady MiB | New: peak / steady MiB | Freed |
+|---|---|---|---|
+| Q4 (80) | 11,687 / 11,382 | 10,986 / 10,603 | 701 / 779 MiB |
+| Q3 (96) | 11,333 / 11,156 | 10,631 / 10,376 | 702 / 780 MiB |
+
+The old steady figure is the `footprint 11.11G against 10.50G` warning the Q4
+runs printed. Q4 is now under its 10.5 GiB target except during a prefill
+(peak 10.73 GiB, for a few seconds of the second request).
+
+**What it buys in slots.** The planner gives the same slots at the same target
+(80 / 96 at 10.5G): it never counted the indexer. Spending the freed memory
+instead means a higher target. Q4 at 88 slots (`--ram-budget 11.2G`) peaks at
+11,581 MiB and settles at 11,212, both below the old 80-slot build. Measured,
+2 rounds each, decode tok/s cold / warm / code:
+
+| HotRod | 80 slots | 88 slots | code hit rate 80 -> 88 |
+|---|---|---|---|
+| off | 10.01-10.19 / 12.33-12.41 / 5.85-5.88 | 10.38-10.51 / 12.80-12.95 / 6.48-6.53 | 0.784 -> 0.808 |
+| 0.05 | 14.55-14.58 / 16.59-16.69 / 13.84-14.05 | 14.28-14.64 / 16.56-16.66 / 13.21-13.22 | 0.936-0.938 -> 0.942-0.944 |
+
+So 88 slots make Precise (HotRod off) 11% faster on code and 3-4% on the
+document, output identical; under HotRod 0.05 they gain nothing, and code was
+5% slower in both rounds (not explained). Q3's freed memory is worth 12 slots
+(65 MiB each), but the rungs above 96 are 112 (needs 1.02 GiB) and nothing in
+between; a 104 rung would be needed, and was not tried.
+
+## HotRod: protecting rank 1, and the stand-in's weight (2026-12-06)
+
+The reviewer's worst-1% examples (a near-certain digit or identifier replaced)
+raised two changes: never replace the router's top two picks (`min_rank` 2,
+`--hotrod-min-rank 2`), and compute a stand-in with its own router weight
+rather than the replaced pick's (`TINYTITAN_HOTROD_WEIGHT`, experimental, 9a642926):
+`own` = the pick's weight x exp(stand-in logit - pick logit), `own-norm` = the
+same with the token's weights rescaled to their former sum (the softmax over
+the final picks), and a control, `drop` = weight 0 with the rest rescaled.
+
+Code KLD against the Q8_0 (4 x 4,096 tokens, 8,188 positions), one run each.
+"Confident flips" are positions where the Q8_0's top token has p >= 0.98 (6,065
+of the 8,188) and the model's top token differs; HotRod off makes none.
+
+| Run | mean KLD | p99 | p99.9 | same top | confident flips | stand-ins |
+|---|---|---|---|---|---|---|
+| Q4 off | 0.0069 | 0.129 | 0.373 | 98.41% | 0 | 0 |
+| Q4 0.05 shipped rule | 0.0137 | 0.234 | 0.690 | 97.73% | 1 | 380,975 |
+| Q4 0.05 shipped rule, earlier run | 0.0140 | 0.267 | 0.717 | 97.85% | 1 | 379,587 |
+| Q4 0.05 min_rank 2 | 0.0140 | 0.259 | 0.933 | 97.79% | 1 | 363,367 |
+| Q4 0.05 own | 0.0141 | 0.245 | 1.101 | 97.81% | 1 | 380,824 |
+| Q4 0.05 own-norm | 0.0143 | 0.250 | 0.858 | 97.72% | 1 | 382,850 |
+| Q4 0.05 min_rank 2 + own | 0.0135 | 0.246 | 0.815 | 97.69% | 1 | 365,590 |
+| Q4 0.05 drop (control) | 0.0181 | 0.312 | 1.288 | 97.56% | 1 | 389,059 |
+| Q3 0.05 shipped rule (earlier run) | 0.0159 | 0.279 | 0.777 | 97.67% | 3 | 292,672 |
+| Q3 0.05 min_rank 2 | 0.0156 | 0.272 | 0.940 | 97.74% | 1 | 279,471 |
+| Q3 0.05 min_rank 2 + own | 0.0152 | 0.263 | 0.806 | 97.66% | 2 | 278,741 |
+| Q3 0.02 shipped rule (earlier run) | 0.0134 | 0.232 | 0.680 | 97.84% | 1 | 231,488 |
+| Q3 0.02 min_rank 2 | 0.0139 | 0.235 | 0.812 | 97.84% | 0 | 230,150 |
+| Q3 0.02 min_rank 2 + own | 0.0134 | 0.221 | 0.720 | 97.97% | 0 | 228,819 |
+
+None of the changes moves the mean or the tail beyond what two runs of the
+same setting differ by (Q4 0.05: 0.0137 against 0.0140, p99 0.234 against
+0.267; each run's standard error is ~0.0007). Rank 1 carries only 2.3% of the
+stand-ins, so protecting it removes 5% of them. Confident flips are 0-3 a run
+under HotRod: the examples were real, but rare, and too few to rank variants
+by. The control shows a stand-in is worth computing: leaving the pick out
+(`drop`) is clearly worse (0.0181).
+
+Speed of `min_rank` 2 (2 rounds, code tok/s, shipped rule first): Q4 0.05
+14.78 / 14.83 against 14.76 / 14.66; Q3 0.05 16.63 / 16.11 against 16.28 /
+16.32; Q3 0.02 14.21 / 12.81 against 13.57 / 13.12. The shipped rule stays;
+the weight modes stay experimental. What does move the tail is the budget: Q4
+code p99 0.129 off, 0.21 at 0.02, 0.23-0.27 at 0.05.
+
+## Where the GPU waits between the router and the experts (2026-12-06)
+
+The reviewer measured ~10.6 ms a token of GPU idle between the shared expert
+and the routed experts. `TINYTITAN_ROUTER_GAP=1` (0f05e9a7, 1d00714d) times
+every layer of every decode token from the router's command buffer to the
+first routed one, from the buffers' GPU timestamps and CPU marks on the same
+clock, and prints a `Stowaway routergap` line per request. Q4 at 80 slots, the
+document cold and warm and the code prompt, 2 rounds, 120 s cool-down
+(`~/Documents/stowaway-bench/qwen4-router-gap-2026-12-06/`).
+
+Per token, HotRod 0.05 (HotRod off in brackets), warm document:
+
+| Segment | ms a token | µs a layer, p50 |
+|---|---|---|
+| GPU idle, end of shared expert to first routed kernel | 9.8-10.1 (10.7-10.9) | 244 (257) |
+| router done to CPU awake ("wake") | 3.4 (4.6) | 87 (113) |
+| shared expert still running after the router | 2.0 (1.9) | ~49 |
+| CPU: readback, HotRod, cache plan, encode, commit | 1.75 (1.55) | ~44 |
+| commit to first routed kernel ("launch") | 6.6-6.85 (6.5-6.6) | 164 (151) |
+| - in the queue | 0.24 | 6 |
+| - driver (`kernelStartTime` to `kernelEndTime`) | 1.9-2.0 | 49 |
+| - scheduled to running on the GPU (`gpuStartTime`) | 4.5-4.6 | 114 |
+
+The idle adds up: (87 - 49) + 44 + 164 ≈ 250 µs a layer, 40 layers. Cold and
+code requests look the same (idle 9.5-10.5 ms). `TINYTITAN_KERNEL_STATS=1`
+agrees: its kernel-to-kernel gaps into the routed kernels total ~9.5 ms a
+token on the same requests.
+
+**Why.** Each of the 40 layers makes a CPU round trip, and two thirds of it
+is Metal's own latency, not Stowaway's work: about 165 µs from committing a
+command buffer to its first kernel running, and 65-90 µs from a kernel ending
+to the CPU seeing the event it signals. The CPU's share (planning, HotRod,
+encoding) is ~44 µs a layer, 1.75 ms a token. The shared expert, the only GPU
+work queued during the round trip, lasts ~50 µs, so it hides little.
+
+What was tried:
+
+- **Spinning instead of sleeping** (`TINYTITAN_DECODE_SPIN_ONLY=1`): the wake
+  falls only to 67-78 µs at p50 (HotRod) and the idle by 0.6-1.1 ms (HotRod off: wake 4.6 -> 3.1 ms, idle -2.6 ms), but the
+  GPU work itself gets slower (the runner's GPU wait goes 46.0-46.3 ->
+  52.5-53.0 ms a token warm; 48.8 -> 65.5 HotRod off), so decode drops 10-20%
+  (warm 16.5 -> 14.9 tok/s; code 15.0 -> 12.0). The sleep-then-spin waiter
+  stays; the remaining wake is the event's own delivery time.
+- **A residency set for the expert slots** (`TINYTITAN_RESIDENCY_SET=1`,
+  f968ca2b, off by default): every slot buffer joins one `MTLResidencySet` on
+  the decode queue, and the routed encoders stop naming their eight slot
+  buffers with `useResource`. The launch falls from 6.5-6.8 to 4.9-5.2 ms a
+  token (driver 1.9-2.0 -> 0.9-1.0 ms, scheduled-to-running 4.6 -> 3.9 ms),
+  the idle by 1.3-1.7 ms. Interleaved A/B, 2 rounds each (`results-rset.txt`):
+
+  | HotRod | request | default tok/s | residency set | change |
+  |---|---|---|---|---|
+  | 0.05 | cold | 14.37 / 14.57 | 15.04 / 15.00 | +3.8% |
+  | 0.05 | warm | 16.46 / 16.60 | 16.96 / 16.97 | +2.6% |
+  | 0.05 | code | 14.36 / 14.85 | 14.90 / 14.89 | +2.0% |
+  | off | cold | 9.95 / 9.98 | 10.04 / 10.05 | +0.8% |
+  | off | warm | 12.40 / 12.42 | 12.58 / 12.59 | +1.4% |
+  | off | code | 5.88 / 5.92 | 5.88 / 6.02 | +0.8% |
+
+  HotRod-off output is byte-identical (same hashes in all four runs of each
+  request). Before it could be the default: the set is process-wide and
+  keeps the buffers it holds alive, so a server that switches models would
+  keep the old model's slots (~6 GB) until exit; it should belong to the
+  model and leave the queue when the model is unloaded. Then the golden
+  check with it on, and the other families.
+
+What could shrink it further, none built:
+
+1. **Commit the routed command buffer before the router finishes**, gated on
+   an `MTLSharedEvent` the CPU signals after writing the slot addresses and
+   dispatch sizes into the argument buffer (the indirect-dispatch scheme of
+   the unmerged all-hit path, branch `gpu-hit-path`, with the CPU, not a GPU
+   kernel, as the gate, so HotRod keeps working). That moves the ~165 µs
+   launch off the critical path, leaving the CPU-signal-to-GPU latency, which
+   is not measured yet. Upper bound ~5 ms a token with the residency set (+8% warm under HotRod).
+   Same kernels and inputs, so byte-identical. The first step is a
+   micro-benchmark of that signal latency (half a day, no runtime change);
+   the change itself is a few days, in the most sensitive loop. Note the
+   all-hit path measured only +2% on Ornith because the host still committed
+   the residual tail after waking: anything committed after the wake pays
+   the launch again, so the tail would need the same gate.
+2. **Trim the CPU segment**: start the next layer's prefetch after the
+   commit rather than before (0.24 ms a token), and shave the plan (0.7 ms).
+   At most ~0.5 ms a token, ~1%.
+3. **Routing and HotRod on the GPU** for all-hit layers would remove both
+   halves (~10 ms), but moves HotRod's decisions and the cache's authority off
+   the CPU; large, and not worth starting before (1) shows what the gate
+   costs.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -466,6 +645,7 @@ choice.
 | e2b4f2ba | int8 pair loads, Qwen4 shared-expert shapes | shared expert 2.35 -> 2.02 ms a token | identical |
 | 29522d7d | Hyper-connection row layouts; bf16 inject fused | gate reads -8%, attention write -23% | identical |
 | b0bcf47f | Decode key selection on the GPU for Qwen4 | +12% at 9.2k tokens under HotRod | identical (verified 40/40) |
+| 9456f987, 6742e384 | Indexer key caches follow the K/V cache and count in `--ram` | 0.70-0.78 GiB less resident; Q4 steady 11.11 -> 10.35 GiB | identical (golden, 8k/12k prompts) |
 
 ## How to go back
 
