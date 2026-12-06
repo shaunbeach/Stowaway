@@ -521,7 +521,9 @@ final class MoE {
                 ? phase1U16SpecializedPSO
                 : phase1U16PSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            encoder.useResource(buffer, usage: .read)
+        }
         var offsets = routedOffsets
         encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
         encoder.setBuffer(x, offset: xOffset, index: 2)
@@ -594,7 +596,7 @@ final class MoE {
                 ? phase1SubsetU16SpecializedPSO
                 : phase1SubsetU16PSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for slot in activeSlotIndices {
+        for slot in activeSlotIndices where !ExpertResidency.shared.covers(routedBlobs[Int(slot)]) {
             encoder.useResource(routedBlobs[Int(slot)], usage: .read)
         }
         var offsets = routedOffsets
@@ -651,7 +653,9 @@ final class MoE {
             // One threadgroup per output row, one simdgroup per slot.
             encoder.setComputePipelineState(phase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-            for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+            for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+                encoder.useResource(buffer, usage: .read)
+            }
             var offsets = routedOffsets
             encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
             encoder.setBuffer(acts, offset: actsOffset, index: 2)
@@ -675,7 +679,9 @@ final class MoE {
         if let widePhase2 {
             encoder.setComputePipelineState(widePhase2)
             encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-            for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+            for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+                encoder.useResource(buffer, usage: .read)
+            }
             var offsets = routedOffsets
             encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
             encoder.setBuffer(acts, offset: actsOffset, index: 2)
@@ -702,7 +708,9 @@ final class MoE {
                     : phase2ReduceK8PSO)
                 : phase2ReduceKNPSO)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            encoder.useResource(buffer, usage: .read)
+        }
         var offsets = routedOffsets
         encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
         encoder.setBuffer(acts, offset: actsOffset, index: 2)
@@ -771,7 +779,9 @@ final class MoE {
         }
         encoder.setComputePipelineState(pso)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            encoder.useResource(buffer, usage: .read)
+        }
         var offsets = routedOffsets
         encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
         encoder.setBuffer(x, offset: xOffset, index: 2)
@@ -826,7 +836,9 @@ final class MoE {
         }
         encoder.setComputePipelineState(pso)
         encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
-        for buffer in routedBlobs { encoder.useResource(buffer, usage: .read) }
+        for buffer in routedBlobs where !ExpertResidency.shared.covers(buffer) {
+            encoder.useResource(buffer, usage: .read)
+        }
         var offsets = routedOffsets
         encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
         encoder.setBuffer(x, offset: xOffset, index: 2)

@@ -621,6 +621,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.hotrodMode = runtimeConfiguration.hotrodMode
         self.hotrodMinRank = runtimeConfiguration.hotrodMinRank
         self.hotrodWeightMode = runtimeConfiguration.hotrodWeightMode
+        ExpertResidency.shared.attach(to: context.queue)
         let nvfp4Layers = model.routedExpertNVFP4Layers()
         self.routedExpertNVFP4 = nvfp4Layers
         self.routedExpertGGUF = model.routedExpertGGUFLayers()
