@@ -490,7 +490,8 @@ between; a 104 rung would be needed, and was not tried.
 The reviewer's worst-1% examples (a near-certain digit or identifier replaced)
 raised two changes: never replace the router's top two picks (`min_rank` 2,
 `--hotrod-min-rank 2`), and compute a stand-in with its own router weight
-rather than the replaced pick's (`TINYTITAN_HOTROD_WEIGHT`, experimental, 9a642926):
+rather than the replaced pick's (`TINYTITAN_HOTROD_WEIGHT`, 9a642926 and 59b7b405;
+removed in the 2026-12-06 cleanup, 6aa64ea8):
 `own` = the pick's weight x exp(stand-in logit - pick logit), `own-norm` = the
 same with the token's weights rescaled to their former sum (the softmax over
 the final picks), and a control, `drop` = weight 0 with the rest rescaled.
@@ -527,7 +528,7 @@ by. The control shows a stand-in is worth computing: leaving the pick out
 Speed of `min_rank` 2 (2 rounds, code tok/s, shipped rule first): Q4 0.05
 14.78 / 14.83 against 14.76 / 14.66; Q3 0.05 16.63 / 16.11 against 16.28 /
 16.32; Q3 0.02 14.21 / 12.81 against 13.57 / 13.12. The shipped rule stays;
-the weight modes stay experimental. What does move the tail is the budget: Q4
+the weight modes were removed. What does move the tail is the budget: Q4
 code p99 0.129 off, 0.21 at 0.02, 0.23-0.27 at 0.05.
 
 ## Writing code end to end: six tasks, pass/fail (2026-12-06)
@@ -578,7 +579,8 @@ a speed measurement.
 ## Where the GPU waits between the router and the experts (2026-12-06)
 
 The reviewer measured ~10.6 ms a token of GPU idle between the shared expert
-and the routed experts. `TINYTITAN_ROUTER_GAP=1` (0f05e9a7, 1d00714d) times
+and the routed experts. `TINYTITAN_ROUTER_GAP=1` (0f05e9a7, 1d00714d; removed in
+the 2026-12-06 cleanup, d43a7e95, so build 1d00714d to repeat this) times
 every layer of every decode token from the router's command buffer to the
 first routed one, from the buffers' GPU timestamps and CPU marks on the same
 clock, and prints a `Stowaway routergap` line per request. Q4 at 80 slots, the
@@ -612,7 +614,8 @@ work queued during the round trip, lasts ~50 µs, so it hides little.
 
 What was tried:
 
-- **Spinning instead of sleeping** (`TINYTITAN_DECODE_SPIN_ONLY=1`): the wake
+- **Spinning instead of sleeping** (`TINYTITAN_DECODE_SPIN_ONLY=1`, removed with
+  the timeline in d43a7e95): the wake
   falls only to 67-78 µs at p50 (HotRod) and the idle by 0.6-1.1 ms (HotRod off: wake 4.6 -> 3.1 ms, idle -2.6 ms), but the
   GPU work itself gets slower (the runner's GPU wait goes 46.0-46.3 ->
   52.5-53.0 ms a token warm; 48.8 -> 65.5 HotRod off), so decode drops 10-20%
