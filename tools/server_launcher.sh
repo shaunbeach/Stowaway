@@ -87,6 +87,11 @@
 #   --prompt-cache <multi-prefix|off>  prompt-state reuse (default multi-prefix,
 #              1 GiB in RAM, spilling to ~/.tinytitan/prompt-cache). `off` is for the cache A/B harnesses, which
 #              have to be able to ask for the arm they measure.
+#   --prompt-cache-ram <MiB>  RAM for prompt-cache snapshots, 0-4096 (default:
+#              the server's, 512 MiB under --ram, which counts it). 0 keeps live
+#              continuation and gives the RAM to the expert cache; snapshots then
+#              go to ~/.tinytitan/prompt-cache only. Qwen4 cannot restore
+#              snapshots yet, so for it the RAM tier buys nothing.
 #   --mtp-model <dir>   attach a native speculative draft head. GPU only (the
 #              draft shares the target's embedding and head), and not a catalog
 #              entry, because a sidecar has no weights for the catalog to
@@ -193,7 +198,7 @@ if [[ "${TINYTITAN_LAUNCHER_ASSUME_TTY:-0}" == "1" ]]; then INTERACTIVE=1; fi
 
 CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
 RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
-CACHE_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
+CACHE_ARG=""; CACHE_RAM_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
 HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
 NO_MMPROJ=0
 REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
@@ -267,6 +272,10 @@ while [[ $# -gt 0 ]]; do
     # launcher has to be able to turn it off; `multi-prefix` (the default) is
     # the 1 GiB cache (TinyTitan's published numbers used 256 MiB).
     --prompt-cache) CACHE_ARG="${2:?--prompt-cache needs multi-prefix or off}"; shift 2 ;;
+    # The cache's RAM tier alone. 0 keeps live continuation (the next turn of
+    # the conversation in the engine) and drops only the RAM snapshots, which a
+    # model that cannot restore them (Qwen4) fills without ever using.
+    --prompt-cache-ram) CACHE_RAM_ARG="${2:?--prompt-cache-ram needs MiB (0-4096)}"; shift 2 ;;
     # The native speculative draft head. It is not a catalog entry (a sidecar
     # has no weights of its own for the catalog to describe), and it is the
     # only way to reach the speculative path, so a harness that measures MTP
@@ -1114,6 +1123,15 @@ case "$CACHE_ARG" in
   off) prompt_cache_mode="off"; prompt_cache_mib=0 ;;
   *) echo "unknown --prompt-cache: $CACHE_ARG (multi-prefix or off)" >&2; exit 2 ;;
 esac
+if [[ -n "$CACHE_RAM_ARG" ]]; then
+  case "$CACHE_RAM_ARG" in
+    ''|*[!0-9]*) echo "unknown --prompt-cache-ram: $CACHE_RAM_ARG (MiB, 0-4096)" >&2; exit 2 ;;
+  esac
+  if (( CACHE_RAM_ARG > 4096 )); then
+    echo "unknown --prompt-cache-ram: $CACHE_RAM_ARG (MiB, 0-4096)" >&2; exit 2
+  fi
+  [[ "$prompt_cache_mode" == "off" ]] || prompt_cache_mib="$CACHE_RAM_ARG"
+fi
 gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" --kv-bits "$kv_bits")
 if [[ -n "$prompt_cache_mib" ]]; then
   gpu_runtime+=(--prompt-cache-memory-mib "$prompt_cache_mib")
@@ -1167,6 +1185,9 @@ else
   # switches the session-wide cache off, and a summary that said "multi-prefix"
   # while the server ran `prompt_cache=off` would be a misreport.
   cache_note="$prompt_cache_mode"
+  if [[ "$prompt_cache_mode" != "off" && -n "$CACHE_RAM_ARG" ]]; then
+    cache_note="$cache_note, ${CACHE_RAM_ARG} MiB RAM"
+  fi
   if (( concurrency > 1 )); then cache_note="off (above 1 at once)"; fi
   # The precision the cache is stored at, not the one asked for: Inkling 2
   # keeps 16-bit unless TINYTITAN_INKLING_KV8=1 opts it in to 8-bit
