@@ -544,12 +544,12 @@ grades and server logs: `~/Documents/stowaway-bench/qwen4-codegen-2026-12-06/`.
 
 | Setting | ringbuf | intervals | csv | ttlcache | strmap | eval | solved first try | solved after fix | tests passed |
 |---|---|---|---|---|---|---|---|---|---|
-| Q4 off | no build -> 12/12 | 19/19 | 6 -> 7/15 | 17/18 | no build -> 7/11 | 9 -> 13/13 | 1 | 3 | 75/88 |
+| Q4 off | no build -> 12/12 | 19/19 | 6 -> 7/15 | 17 -> 17/18 | no build -> 7/11 | 9 -> 13/13 | 1 | 3 | 75/88 |
 | Q4 0.02 | no build -> 4/12 | 18 -> 15/19 | no build -> 15/15 | 16 -> 17/18 | no build -> 7/11 | 0 -> 13/13 | 0 | 2 | 71/88 |
 | Q4 0.05 | no build -> 4/12 | 19/19 | 14 -> 15/15 | 17 -> 18/18 | no build -> 7/11 | 7 -> 13/13 | 1 | 4 | 76/88 |
 | Q4 0.05, min_rank 2 + own | no build -> 4/12 | 19/19 | 15/15 | 12 -> 16/18 | no build -> 7/11 | 13/13 | 3 | 3 | 74/88 |
 | Q3 0.02 | no build -> 12/12 | 17 -> 19/19 | no build -> 12/15 | 17 -> 16/18 | no build -> 7/11 | 13/13 | 1 | 3 | 79/88 |
-| Q3 0.05 | no build -> 12/12 | 19/19 | no build -> 12/15 | 17/18 | no build -> 1/11 | 9 -> 13/13 | 1 | 3 | 74/88 |
+| Q3 0.05 | no build -> 12/12 | 19/19 | no build -> 12/15 | 17 -> 17/18 | no build -> 1/11 | 9 -> 13/13 | 1 | 3 | 74/88 |
 
 What it shows:
 
