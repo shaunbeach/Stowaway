@@ -21,6 +21,10 @@ public enum HotRodPlan {
         /// they summed to before: the softmax over the final picks' logits
         /// when the router normalizes its top k.
         case ownNormalized = "own-norm"
+        /// A control: the stand-in contributes nothing (weight 0) and the
+        /// remaining weights are rescaled to the former sum, as if the pick
+        /// had been dropped from the top k. Still computes the stand-in.
+        case drop
     }
 
     /// The routing weights after stand-ins: `weights[i]` and `logits[i]` are
@@ -32,9 +36,9 @@ public enum HotRodPlan {
         var out = weights
         for i in out.indices {
             guard let standIn = standInLogits[i] else { continue }
-            out[i] = weights[i] * Float(exp(Double(min(0, standIn - logits[i]))))
+            out[i] = mode == .drop ? 0 : weights[i] * Float(exp(Double(min(0, standIn - logits[i]))))
         }
-        if mode == .ownNormalized {
+        if mode == .ownNormalized || mode == .drop {
             let before = weights.reduce(0, +), after = out.reduce(0, +)
             if after > 0 {
                 let scale = before / after

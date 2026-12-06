@@ -69,6 +69,13 @@ import Testing
         for i in 0..<3 { #expect(abs(Double(out[i]) - exp(final[i]) / fsum) < 1e-6) }
     }
 
+    @Test func dropZeroesTheStandInAndRenormalizes() {
+        let out = HotRodPlan.standInWeights(weights: [0.5, 0.3, 0.2], logits: [3, 2.5, 2],
+                                            standInLogits: [nil, 1.5, nil], mode: .drop)
+        #expect(out[1] == 0)
+        #expect(abs(out[0] - 0.5 / 0.7) < 1e-6 && abs(out[2] - 0.2 / 0.7) < 1e-6)
+    }
+
     @Test func aStandInNeverGainsWeight() {
         // A gap below zero cannot occur (stand-ins rank below every pick); if
         // it did, the weight would stay the pick's rather than grow.
