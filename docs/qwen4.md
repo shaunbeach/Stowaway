@@ -5,6 +5,48 @@ and how to go back. Measurements follow AGENTS.md's protocol unless a line
 says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
 `--ram 10`, KV 8-bit, prompt cache off, temperature 0.
 
+## The setups in use (2026-12-06)
+
+What the client (Arc) starts, each through `stowaway-dev` (this checkout's
+launcher and build, port 8081) with `--client server --answers default
+--concurrency 1`, KV 8-bit. Every entry has the expert slots resident through
+the model's residency set, on by default since 75838661
+(`TINYTITAN_RESIDENCY_SET=0` turns it off). Slots are what each entry's
+`ram target` line planned when started exactly as configured (5f137269):
+
+| Entry | Install | Launcher arguments | HotRod | Images | Slots | Planned |
+|---|---|---|---|---|---|---|
+| Vision | UD-Q4_K_M | `--ram 11.2 --prompt-cache-ram 0 --hotrod-budget 0.05`, thinking high | 0.05 | yes | 80 | 11.12 GB |
+| Coder | UD-Q4_K_M | `--ram 11.2 --prompt-cache-ram 0 --hotrod-budget 0.02 --no-mmproj`, thinking high | 0.02 | no | 88 | 10.87 GB |
+| Chat | hybrid | `--ram 11 --hotrod-budget 0.05 --no-mmproj`, thinking low | 0.05 | no | 88 | 10.48 GB |
+| Precise | UD-Q4_K_M | `--ram 11 --no-mmproj`, thinking high | off | no | 80 | 10.78 GB |
+
+The default, UD-Q4_K_M with HotRod 0.05 at 80 slots, is the Vision entry.
+`--prompt-cache-ram 0` drops only the prompt cache's RAM tier; the next turn
+of the same conversation still continues from the engine's own K/V.
+`--ram 11.2` is above the launcher's 10 GB recommendation (it says so at
+start); the Vision setup peaked at 11.0-11.2 GB.
+
+- **Chat now plans 88 slots, not the 96 of 2026-12-05**, because the
+  indexer's key caches are counted in `--ram` since 9456f987 (the plan's
+  `kv=` went from 0.39 to 0.49 GB). By the plan's own arithmetic 96 slots
+  would be 10.48 + 8 x 0.092 = 11.22 GB with the 0.5 GB prompt-cache RAM tier
+  and 10.72 GB without it (`--prompt-cache-ram 0`, not tried).
+- **Code decode with the projector loaded is slower than without it at the
+  same 80 slots**, with the same hits and bytes read: 12.0-13.7 tok/s over
+  eight runs of the Vision setup on 2026-12-06 against 14.8 (`--ram-budget
+  10.5G --no-mmproj`, the same morning), while the document prompt is about
+  the same (14.3-14.9 / 16.8-17.2 tok/s cold / warm against 14.4 / 16.6).
+  Not explained; the projector's 0.84 GB
+  leaving less file cache for re-read experts is a guess, not measured.
+  Code work belongs on the Coder entry in any case.
+
+Vision setup on the cleanup build (5f137269), `tools/speed-check.sh`, the
+server at the same plan with the prompt cache off, 2 interleaved rounds against
+75838661: cold / warm / code 14.68 / 17.15 / 13.47 tok/s (75838661: 14.76 /
+17.20 / 13.06), prefill 12.0 s / 8.7 s / 3.6 s, hit rate 0.952 / 0.991 /
+0.937, peak 10.9-11.0 GB.
+
 ## Installs
 
 | Install (model ID) | Experts | Residents | Size on the internal drive |
@@ -282,6 +324,8 @@ longdoc file was re-captured at the merge into main (3b7efc21); all four
 qwen4-4 prompts pass against it.
 
 ## Four client setups, measured as run (2026-12-05)
+
+(Superseded for Vision and Coder by "The setups in use" above.)
 
 The four entries a client now offers, each started through the launcher
 exactly as configured (`--ram 11`, prompt cache on), which fixes its expert
