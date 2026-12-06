@@ -28,6 +28,8 @@ struct RouterGapStats {
     var layers = 0
     var sums: [String: Double] = [:]
     var idle: [Double] = []
+    var wake: [Double] = []
+    var launch: [Double] = []
     mutating func add(_ key: String, _ value: Double) { sums[key, default: 0] += value }
 }
 
@@ -39,7 +41,8 @@ extension RealForwardRunner {
     /// router finishing on the GPU to the routed experts starting there.
     static let routerGapParts = ["idle", "idle_pos", "wake", "pre", "ready", "hotrod", "plan",
                                  "hit_or_advise", "io", "prefetch_begin", "encode", "launch",
-                                 "shared_run", "shared_end_after_tail", "cpu_to_commit"]
+                                 "shared_run", "shared_end_after_tail", "cpu_to_commit",
+                                 "sched_queue", "sched_driver", "gpu_frontend"]
 
     /// Folds the records whose buffers have all completed into the totals;
     /// with `waitForAll`, waits for the rest first (they are complete or
@@ -74,7 +77,16 @@ extension RealForwardRunner {
             s.add("io", r.ioEnd - r.ioStart)
             s.add("prefetch_begin", r.prefetchBegun - r.ioEnd)
             s.add("encode", r.committed - r.encodeStart)
-            s.add("launch", firstRouted - (r.hitCommitted ?? r.committed))
+            let first = r.hit ?? r.routed
+            let committed = r.hitCommitted ?? r.committed
+            s.add("launch", firstRouted - committed)
+            s.wake.append(r.waitEnd - tailEnd)
+            s.launch.append(firstRouted - committed)
+            // Metal's own split of the launch: commit to the CPU starting to
+            // schedule the buffer, the scheduling, and scheduled to running.
+            s.add("sched_queue", first.kernelStartTime - committed)
+            s.add("sched_driver", first.kernelEndTime - first.kernelStartTime)
+            s.add("gpu_frontend", first.gpuStartTime - first.kernelEndTime)
             s.add("cpu_to_commit", (r.hitCommitted ?? r.committed) - r.waitEnd)
             if let shared = r.shared {
                 s.add("shared_run", shared.gpuEndTime - shared.gpuStartTime)
@@ -98,12 +110,15 @@ extension RealForwardRunner {
         for key in Self.routerGapParts {
             line += String(format: " %@=%.3f", key, (s.sums[key] ?? 0) * 1000 / perToken)
         }
-        let sorted = s.idle.sorted()
-        func pct(_ p: Double) -> Double {
-            sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))] * 1_000_000
+        for (name, samples) in [("idle", s.idle), ("wake", s.wake), ("launch", s.launch)] {
+            let sorted = samples.sorted()
+            guard !sorted.isEmpty else { continue }
+            func pct(_ p: Double) -> Double {
+                sorted[min(sorted.count - 1, Int(Double(sorted.count - 1) * p))] * 1_000_000
+            }
+            line += String(format: " %@_us_per_layer: min=%.0f p10=%.0f p50=%.0f p90=%.0f p99=%.0f",
+                           name, sorted[0] * 1_000_000, pct(0.1), pct(0.5), pct(0.9), pct(0.99))
         }
-        line += String(format: " idle_us_per_layer: p10=%.0f p50=%.0f p90=%.0f p99=%.0f",
-                       pct(0.1), pct(0.5), pct(0.9), pct(0.99))
         return line
     }
 }
