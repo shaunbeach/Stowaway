@@ -617,8 +617,8 @@ What was tried:
   52.5-53.0 ms a token warm; 48.8 -> 65.5 HotRod off), so decode drops 10-20%
   (warm 16.5 -> 14.9 tok/s; code 15.0 -> 12.0). The sleep-then-spin waiter
   stays; the remaining wake is the event's own delivery time.
-- **A residency set for the expert slots** (`TINYTITAN_RESIDENCY_SET=1`,
-  f968ca2b, off by default): every slot buffer joins one `MTLResidencySet` on
+- **A residency set for the expert slots** (f968ca2b as an experiment; on by
+  default since 75838661, `TINYTITAN_RESIDENCY_SET=0` turns it off): every slot buffer joins one `MTLResidencySet` on
   the decode queue, and the routed encoders stop naming their eight slot
   buffers with `useResource`. The launch falls from 6.5-6.8 to 4.9-5.2 ms a
   token (driver 1.9-2.0 -> 0.9-1.0 ms, scheduled-to-running 4.6 -> 3.9 ms),
@@ -634,11 +634,25 @@ What was tried:
   | off | code | 5.88 / 5.92 | 5.88 / 6.02 | +0.8% |
 
   HotRod-off output is byte-identical (same hashes in all four runs of each
-  request). Before it could be the default: the set is process-wide and
-  keeps the buffers it holds alive, so a server that switches models would
-  keep the old model's slots (~6 GB) until exit; it should belong to the
-  model and leave the queue when the model is unloaded. Then the golden
-  check with it on, and the other families.
+  request). The experiment's set was process-wide and kept the buffers it
+  held alive, so a server that switched models would have kept the old
+  model's slots (~6 GB) until exit. Since 75838661 each model has its own
+  set: every runner attaches it to its queue when it is built and detaches
+  it when it goes, the last one takes it off the queue
+  (`removeResidencySet`), and the set and its slots go with the model.
+  Checked in the server with the router (Q4 at 80 slots, switch to Q3 at 88,
+  idle unload after 25 s, then Q4 again; `footprint`'s MALLOC_LARGE, which
+  is the slot buffers):
+
+  | | Q4 loaded | after Q4 request | switched to Q3 | idle-unloaded | Q4 again |
+  |---|---|---|---|---|---|
+  | set on (default) | 93 MB | 5,565 MB | 5,489 MB | 198 MB | 5,607 MB |
+  | `TINYTITAN_RESIDENCY_SET=0` | 97 MB | 5,568 MB | 5,489 MB | 198 MB | 5,607 MB |
+
+  Same answers in both. Golden check with the set on (75838661): qwen4-4,
+  ornith-4, qwen36-4, gemma4-4 and inkling-nvfp4 byte-identical (20 of 20),
+  and CLI and server agree on qwen4-4 (`--server`); qwen38-4 not checked
+  (Qwen3.8 is not installed).
 
 What could shrink it further, none built:
 
@@ -691,6 +705,7 @@ What could shrink it further, none built:
 | 29522d7d | Hyper-connection row layouts; bf16 inject fused | gate reads -8%, attention write -23% | identical |
 | b0bcf47f | Decode key selection on the GPU for Qwen4 | +12% at 9.2k tokens under HotRod | identical (verified 40/40) |
 | 9456f987, 6742e384 | Indexer key caches follow the K/V cache and count in `--ram` | 0.70-0.78 GiB less resident; Q4 steady 11.11 -> 10.35 GiB | identical (golden, 8k/12k prompts) |
+| f968ca2b, 75838661 | Expert slots resident through one residency set per model, on by default | launch -1.5 ms a token: +2-4% decode under HotRod 0.05, ~+1% off | identical (20/20 goldens, 5 models) |
 
 ## How to go back
 
