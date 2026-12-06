@@ -2409,6 +2409,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
             emitKernelDiagnostics(result: result)
         }
+        // TINYTITAN_ROUTER_GAP: nil unless set.
+        if let gap = runner.routerGapSummary(tokens: max(1, result.newTokens)) { print(gap) }
     }
 
     private func emitRunnerDiagnostics(

@@ -376,6 +376,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let decodeSpinner: CompletionSpinner?
     /// Buffers waited on through `decodeSpinner`, settled at the next wait.
     var decodeSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// `TINYTITAN_ROUTER_GAP` records not yet resolved, and the totals.
+    var routerGapRecords: [RouterGapRecord] = []
+    var routerGapStats = RouterGapStats()
     /// Where the decode n-gram gather runs (`beginPLEGather`), and the one in
     /// flight.
     let pleGatherQueue = DispatchQueue(label: "stowaway.ple-gather", qos: .userInitiated)
