@@ -85,6 +85,15 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
 - Not yet tried: keeping `ple_value` (BF16 in the GGUF) at bf16 rather than
   8-bit; the router in F32 (bf16 here); the hyper-connection mixing and its
   four residual streams in f32.
+- **After the indexer rope fix (f7131b5f) the gap is gone where it counts.**
+  The 0.0225 above was measured before it. Measured 2026-12-06 against the
+  Q8_0 instead, on the same 4,094 WikiText positions (the first two 4,096-token
+  chunks): llama.cpp's own UD-Q4_K_M scores mean KLD 0.0345 (same top 92.1%),
+  Stowaway's 0.0335; paired per position the difference is -0.0010 (SE
+  0.0009). For UD-Q3_K_XL over all four chunks: llama.cpp 0.0554, Stowaway
+  0.0553 (`docs/qwen4.md`). Stowaway's arithmetic adds no measurable loss
+  against the reference, so the untried items above would have nothing to
+  recover in KLD.
 
 Logs: `/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/{kld,parity}` on the maintainer's
 drive.
