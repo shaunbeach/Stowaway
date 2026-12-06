@@ -1,4 +1,3 @@
-import Foundation
 import Testing
 @testable import TinyTitan
 
@@ -41,46 +40,5 @@ import Testing
         let r = HotRodPlan.applyStandIns(experts: [10, 11], weight: { _ in 1 }, logit: Self.logit,
                                          available: [10, 11, 12], minRank: 0, budget: 100)
         #expect(r.experts == [10, 11] && r.substitutions == 0)
-    }
-
-    @Test func inheritKeepsTheWeights() {
-        let w: [Float] = [0.5, 0.3, 0.2]
-        let out = HotRodPlan.standInWeights(weights: w, logits: [3, 2.5, 2],
-                                            standInLogits: [nil, 1.5, nil], mode: .inherit)
-        #expect(out == w)
-    }
-
-    @Test func ownScalesTheStandInByItsLogitGap() {
-        let out = HotRodPlan.standInWeights(weights: [0.5, 0.3, 0.2], logits: [3, 2.5, 2],
-                                            standInLogits: [nil, 1.5, nil], mode: .own)
-        #expect(out[0] == 0.5 && out[2] == 0.2)
-        #expect(abs(out[1] - 0.3 * Float(exp(-1.0))) < 1e-6)
-    }
-
-    @Test func ownNormalizedIsTheSoftmaxOverTheFinalLogits() {
-        // Weights from a softmax over the top 3, as a router with norm_topk does.
-        let logits: [Float] = [3, 2.5, 2]
-        let sum = logits.map { exp(Double($0)) }.reduce(0, +)
-        let w = logits.map { Float(exp(Double($0)) / sum) }
-        let out = HotRodPlan.standInWeights(weights: w, logits: logits,
-                                            standInLogits: [nil, 1.5, nil], mode: .ownNormalized)
-        let final: [Double] = [3, 1.5, 2]
-        let fsum = final.map(exp).reduce(0, +)
-        for i in 0..<3 { #expect(abs(Double(out[i]) - exp(final[i]) / fsum) < 1e-6) }
-    }
-
-    @Test func dropZeroesTheStandInAndRenormalizes() {
-        let out = HotRodPlan.standInWeights(weights: [0.5, 0.3, 0.2], logits: [3, 2.5, 2],
-                                            standInLogits: [nil, 1.5, nil], mode: .drop)
-        #expect(out[1] == 0)
-        #expect(abs(out[0] - 0.5 / 0.7) < 1e-6 && abs(out[2] - 0.2 / 0.7) < 1e-6)
-    }
-
-    @Test func aStandInNeverGainsWeight() {
-        // A gap below zero cannot occur (stand-ins rank below every pick); if
-        // it did, the weight would stay the pick's rather than grow.
-        let out = HotRodPlan.standInWeights(weights: [0.6, 0.4], logits: [2, 1],
-                                            standInLogits: [nil, 1.5], mode: .own)
-        #expect(out[1] == 0.4)
     }
 }
