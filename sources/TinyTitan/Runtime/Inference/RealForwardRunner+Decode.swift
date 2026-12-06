@@ -118,6 +118,8 @@ extension RealForwardRunner {
         totalPreamblePinNanos &+= tReserve - tPin
         totalPreambleReleaseNanos = model.expertCachePinQueueWaitNanos
         try kv?.reserve(tokens: position + 1, slot: slot)
+        // The sparse indexer's key caches grow with the K/V; it serves slot 0.
+        if slot == 0 { try qsaIndexer?.reserve(tokens: position + 1) }
         totalPreambleReserveNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tReserve
         guard position < maxContext else {
             throw PrefillError.prefillCursorMismatch(

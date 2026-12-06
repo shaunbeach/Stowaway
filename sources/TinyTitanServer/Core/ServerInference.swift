@@ -671,12 +671,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     PrefillScratchEstimate.bytes(config: expectedArch, chunkTokens: chunk)
                 },
                 // The target covers every sequence served at once, so each
-                // slot's K/V is planned inside it.
+                // slot's K/V is planned inside it, plus the sparse indexer's
+                // key caches (one set, for slot 0) for the same tokens.
                 kvBytes: { tokens, chunk in
                     requestedSlots * BatchedMemoryBudget.perSlotBytes(
                         config: expectedArch, maxContext: tokens, precision: precision,
                         fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
                         maxPrefillChunkTokens: chunk, vocab: expectedArch.vocabSize)
+                        + QSAIndexer.plannedBytes(config: expectedArch, tokens: tokens,
+                                                  maxContext: maxContext)
                 }), modelID: loadedManifest?.modelID ?? modelDirectory.lastPathComponent)
             if plan.prefillChunkTokens != planChunk { plannedPrefillChunk = plan.prefillChunkTokens }
             ledger.runtimeReserveBytes += plan.prefillScratchBytes

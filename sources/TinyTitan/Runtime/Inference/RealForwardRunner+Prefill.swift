@@ -272,6 +272,7 @@ extension RealForwardRunner {
         // KV grows on demand rather than reserving maxContext, so make room for
         // this chunk before anything writes into it.
         try kv?.reserve(tokens: startPosition + tokens.count, slot: slot)
+        if slot == 0 { try qsaIndexer?.reserve(tokens: startPosition + tokens.count) }
         if cfg.family == .inkling2 {
             try await executePrefillChunkInkling2(
                 tokens: tokens,

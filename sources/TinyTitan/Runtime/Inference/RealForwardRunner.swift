@@ -1533,7 +1533,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public var snapshotsAreLarge: Bool { cfg.family == .inkling2 }
 
     /// Bytes the K/V cache holds now (it grows with the conversation).
-    public var kvAllocatedBytes: Int { kv?.allocatedBytes ?? 0 }
+    /// Bytes the K/V cache and the sparse indexer's key caches hold now:
+    /// both grow with the conversation, and the `--ram` plan budgets both.
+    public var kvAllocatedBytes: Int { (kv?.allocatedBytes ?? 0) + (qsaIndexer?.allocatedBytes ?? 0) }
 
     public func captureInferenceState(
         maximumBytes: Int? = nil

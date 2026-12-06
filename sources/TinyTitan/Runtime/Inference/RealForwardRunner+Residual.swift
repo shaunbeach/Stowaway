@@ -597,7 +597,7 @@ extension RealForwardRunner {
         let commandBuffer = cb
         let weights = try indexerWeights(layer: layer)
         let destination = try indexer.rawKeyDestination(
-            layer: stateLayer(layer), startPosition: startPosition)
+            layer: stateLayer(layer), startPosition: startPosition, tokens: tokens)
         let key = weights.keyProjection
         // Promoted (bf16) or quantized: `encodeIndexerProjection` says why
         // the two cannot share the QMM.

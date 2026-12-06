@@ -28,7 +28,7 @@ import Metal
 /// `qwen4_exp` and `qwen4_moe` hand the indexer the attention's cos/sin, and
 /// `apply_rotary_pos_emb` rotates `cos.shape[-1]` dims; llama.cpp's
 /// `qwen4exp` ropes it with the model's `n_rot`. The rest pass through.
-final class QSAIndexer {
+public final class QSAIndexer {
     /// Where rope positions come from when they are not the KV index.
     ///
     /// After an image a token's rotary position is its index plus the slot's
@@ -96,7 +96,10 @@ final class QSAIndexer {
     /// budget coincide. Compacted, the loop is the budget regardless of depth.
     private var keepIndexBuf: MTLBuffer?
     private var keepCountBuf: MTLBuffer?
+    /// The most positions the caches may ever hold (the runner's context).
     private(set) var capacity: Int
+    /// Positions every layer's caches have room for now; see `reserve`.
+    private(set) var reservedTokens: Int
     /// Chunk-sized scratch, grown on demand: a prefill chunk needs a query
     /// row and a selection row per token, which decode does not.
     private var queryRowsBuf: MTLBuffer?
@@ -122,6 +125,7 @@ final class QSAIndexer {
         self.ropeTheta = ropeTheta
         self.rotaryDim = rotaryDim
         self.capacity = capacity
+        self.reservedTokens = Self.initialTokens(capacity: capacity)
         self.poolPSO = try context.pipeline("qsa_pool_block")
         self.poolRangePSO = try context.pipeline("qsa_pool_blocks")
         self.scorePSO = try context.pipeline("qsa_block_scores")
@@ -182,33 +186,116 @@ final class QSAIndexer {
     /// key is kept and the mask would be a no-op.
     var keepMask: MTLBuffer { keepBuf }
 
+    /// Drops every layer's caches; the next sequence starts at the initial size.
     func reset() {
         rawKeys.removeAll()
         pooled.removeAll()
+        reservedTokens = Self.initialTokens(capacity: capacity)
     }
 
-    private func layerBuffers(_ layer: Int) throws -> (raw: MTLBuffer, pooled: MTLBuffer) {
-        if let raw = rawKeys[layer], let pool = pooled[layer] {
-            return (raw, pool)
+    /// Bytes one layer's raw-key and pooled-block caches take for `tokens`.
+    static func layerBytes(headDim: Int, compressRatio: Int, tokens: Int) -> Int {
+        let f16 = MemoryLayout<Float16>.stride
+        return (tokens + tokens / compressRatio + 1) * headDim * f16
+    }
+
+    /// Bytes the key caches of every sparse-attention layer hold once a
+    /// sequence of `tokens` has been reserved: the same capacity ladder as the
+    /// K/V cache (`KVCacheManager.capacity(toHold:maxContext:)`). Zero for a
+    /// model without the indexer. For the `--ram` planner, which budgets the
+    /// conversation it covers rather than the advertised context.
+    public static func plannedBytes(config: ArchConfig, tokens: Int, maxContext: Int) -> Int {
+        let indexer = config.sparseIndexer
+        guard indexer.enabled, tokens > 0, maxContext > 0 else { return 0 }
+        let layers = config.fullAttentionLayerMask.filter { $0 == 1 }.count
+        let held = KVCacheManager.capacity(toHold: min(tokens, maxContext), maxContext: maxContext)
+        return layers * layerBytes(headDim: indexer.headDim,
+                                   compressRatio: indexer.compressRatio, tokens: held)
+    }
+
+    /// Bytes the layers' key caches hold now.
+    var allocatedBytes: Int {
+        rawKeys.values.reduce(0) { $0 + $1.length } + pooled.values.reduce(0) { $0 + $1.length }
+    }
+
+    /// The size a sequence starts at: the K/V cache's first step, or, with
+    /// `TINYTITAN_QSA_PREALLOCATE=1`, the whole context as before (for A/B
+    /// checks of the growth path; never needed otherwise).
+    private static func initialTokens(capacity: Int) -> Int {
+        if ProcessInfo.processInfo.environment["TINYTITAN_QSA_PREALLOCATE"] == "1" { return capacity }
+        return KVCacheManager.capacity(toHold: 1, maxContext: capacity)
+    }
+
+    /// Makes room for positions `0..<tokens` in every layer's caches, copying
+    /// what they hold, and gives memory back when they hold far more than the
+    /// sequence needs. The same sizes and slack as the K/V cache's `reserve`,
+    /// and called where it is, before anything for these positions is
+    /// encoded: at that point no command buffer still writes these caches, so
+    /// the copy is a plain `memcpy` (the buffers are shared). Encoders fetch
+    /// the buffers per call through `layerBuffers` and never keep them across
+    /// tokens. Rows at and past `tokens` are not live -- a prefill starting
+    /// there overwrites them -- so a shrink keeps only what fits.
+    func reserve(tokens: Int) throws {
+        let needed = min(max(tokens, 1), capacity)
+        let fit = KVCacheManager.capacity(toHold: needed, maxContext: capacity)
+        let target: Int
+        if reservedTokens < needed {
+            target = fit
+        } else if reservedTokens - fit >= KVCacheManager.shrinkSlackTokens {
+            target = fit
+        } else {
+            return
         }
-        // Sized to the full context on a layer's first use, unlike the KV
-        // cache which grows on demand. At the production geometry that is
-        // 1.25 MB a layer for a 4,096-token context and about 84 MB at the
-        // model's full 262,144 -- so growing on demand is worth doing if long
-        // contexts become routine, and is not worth the bookkeeping yet.
+        let kept = min(reservedTokens, target)
+        for layer in Array(rawKeys.keys) {
+            guard let oldRaw = rawKeys[layer], let oldPool = pooled[layer] else { continue }
+            let (raw, pool) = try makeLayerBuffers(layer, tokens: target)
+            let f16 = MemoryLayout<Float16>.stride
+            memcpy(raw.contents(), oldRaw.contents(),
+                   min(kept * headDim * f16, oldRaw.length, raw.length))
+            memcpy(pool.contents(), oldPool.contents(),
+                   min((kept / compressRatio + 1) * headDim * f16, oldPool.length, pool.length))
+            rawKeys[layer] = raw
+            pooled[layer] = pool
+        }
+        reservedTokens = target
+    }
+
+    private func makeLayerBuffers(_ layer: Int, tokens: Int) throws
+        -> (raw: MTLBuffer, pooled: MTLBuffer) {
         let f16 = MemoryLayout<Float16>.stride
         guard let raw = ctx.device.makeBuffer(
-                  length: capacity * headDim * f16, options: .storageModeShared),
+                  length: tokens * headDim * f16, options: .storageModeShared),
               let pool = ctx.device.makeBuffer(
-                  length: (capacity / compressRatio + 1) * headDim * f16,
+                  length: (tokens / compressRatio + 1) * headDim * f16,
                   options: .storageModeShared) else {
             throw MetalError.bufferAllocationFailed("QSA indexer layer \(layer)")
         }
         raw.label = "qsa.rawKeys.L\(layer)"
         pool.label = "qsa.pooled.L\(layer)"
-        rawKeys[layer] = raw
-        pooled[layer] = pool
         return (raw, pool)
+    }
+
+    /// A layer's caches, made at the reserved size on first use. They used to
+    /// be sized to the full context (262,144 tokens: ~84 MB a layer, ~0.8 GiB
+    /// over Qwen4's ten sparse layers) outside the `--ram` plan; now they grow
+    /// with `reserve`, as the K/V cache does.
+    private func layerBuffers(_ layer: Int) throws -> (raw: MTLBuffer, pooled: MTLBuffer) {
+        if let raw = rawKeys[layer], let pool = pooled[layer] {
+            return (raw, pool)
+        }
+        let made = try makeLayerBuffers(layer, tokens: reservedTokens)
+        rawKeys[layer] = made.raw
+        pooled[layer] = made.pooled
+        return made
+    }
+
+    /// Throws unless `reserve` has made room for positions `0..<tokens`.
+    private func requireReserved(_ tokens: Int) throws {
+        guard tokens <= reservedTokens else {
+            throw MetalError.bufferAllocationFailed(
+                "QSA indexer holds \(reservedTokens) positions, \(tokens) needed: reserve first")
+        }
     }
 
     /// Appends this token's raw indexer key and repools the block it lands
@@ -219,6 +306,7 @@ final class QSAIndexer {
                          eps: Float) throws {
         precondition(position < capacity,
                      "QSA indexer capacity \(capacity) exceeded at \(position)")
+        try requireReserved(position + 1)
         let buffers = try layerBuffers(layer)
         let key = weights.keyProjection
         try gemv.encode(commandBuffer: commandBuffer,
@@ -294,6 +382,7 @@ final class QSAIndexer {
         precondition(startPosition + tokens <= capacity,
                      "QSA indexer capacity \(capacity) exceeded at "
                          + "\(startPosition + tokens)")
+        try requireReserved(startPosition + tokens)
         let buffers = try layerBuffers(layer)
         let f16 = MemoryLayout<Float16>.stride
         let endPosition = startPosition + tokens
@@ -337,8 +426,9 @@ final class QSAIndexer {
     }
 
     /// The raw-key cache slice a prefill chunk's projection should write into.
-    func rawKeyDestination(layer: Int, startPosition: Int) throws
+    func rawKeyDestination(layer: Int, startPosition: Int, tokens: Int = 1) throws
         -> (buffer: MTLBuffer, offset: Int) {
+        try requireReserved(startPosition + tokens)
         let buffers = try layerBuffers(layer)
         return (buffers.raw,
                 startPosition * headDim * MemoryLayout<Float16>.stride)
