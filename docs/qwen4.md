@@ -34,9 +34,10 @@ start); the Vision setup peaked at 11.0-11.2 GB.
   and 10.72 GB without it (`--prompt-cache-ram 0`, not tried).
 - **Code decode with the projector loaded is slower than without it at the
   same 80 slots**, with the same hits and bytes read: 12.0-13.7 tok/s over
-  eight runs of the Vision setup on 2026-12-06 against 14.8 (`--ram-budget
-  10.5G --no-mmproj`, the same morning), while the document prompt is about
-  the same (14.3-14.9 / 16.8-17.2 tok/s cold / warm against 14.4 / 16.6).
+  six runs of the Vision setup on 2026-12-06 (residency set on) against 14.8
+  (`--ram-budget 10.5G --no-mmproj`, the same morning), while the document
+  prompt is about the same (14.3-14.9 / 16.8-17.2 tok/s cold / warm against
+  14.4 / 16.6).
   Not explained; the projector's 0.84 GB
   leaving less file cache for re-read experts is a guess, not measured.
   Code work belongs on the Coder entry in any case.
