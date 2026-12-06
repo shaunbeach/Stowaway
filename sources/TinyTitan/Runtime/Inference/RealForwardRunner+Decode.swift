@@ -1470,10 +1470,6 @@ extension RealForwardRunner {
     ) async throws {
         let D    = UInt32(cfg.hiddenSize)
         let FmoE = UInt32(cfg.moeIntermediateSize)
-        let gapOn = Self.routerGapEnabled
-        let gEntry = gapOn ? CACurrentMediaTime() : 0
-        // Host seconds = uptime nanoseconds / 1e9 + this offset (same clock).
-        let gOffset = gapOn ? gEntry - Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) / 1e9 : 0
         let readbackStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let idxPtr = outIndices.contents().bindMemory(to: UInt32.self,
                                                       capacity: cfg.topKExperts)
@@ -1499,9 +1495,7 @@ extension RealForwardRunner {
         } else {
             readyPrefetches = [:]
         }
-        let gReady = gapOn ? CACurrentMediaTime() : 0
         try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
-        let gHot = gapOn ? CACurrentMediaTime() : 0
         decodeExpertsScratch = experts
         let cachePlanStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let plannedFetch = canUsePlannedFetch
@@ -1534,7 +1528,6 @@ extension RealForwardRunner {
                     eventDriven: expertIOSynchronization == .event && !$0.misses.isEmpty)
             }
             : nil
-        let gPlanned = gapOn ? CACurrentMediaTime() : 0
         var transferredExpertLease = false
         var phase1HitCB: MTLCommandBuffer?
         defer {
@@ -1711,7 +1704,6 @@ extension RealForwardRunner {
             overlapCompletionClock?.track(cb)
             cb.commit()
         }
-        let gHitCommitted: Double? = gapOn && phase1HitCB != nil ? CACurrentMediaTime() : nil
         let missCount = plannedFetch?.misses.count ?? experts.count
         let completionClock = missCount > 0 ? overlapCompletionClock : nil
         let expectedOverlapCompletions = phase1HitCB == nil ? 1 : 2
@@ -1775,7 +1767,6 @@ extension RealForwardRunner {
         } else {
             blobs = try await model.fetchRoutedExperts(layer: L, experts: experts)
         }
-        let gIoEnd = gapOn ? CACurrentMediaTime() : 0
         let layerIo = eventLoad == nil
             ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tIoStart : 0
         if eventLoad == nil { totalIoNanos &+= layerIo }
@@ -1799,7 +1790,6 @@ extension RealForwardRunner {
                 experts: prediction,
                 resident: resident, currentLayer: L, currentStep: cStep)
         }
-        let gPrefetchBegun = gapOn ? CACurrentMediaTime() : 0
         decodeRoutedBufsScratch.removeAll(keepingCapacity: true)
         decodeRoutedOffsetsScratch.removeAll(keepingCapacity: true)
         for blob in blobs {
@@ -1892,19 +1882,6 @@ extension RealForwardRunner {
                                                gguf: layerGGUF)
         try gTail(routedCB)
         routedCB.commit()
-        if gapOn {
-            let seconds = { (uptime: UInt64) in Double(uptime) / 1e9 + gOffset }
-            routerGapRecords.append(RouterGapRecord(
-                tail: tailCB, shared: sharedCB, hit: phase1HitCB, routed: routedCB,
-                waitStart: seconds(tWait), waitEnd: seconds(tWait + waitNanos),
-                entry: gEntry, ready: gReady, hotrod: gHot, planned: gPlanned,
-                hitCommitted: gHitCommitted, ioStart: seconds(tIoStart), ioEnd: gIoEnd,
-                prefetchBegun: gPrefetchBegun, encodeStart: seconds(tCb2Start),
-                committed: CACurrentMediaTime()))
-            if routerGapRecords.count >= 4 * cfg.numLayers {
-                resolveRouterGapRecords(waitForAll: false)
-            }
-        }
         if missCount > 0, let completed = completedStorageNanos, completed > 0 {
             let submitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if submitted >= completed {

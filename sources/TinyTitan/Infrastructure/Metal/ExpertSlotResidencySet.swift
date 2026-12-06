@@ -6,9 +6,9 @@ import Metal
 ///
 /// Every decode layer commits a routed command buffer that reads its experts'
 /// slot buffers. Named per buffer with `useResource`, the driver makes them
-/// resident on every commit; measured on Qwen4 with `TINYTITAN_ROUTER_GAP`
-/// (2026-12-06), that was 49 µs of driver time and 114 µs before the GPU ran,
-/// per layer, with the GPU idle. With the slots in a residency set the
+/// resident on every commit: on Qwen4 (2026-12-06, docs/qwen4.md) that was
+/// 49 µs of driver time and 114 µs before the GPU ran, per layer, with the
+/// GPU idle. With the slots in a residency set the
 /// routed buffers launch ~1.5 ms a token sooner: +2-4% decode under HotRod,
 /// ~+1% with it off. Residency changes no arithmetic, so output is the same.
 ///

@@ -35,10 +35,7 @@ final class CompletionSpinner {
     /// Measured: sleeping 85% or 92% of it (margins 100 / 60 µs) oversleeps
     /// often enough to cost 7-25% of decode speed while saving under 10% of
     /// the spin's CPU time.
-    /// `TINYTITAN_DECODE_SPIN_ONLY=1` sets it to 0 (spin for the whole run),
-    /// a diagnostic for how much of the wake-up latency the sleep costs.
-    private static let sleepShare =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SPIN_ONLY"] == "1" ? 0 : 0.7
+    private static let sleepShare = 0.7
 
     /// `TINYTITAN_DECODE_WAIT=block` restores `waitUntilCompleted`, for A/B
     /// runs; output is identical either way.
