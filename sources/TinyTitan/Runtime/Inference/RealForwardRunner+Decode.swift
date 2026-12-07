@@ -440,6 +440,11 @@ extension RealForwardRunner {
                 ? try encodeAndCommitSharedExpert(layer: L,
                                                   completionClock: overlapCompletionClock)
                 : nil
+            // TINYTITAN_DECODE_AWAKE: a buffer waiting on the router's signal
+            // keeps the GPU's clocks up through the round trip; orders nothing.
+            if let spinner, let tailTicket {
+                spinner.commitAwakeBuffer(on: ctx.queue, after: tailTicket)
+            }
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if let spinner, let tailTicket {
                 try spinner.wait(for: tailTicket, of: tailCB, key: L,

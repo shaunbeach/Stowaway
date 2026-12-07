@@ -45,11 +45,55 @@ final class CompletionSpinner {
     /// families that block by default, for A/B runs.
     static let forcedOn = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] == "spin"
 
-    init?(device: MTLDevice, keys: Int) {
+    /// `TINYTITAN_DECODE_AWAKE=1` queues a small buffer behind each armed
+    /// buffer (`commitAwakeBuffer`). Off by default until measured.
+    static let awakeEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_AWAKE"] == "1"
+
+    /// The awake buffer's one-thread kernel and the word it writes; nil when
+    /// the switch is off.
+    private let awake: (pipeline: MTLComputePipelineState, scratch: MTLBuffer)?
+
+    init?(device: MTLDevice, keys: Int, awakePipeline: MTLComputePipelineState? = nil) {
         guard let event = device.makeSharedEvent() else { return nil }
         event.label = "decode.completionSpinner"
         self.event = event
         self.expected = Array(repeating: 0, count: keys)
+        if let awakePipeline,
+           let scratch = device.makeBuffer(length: 16,
+                                           options: [.storageModePrivate, .hazardTrackingModeUntracked]) {
+            scratch.label = "decode.awakeScratch"
+            self.awake = (awakePipeline, scratch)
+        } else {
+            self.awake = nil
+        }
+    }
+
+    var awakeActive: Bool { awake != nil }
+
+    /// Queues, behind the buffer armed with `ticket`, a buffer that waits for
+    /// that signal on the GPU and then runs one thread. Measured in a
+    /// standalone probe on the M4 Air: with a single buffer in flight while the
+    /// CPU plans, the GPU stays in its lowest performance state and the same
+    /// work runs at half speed; a queued buffer waiting on an event lifts it,
+    /// and one without the wait does not
+    /// (`stowaway-bench/gpu-spin-phase0-2026-12-07`).
+    ///
+    /// It orders nothing: no buffer waits for it, and its kernel writes only
+    /// its own untracked scratch word, which nothing reads, so output cannot
+    /// change. A no-op (nil) when the switch is off.
+    @discardableResult
+    func commitAwakeBuffer(on queue: MTLCommandQueue, after ticket: UInt64) -> MTLCommandBuffer? {
+        guard let awake, let cb = queue.makeCommandBufferWithUnretainedReferences() else { return nil }
+        cb.label = "decode.awake"
+        cb.encodeWaitForEvent(event, value: ticket)
+        guard let encoder = cb.makeComputeCommandEncoder() else { return nil }
+        encoder.setComputePipelineState(awake.pipeline)
+        encoder.setBuffer(awake.scratch, offset: 0, index: 0)
+        let one = MTLSize(width: 1, height: 1, depth: 1)
+        encoder.dispatchThreads(one, threadsPerThreadgroup: one)
+        encoder.endEncoding()
+        cb.commit()
+        return cb
     }
 
     /// Encodes the completion signal; call last, just before `commit()`.
@@ -78,6 +122,10 @@ final class CompletionSpinner {
             if spins & 4095 == 0 {
                 let status = commandBuffer.status
                 if status == .error {
+                    // A failed buffer may never signal: raise the value from
+                    // the CPU so an awake buffer waiting for it cannot hold
+                    // up the queue.
+                    if event.signaledValue < ticket { event.signaledValue = ticket }
                     throw ModelError.commandBufferFailed(
                         detail: String(describing: commandBuffer.error))
                 }

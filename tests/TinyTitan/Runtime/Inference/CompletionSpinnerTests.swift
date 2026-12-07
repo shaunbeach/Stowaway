@@ -46,4 +46,31 @@ import QuartzCore
             #expect(cb.status == .completed)
         }
     }
+    /// TINYTITAN_DECODE_AWAKE: the awake buffer waits on the GPU for the armed
+    /// buffer's signal (even from another queue, before that buffer is
+    /// committed), then completes; without the switch's pipeline it is not made.
+    @Test func awakeBufferWaitsForTheArmedSignal() throws {
+        let ctx = try MetalContext()
+        let plain = try #require(CompletionSpinner(device: ctx.device, keys: 1))
+        #expect(!plain.awakeActive)
+        let armedElsewhere = try #require(ctx.queue.makeCommandBuffer())
+        #expect(plain.commitAwakeBuffer(on: ctx.queue, after: plain.arm(armedElsewhere)) == nil)
+
+        let spinner = try #require(CompletionSpinner(
+            device: ctx.device, keys: 1, awakePipeline: try ctx.pipeline("decode_awake_noop")))
+        #expect(spinner.awakeActive)
+        let otherQueue = try #require(ctx.device.makeCommandQueue())
+        for round in 1...5 {
+            let armed = try #require(ctx.queue.makeCommandBuffer())
+            let ticket = spinner.arm(armed)
+            let awake = try #require(spinner.commitAwakeBuffer(on: otherQueue, after: ticket))
+            Thread.sleep(forTimeInterval: 0.02)
+            #expect(awake.status != .completed, "round \(round): ran before the signal")
+            armed.commit()
+            try spinner.wait(for: ticket, of: armed, key: 0, committedAt: CACurrentMediaTime())
+            awake.waitUntilCompleted()
+            #expect(awake.status == .completed, "round \(round)")
+            armed.waitUntilCompleted()
+        }
+    }
 }
