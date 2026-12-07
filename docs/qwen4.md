@@ -726,6 +726,60 @@ What could shrink it further, none built:
    the CPU; large, and not worth starting before (1) shows what the gate
    costs.
 
+Option 1 is answered by inco.ai's Splash, which built and measured it (M5
+Pro, `docs/internals.md`, "Host steps"): a buffer gated on an event the CPU
+signals still starts 106-170 µs after the signal, so it trades one handoff for
+another and saved 5-49 µs of a 160-460 µs gap. Not built here.
+
+### The GPU's clock state, and an awake buffer (2026-12-07)
+
+Splash keeps the GPU awake through a CPU round trip with one GPU thread that
+spins until the CPU releases it (a private Metal memory scope). A standalone
+probe of the decode loop's pattern on this Mac
+(`stowaway-bench/gpu-spin-phase0-2026-12-07`) found the spin works (it saw
+the CPU's release in 90,520 of 90,520 handoffs) but is not what helps: with
+one buffer in flight while the CPU plans, the GPU stays in its lowest
+performance state (P1) and the same reads run at half speed. A queued buffer
+that waits on the router's event, with no spin, lifts it just as well (token
+time 94 -> 48.5 ms in the probe); the same buffer without the wait does not.
+Splash's spin adds nothing over it, so the private scope is not used.
+
+The real decode, unmodified, shows the same thing in part (GPU P-state
+residency from IOReport): after a long prefill it decodes near the top state
+(warm document 94% at P15), but a short-prompt decode sits at a mean P6.
+
+`TINYTITAN_DECODE_AWAKE=1` (off by default, branch `decode-awake-buffer`)
+queues, after each router buffer and the shared expert, a buffer that waits on
+the GPU for the router's spinner signal and runs one thread
+(`CompletionSpinner.commitAwakeBuffer`, kernel `decode_awake_noop`). It orders
+nothing and writes only an untracked scratch word. It applies where the decode
+loop waits through the spinner (Qwen4, Qwen3.8). Golden check with it on:
+qwen4-4 byte-identical (4/4, HotRod off), CLI and server agree, ornith-4,
+qwen36-4 and gemma4-4 identical.
+
+Interleaved A/B, 2 rounds, 75 s cool-down, energy from IOReport (CPU + GPU +
+DRAM + fabric) over each decode:
+
+| Setup | request | tok/s off -> on | mean P-state | SoC energy per token |
+|---|---|---|---|---|
+| Vision (0.05, 80 slots) | cold | 14.52 -> 15.43 (+6.3%) | 10.8 -> 13.1 | +2.7% |
+| | warm | 16.92 -> 17.08 (+0.9%) | 14.8 -> 15.0 | +1.0% |
+| | code | 13.18 -> 14.94 (+13.4%) | 6.9 -> 13.0 | +14.7% |
+| Coder (0.02, 88 slots) | cold | 12.79 -> 13.82 (+8.0%) | 8.1 -> 11.5 | +6.6% |
+| | warm | 16.29 -> 16.58 (+1.8%) | 14.3 -> 15.0 | +1.4% |
+| | code | 9.70 -> 10.42 (+7.4%) | 3.4 -> 4.2 | -3.4% |
+
+Coder's code decode reads 14 GB from the SSD at 91% hits; the buffer covers
+only the router's round trip, not the waits for reads, so its clocks rise
+less. Sustained, 17 minutes of back-to-back code requests at the Coder
+settings (off first, then on after cooling back to the start temperature):
+off 16.09 tok/s mean, its clocks stepping down from minute 10 (mean P-state
+~12.9 -> ~10.3, 16.5 -> 15.7 tok/s); on 16.47 tok/s, level for all 17
+minutes. SoC 11.6 -> 12.0 W, energy per token +1.4%, die peak 70.4 -> 72.2 C,
+thermal state nominal and no macOS thermal or performance warning in either.
+Back-to-back requests keep the clocks up by themselves, which is why the off
+arm ran faster there than in the A/B.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
