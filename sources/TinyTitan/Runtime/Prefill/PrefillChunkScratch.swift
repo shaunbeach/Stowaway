@@ -238,5 +238,7 @@ public enum PrefillScratchEstimate {
         }
         return PrefillChunkScratchLayout(config: config, chunkTokens: chunkTokens)
             .totalPersistentBytes
+            + QSAIndexer.prefillScratchBytes(config: config.sparseIndexer,
+                                             chunkTokens: chunkTokens)
     }
 }

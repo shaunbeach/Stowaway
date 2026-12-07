@@ -71,6 +71,9 @@ public final class QSAIndexer {
     private let scoreRowsPSO: MTLComputePipelineState
     /// Decode selection on the GPU; nil when the kernel is unavailable.
     private let selectPSO: MTLComputePipelineState?
+    /// Prefill selection on the GPU, one threadgroup per query row; nil when
+    /// the kernel is unavailable.
+    private let selectRowsPSO: MTLComputePipelineState?
     private let rms: RMSNorm
     private let rope: RoPE
     /// The interleaved-mRoPE kernel the attention uses, for image prompts.
@@ -137,6 +140,7 @@ public final class QSAIndexer {
         self.scorePSO = try context.pipeline("qsa_block_scores")
         self.scoreRowsPSO = try context.pipeline("qsa_block_scores_rows")
         self.selectPSO = try? context.pipeline("qsa_select_decode")
+        self.selectRowsPSO = try? context.pipeline("qsa_select_prefill_rows")
         self.rms = try RMSNorm(context: context)
         self.rope = try RoPE(context: context)
         self.mrope = try PrefillRoPE(context: context)
@@ -521,7 +525,27 @@ public final class QSAIndexer {
                              rope positions: RopePositions = RopePositions(),
                              project: (MTLCommandBuffer, TensorView, MTLBuffer,
                                        MTLBuffer, Int, Int, Int) throws -> Void) throws {
-        let buffers = try layerBuffers(layer)
+        try encodeQueriesPrefill(commandBuffer: commandBuffer, blockInput: blockInput,
+                                 weights: weights, startPosition: startPosition,
+                                 tokens: tokens, eps: eps, rope: positions,
+                                 project: project)
+        let blocks = (startPosition + tokens - 1) / compressRatio + 1
+        try growScoreScratch(count: blocks * tokens)
+        try encodeScoreRows(commandBuffer: commandBuffer, pooled: try layerBuffers(layer).pooled,
+                            blocks: blocks, firstRow: 0, rows: tokens)
+        lastScoredBlocks = blocks
+    }
+
+    /// The chunk's indexer queries, projected, normed and roped into the
+    /// chunk-query scratch: the first half of `encodeScoresPrefill`.
+    func encodeQueriesPrefill(commandBuffer: MTLCommandBuffer,
+                              blockInput: MTLBuffer,
+                              weights: Weights,
+                              startPosition: Int, tokens: Int,
+                              eps: Float,
+                              rope positions: RopePositions = RopePositions(),
+                              project: (MTLCommandBuffer, TensorView, MTLBuffer,
+                                        MTLBuffer, Int, Int, Int) throws -> Void) throws {
         let query = weights.queryProjection
         try growQueryScratch(rows: tokens)
         try project(commandBuffer, query, blockInput, queryRowsBuf!,
@@ -549,27 +573,150 @@ public final class QSAIndexer {
                 rotaryDim: UInt32(rotaryDim), numTokens: UInt32(tokens),
                 stride: 1, theta: ropeTheta)
         }
+    }
 
-        let blocks = (startPosition + tokens - 1) / compressRatio + 1
-        try growScoreScratch(count: blocks * tokens)
+    /// Scores `blocks` blocks against chunk queries `firstRow..<firstRow+rows`
+    /// into the score scratch from its start, `blocks` floats per row. Each
+    /// (row, block) score is one thread's own sum, so scoring the chunk in
+    /// groups of rows gives the same floats as scoring it at once.
+    private func encodeScoreRows(commandBuffer: MTLCommandBuffer, pooled: MTLBuffer,
+                                 blocks: Int, firstRow: Int, rows: Int) throws {
+        guard let queries = queryRowsBuf else { throw MetalError.commandEncoderFailed }
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
         enc.setComputePipelineState(scoreRowsPSO)
-        enc.setBuffer(queryRowsBuf!, offset: 0, index: 0)
-        enc.setBuffer(buffers.pooled, offset: 0, index: 1)
+        enc.setBuffer(queries, offset: firstRow * heads * headDim * MemoryLayout<Float16>.stride,
+                      index: 0)
+        enc.setBuffer(pooled, offset: 0, index: 1)
         enc.setBuffer(scoresBuf, offset: 0, index: 2)
         var d = UInt32(headDim), h = UInt32(heads)
-        var b = UInt32(blocks), t = UInt32(tokens)
+        var b = UInt32(blocks), t = UInt32(rows)
         enc.setBytes(&d, length: MemoryLayout<UInt32>.size, index: 3)
         enc.setBytes(&h, length: MemoryLayout<UInt32>.size, index: 4)
         enc.setBytes(&b, length: MemoryLayout<UInt32>.size, index: 5)
         enc.setBytes(&t, length: MemoryLayout<UInt32>.size, index: 6)
         let w = min(scoreRowsPSO.maxTotalThreadsPerThreadgroup, 256)
-        enc.dispatchThreads(MTLSize(width: blocks * tokens, height: 1, depth: 1),
+        enc.dispatchThreads(MTLSize(width: blocks * rows, height: 1, depth: 1),
                             threadsPerThreadgroup: MTLSize(width: w, height: 1, depth: 1))
         enc.endEncoding()
+    }
+
+    var canSelectPrefillOnGPU: Bool { selectRowsPSO != nil }
+
+    /// The most score scratch the GPU prefill selection holds. The chunk is
+    /// scored and selected in groups of rows small enough for this, so the
+    /// scratch no longer grows with the context: scoring a 4,096-token chunk
+    /// at once took 16 MiB more for every 4,096 tokens of context (0.5 GiB at
+    /// 128k), and the host selection's byte mask as much again.
+    static let prefillScoreScratchBytes = 32 << 20
+
+    /// Rows scored and selected together: the whole chunk when its scores fit
+    /// `prefillScoreScratchBytes`, else a multiple of 32 that does (at least 32).
+    static func prefillSelectionGroupRows(blocks: Int, tokens: Int) -> Int {
+        let perRow = max(1, blocks) * MemoryLayout<Float>.stride
+        if perRow * tokens <= prefillScoreScratchBytes { return tokens }
+        return max(32, (prefillScoreScratchBytes / perRow) / 32 * 32)
+    }
+
+    /// Bytes the GPU prefill selection holds for a chunk of `chunkTokens`
+    /// whatever the context: the chunk's queries, its compacted selection
+    /// and the score scratch at its cap. For the `--ram` planner.
+    static func prefillScratchBytes(config: SparseIndexerConfig, chunkTokens: Int) -> Int {
+        guard config.enabled, chunkTokens > 0 else { return 0 }
+        let width = config.budget + config.compressRatio - 1
+        return chunkTokens * config.numHeads * config.headDim * MemoryLayout<Float16>.stride
+            + chunkTokens * (width + 1) * MemoryLayout<UInt32>.stride
+            + prefillScoreScratchBytes
+    }
+
+    /// `encodeQueriesPrefill` must already be on `commandBuffer`. Scores the
+    /// chunk and selects every row's keys on the GPU, group by group, and
+    /// returns the compacted selection with no mask: what
+    /// `selectKeysPrefill` computes on the host, with no wait for the
+    /// scores. Nil exactly where `selectKeysPrefill` returns nil.
+    func encodeSelectKeysPrefill(commandBuffer: MTLCommandBuffer, layer: Int,
+                                 startPosition: Int, tokens: Int) throws -> QSASelection? {
+        let lastVisible = startPosition + tokens
+        guard lastVisible > selectionWidth else { return nil }
+        let pooled = try layerBuffers(layer).pooled
+        let blocks = (lastVisible - 1) / compressRatio + 1
+        let groupRows = Self.prefillSelectionGroupRows(blocks: blocks, tokens: tokens)
+        let selection = try prepareSelectionScratch(blocks: blocks, tokens: tokens,
+                                                    groupRows: groupRows)
+        var firstRow = 0
+        while firstRow < tokens {
+            let rows = min(groupRows, tokens - firstRow)
+            try encodeScoreRows(commandBuffer: commandBuffer, pooled: pooled,
+                                blocks: blocks, firstRow: firstRow, rows: rows)
+            try encodeSelectRows(commandBuffer: commandBuffer, startPosition: startPosition,
+                                 firstRow: firstRow, rows: rows, blocks: blocks)
+            firstRow += rows
+        }
+        return selection
+    }
+
+    /// Sizes the score scratch for `groupRows` rows of `blocks` scores and
+    /// the compacted selection for `tokens` rows, and returns the selection
+    /// those buffers will hold.
+    func prepareSelectionScratch(blocks: Int, tokens: Int, groupRows: Int) throws -> QSASelection {
+        try growCompactScratch(rows: tokens, width: selectionWidth)
+        guard let indexBuf = keepIndexBuf, let countBuf = keepCountBuf else {
+            throw MetalError.bufferAllocationFailed("QSA selection indices")
+        }
+        try growScoreScratch(count: blocks * groupRows)
         lastScoredBlocks = blocks
+        return QSASelection(mask: nil, maskStride: 0,
+                            indices: indexBuf, indexStride: selectionWidth,
+                            counts: countBuf)
+    }
+
+    /// Selects chunk rows `firstRow..<firstRow+rows` from the scores at the
+    /// start of the score scratch (`blocks` per row), into those rows of the
+    /// compacted selection. Row r of the chunk sees `startPosition + r + 1` keys.
+    func encodeSelectRows(commandBuffer: MTLCommandBuffer, startPosition: Int,
+                          firstRow: Int, rows: Int, blocks: Int) throws {
+        guard let pso = selectRowsPSO else { throw MetalError.commandEncoderFailed }
+        guard let indexBuf = keepIndexBuf, let countBuf = keepCountBuf,
+              let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        let width = selectionWidth
+        let simd = max(1, pso.threadExecutionWidth)
+        let threads = max(simd, min(pso.maxTotalThreadsPerThreadgroup, Self.selectThreads) / simd * simd)
+        enc.setComputePipelineState(pso)
+        enc.setBuffer(scoresBuf, offset: 0, index: 0)
+        enc.setBuffer(indexBuf, offset: firstRow * width * MemoryLayout<UInt32>.stride, index: 1)
+        enc.setBuffer(countBuf, offset: firstRow * MemoryLayout<UInt32>.stride, index: 2)
+        var first = UInt32(startPosition + firstRow + 1)
+        var stride = UInt32(blocks), r = UInt32(compressRatio), w = UInt32(width)
+        enc.setBytes(&first, length: 4, index: 3)
+        enc.setBytes(&stride, length: 4, index: 4)
+        enc.setBytes(&r, length: 4, index: 5)
+        enc.setBytes(&w, length: 4, index: 6)
+        enc.dispatchThreadgroups(MTLSize(width: rows, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
+        enc.endEncoding()
+    }
+
+    /// Threads per row of the GPU prefill selection
+    /// (`TINYTITAN_QSA_SELECT_THREADS`, for tuning; a multiple of 32, at most 1024).
+    static let selectThreads: Int = {
+        let asked = Int(ProcessInfo.processInfo.environment["TINYTITAN_QSA_SELECT_THREADS"] ?? "") ?? 256
+        return min(1024, max(32, asked / 32 * 32))
+    }()
+
+    /// The compacted selection's first `rows` rows as written, for the verify
+    /// mode and tests: each row's valid indices.
+    func compactedSelection(rows: Int) -> [[UInt32]] {
+        guard let indexBuf = keepIndexBuf, let countBuf = keepCountBuf else { return [] }
+        let width = selectionWidth
+        let indices = indexBuf.contents().bindMemory(to: UInt32.self, capacity: rows * width)
+        let counts = countBuf.contents().bindMemory(to: UInt32.self, capacity: rows)
+        return (0..<rows).map { row in
+            let n = min(Int(counts[row]), width)
+            return Array(UnsafeBufferPointer(start: indices + row * width, count: n))
+        }
     }
 
     /// The chunk's selection, or nil when every query in the chunk is inside

@@ -484,9 +484,9 @@ extension RealForwardRunner {
     func dumpQSAChunkSnapshot(selection: QSASelection,
                               lastVisible: Int, rows: Int) {
         guard let directory = activationDumpDirectory,
-              let indexer = qsaIndexer else { return }
+              let indexer = qsaIndexer, let mask = selection.mask else { return }
         let base = (rows - 1) * selection.maskStride
-        let keep = selection.mask.contents()
+        let keep = mask.contents()
             .bindMemory(to: UInt8.self, capacity: base + lastVisible)
         let bytes = (0..<lastVisible).map { keep[base + $0] }
         try? Data(bytes).write(
@@ -587,10 +587,20 @@ extension RealForwardRunner {
         }
     }
 
+    /// `TINYTITAN_QSA_PREFILL_SELECT`: `gpu` (the default) selects a prefill
+    /// chunk's keys on the GPU in the chunk's command buffer; `cpu` waits for
+    /// the scores and selects on the host, as before; `verify` does both and
+    /// logs whether every row agrees. The selection is the same either way.
+    static let qsaPrefillSelectMode =
+        ProcessInfo.processInfo.environment["TINYTITAN_QSA_PREFILL_SELECT"] ?? "gpu"
+
+    /// `hostReadsSelection`: the caller reads the selection on the CPU (the
+    /// ANE path), so it is made there.
     func encodeQSAPrefill(cb: inout MTLCommandBuffer,
                           blockInput: MTLBuffer,
                           layer: Int, startPosition: Int, tokens: Int,
                           slot: Int = 0,
+                          hostReadsSelection: Bool = false,
                           eps: Float) throws -> QSASelection? {
         guard let indexer = qsaIndexer,
               cfg.fullAttentionLayerMask[layer] == 1 else { return nil }
@@ -617,6 +627,32 @@ extension RealForwardRunner {
         guard let exactness = qsaExactness,
               !exactness.isDenseExact(visibleKeys: startPosition + tokens)
         else { return nil }
+
+        // The host path is kept for the activation dump (it reads the mask),
+        // the mask-scanning kernel (TINYTITAN_QSA_COMPACT=0), a host reader
+        // and the A/B switch.
+        let mode = Self.qsaPrefillSelectMode
+        if mode != "cpu", indexer.canSelectPrefillOnGPU, !hostReadsSelection,
+           activationDumpDirectory == nil, PrefillAttention.compactionAllowed {
+            try indexer.encodeQueriesPrefill(
+                commandBuffer: commandBuffer, blockInput: blockInput,
+                weights: weights, startPosition: startPosition, tokens: tokens,
+                eps: eps, rope: ropePositions,
+                project: { cb, view, x, y, rows, columns, count in
+                    try self.encodeIndexerProjection(commandBuffer: cb, view: view, x: x, y: y,
+                                                     rows: rows, columns: columns, count: count)
+                })
+            let selection = try indexer.encodeSelectKeysPrefill(
+                commandBuffer: commandBuffer, layer: stateLayer(layer),
+                startPosition: startPosition, tokens: tokens)
+            if mode == "verify", selection != nil {
+                try verifyQSAPrefillSelection(cb: &cb, indexer: indexer, weights: weights,
+                                              blockInput: blockInput, layer: layer,
+                                              startPosition: startPosition, tokens: tokens,
+                                              rope: ropePositions, eps: eps)
+            }
+            return selection
+        }
 
         try indexer.encodeScoresPrefill(
             commandBuffer: commandBuffer, blockInput: blockInput,
@@ -650,6 +686,44 @@ extension RealForwardRunner {
                                  rows: tokens)
         }
         return selection
+    }
+
+    /// The verify mode: lands the GPU selection, recomputes it on the host
+    /// and logs whether every row agrees. The host result is what the
+    /// attention then reads (it is the same when the check passes).
+    private func verifyQSAPrefillSelection(cb: inout MTLCommandBuffer, indexer: QSAIndexer,
+                                           weights: QSAIndexer.Weights,
+                                           blockInput: MTLBuffer, layer: Int,
+                                           startPosition: Int, tokens: Int,
+                                           rope: QSAIndexer.RopePositions,
+                                           eps: Float) throws {
+        cb.commit()
+        try waitForCompletion(cb)
+        let gpu = indexer.compactedSelection(rows: tokens)
+        guard let scoring = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        try indexer.encodeScoresPrefill(
+            commandBuffer: scoring, blockInput: blockInput,
+            weights: weights, layer: stateLayer(layer),
+            startPosition: startPosition, tokens: tokens, eps: eps, rope: rope,
+            project: { cb, view, x, y, rows, columns, count in
+                try self.encodeIndexerProjection(commandBuffer: cb, view: view, x: x, y: y,
+                                                 rows: rows, columns: columns, count: count)
+            })
+        scoring.commit()
+        try waitForCompletion(scoring)
+        _ = indexer.selectKeysPrefill(startPosition: startPosition, tokens: tokens, layer: layer)
+        let host = indexer.compactedSelection(rows: tokens)
+        let bad = (0..<tokens).first { gpu[$0] != host[$0] }
+        FileHandle.standardError.write(Data((bad.map {
+            "Stowaway qsa_prefill_select_verify MISMATCH layer=\(layer) start=\(startPosition) "
+                + "row=\($0) gpu_count=\(gpu[$0].count) host_count=\(host[$0].count)\n"
+        } ?? "Stowaway qsa_prefill_select_verify ok layer=\(layer) start=\(startPosition) rows=\(tokens)\n").utf8))
+        guard let next = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        cb = next
     }
 }
 

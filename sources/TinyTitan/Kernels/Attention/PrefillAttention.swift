@@ -129,6 +129,12 @@ final class PrefillAttention {
         }
     }
 
+    /// `TINYTITAN_QSA_COMPACT=0` makes the kernel scan the mask instead of
+    /// the index list (the runner then builds the selection on the host,
+    /// where the mask is made).
+    static let compactionAllowed =
+        ProcessInfo.processInfo.environment["TINYTITAN_QSA_COMPACT"] != "0"
+
     func encodeCausal(commandBuffer: MTLCommandBuffer,
                              q: MTLBuffer, qOffset: Int = 0,
                              k: MTLBuffer, kOffset: Int = 0,
@@ -144,6 +150,7 @@ final class PrefillAttention {
                              path: RuntimePrefillAttentionPath = .causalTiled,
                              softmaxOffset: MTLBuffer? = nil) throws {
         validate(params)
+        let hasSelection = keepMask != nil || keepIndices != nil  // GPU selection: indices only
 
         let requestsTensorOps = (path == .fullTensorOps2DPreferred
             || path == .fullTensorOps2DValidityV2) && softmaxOffset == nil
@@ -177,11 +184,11 @@ final class PrefillAttention {
             // The tiled QSA kernel is only better when there is a selection
             // to iterate: with none, `iterations` is the whole visible range
             // and its per-tile bookkeeping buys nothing.
-            let wantQSATiled = keepMask != nil
+            let wantQSATiled = hasSelection
                 && ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0"
             if wantQSATiled, let qsa = psoCausalQSATiled, kvRingCapacity == 0 {
                 pipeline = qsa
-            } else if keepMask == nil,
+            } else if !hasSelection,
                       let flash = flashPipeline(params: params, kvRingCapacity: kvRingCapacity) {
                 try encodeFlash(commandBuffer: commandBuffer, pipeline: flash,
                                 q: q, qOffset: qOffset, k: k, kOffset: kOffset,
@@ -213,7 +220,7 @@ final class PrefillAttention {
         enc.setBytes(&p, length: MemoryLayout<PrefillAttentionParams>.stride, index: 4)
         // Only the tiled kernel reads the selection; the TensorOps path would
         // ignore it, which is the wrong kind of quiet for a mask.
-        precondition(keepMask == nil || !useTensorOps,
+        precondition(!hasSelection || !useTensorOps,
                      "sparse key selection is not implemented for the "
                          + "TensorOps prefill path")
         // useKeep 2 means "the selection arrived compacted": loop over the
@@ -221,11 +228,9 @@ final class PrefillAttention {
         // TINYTITAN_QSA_COMPACT=0 keeps the mask scan, so the two forms can be
         // compared on one build. They must agree token for token: the
         // compacted list is the same selection, only enumerated.
-        let compactionAllowed = ProcessInfo.processInfo
-            .environment["TINYTITAN_QSA_COMPACT"] != "0"
-        let compacted = compactionAllowed
-            && keepMask != nil && keepIndices != nil && keepCounts != nil
-        var useKeep = UInt32(keepMask == nil ? 0 : (compacted ? 2 : 1))
+        let compacted = Self.compactionAllowed && keepIndices != nil && keepCounts != nil
+        precondition(!hasSelection || compacted || keepMask != nil, "selection needs indices or a mask")
+        var useKeep = UInt32(!hasSelection ? 0 : (compacted ? 2 : 1))
         var stride = UInt32(keepStride)
         var indexStride = UInt32(keepIndexStride)
         enc.setBuffer(keepMask ?? emptyKeepMask, offset: 0, index: 5)

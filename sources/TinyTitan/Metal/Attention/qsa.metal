@@ -224,3 +224,134 @@ void qsa_select_decode(
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Prefill-time key selection on the GPU: `qsa_select_decode`'s radix select,
+// one threadgroup per query row of a chunk, writing the compacted form the
+// prefill attention loops over (ascending key ids, `counts[row]` of them)
+// instead of a mask. The reference is QSAIndexer.selectKeysPrefill; a row
+// that still sees no more than `width` keys keeps all of them.
+//
+// The compaction walks the blocks in index order, `lsize` at a time: each
+// thread counts the cells its block keeps (ratio, the partial, or none), a
+// threadgroup scan turns the counts into output offsets, and the ragged tail
+// of the row's own block goes last because its keys are the highest.
+//
+// `scores` holds `score_stride` blocks per row for this group of rows; row r
+// of the group sees `first_visible + r` keys. `indices` and `counts` are
+// already offset to the group's first row. The threadgroup size must be a
+// multiple of the SIMD width and at most 1024.
+// ---------------------------------------------------------------------------
+[[kernel, max_total_threads_per_threadgroup(1024)]]
+void qsa_select_prefill_rows(
+    device const float* scores        [[buffer(0)]],  // [rows, score_stride]
+    device uint*        indices       [[buffer(1)]],  // [rows, width] out
+    device uint*        counts        [[buffer(2)]],  // [rows] out
+    constant uint&      first_visible [[buffer(3)]],
+    constant uint&      score_stride  [[buffer(4)]],
+    constant uint&      ratio         [[buffer(5)]],
+    constant uint&      width         [[buffer(6)]],  // selectionWidth = index stride
+    uint row     [[threadgroup_position_in_grid]],
+    uint lid     [[thread_position_in_threadgroup]],
+    uint lsize   [[threads_per_threadgroup]],
+    uint lane    [[thread_index_in_simdgroup]],
+    uint sg      [[simdgroup_index_in_threadgroup]],
+    uint sgs     [[simdgroups_per_threadgroup]],
+    uint sw      [[threads_per_simdgroup]]
+) {
+    threadgroup atomic_uint hist[256];
+    threadgroup ulong prefix_tg;
+    threadgroup uint rank_tg;
+    threadgroup uint sg_offsets[32];
+    threadgroup uint chunk_total_tg;
+
+    const uint visible = first_visible + row;
+    device uint* out = indices + row * width;
+    if (visible <= width) {
+        for (uint k = lid; k < visible; k += lsize) out[k] = k;
+        if (lid == 0) counts[row] = visible;
+        return;
+    }
+    device const float* s = scores + row * score_stride;
+    const uint complete = (visible / ratio) * ratio;
+    const uint tail = visible - complete;
+    const uint remaining = width > tail ? width - tail : 0u;
+    const uint blocks = complete / ratio;
+    const uint B = remaining / ratio;
+    const uint partial = remaining - B * ratio;
+
+    ulong keyB = 0ul;
+    const bool all_whole = B >= blocks;
+    if (!all_whole) {
+        // Radix select: the key of the block at rank B (0-based, descending).
+        if (lid == 0) { prefix_tg = 0ul; rank_tg = B; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (int pass = 7; pass >= 0; --pass) {
+            const uint shift = uint(pass) * 8u;
+            for (uint b = lid; b < 256u; b += lsize)
+                atomic_store_explicit(&hist[b], 0u, memory_order_relaxed);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const ulong prefix = prefix_tg;
+            const ulong mask = (pass == 7) ? 0ul : (~0ul << (shift + 8u));
+            for (uint i = lid; i < blocks; i += lsize) {
+                const ulong k = qsa_select_key(s, i);
+                if ((k & mask) == prefix) {
+                    atomic_fetch_add_explicit(&hist[uint((k >> shift) & 0xFFul)], 1u,
+                                              memory_order_relaxed);
+                }
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (lid == 0) {
+                uint r = rank_tg;
+                uint digit = 0u;
+                for (int b = 255; b >= 0; --b) {
+                    const uint n = atomic_load_explicit(&hist[uint(b)], memory_order_relaxed);
+                    if (r < n) { digit = uint(b); break; }
+                    r -= n;
+                }
+                rank_tg = r;
+                prefix_tg = prefix | (ulong(digit) << shift);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        keyB = prefix_tg;
+    }
+
+    // Compaction in block order. Every thread runs every iteration, so the
+    // barriers inside are reached uniformly.
+    uint written = 0u;
+    for (uint c0 = 0u; c0 < blocks; c0 += lsize) {
+        const uint i = c0 + lid;
+        uint n = 0u;
+        if (i < blocks) {
+            if (all_whole) {
+                n = ratio;
+            } else {
+                const ulong k = qsa_select_key(s, i);
+                n = k > keyB ? ratio : (k == keyB ? partial : 0u);
+            }
+        }
+        const uint inclusive = simd_prefix_inclusive_sum(n);
+        if (lane == sw - 1u) sg_offsets[sg] = inclusive;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sg == 0u) {
+            const uint total = lane < sgs ? sg_offsets[lane] : 0u;
+            const uint scanned = simd_prefix_inclusive_sum(total);
+            if (lane < sgs) sg_offsets[lane] = scanned - total;
+            if (lane == sgs - 1u) chunk_total_tg = scanned;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint offset = written + sg_offsets[sg] + inclusive - n;
+        for (uint c = 0u; c < n; ++c) {
+            const uint at = offset + c;
+            if (at < width) out[at] = i * ratio + c;
+        }
+        written += chunk_total_tg;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint c = lid; c < tail; c += lsize) {
+        const uint at = written + c;
+        if (at < width) out[at] = complete + c;
+    }
+    if (lid == 0) counts[row] = min(written + tail, width);
+}
