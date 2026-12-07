@@ -1595,23 +1595,29 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 bytes: payloadBytes,
                 limit: maximumBytes)
         }
-        var payload = Data()
-        if let inklingSConvState, gdnState == nil, shortConvState == nil {
-            // Hundreds of megabytes, a different size each reply: malloc keeps
-            // such a block's pages after it is freed, so the process held one
-            // it no longer used. A mapping goes back to the system at once.
-            payload = try Self.mappedPayload(byteCount: payloadBytes) { base in
-                let used = try kv.writeSnapshotPayload(to: base, segmentLengths: kvLengths)
+        // Hundreds of megabytes, a different size each reply: malloc keeps
+        // such a block's pages after it is freed, so the process held one it
+        // no longer used. A mapping goes back to the system at once. Inkling 2
+        // only until 2026-12-07; on Qwen4 the malloc'd payloads stayed in the
+        // footprint turn after turn (+405 then +711 MiB over two turns of a
+        // 33k/62k-token conversation), so every family maps now. The bytes
+        // are the ones the append path wrote, in the same order.
+        let payload = try Self.mappedPayload(byteCount: payloadBytes) { base in
+            var used = try kv.writeSnapshotPayload(to: base, segmentLengths: kvLengths)
+            if let gdnState {
+                used += try gdnState.writeSnapshotPayload(to: base + used,
+                                                          segmentLengths: gdnLengths)
+            } else if let shortConvState {
+                used += try shortConvState.writeSnapshotPayload(to: base + used,
+                                                                segmentLengths: gdnLengths)
+            } else if let inklingSConvState {
                 memcpy(base + used, inklingSConvState.contents(), inklingSConvState.length)
+                used += inklingSConvState.length
             }
-        } else {
-            payload.reserveCapacity(payloadBytes)
-            try kv.appendSnapshotPayload(to: &payload, segmentLengths: kvLengths)
-        }
-        if let gdnState {
-            try gdnState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
-        } else if let shortConvState {
-            try shortConvState.appendSnapshotPayload(to: &payload, segmentLengths: gdnLengths)
+            guard used == payloadBytes else {
+                throw InferenceStateSnapshotError.invalidPayloadSize(
+                    expected: payloadBytes, actual: used)
+            }
         }
         guard payload.count == payloadBytes else {
             throw InferenceStateSnapshotError.invalidPayloadSize(

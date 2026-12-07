@@ -77,6 +77,22 @@ public final class ShortConvStateManager {
         }
     }
 
+    /// `appendSnapshotPayload` into memory the caller sized from
+    /// `segmentLengths`. Returns the bytes written.
+    func writeSnapshotPayload(to base: UnsafeMutableRawPointer,
+                              segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == snapshotSegmentLengths() else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var offset = 0
+        for buffer in buffers {
+            guard let buffer else { continue }
+            memcpy(base + offset, buffer.contents(), bytesPerLayer)
+            offset += bytesPerLayer
+        }
+        return offset
+    }
+
     func restoreSnapshot(segmentLengths: [Int], bytes: UnsafeRawBufferPointer,
                          offset: inout Int) throws {
         guard segmentLengths == snapshotSegmentLengths() else {

@@ -240,6 +240,30 @@ public final class GDNStateManager {
         }
     }
 
+    /// `appendSnapshotPayload` into memory the caller sized from
+    /// `segmentLengths`. Returns the bytes written.
+    func writeSnapshotPayload(to base: UnsafeMutableRawPointer,
+                              segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == snapshotSegmentLengths() else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var segment = 0
+        var offset = 0
+        for layer in 0..<config.stateLayerCount {
+            guard let state = stateBuffers[layer],
+                  let tail = convTailBuffers[layer] else { continue }
+            let stateLength = segmentLengths[segment]
+            memcpy(base + offset, state.contents(), stateLength)
+            offset += stateLength
+            segment += 1
+            let tailLength = segmentLengths[segment]
+            memcpy(base + offset, tail.contents(), tailLength)
+            offset += tailLength
+            segment += 1
+        }
+        return offset
+    }
+
     /// Restore the on-GPU state captured immediately after the confirmed row
     /// of a two-token target verification batch.
     func encodeSpeculativeRestore(commandBuffer: MTLCommandBuffer) throws {
