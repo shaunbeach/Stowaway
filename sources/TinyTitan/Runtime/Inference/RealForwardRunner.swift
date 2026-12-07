@@ -1195,10 +1195,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
         let spinDecode = CompletionSpinner.forcedOn
             || (CompletionSpinner.enabled && cfg.hyperConnections.enabled)
+        // The awake buffer was measured on the hyper-connection families
+        // (Qwen4, Qwen3.8) only; a spinner forced on elsewhere
+        // (TINYTITAN_DECODE_WAIT=spin) runs without it.
+        let awakePipeline = CompletionSpinner.awakeEnabled && cfg.hyperConnections.enabled
+            ? try ctx.pipeline("decode_awake_noop") : nil
         self.decodeSpinner = cfg.family != .inkling2 && spinDecode
             ? CompletionSpinner(device: ctx.device, keys: cfg.numLayers + 1,
-                                awakePipeline: CompletionSpinner.awakeEnabled
-                                    ? try ctx.pipeline("decode_awake_noop") : nil) : nil
+                                awakePipeline: awakePipeline) : nil
         if cfg.family == .qwen36MTP || cfg.family == .qwen38flashMTP {
             guard let tokenBlock = ctx.device.makeBuffer(
                 length: Self.mtpChunkCapacity * MemoryLayout<UInt32>.stride,

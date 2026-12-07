@@ -45,9 +45,11 @@ final class CompletionSpinner {
     /// families that block by default, for A/B runs.
     static let forcedOn = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] == "spin"
 
-    /// `TINYTITAN_DECODE_AWAKE=1` queues a small buffer behind each armed
-    /// buffer (`commitAwakeBuffer`). Off by default until measured.
-    static let awakeEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_AWAKE"] == "1"
+    /// Queues a small buffer behind each armed buffer (`commitAwakeBuffer`).
+    /// On by default where the runner asks for it (the hyper-connection
+    /// families, docs/qwen4.md: code decode +7-13%);
+    /// `TINYTITAN_DECODE_AWAKE=0` turns it off.
+    static let awakeEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_AWAKE"] != "0"
 
     /// The awake buffer's one-thread kernel and the word it writes; nil when
     /// the switch is off.
@@ -80,7 +82,7 @@ final class CompletionSpinner {
     ///
     /// It orders nothing: no buffer waits for it, and its kernel writes only
     /// its own untracked scratch word, which nothing reads, so output cannot
-    /// change. A no-op (nil) when the switch is off.
+    /// change. A no-op (nil) when the spinner has no awake pipeline.
     @discardableResult
     func commitAwakeBuffer(on queue: MTLCommandQueue, after ticket: UInt64) -> MTLCommandBuffer? {
         guard let awake, let cb = queue.makeCommandBufferWithUnretainedReferences() else { return nil }
