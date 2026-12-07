@@ -874,6 +874,94 @@ context, so the gap widens past it (85.6 tok/s at 33k and 74.1 at 62k in the
 two-turn chat above). The first GPU round's reply differs: HotRod output is
 timing-dependent by design, and the second GPU round matches both host rounds.
 
+### Elastic slots: the expert cache pays for K/V past the plan (2026-12-07, off by default)
+
+`TINYTITAN_ELASTIC_SLOTS=1` keeps a `--ram` target as K/V grows past the
+context the plan covered, without planning for the long chat up front. The
+cache starts at the plan's full count (80 on the Vision entry). Every time the
+K/V cache or the indexer's key caches grow or shrink, the runner compares what
+they hold with what they would hold at the covered context, and retires that
+difference from the expert cache, one slot in every routed layer at a time,
+rounded up (a slot is 75 MiB across Qwen4 Q4's 40 layers). A new or shorter
+conversation that shrinks them brings the slots back. It never goes below the
+model's own floor (8 slots on Qwen4, its top-k). The server turns it on only
+with a `--ram` target, one sequence and no MTP, and prints
+`Stowaway elastic_slots on: …` at load and
+`Stowaway elastic_slots slots=N of M kv=… covered=…` at each change.
+
+Both sides of the comparison come from the stores themselves
+(`allocatedBytes(holding:)`, the same capacity ladder `reserve` follows), not
+from the planner's estimate. Retiring evicts the least valuable experts, the
+ones eviction would pick anyway, and skips any slot a GPU job still holds; it
+changes no arithmetic. With HotRod off, output is the same at any slot count.
+Under HotRod, fewer slots means more stand-ins, as any smaller cache does.
+
+Returning the memory needed each slot in its own mapping. Every way of
+emptying a slot in place was tried on this machine and failed:
+
+- `madvise(MADV_FREE_REUSABLE)` gives the pages back. But on memory the GPU
+  has used, `MADV_FREE_REUSE` returns success and leaves them reusable, so
+  the kernel could later discard live expert bytes.
+- Metal's purgeable `.empty` freed nothing.
+
+Each slot is now its own anonymous mapping, wrapped without a copy. Retiring
+releases the buffer, which unmaps it, and the footprint drops at once.
+`buffer.contents()` autoreleases the buffer, so the release happens inside an
+autorelease pool, or it never comes.
+
+**Same output.** A 21,210-token prompt, greedy, HotRod off, thinking off, with
+`TINYTITAN_ELASTIC_COVERED_TOKENS=2048` so slots retire within one prompt
+(80 → 78 → 75):
+
+| Switch | Reply hash | Expert cache | Footprint after | Prefill | Decode | Hits / SSD |
+|---|---|---|---|---|---|---|
+| off | 9b36d9ee | 6,010 MiB | 11,317 MiB | 85.6 tok/s | 7.96 tok/s | 86.4% / 16,132 MiB |
+| on | 9b36d9ee | 5,634 MiB | 10,963 MiB | 86.3 tok/s | 7.99 tok/s | 85.6% / 17,130 MiB |
+
+**The long chat.** The two-turn chat from above, on the Vision entry
+(`--ram 11.2`, 80 slots, projector, prompt cache RAM 0, HotRod 0.05), with
+footprint sampled once a second against the 11,469 MiB target:
+
+| Switch | Turn 1 (33,076 tokens) peak / median / samples over | Turn 2 (~62.5k) peak / median / samples over | Slots at the end |
+|---|---|---|---|
+| off | 11,532 / 11,230 / 3 of 383 | 12,226 / 11,567 / 475 of 835 | 80 |
+| on | 11,338 / 11,204 / 0 of 428 | 11,698 / 11,292 / 1 of 441 | 74 (80 → 77 → 74) |
+
+Turn 2 is not the same work in both runs. The on run reused the live
+conversation (33,102 tokens cached), while the off run's reply re-tokenized
+differently and turn 2 prefilled all 62,556 tokens. So compare the per-chunk
+trace by K/V size instead:
+
+| K/V held | Footprint, off | Footprint, on |
+|---|---|---|
+| 660 MiB | 11,536-11,636 MiB | 11,256-11,282 MiB |
+| 880 MiB | 11,759-11,906 MiB | 11,247-11,415 MiB |
+
+The memory stays flat while K/V grows, which is what the switch is for. A
+fresh 3,006-token chat afterwards brought all 80 slots back
+(`slots=80 of 80 kv=0.08G`).
+
+The one sample over target in the on run (11,698 MiB, one second) comes when
+K/V grows from 660 to 880 MiB. The new stores are allocated and filled before
+the runner gives slots back, so for a moment both sizes are held. Retiring
+ahead of a growing `reserve` would remove that spike; not built.
+
+Turn 1's prefill was 77.1 tok/s in the on run against 86.4 off. The on run
+started 24 s after twenty minutes of back-to-back runs, so a thermal cause
+was likely but unproven. The interleaved check settles it: at short context
+no slot is retired, so the switch changes only how slots are allocated, and
+the speed is the same (`tools/speed-check.sh`, Vision settings, 2 rounds,
+75 s cool-downs, 82ebe662):
+
+| Request | Decode off / on | Prefill off / on | Peak off / on |
+|---|---|---|---|
+| cold 1.8k document | 15.27 / 15.39 tok/s (+0.8%) | 11.96 / 11.77 s | 10,938 / 10,800 MiB |
+| same, warm | 17.23 / 17.26 (+0.2%) | 8.64 / 8.77 s | 11,007 / 10,958 MiB |
+| code prompt | 15.24 / 15.47 (+1.5%) | 3.52 / 3.45 s | 10,623 / 10,574 MiB |
+
+The hit rates match (95.2 / 99.2 / 93.6% against 95.2 / 99.2 / 93.5%).
+Under HotRod the hashes differ from run to run in both arms, as they do.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -929,6 +1017,10 @@ timing-dependent by design, and the second GPU round matches both host rounds.
 - Long-prompt memory (2026-12-07): `TINYTITAN_QSA_PREFILL_SELECT=cpu` selects
   on the host again (`=verify` runs both and logs each layer-chunk), and
   `TINYTITAN_PREFILL_YIELD=0` drops the per-chunk suspension.
+- Elastic slots are off unless `TINYTITAN_ELASTIC_SLOTS=1`; off, slots are
+  allocated and held as before. `TINYTITAN_ELASTIC_COVERED_TOKENS=<n>` moves
+  the point where slots start going back (the plan's covered context by
+  default).
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
   captured at 4246d137, and longdoc again at 3b7efc21 (agreed 2026-12-05),
   because the indexer rope fix (f7131b5f, KLD 0.0401 -> 0.0367) changes it.
