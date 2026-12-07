@@ -3,7 +3,9 @@
 
   speed_check.py request <port> <model> <prompt file>
       One streaming request, greedy, 256 tokens. Prints
-      "prompt_tokens completion_tokens ttft_s sha12".
+      "prompt_tokens completion_tokens ttft_s sha12"; the time to first token
+      and the hash cover reasoning (`reasoning_content`) as well as the answer,
+      since a thinking model's 256 tokens can be all reasoning.
   speed_check.py metrics <port>
       The server's footprint in MiB from /metrics, or nothing.
   speed_check.py summarize <results.tsv>
@@ -19,7 +21,7 @@ def request(port, model, prompt_file):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions",
                                  data=json.dumps(body).encode(),
                                  headers={"Content-Type": "application/json"})
-    t0 = time.time(); first = None; text = ""; usage = {}
+    t0 = time.time(); first = None; text = ""; reasoning = ""; usage = {}
     with urllib.request.urlopen(req, timeout=1800) as resp:
         for raw in resp:
             line = raw.decode().strip()
@@ -28,13 +30,15 @@ def request(port, model, prompt_file):
             d = json.loads(line[5:])
             usage = d.get("usage") or usage
             for c in d.get("choices", []):
-                delta = (c.get("delta") or {}).get("content") or ""
-                if delta:
+                delta = c.get("delta") or {}
+                piece, thought = delta.get("content") or "", delta.get("reasoning_content") or ""
+                if piece or thought:
                     first = first or time.time()
-                    text += delta
+                    text += piece
+                    reasoning += thought
     ttft = (first or time.time()) - t0
-    print(usage.get("prompt_tokens", "?"), usage.get("completion_tokens", "?"), f"{ttft:.3f}",
-          hashlib.sha256(text.encode()).hexdigest()[:12])
+    digest = hashlib.sha256((reasoning + "\x00" + text).encode()).hexdigest()[:12]
+    print(usage.get("prompt_tokens", "?"), usage.get("completion_tokens", "?"), f"{ttft:.3f}", digest)
 
 
 def metrics(port):
