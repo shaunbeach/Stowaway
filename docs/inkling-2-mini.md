@@ -193,6 +193,53 @@ footprint figure after each reply (`GET /metrics`), two interleaved rounds.
   macOS compressed into swap. Each growth step still holds old and new stores
   for a second or two (about +2 GB at 64k -> 80k, 16-bit).
 
+## Code tail, slots and the residency set (2026-12-06)
+
+Measured on the internal drive with 8-bit K/V (`TINYTITAN_INKLING_KV8=1`),
+the build from 5f137269's sources.
+
+**Code tail.** KL divergence from llama.cpp's UD-Q4_K_XL (Unsloth,
+sha256 e6427665..., the release's NVFP4 experts with Q8_0 elsewhere),
+teacher-forced over the six C/Python tasks' reference solutions and hidden
+tests cut to four 4,096-token chunks (8,188 positions scored; the reference
+puts p >= 0.98 on its top token at 6,536 of them), `TinyTitanCLI --kld-base`
+at the slots each setup runs:
+
+| Setup | Slots | Mean KLD | p99 | p99.9 | Same top | Flips at ref p >= 0.98 |
+|---|---|---|---|---|---|---|
+| NVFP4, HotRod off | 64 | 0.0038 | 0.074 | 0.31 | 99.10% | 0 |
+| NVFP4, HotRod 1 | 64 | 0.0093 | 0.175 | 0.55 | 98.38% | 0 |
+| NVFP4, HotRod 1 | 72 | 0.0093 | 0.174 | 0.64 | 98.42% | 1 |
+| IQ3_S, HotRod off | 112 | 0.0109 | 0.207 | 0.58 | 98.07% | 0 |
+
+The one flip (72 slots: `rb_pop` for `rb_get`, reference p 0.998) is not in
+the 64-slot run; HotRod's stand-ins depend on I/O timing, so one flip in two
+runs is run-to-run variation, not a cost of more slots.
+
+**Residency set** (`tools/speed-check.sh`, two interleaved rounds, 75 s
+cool-downs, greedy, 256 tokens; decode tok/s for the cold document, the warm
+document and the code prompt). NVFP4 HotRod 1 at 64 slots: on 11.05 / 13.31 /
+11.00, off (`TINYTITAN_RESIDENCY_SET=0`) 10.78 / 13.09 / 10.61, the same hit
+rates and peaks (9.2-9.7 GB). IQ3_S HotRod off at 112 slots: on 10.80 /
+12.86 / 12.71, off 10.67 / 12.97 / 12.77, within the run-to-run spread, and
+the output byte-identical in all four runs.
+
+**72 slots.** The NVFP4 client setup (`--ram 11 --hotrod-budget 1`) plans 64
+slots because the prompt cache's RAM tier takes 0.5 GB; with
+`--prompt-cache-ram 0` the same `--ram 11` plans 72 (estimate 10.99 GB).
+64 against 72 slots, HotRod 1: 10.87 / 13.12 / 10.47 against 11.11 / 13.55 /
+10.93 tok/s (+2.2 / +3.3 / +4.3%), code hit rate 96.8 -> 97.5%, peak about
+9.5 -> 10.4 GB, code KLD unchanged (above).
+
+**Switching models.** One server (`--models-dir`, `--ram-budget 11.2G
+--hotrod`, no prompt-cache RAM, no projector) alternating Qwen4 UD-Q4_K_M
+(88 slots) and Inkling (80 slots), a short generation each: the slot buffers
+take turns (6.86 GB for Qwen4, 8.46 GB for Inkling, `footprint`'s
+MALLOC_LARGE) and never add up, and a switch takes 1-3 s. After a one-time
+step on the first round trip (Qwen4 +210 MiB, Inkling +56 MiB) the steady
+footprint stayed flat over four round trips: Qwen4 11,309-11,310 MiB on
+visits 2-5, Inkling 10,837-10,865 MiB on visits 2-4.
+
 ## Tried and left out
 
 **Shaving the CPU's part of each layer visit. Measured 2026-11-28, nothing
