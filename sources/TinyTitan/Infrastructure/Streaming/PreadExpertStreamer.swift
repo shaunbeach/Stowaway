@@ -52,14 +52,17 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// (`setRetiredSlots`). Each slot is then its own anonymous mapping,
     /// unmapped when its buffer goes and mapped afresh when it comes back.
     ///
-    /// Not `malloc`: it keeps freed large blocks and hands them out again
-    /// after `madvise(MADV_FREE_REUSE)`, and on memory the GPU has used that
-    /// call returns success without clearing the pages' reusable state
-    /// (measured on this machine, 2026-12-07), so the kernel could later
-    /// discard the live expert bytes of a reused slot. `MADV_FREE_REUSABLE`
-    /// and Metal's purgeable `.empty` were measured too and are no way to
-    /// return a slot: the first has that same reuse problem, and the second
-    /// left both the footprint and the contents as they were.
+    /// Mapped directly rather than through `malloc`, so returning a slot is
+    /// an unmap the streamer makes, not a release whose timing is `malloc`'s
+    /// business. (`malloc` gave freed 1.75 MiB slot blocks back and reused
+    /// them cleanly in a probe, but it may cache large blocks with
+    /// `MADV_FREE_REUSABLE`, which cannot be undone safely here: on memory
+    /// the GPU has used, `MADV_FREE_REUSE` returns success and leaves the
+    /// pages reusable, so the kernel could later discard live expert bytes;
+    /// measured 2026-12-07.) Neither `MADV_FREE_REUSABLE` nor Metal's
+    /// purgeable `.empty` can return a slot that stays in place: the first
+    /// has that reuse problem, and the second left both the footprint and
+    /// the contents as they were.
     public static let elasticSlotsEnabled =
         ProcessInfo.processInfo.environment["TINYTITAN_ELASTIC_SLOTS"] == "1"
 
