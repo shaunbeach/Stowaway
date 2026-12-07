@@ -203,6 +203,15 @@ extension RealForwardRunner {
                     scratch: scratch,
                     config: config,
                     writeFinalHead: spanIndex == spans.count - 1)
+                if Self.prefillMemoryTrace {
+                    FileHandle.standardError.write(Data(String(
+                        format: "[prefill-mem] end=%d device_allocated_mib=%.1f qsa_scratch_mib=%.1f kv_mib=%.1f footprint_mib=%.1f\n",
+                        span.startPosition + span.tokenCount,
+                        Double(ctx.device.currentAllocatedSize) / 1_048_576,
+                        Double(qsaIndexer?.prefillScratchBytes ?? 0) / 1_048_576,
+                        Double(kvAllocatedBytes) / 1_048_576,
+                        ProcessMemory.physFootprintMiB()).utf8))
+                }
                 try Task.checkCancellation()
                 onProgress(span.completedCount)
             }
@@ -222,6 +231,12 @@ extension RealForwardRunner {
         return PrefillResult(newPosition: startPosition + tokens.count,
                              seed: .logitsWritten)
     }
+
+    /// `TINYTITAN_PREFILL_MEMTRACE=1` prints the Metal allocation, the QSA
+    /// indexer's prefill scratch, the K/V and the process footprint after each
+    /// prefill chunk (diagnosing memory that grows with the prompt).
+    static let prefillMemoryTrace =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_MEMTRACE"] == "1"
 
     func ensurePrefillScratch(config: PrefillRuntimeConfig) throws -> PrefillChunkScratchBuffers {
         let layout = PrefillChunkScratchLayout(config: cfg, runtime: config)

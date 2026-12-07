@@ -86,6 +86,12 @@ public final class QSAIndexer {
     private var rawKeys: [Int: MTLBuffer] = [:]
     private var pooled: [Int: MTLBuffer] = [:]
     /// `[n_blocks]` float scores, and the `[capacity]` byte selection.
+    /// Bytes of the prefill scratch currently held (scores, selection mask,
+    /// compacted indices and chunk queries), for TINYTITAN_PREFILL_MEMTRACE.
+    var prefillScratchBytes: Int {
+        scoresBuf.length + keepBuf.length + (queryRowsBuf?.length ?? 0)
+            + (keepIndexBuf?.length ?? 0) + (keepCountBuf?.length ?? 0)
+    }
     private var scoresBuf: MTLBuffer
     private var keepBuf: MTLBuffer
     /// Compacted selection: `selectionWidth` ascending key indices per query,
