@@ -203,6 +203,18 @@ extension RealForwardRunner {
                     scratch: scratch,
                     config: config,
                     writeFinalHead: spanIndex == spans.count - 1)
+                try Task.checkCancellation()
+                onProgress(span.completedCount)
+                // A real suspension ends the task's current job, and the
+                // concurrency runtime drains the job's autorelease pool.
+                // Without one, nothing is drained until the request ends: a
+                // prompt that never waits on the SSD (a warm expert cache)
+                // kept every buffer a chunk replaced allocated -- each old K/V
+                // store and host-selection scratch, to the MiB on Qwen4 at 80
+                // slots. With it, one is gone by the end of the chunk that
+                // replaced it.
+                if Self.prefillYieldsPerChunk { await Task.yield() }
+                // After the suspension, so the trace shows what the next chunk starts with.
                 if Self.prefillMemoryTrace {
                     FileHandle.standardError.write(Data(String(
                         format: "[prefill-mem] end=%d device_allocated_mib=%.1f qsa_scratch_mib=%.1f kv_mib=%.1f footprint_mib=%.1f\n",
@@ -212,8 +224,6 @@ extension RealForwardRunner {
                         Double(kvAllocatedBytes) / 1_048_576,
                         ProcessMemory.physFootprintMiB()).utf8))
                 }
-                try Task.checkCancellation()
-                onProgress(span.completedCount)
             }
             if carriesVision { finishVisionPrefill(slot: slot) }
         } catch {
@@ -231,6 +241,11 @@ extension RealForwardRunner {
         return PrefillResult(newPosition: startPosition + tokens.count,
                              seed: .logitsWritten)
     }
+
+    /// `TINYTITAN_PREFILL_YIELD=0` skips the suspension after each prefill
+    /// chunk (see `runPrefillChunked`), for A/B runs. Output is the same.
+    static let prefillYieldsPerChunk =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_YIELD"] != "0"
 
     /// `TINYTITAN_PREFILL_MEMTRACE=1` prints the Metal allocation, the QSA
     /// indexer's prefill scratch, the K/V and the process footprint after each
