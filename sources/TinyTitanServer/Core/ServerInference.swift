@@ -959,10 +959,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // sequence: a batched runner's K/V is planned per sequence.
         if PreadExpertStreamer.elasticSlotsEnabled, ledger.targetBytes != nil,
            effectiveSlots == 1, mtpModelDirectory == nil {
-            runner.enableElasticExpertSlots(coveredTokens: ledger.coveredContextTokens,
-                                            minimumSlots: minimumSlots)
+            // TINYTITAN_ELASTIC_COVERED_TOKENS moves the point slots start
+            // going back, for tests that need it inside a short prompt.
+            let covered = ProcessInfo.processInfo.environment["TINYTITAN_ELASTIC_COVERED_TOKENS"]
+                .flatMap { Int($0) } ?? ledger.coveredContextTokens
+            runner.enableElasticExpertSlots(coveredTokens: covered, minimumSlots: minimumSlots)
             print("Stowaway elastic_slots on: \(loadSlots) slots up to "
-                  + "\(ledger.coveredContextTokens) tokens, then one fewer per "
+                  + "\(covered) tokens, then one fewer per "
                   + String(format: "%.0f", cachePerSlotBytes / 1_048_576)
                   + " MiB of K/V past them (at least \(minimumSlots))")
         }
