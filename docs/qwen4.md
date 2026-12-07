@@ -791,6 +791,89 @@ thermal state nominal and no macOS thermal or performance warning in either.
 Back-to-back requests keep the clocks up by themselves, which is why the off
 arm ran faster there than in the A/B.
 
+## Memory on long prompts (2026-12-07)
+
+Reading a 33k-token prompt on the Vision entry (`--ram 11.2`, 80 slots,
+projector, prompt cache RAM 0) peaked at 12.66 GiB against its 11.2 GiB
+target, and the second turn of the same chat (62k tokens) reached 15.0 GiB with
+the Mac swapping before it was stopped. Four things added up; three were bugs.
+
+1. **Each turn's snapshot stayed in memory** (a1da254c, on main). The prompt
+   cache builds a snapshot of the conversation after every reply, hundreds of
+   MB and a different size each time, in a malloc'd buffer; malloc keeps the
+   pages of a freed block that large. `footprint` showed MALLOC_LARGE rising
+   by 405 then 711 MiB over two turns, the two snapshots' sizes, and staying.
+   cb594961 had moved Inkling 2's payloads to an anonymous mapping for this
+   reason (the ballooning fixed on 2026-11-24); every family maps them now.
+   Same two-turn chat at `--ram 9`: 9,348 MiB after it, against 10,524.
+2. **The indexer's prefill scratch grew with the context** (6f967a12). The
+   host selection scored a whole 4,096-token chunk at once and built a byte
+   mask per visible key per row: 16 + 16 MiB more for every 4,096 tokens of
+   context, grow-only and outside the plan (196 MiB at 22k, ~1 GiB at 128k).
+   The selection now runs on the GPU (`qsa_select_prefill_rows`, the decode
+   kernel's radix select with one threadgroup per row), scoring and selecting
+   in groups of rows whose scores fit 32 MiB and writing only the index list
+   the attention reads (it never read the mask). The scratch is 68 MiB at any
+   length and is counted in the plan: the Vision entry's estimate went from
+   11.12 to 11.18 GiB at the same 80 slots.
+3. **Buffers a chunk replaced were held until the reply ended** (46645f01).
+   A prompt that never waits on the SSD runs as one job of its task, and the
+   concurrency runtime drains a job's autorelease pool only when the job ends,
+   so every old K/V store and old scratch stayed allocated. The per-chunk
+   trace (`TINYTITAN_PREFILL_MEMTRACE=1`) grew by exactly the old buffers
+   (chunk 4 -> 5: +600 MiB = new K/V 220 + old K/V 220 + scratch 32 + old
+   scratch 128). It needs a warm cache: at 80 slots 99.4% of experts hit, at
+   48 slots (`--ram 9`) the SSD waits drained the pool, which is why the
+   smaller repro never showed it. A `Task.yield` after each chunk drains it.
+   Decode does not have the problem: 5,000 tokens at 80 slots held
+   10,692-10,695 MiB.
+4. **K/V past 32k is outside the plan, by design.** The planner covers 32,768
+   tokens unless `--context` says more, and Qwen4 holds ~14 KB of K/V and
+   indexer keys a token at 8-bit, so a 122,880-token chat needs ~1.3 GB more
+   than planned. This is what is left (below). Planned for more, the same
+   targets give fewer slots; `--context` is also the server's context limit,
+   so the client's window has to match it:
+
+| Entry (target) | 32k (default) | `--context 65536` | `--context 131072` |
+|---|---|---|---|
+| Vision (11.2 GiB, projector) | 80 slots | 72 | 48 |
+| Coder (11.2 GiB) | 88 | 80 | 72 |
+| Chat (11 GiB, r4) | 96 | 88 | 80 |
+
+The same two-turn chat on the Vision entry, footprint polled every 3 s, the
+watchdog set to kill at 12.8 GiB:
+
+| Build | Turn 1 (33,076 tokens) peak | Turn 2 (62,556 tokens) |
+|---|---|---|
+| main before a1da254c | 12,964 MiB | 15.0 GiB, swapping, stopped |
+| a1da254c (snapshots) | 12,544 MiB | killed at 13,131 MiB, ~45k tokens |
+| 46645f01 (all three) | 11,634 MiB | peak 11,971 MiB, finished |
+
+What remains over the 11,469 MiB target in turn 2 is the K/V past the plan
+(880 MiB of K/V at 62k against the 0.49 GB planned). Memory pressure stayed
+normal or warn throughout.
+
+The GPU selection agrees with the host one row for row: unit tests (dense
+rows, ties, zeros, every tail length, a chunk in several groups) and
+`TINYTITAN_QSA_PREFILL_SELECT=verify` on a 22k-token prompt (60 of 60
+layer-chunks). Goldens pass (qwen4-4 and its server check, ornith-4,
+qwen36-4, gemma4-4).
+
+It is also faster, because no layer waits for its scores and the CPU no longer
+ranks every block per row (2.7 s a layer-chunk at 37k on the host). Vision
+entry, one 34,098-token prompt, greedy, thinking off, 2 rounds interleaved with
+75 s cool-downs:
+
+| Selection | Prefill tok/s | TTFT | Reply hash |
+|---|---|---|---|
+| GPU | 79.4 / 78.0 | 430 / 438 s | fc003f70 / 7c55ef7e |
+| host (`=cpu`) | 64.9 / 64.5 | 526 / 529 s | 7c55ef7e / 7c55ef7e |
+
++22% prefill at 34k; the host path's cost grows with the square of the
+context, so the gap widens past it (85.6 tok/s at 33k and 74.1 at 62k in the
+two-turn chat above). The first GPU round's reply differs: HotRod output is
+timing-dependent by design, and the second GPU round matches both host rounds.
+
 ## Fixes made for Qwen4
 
 | Commit | Change | Effect | Output |
@@ -820,6 +903,9 @@ arm ran faster there than in the A/B.
 | b0bcf47f | Decode key selection on the GPU for Qwen4 | +12% at 9.2k tokens under HotRod | identical (verified 40/40) |
 | 9456f987, 6742e384 | Indexer key caches follow the K/V cache and count in `--ram` | 0.70-0.78 GiB less resident; Q4 steady 11.11 -> 10.35 GiB | identical (golden, 8k/12k prompts) |
 | f968ca2b, 75838661 | Expert slots resident through one residency set per model, on by default | launch -1.5 ms a token: +2-4% decode under HotRod 0.05, ~+1% off | identical (20/20 goldens, 5 models) |
+| a1da254c | Every family's prompt-cache snapshot is a mapping | a turn's snapshot (0.4-0.7 GB at 33-62k) no longer stays resident | identical bytes (unit test), goldens |
+| 6f967a12 | Prefill key selection on the GPU, scratch bounded and planned | scratch 68 MiB at any length (was ~1 GiB at 128k); prefill +22% at 34k | identical (verify 60/60, goldens) |
+| 46645f01 | A suspension after each prefill chunk | replaced K/V and scratch freed per chunk, not at the end of the reply | identical (goldens) |
 
 ## How to go back
 
@@ -840,6 +926,9 @@ arm ran faster there than in the A/B.
   `TINYTITAN_HC_P1_ROWS`, `_P2_STEPS`, `_INJ`), `TINYTITAN_INT8_PAIR_LOADS=0`,
   `TINYTITAN_QSA_GPU_SELECT=0`. The word loads have no switch; revert
   14f73b12.
+- Long-prompt memory (2026-12-07): `TINYTITAN_QSA_PREFILL_SELECT=cpu` selects
+  on the host again (`=verify` runs both and logs each layer-chunk), and
+  `TINYTITAN_PREFILL_YIELD=0` drops the per-chunk suspension.
 - Goldens: `benchmark/golden/Mac16,12/qwen4-35b-a3b-ud-q4_k_m*.txt` were
   captured at 4246d137, and longdoc again at 3b7efc21 (agreed 2026-12-05),
   because the indexer rope fix (f7131b5f, KLD 0.0401 -> 0.0367) changes it.
