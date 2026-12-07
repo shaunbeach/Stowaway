@@ -29,6 +29,19 @@ struct QSAIndexerReserveTests {
         return raw.enumerated().allSatisfy { $0.element == Float(Float16(Float($0.offset % 2039) * 0.25)) }
     }
 
+    @Test("Bytes for a context match what reserving it allocates")
+    func bytesHoldingMatchReserve() throws {
+        let indexer = try Self.makeIndexer(capacity: 262_144)
+        _ = try indexer.rawKeyDestination(layer: 0, startPosition: 0)
+        _ = try indexer.rawKeyDestination(layer: 3, startPosition: 0)
+        #expect(indexer.allocatedBytes == indexer.allocatedBytes(holding: 1))
+        for tokens in [40_000, 70_000] {
+            let predicted = indexer.allocatedBytes(holding: tokens)
+            try indexer.reserve(tokens: tokens)
+            #expect(indexer.allocatedBytes == predicted, "\(tokens) tokens")
+        }
+    }
+
     @Test("Starts at the K/V cache's initial size, not the context")
     func startsSmall() throws {
         let indexer = try Self.makeIndexer(capacity: 262_144)

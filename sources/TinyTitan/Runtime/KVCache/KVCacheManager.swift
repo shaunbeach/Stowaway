@@ -451,6 +451,7 @@ public final class KVCacheManager {
         kBuffers[layer] = newK
         vBuffers[layer] = newV
         capacityTokens[layer] = target
+        resizeCount &+= 1
         retire(retired)
     }
 
@@ -498,6 +499,27 @@ public final class KVCacheManager {
         var total = 2 * prefillRingBufferLength
         for buffer in kBuffers + vBuffers where seen.insert(ObjectIdentifier(buffer)).inserted {
             total += buffer.length
+        }
+        return total
+    }
+
+    /// Times a store was resized: a cheap sign that `allocatedBytes` moved.
+    public private(set) var resizeCount = 0
+
+    /// What `allocatedBytes` would be with every growing store sized to hold
+    /// `tokens` (the ladder `reserve` uses); fixed stores (sliding-window
+    /// rings, linear layers) count as they are. Elastic expert slots compare
+    /// this at the `--ram` plan's covered context with what is held now.
+    public func allocatedBytes(holding tokens: Int) -> Int {
+        let held = Self.capacity(toHold: max(tokens, 1), maxContext: maxContext)
+        var seen = Set<ObjectIdentifier>()
+        var total = 2 * prefillRingBufferLength
+        for layer in 0..<kinds.count {
+            let grows = kinds[layer] != .linear && !(fp16RingEnabled && kinds[layer] == .swa)
+            for buffer in [kBuffers[layer], vBuffers[layer]]
+                where seen.insert(ObjectIdentifier(buffer)).inserted {
+                total += grows ? slots * held * strides[layer] : buffer.length
+            }
         }
         return total
     }

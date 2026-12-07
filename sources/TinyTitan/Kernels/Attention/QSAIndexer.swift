@@ -228,6 +228,16 @@ public final class QSAIndexer {
         rawKeys.values.reduce(0) { $0 + $1.length } + pooled.values.reduce(0) { $0 + $1.length }
     }
 
+    /// What `allocatedBytes` would be with the layers made so far sized to
+    /// hold `tokens`: the K/V cache's `allocatedBytes(holding:)` for the key
+    /// caches.
+    func allocatedBytes(holding tokens: Int) -> Int {
+        let held = KVCacheManager.capacity(toHold: min(max(tokens, 1), capacity),
+                                           maxContext: capacity)
+        return rawKeys.count * Self.layerBytes(headDim: headDim, compressRatio: compressRatio,
+                                               tokens: held)
+    }
+
     /// The size a sequence starts at: the K/V cache's first step.
     private static func initialTokens(capacity: Int) -> Int {
         KVCacheManager.capacity(toHold: 1, maxContext: capacity)
