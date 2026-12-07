@@ -944,8 +944,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 let read = await runner.warmExpertCache(lists, shouldStop: { control.isStopped })
                 let seconds = Double((ContinuousClock.now - started).components.attoseconds) / 1e18
                     + Double((ContinuousClock.now - started).components.seconds)
+                let why = control.hasServed ? " (stopped by a request)"
+                    : control.isStopped ? " (stopped as the model was released)" : ""
                 ServerLog.residency(String(format: "warm start read %d experts in %.1f s%@",
-                                           read, seconds, control.isStopped ? " (stopped by a request)" : ""))
+                                           read, seconds, why))
             }
         }
         ledger.expertCacheBytes = Int(Double(loadSlots) * cachePerSlotBytes)
@@ -976,15 +978,20 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
     }
 
-    /// Saves the warm-start list as the model is released, and stops a
-    /// warm-up still running so its reads end with the session.
+    /// Saves the warm-start list as the model is released (if a request ran;
+    /// see `ServerExpertWarmList.saveOnRelease`), and stops a warm-up still
+    /// running so its reads end with the session.
     deinit {
         warmStartControl.stop()
         if let warmStartURL {
-            try? ServerExpertWarmList.save(layers: runner.expertWarmList(),
-                                           modelID: warmIdentity.id,
-                                           sourceSnapshotHash: warmIdentity.hash,
-                                           to: warmStartURL)
+            // A local, so the autoclosure below captures it rather than `self`
+            // (a deinit cannot read its stored properties once `self` escapes).
+            let runner = runner
+            _ = try? ServerExpertWarmList.saveOnRelease(served: warmStartControl.hasServed,
+                                                        layers: runner.expertWarmList(),
+                                                        modelID: warmIdentity.id,
+                                                        sourceSnapshotHash: warmIdentity.hash,
+                                                        to: warmStartURL)
         }
         if let entry = deferredSnapshot, let promptStateStore,
            entry.id == activePromptCacheEntryID,
@@ -1454,8 +1461,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         onEvent: @escaping @Sendable (ServerInferenceEvent) -> Void
     ) async throws -> ServerCompletion {
         let sessionStartedAt = ContinuousClock.now
-        // Real work takes the GPU and the SSD from here on: end any warm-up.
-        warmStartControl.stop()
+        // Real work takes the GPU and the SSD from here on: end any warm-up,
+        // and let the release save this session's cache as the next list.
+        warmStartControl.beginServing()
         // One slot per in-flight generation. The coordinator bounds concurrency
         // to this session's width, so a slot is normally free immediately; the
         // wait is a safety net if the two ever disagree.
