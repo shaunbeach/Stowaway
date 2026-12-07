@@ -398,13 +398,13 @@ IQ4_NL (Q4: Q8_0 and Q5_K), and Q2 the GDN input projections as Q5_K.
 Stowaway turns every resident into 8-bit affine on import, which keeps what
 the source has and cannot restore what it lost. All three share one n-gram
 table (`per_layer_token_embd`, IQ4_NL); the Q8_0 reference has its own at
-Q8_0. The Q3 install on the
-internal drive reads the Q4 install's n-gram table through
-`ngram_table.location` (same SHA-256), so it needs the Q4 install to stay;
-full installs of both with their own tables are on the T7. A GGUF import
+Q8_0. A GGUF import
 stages a full snapshot on the destination drive first (about twice the
 install), which did not fit the internal drive, so the Q3 was installed to
-the T7 from a staged snapshot and copied without the table.
+the T7 from a staged snapshot, with its own table. Until 2026-12-06 a copy
+without the table sat on the internal drive, reading the Q4 install's
+n-gram table through `ngram_table.location` (same SHA-256); no client setup
+used it, so it was removed after the T7 install was re-verified.
 
 **Quality.** KLD against Unsloth's Q8_0 (llama.cpp logits) at each install's
 slot count: WikiText-2, 4 x 4,096 tokens, as in the tables above; and a
