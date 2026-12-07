@@ -11,7 +11,9 @@ What the client (Arc) starts, each through `stowaway-dev` (this checkout's
 launcher and build, port 8081) with `--client server --answers default
 --concurrency 1`, KV 8-bit. Every entry has the expert slots resident through
 the model's residency set, on by default since 75838661
-(`TINYTITAN_RESIDENCY_SET=0` turns it off). Slots are what each entry's
+(`TINYTITAN_RESIDENCY_SET=0` turns it off), and queues an awake buffer behind
+each router wait, on by default since db74ef76 (`TINYTITAN_DECODE_AWAKE=0`
+turns it off; see "The GPU's clock state" below). Slots are what each entry's
 `ram target` line planned when started exactly as configured (5f137269):
 
 | Entry | Install | Launcher arguments | HotRod | Images | Slots | Planned |
@@ -38,9 +40,13 @@ start); the Vision setup peaked at 11.0-11.2 GB.
   (`--ram-budget 10.5G --no-mmproj`, the same morning), while the document
   prompt is about the same (14.3-14.9 / 16.8-17.2 tok/s cold / warm against
   14.4 / 16.6).
-  Not explained; the projector's 0.84 GB
-  leaving less file cache for re-read experts is a guess, not measured.
-  Code work belongs on the Coder entry in any case.
+  The GPU's clock state explains it (2026-12-07): the code prompt's short
+  prefill leaves the GPU in a low performance state (mean P6-7 of 15) for
+  the whole decode, where a long document's prefill takes it to the top. The
+  awake buffer, on by default since db74ef76, lifts the Vision setup's code
+  decode from 13.18 to 14.94 tok/s (mean P-state 6.9 -> 13.0), level with
+  the 14.8 measured without the projector; the projector's memory was not
+  the cause. Code work belongs on the Coder entry in any case.
 
 Vision setup on the cleanup build (5f137269), `tools/speed-check.sh`, the
 server at the same plan with the prompt cache off, 2 interleaved rounds against
@@ -748,14 +754,19 @@ The real decode, unmodified, shows the same thing in part (GPU P-state
 residency from IOReport): after a long prefill it decodes near the top state
 (warm document 94% at P15), but a short-prompt decode sits at a mean P6.
 
-`TINYTITAN_DECODE_AWAKE=1` (off by default, branch `decode-awake-buffer`)
-queues, after each router buffer and the shared expert, a buffer that waits on
+The awake buffer (on by default since db74ef76; `TINYTITAN_DECODE_AWAKE=0`
+turns it off) queues, after each router buffer and the shared expert, a buffer that waits on
 the GPU for the router's spinner signal and runs one thread
 (`CompletionSpinner.commitAwakeBuffer`, kernel `decode_awake_noop`). It orders
 nothing and writes only an untracked scratch word. It applies where the decode
-loop waits through the spinner (Qwen4, Qwen3.8). Golden check with it on:
+loop waits through the spinner on a hyper-connection family (Qwen4,
+Qwen3.8); a spinner forced on another family (`TINYTITAN_DECODE_WAIT=spin`)
+runs without it, as it was not measured there. Golden check with it on:
 qwen4-4 byte-identical (4/4, HotRod off), CLI and server agree, ornith-4,
-qwen36-4 and gemma4-4 identical.
+qwen36-4 and gemma4-4 identical. Rechecked as the default (db74ef76, no switch
+set): the same five checks pass, and one round at the Vision settings against
+`TINYTITAN_DECODE_AWAKE=0` gave cold 15.09 / 14.39, warm 17.12 / 16.97, code
+15.07 / 13.21 tok/s.
 
 Interleaved A/B, 2 rounds, 75 s cool-down, energy from IOReport (CPU + GPU +
 DRAM + fabric) over each decode:
