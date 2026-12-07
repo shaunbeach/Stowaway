@@ -84,6 +84,9 @@ extension RealForwardRunner {
                          max(state.minimumSlots, slots - wanted), slots, gib(held), gib(covered),
                          state.coveredTokens, Double(state.slotBytes) / 1_048_576,
                          state.pending ? " (some slots busy, retrying)" : ""))
+            // Standard output is block-buffered into a log file; flush so a
+            // monitor sees the line when the slots change, not at exit.
+            fflush(stdout)
         }
         state.retired = wanted
         elasticSlots = state

@@ -968,6 +968,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                   + "\(covered) tokens, then one fewer per "
                   + String(format: "%.0f", cachePerSlotBytes / 1_048_576)
                   + " MiB of K/V past them (at least \(minimumSlots))")
+            fflush(stdout)
         }
         ledger.kvBytes = runner.kvAllocatedBytes
         ServerMemoryLedger.publish(ledger)
