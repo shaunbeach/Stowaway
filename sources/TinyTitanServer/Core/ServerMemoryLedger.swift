@@ -11,7 +11,13 @@ struct ServerMemoryLedger: Sendable, Equatable {
     /// `--ram-budget`, nil when the cache was sized from the profile instead.
     var targetBytes: Int?
     var residentWeightBytes = 0
+    /// What the expert cache holds: every slot, less any elastic slots have
+    /// given back.
     var expertCacheBytes = 0
+    /// Slots per layer at load, and bytes one slot takes across every routed
+    /// layer, so `expertCacheBytes` can follow elastic slots.
+    var expertCacheSlots = 0
+    var expertCacheSlotBytes = 0.0
     /// The fixed runtime allowance (Metal, pipelines, scratch, tokenizer).
     var runtimeReserveBytes = 0
     /// The vision encoder's weights, loaded at launch when a pack is found.

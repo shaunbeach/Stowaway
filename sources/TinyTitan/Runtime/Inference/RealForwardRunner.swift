@@ -210,6 +210,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// the runtime on dense attention, which is exact only inside
     /// `QSAExactness`'s window.
     let qsaIndexer: QSAIndexer?
+    /// Elastic expert slots, when the server turned them on
+    /// (`enableElasticExpertSlots`); see `RealForwardRunner+ElasticSlots`.
+    var elasticSlots: ElasticExpertSlots?
     /// The loop adapter's kernels and weights when a core loop is on
     /// (TINYTITAN_LOOP_ADAPTER; see `CoreLoopAdapter`), else nil.
     let coreLoopKernels: CoreLoopKernels?

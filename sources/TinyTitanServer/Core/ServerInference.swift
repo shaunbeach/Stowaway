@@ -951,6 +951,21 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             }
         }
         ledger.expertCacheBytes = Int(Double(loadSlots) * cachePerSlotBytes)
+        ledger.expertCacheSlots = loadSlots
+        ledger.expertCacheSlotBytes = cachePerSlotBytes
+        // Elastic expert slots (TINYTITAN_ELASTIC_SLOTS=1): past the context
+        // the target covered, the cache pays for the K/V it did not plan
+        // (RealForwardRunner+ElasticSlots). Needs a target to keep and one
+        // sequence: a batched runner's K/V is planned per sequence.
+        if PreadExpertStreamer.elasticSlotsEnabled, ledger.targetBytes != nil,
+           effectiveSlots == 1, mtpModelDirectory == nil {
+            runner.enableElasticExpertSlots(coveredTokens: ledger.coveredContextTokens,
+                                            minimumSlots: minimumSlots)
+            print("Stowaway elastic_slots on: \(loadSlots) slots up to "
+                  + "\(ledger.coveredContextTokens) tokens, then one fewer per "
+                  + String(format: "%.0f", cachePerSlotBytes / 1_048_576)
+                  + " MiB of K/V past them (at least \(minimumSlots))")
+        }
         ledger.kvBytes = runner.kvAllocatedBytes
         ServerMemoryLedger.publish(ledger)
         return session
@@ -962,9 +977,14 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func updateMemoryLedger() {
         let kv = runner.kvAllocatedBytes
         let promptRAM = promptStateStore?.memoryBytesInUse ?? 0
+        let retired = runner.retiredExpertSlots
         let ledger = ServerMemoryLedger.update { ledger in
             ledger.kvBytes = kv
             ledger.promptCacheRAMBytes = promptRAM
+            if ledger.expertCacheSlots > 0 {
+                ledger.expertCacheBytes = Int(Double(max(0, ledger.expertCacheSlots - retired))
+                                              * ledger.expertCacheSlotBytes)
+            }
         }
         guard let target = ledger.targetBytes else { return }
         let footprint = ProcessMemory.physFootprintMiB() * 1_048_576
