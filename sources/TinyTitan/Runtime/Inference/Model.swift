@@ -253,6 +253,10 @@ public struct Model {
         /// Wire each layer as it opens (`profile.keepExpertCacheWired`, the
         /// row's own measured value).
         var keepWired = false
+        /// Elastic slots: how many slots each layer has given back, and the
+        /// fewest a layer keeps; a layer that opens later starts that way.
+        var retiredSlots = 0
+        var minimumActiveSlots = 1
         /// Diagnostic: time spent waiting to enter the serial queue in
         /// `setExpertCachePinned`.
         var pinQueueWaitNanos: UInt64 = 0
@@ -1065,7 +1069,11 @@ public struct Model {
             metalStagingPool: metalStagingPool,
             metalIOService: metalIOService)
         if let slotResidency, let streamer = streamersBox.streamers[L] {
-            slotResidency.add(streamer.allSlotBuffers)
+            streamer.attachResidencySet(slotResidency)
+        }
+        if streamersBox.retiredSlots > 0 {
+            streamersBox.streamers[L]?.setRetiredSlots(
+                streamersBox.retiredSlots, minimumActive: streamersBox.minimumActiveSlots)
         }
         // A newly opened layer is not wired yet; the next pin walks again.
         // When this run holds the cache wired (`profile.keepExpertCacheWired`,
@@ -1077,6 +1085,48 @@ public struct Model {
         if streamersBox.keepWired {
             streamersBox.streamers[L]?.setSlotsPinned(true)
         }
+    }
+
+    /// Elastic expert slots (`TINYTITAN_ELASTIC_SLOTS=1`): every routed layer
+    /// gives back or takes again slots until `count` of its own are retired,
+    /// keeping at least `minimumActive`; layers that open later start that
+    /// way. Returns false when a layer could not yet retire all it was asked
+    /// to (its free slots were loading or pinned), so the caller asks again.
+    /// Without elastic slots it does nothing and returns true.
+    @discardableResult
+    public func setRetiredExpertSlots(_ count: Int, minimumActive: Int) -> Bool {
+        guard PreadExpertStreamer.elasticSlotsEnabled else { return true }
+        return streamersQueue.sync {
+            streamersBox.retiredSlots = max(0, count)
+            streamersBox.minimumActiveSlots = max(1, minimumActive)
+            var complete = true
+            for (layer, streamer) in streamersBox.streamers.enumerated() {
+                guard let streamer else { continue }
+                let reachable = max(0, min(count, expertSlotCounts[layer] - max(1, minimumActive)))
+                if streamer.setRetiredSlots(count, minimumActive: minimumActive) != reachable {
+                    complete = false
+                }
+            }
+            // A restored slot is not wired yet; the next pin walks again.
+            streamersBox.pinnedComplete = false
+            return complete
+        }
+    }
+
+    /// Bytes one cache slot takes across every routed layer: what retiring a
+    /// slot in each layer gives back.
+    public var expertSlotBytesAcrossLayers: Int {
+        let page = Int(getpagesize())
+        return packedExpertsLayout.layers.reduce(0) { total, layer in
+            guard !layer.experts.isEmpty else { return total }
+            let stride = Int(layer.expertStride)
+            return total + (stride + page - 1) / page * page
+        }
+    }
+
+    /// Slots each layer has given back (elastic slots), 0 otherwise.
+    public var retiredExpertSlots: Int {
+        streamersQueue.sync { streamersBox.retiredSlots }
     }
 
     /// Test hook: how many layer files have been opened so far.

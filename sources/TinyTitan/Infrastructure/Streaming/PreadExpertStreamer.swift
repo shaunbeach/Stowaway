@@ -18,6 +18,25 @@ private final class PrefetchDestinations: @unchecked Sendable {
     }
 }
 
+/// One cache slot's memory: the bytes and the Metal buffer that wraps them.
+///
+/// Fixed for the streamer's life unless slots are elastic, where a retired
+/// slot holds neither and a restored one gets a fresh mapping. Both fields
+/// change only under the streamer's `cacheLock`, and only for a slot that is
+/// retired or being restored: one no plan holds, since a slot is retired only
+/// when nothing is loading into it or pinning it, and a retired slot is never
+/// assigned. Readers outside the lock touch only the slots their own plan
+/// holds, so they never see a field change.
+private final class SlotMemory {
+    var pointer: UnsafeMutableRawPointer?
+    var buffer: MTLBuffer?
+
+    init(pointer: UnsafeMutableRawPointer, buffer: MTLBuffer) {
+        self.pointer = pointer
+        self.buffer = buffer
+    }
+}
+
 /// SSD-backed routed-expert streamer with a fixed per-layer slot cache.
 /// unchecked-invariant: the expert cache bookkeeping is guarded by `cacheLock`,
 /// which is what lets `parallelFor` fan the misses out
@@ -27,11 +46,27 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public static let scratchAlignment = 2 * 1024 * 1024
     public static var cachePolicyDefault: ExpertCachePolicy { .lfu }
 
-    /// Slot allocations eligible for wiring: one region for the pooled
-    /// layout, one per slot otherwise. Recorded at construction; wiring
-    /// itself is deferred to `setSlotsPinned`.
-    private var wireRegions: [(pointer: UnsafeMutableRawPointer, bytes: Int)] = []
+    /// Elastic expert slots (`TINYTITAN_ELASTIC_SLOTS=1`, off by default):
+    /// the cache can give slots back while the conversation's K/V grows past
+    /// what the `--ram` plan covered, and take them again when it shrinks
+    /// (`setRetiredSlots`). Each slot is then its own anonymous mapping,
+    /// unmapped when its buffer goes and mapped afresh when it comes back.
+    ///
+    /// Not `malloc`: it keeps freed large blocks and hands them out again
+    /// after `madvise(MADV_FREE_REUSE)`, and on memory the GPU has used that
+    /// call returns success without clearing the pages' reusable state
+    /// (measured on this machine, 2026-12-07), so the kernel could later
+    /// discard the live expert bytes of a reused slot. `MADV_FREE_REUSABLE`
+    /// and Metal's purgeable `.empty` were measured too and are no way to
+    /// return a slot: the first has that same reuse problem, and the second
+    /// left both the footprint and the contents as they were.
+    public static let elasticSlotsEnabled =
+        ProcessInfo.processInfo.environment["TINYTITAN_ELASTIC_SLOTS"] == "1"
+
     private var slotsPinned = false
+    /// Whether this streamer's slots are elastic: mapped one by one, and
+    /// retired and restored by `setRetiredSlots`. The switch by default.
+    let elasticSlots: Bool
 
     /// Wire or release the slot memory. Decode wants it wired; prefill wants
     /// it released.
@@ -64,24 +99,30 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         var achieved = 0
         var bytes = 0
-        for region in wireRegions {
+        // Retired slots hold no memory. Retiring and restoring run on the
+        // model's streamer queue, as this does, so the set cannot change
+        // under the walk.
+        cacheLock.lock()
+        let regions = slotMemory.compactMap(\.pointer)
+        cacheLock.unlock()
+        for pointer in regions {
             let rc = wanted
-                ? mlock(region.pointer, region.bytes)
-                : munlock(region.pointer, region.bytes)
-            if rc == 0 { achieved += 1; bytes += region.bytes }
+                ? mlock(pointer, poolSlotStride)
+                : munlock(pointer, poolSlotStride)
+            if rc == 0 { achieved += 1; bytes += poolSlotStride }
             else if Self.wireTraceEnabled {
                 FileHandle.standardError.write(Data(
-                    "[wire] \(wanted ? "mlock" : "munlock") failed errno=\(errno) bytes=\(region.bytes)\n".utf8))
+                    "[wire] \(wanted ? "mlock" : "munlock") failed errno=\(errno) bytes=\(poolSlotStride)\n".utf8))
             }
         }
         // Treat a partial wire as unpinned so the next call retries rather
         // than believing a half-applied state.
-        slotsPinned = wanted && achieved == wireRegions.count
+        slotsPinned = wanted && achieved == regions.count
         if Self.wireTraceEnabled {
             let ms = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6
             let verb = wanted ? "mlock" : "munlock"
             FileHandle.standardError.write(Data(
-                "[wire] \(verb) \(achieved)/\(wireRegions.count) regions, "
+                "[wire] \(verb) \(achieved)/\(regions.count) regions, "
                     .appending("\(bytes / (1024 * 1024)) MiB in ")
                     .appending(String(format: "%.1f", ms))
                     .appending(" ms\n").utf8))
@@ -126,10 +167,18 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private let eventCoordinator: ExpertIOEventCoordinator?
     private let metalStagingPool: MetalExpertStagingPool?
     private let metalIOService: MetalExpertIOService?
-    private let slotPointers: [UnsafeMutableRawPointer]
-    private let slotBuffers: [MTLBuffer]
+    /// One entry per slot, never resized; see `SlotMemory` for when an
+    /// entry's fields change.
+    private let slotMemory: [SlotMemory]
     private let slotBufferOffsets: [UInt64]
     private let residencyTable: MTLBuffer
+    /// Elastic slots: which slots are retired (hold no memory, never
+    /// assigned), and how many. Guarded by `cacheLock`.
+    private var slotRetired: [Bool]
+    private var retiredSlotCount = 0
+    /// The model's residency set, so a retired slot's buffer leaves it and a
+    /// restored one joins it. Owned by the model, which outlives this.
+    private weak var residencySet: ExpertSlotResidencySet?
 
     private var nextSlot = 0
 
@@ -168,10 +217,12 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 cachePolicy: ExpertCachePolicy = .lfu,
                 eventCoordinator: ExpertIOEventCoordinator? = nil,
                 metalStagingPool: MetalExpertStagingPool? = nil,
-                metalIOService: MetalExpertIOService? = nil) throws {
+                metalIOService: MetalExpertIOService? = nil,
+                elasticSlots: Bool = PreadExpertStreamer.elasticSlotsEnabled) throws {
         precondition(slotCount > 0, "slotCount must be positive")
         self.layout = layout
         self.slotCount = slotCount
+        self.elasticSlots = elasticSlots
         self.cachePolicy = cachePolicy
         self.eventCoordinator = eventCoordinator
         self.metalStagingPool = metalStagingPool
@@ -227,11 +278,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         // Individual offsets need only VM-page alignment for pread and Metal;
         // rounding every slot to 2 MiB inflated the 8-bit pool by several GiB.
         self.poolSlotStride = allocationSize
-        var pointers: [UnsafeMutableRawPointer] = []
-        var buffers: [MTLBuffer] = []
+        var memory: [SlotMemory] = []
         var bufferOffsets: [UInt64] = []
-        pointers.reserveCapacity(slotCount)
-        buffers.reserveCapacity(slotCount)
+        memory.reserveCapacity(slotCount)
         bufferOffsets.reserveCapacity(slotCount)
         guard let residencyTable = device.makeBuffer(
             length: max(1, layout.expertsPerLayer)
@@ -249,33 +298,20 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             residencyEntries[expert] = ExpertResidencyEntry()
         }
 
+        // Each allocated slot's buffer owns its memory (its deallocator frees
+        // it), so dropping `memory` releases every slot made so far.
         func unwind() {
-            for index in buffers.count..<pointers.count {
-                free(pointers[index])
-            }
             close(openedFD)
         }
 
         for _ in 0..<slotCount {
-            var raw: UnsafeMutableRawPointer?
-            let result = posix_memalign(&raw, Self.scratchAlignment, allocationSize)
-            guard result == 0, let pointer = raw else {
+            do {
+                memory.append(try Self.allocateSlot(device: device, bytes: allocationSize,
+                                                    mapped: elasticSlots))
+            } catch {
                 unwind()
-                throw StreamerError.allocFailed(errno: result)
+                throw error
             }
-            pointers.append(pointer)
-            nonisolated(unsafe) let capturedPointer = pointer
-            wireRegions.append((pointer, allocationSize))
-            guard let buffer = device.makeBuffer(
-                bytesNoCopy: pointer,
-                length: allocationSize,
-                options: .storageModeShared,
-                deallocator: { _, _ in free(capturedPointer) })
-            else {
-                unwind()
-                throw StreamerError.bufferWrapFailed
-            }
-            buffers.append(buffer)
             bufferOffsets.append(0)
         }
         // Fail closed when bounded I/O was requested. Falling through to an
@@ -314,9 +350,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             self.boundedReader = nil
         }
 
-        self.slotPointers = pointers
-        self.slotBuffers = buffers
+        self.slotMemory = memory
         self.slotBufferOffsets = bufferOffsets
+        self.slotRetired = [Bool](repeating: false, count: slotCount)
         self.slotExpert = [Int](repeating: -1, count: slotCount)
         self.slotLastUse = [Int](repeating: 0, count: slotCount)
         self.slotState = [SlotState](repeating: .empty, count: slotCount)
@@ -330,6 +366,167 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         close(fd)
     }
 
+    /// One slot's memory, wrapped without a copy in a buffer whose
+    /// deallocator releases it: 2 MiB-aligned `malloc` memory by default, an
+    /// anonymous mapping (`mapped`) when slots are elastic (see
+    /// `elasticSlotsEnabled`).
+    private static func allocateSlot(device: MTLDevice, bytes: Int,
+                                     mapped: Bool) throws -> SlotMemory {
+        let pointer: UnsafeMutableRawPointer
+        let release: @Sendable (UnsafeMutableRawPointer, Int) -> Void
+        if mapped {
+            let mapped = mmap(nil, bytes, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0)
+            guard let mapped, mapped != MAP_FAILED else {
+                throw StreamerError.allocFailed(errno: errno)
+            }
+            pointer = mapped
+            release = { munmap($0, $1) }
+        } else {
+            var raw: UnsafeMutableRawPointer?
+            let result = posix_memalign(&raw, scratchAlignment, bytes)
+            guard result == 0, let allocated = raw else {
+                throw StreamerError.allocFailed(errno: result)
+            }
+            pointer = allocated
+            release = { pointer, _ in free(pointer) }
+        }
+        nonisolated(unsafe) let capturedPointer = pointer
+        guard let buffer = device.makeBuffer(
+            bytesNoCopy: pointer,
+            length: bytes,
+            options: .storageModeShared,
+            deallocator: { _, _ in release(capturedPointer, bytes) })
+        else {
+            release(pointer, bytes)
+            throw StreamerError.bufferWrapFailed
+        }
+        return SlotMemory(pointer: pointer, buffer: buffer)
+    }
+
+    /// The bytes and buffer of a slot a plan holds. A retired slot is never
+    /// assigned, so reaching one here is a broken invariant, not a state.
+    @inline(__always)
+    private func slotPointer(_ slot: Int) -> UnsafeMutableRawPointer {
+        slotMemory[slot].pointer!
+    }
+
+    @inline(__always)
+    private func slotBuffer(_ slot: Int) -> MTLBuffer {
+        slotMemory[slot].buffer!
+    }
+
+    /// Slots that hold memory and can be assigned: `slotCount` less the
+    /// retired ones.
+    public var activeSlotCount: Int {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return slotCount - retiredSlotCount
+    }
+
+    /// Joins the model's slot residency set: the slots now held join it, and
+    /// elastic slots leave and rejoin it as they are retired and restored.
+    func attachResidencySet(_ set: ExpertSlotResidencySet) {
+        residencySet = set
+        set.add(allSlotBuffers)
+    }
+
+    /// Elastic slots: retires or restores slots until `count` are retired,
+    /// keeping at least `minimumActive` (and never fewer than one) in use.
+    /// Returns how many are retired afterwards, which falls short of the
+    /// request when too few slots are free to retire (loading or pinned);
+    /// the caller asks again later. Without elastic slots, nothing is
+    /// retired and this returns 0.
+    ///
+    /// A slot is retired the way it would be evicted, least valuable first
+    /// (empty slots, then by the cache's own eviction order), so giving slots
+    /// back costs the fewest hits; its expert leaves the residency table, its
+    /// buffer leaves the residency set and its memory is unmapped. Call on the
+    /// model's streamer queue, where wiring also runs.
+    @discardableResult
+    func setRetiredSlots(_ count: Int, minimumActive: Int) -> Int {
+        guard elasticSlots else { return 0 }
+        let wanted = max(0, min(count, slotCount - max(1, minimumActive)))
+        cacheLock.lock()
+        let current = retiredSlotCount
+        cacheLock.unlock()
+        if wanted > current {
+            retireSlots(wanted - current)
+        } else if wanted < current {
+            restoreSlots(current - wanted)
+        }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return retiredSlotCount
+    }
+
+    private func retireSlots(_ count: Int) {
+        var released: [(pointer: UnsafeMutableRawPointer, buffer: MTLBuffer)] = []
+        cacheLock.lock()
+        let candidates = (0..<slotCount)
+            .filter { !slotRetired[$0] && slotState[$0] != .loading && slotPinCount[$0] == 0 }
+            .sorted { shouldEvictSlot($0, before: $1) }
+        for slot in candidates.prefix(count) {
+            let memory = slotMemory[slot]
+            guard let pointer = memory.pointer, let buffer = memory.buffer else { continue }
+            slotGeneration[slot] &+= 1
+            if slotExpert[slot] >= 0 {
+                publishResidencyUnlocked(expert: slotExpert[slot],
+                                         slot: slot,
+                                         state: ExpertResidencyEntry.empty,
+                                         generation: slotGeneration[slot])
+            }
+            if slotState[slot] == .resident { statisticsEvictions &+= 1 }
+            slotExpert[slot] = -1
+            slotState[slot] = .empty
+            slotRetired[slot] = true
+            retiredSlotCount += 1
+            memory.pointer = nil
+            memory.buffer = nil
+            released.append((pointer, buffer))
+        }
+        let wired = slotsPinned
+        cacheLock.unlock()
+        // The buffers go when this pool drains; their deallocators unmap
+        // the memory. Nothing else holds them: a plan that used one has
+        // finished with it (the slot was neither pinned nor loading).
+        autoreleasepool {
+            if wired {
+                for slot in released { munlock(slot.pointer, poolSlotStride) }
+            }
+            residencySet?.remove(released.map(\.buffer))
+            released.removeAll()
+        }
+    }
+
+    private func restoreSlots(_ count: Int) {
+        var fresh: [SlotMemory] = []
+        for _ in 0..<count {
+            guard let slot = try? Self.allocateSlot(device: residencyTable.device,
+                                                     bytes: poolSlotStride,
+                                                     mapped: true) else { break }
+            fresh.append(slot)
+        }
+        guard !fresh.isEmpty else { return }
+        if slotsPinned {
+            for slot in fresh { if let pointer = slot.pointer { mlock(pointer, poolSlotStride) } }
+        }
+        let buffers = fresh.compactMap(\.buffer)
+        // In the set before the slots can be assigned, so the first plan to
+        // use one finds it resident.
+        residencySet?.add(buffers)
+        cacheLock.lock()
+        for slot in 0..<slotCount where slotRetired[slot] {
+            guard let next = fresh.popLast() else { break }
+            slotMemory[slot].pointer = next.pointer
+            slotMemory[slot].buffer = next.buffer
+            slotRetired[slot] = false
+            retiredSlotCount -= 1
+            slotExpert[slot] = -1
+            slotState[slot] = .empty
+        }
+        cacheLock.unlock()
+    }
+
     public func loadExpert(layer: Int, expert: Int) throws
         -> (buffer: MTLBuffer, offset: UInt64, size: UInt64) {
         // K12: slot selection and fill share one critical section so the
@@ -339,7 +536,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         defer { cacheLock.unlock() }
         var candidate = nextSlot
         var scanned = 0
-        while (slotState[candidate] == .loading || slotPinCount[candidate] > 0)
+        while (slotState[candidate] == .loading || slotPinCount[candidate] > 0
+               || slotRetired[candidate])
             && scanned < slotCount {
             candidate = (candidate + 1) % slotCount
             scanned += 1
@@ -362,9 +560,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         // into this slot while the pread is in flight.
         cacheLock.lock()
         defer { cacheLock.unlock() }
-        guard slotState[slot] != .loading, slotPinCount[slot] == 0 else {
+        guard slotState[slot] != .loading, slotPinCount[slot] == 0, !slotRetired[slot] else {
             throw ModelError.expertCacheUnplaceable(
-                detail: "expert-cache slot \(slot) is loading or pinned")
+                detail: "expert-cache slot \(slot) is loading, pinned or retired")
         }
         return try loadExpertUnlocked(layer: layer, expert: expert, slot: slot)
     }
@@ -400,7 +598,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         do {
             try readFull(
-                into: slotPointers[slot],
+                into: slotPointer(slot),
                 fileOffset: layout.streamOffset + regionOffset,
                 count: Int(layout.expertStride))
             slotState[slot] = .resident
@@ -420,7 +618,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      generation: slotGeneration[slot])
             throw error
         }
-        return (slotBuffers[slot], slotBufferOffsets[slot], layout.expertStride)
+        return (slotBuffer(slot), slotBufferOffsets[slot], layout.expertStride)
     }
 
     public func loadExpertsCached(experts: [Int]) throws
@@ -478,8 +676,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         let clock = useClock + 1
         var assignedSlots = [Int](repeating: -1, count: experts.count)
         var reserved = [Bool](repeating: false, count: slotCount)
-        // Loading slots are not valid hits and cannot be reassigned.
-        for slot in 0..<slotCount where slotState[slot] == .loading {
+        // Loading slots are not valid hits and cannot be reassigned; retired
+        // slots hold no memory and are never assigned.
+        for slot in 0..<slotCount where slotState[slot] == .loading || slotRetired[slot] {
             reserved[slot] = true
         }
 
@@ -532,7 +731,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      state: ExpertResidencyEntry.loading,
                                      generation: slotGeneration[slot])
             if let source = prefetched[experts[index]] {
-                memcpy(slotPointers[slot], source, Int(layout.expertStride))
+                memcpy(slotPointer(slot), source, Int(layout.expertStride))
                 slotState[slot] = .resident
                 publishResidencyUnlocked(expert: experts[index],
                                          slot: slot,
@@ -753,7 +952,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         destinations.reserveCapacity(plan.misses.count)
         for index in plan.misses {
             offsets.append(try fileOffset(plan: plan, index: index))
-            destinations.append(slotBuffers[plan.assignedSlots[index]])
+            destinations.append(slotBuffer(plan.assignedSlots[index]))
         }
         try reader.fetch(
             offsets: offsets,
@@ -778,7 +977,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         destinations.reserveCapacity(plan.misses.count)
         for index in plan.misses {
             offsets.append(try fileOffset(plan: plan, index: index))
-            destinations.append(slotBuffers[plan.assignedSlots[index]])
+            destinations.append(slotBuffer(plan.assignedSlots[index]))
         }
         let finalDestinations = explicitDestinations ?? destinations
         let finalDestinationOffsets = explicitDestinationOffsets ?? plan.misses.map {
@@ -803,12 +1002,12 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         destinationOffsets.reserveCapacity(plan.misses.count)
         for index in plan.misses {
             let slot = plan.assignedSlots[index]
-            guard slot >= 0, slot < slotBuffers.count else {
+            guard slot >= 0, slot < slotCount else {
                 stagingLease.release()
                 throw ModelError.internalInconsistency(
                     detail: "Metal I/O staging transfer references an invalid cache slot")
             }
-            destinations.append(slotBuffers[slot])
+            destinations.append(slotBuffer(slot))
             destinationOffsets.append(Int(slotBufferOffsets[slot]))
         }
         return MetalExpertStagingTransfer(
@@ -826,7 +1025,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         destinations.reserveCapacity(plan.misses.count)
         for index in plan.misses {
             offsets.append(try fileOffset(plan: plan, index: index))
-            destinations.append(slotPointers[plan.assignedSlots[index]])
+            destinations.append(slotPointer(plan.assignedSlots[index]))
         }
         try reader.fetch(offsets: offsets, into: destinations)
     }
@@ -852,7 +1051,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
 
     private func readPlanMiss(_ plan: ExpertCachePlan, index: Int) throws {
         try readFull(
-            into: slotPointers[plan.assignedSlots[index]],
+            into: slotPointer(plan.assignedSlots[index]),
             fileOffset: try fileOffset(plan: plan, index: index),
             count: Int(layout.expertStride))
     }
@@ -878,12 +1077,17 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         precondition(plan.assignedSlots.count == plan.experts.count,
                      "expert cache plan slot count mismatch")
         return plan.assignedSlots.map { slot in
-            (slotBuffers[slot], slotBufferOffsets[slot], layout.expertStride)
+            (slotBuffer(slot), slotBufferOffsets[slot], layout.expertStride)
         }
     }
 
-    /// Every slot buffer, for the model's slot residency set.
-    var allSlotBuffers: [MTLBuffer] { slotBuffers }
+    /// Every slot buffer held now (retired slots hold none), for the model's
+    /// slot residency set.
+    var allSlotBuffers: [MTLBuffer] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return slotMemory.compactMap(\.buffer)
+    }
 
     public func expertResidencyResources() -> ExpertResidencyResources {
         ExpertResidencyResources(

@@ -215,7 +215,7 @@ extension Model {
         let resident = Set(streamer.residentExperts())
         let wanted = experts.filter { $0 >= 0 && $0 < streamer.layout.expertsPerLayer
             && !resident.contains($0) }
-        let room = streamer.slotCount - resident.count
+        let room = streamer.activeSlotCount - resident.count
         let chosen = Array(wanted.prefix(max(0, room)))
         guard !chosen.isEmpty,
               // Each streamer owns one layer file: its plans address layer 0

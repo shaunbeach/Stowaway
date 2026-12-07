@@ -67,6 +67,18 @@ final class ExpertSlotResidencySet: @unchecked Sendable {
         for buffer in buffers { members.insert(ObjectIdentifier(buffer)) }
     }
 
+    /// Takes buffers out of the set (an elastic slot being retired), so the
+    /// set no longer holds them and they can be freed.
+    func remove(_ buffers: [MTLBuffer]) {
+        guard !buffers.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        for buffer in buffers {
+            set.removeAllocation(buffer)
+            members.remove(ObjectIdentifier(buffer))
+        }
+        set.commit()
+    }
+
     /// Attaches the set to `queue` for one runner.
     func attach(to queue: MTLCommandQueue) {
         lock.lock(); defer { lock.unlock() }
