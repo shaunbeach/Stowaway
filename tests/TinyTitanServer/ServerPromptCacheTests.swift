@@ -580,6 +580,48 @@ struct ServerPromptCacheTests {
         #expect(second == short?.entry.id)
     }
 
+    /// A runner that cannot restore a snapshot (Qwen4's sparse indexer) is
+    /// offered only its live entry. Before, a longer, older entry with a
+    /// snapshot on disk outranked the live one, its restore was refused, and
+    /// the request re-read the whole prompt.
+    @Test func aRunnerThatCannotRestoreResumesOnlyFromItsLiveEntry() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let system = [GFTokenizer.Message(role: .system, content: "rules")]
+        var cache = ServerPromptCache(maximumEntries: 4)
+        let livePublication = cache.publishSystemPrefix(
+            domain: domain, leadingMessages: system, tools: [], tokenIDs: [1, 2, 3])
+        let olderPublication = cache.publishSystemPrefix(
+            domain: domain, leadingMessages: system, tools: [], tokenIDs: [1, 2, 3, 4, 5])
+        let live = try #require(livePublication).entry
+        let older = try #require(olderPublication).entry
+        let newChat = request(messages: system + [GFTokenizer.Message(role: .user, content: "hi")])
+        let prompt: [Int32] = [1, 2, 3, 4, 5, 6, 7]
+        func match(restores: Bool, liveID: UUID?, livePosition: Int) -> ServerPromptCacheMatch {
+            cache.match(domain: domain, request: newChat, renderedPromptIDs: prompt,
+                        tokenizer: tokenizer, isUsable: {
+                ServerModelSession.isResumable($0, liveEntryID: liveID, livePosition: livePosition,
+                                               restoresSnapshots: restores,
+                                               hasSnapshot: { _ in true })
+            })
+        }
+
+        // A runner that restores takes the longest entry, live or not.
+        guard case .hit(let chosen, _, 5) = match(restores: true, liveID: live.id,
+                                                   livePosition: 3) else {
+            Issue.record("expected the longer saved entry"); return
+        }
+        #expect(chosen == older.id)
+        // One that cannot takes the live entry, though a longer one has a snapshot.
+        guard case .hit(let resumed, _, 3) = match(restores: false, liveID: live.id,
+                                                    livePosition: 3) else {
+            Issue.record("expected the live entry"); return
+        }
+        #expect(resumed == live.id)
+        // And reads from scratch when nothing is live at that entry's position.
+        #expect(match(restores: false, liveID: live.id, livePosition: 4) == .miss)
+        #expect(match(restores: false, liveID: nil, livePosition: 3) == .miss)
+    }
+
     /// Turns of one conversation do not push out the system prefixes, and the
     /// prefixes keep their own small limit.
     @Test func systemPrefixesAreKeptApartFromTurns() async throws {

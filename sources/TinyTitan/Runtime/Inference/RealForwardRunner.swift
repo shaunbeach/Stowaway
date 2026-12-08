@@ -1646,6 +1646,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
 
 
+    /// Whether a captured snapshot can ever be put back. A runner with a
+    /// sparse indexer or a PLE block (Qwen4, Qwen3.8-Flash-Next) cannot:
+    /// neither is in the snapshot, so `restoreInferenceState` refuses it.
+    /// For such a runner only the live KV resumes a conversation, and a
+    /// saved snapshot is SSD writes that no request can use. Fixed for the
+    /// runner's lifetime: both are set at load.
+    public var canRestoreInferenceState: Bool { qsaIndexer == nil && pleBlock == nil }
+
     public func restoreInferenceState(_ snapshot: InferenceStateSnapshot) throws {
         // Whatever image state the live KV had goes; the snapshot's own is
         // put back once its KV is in place.
@@ -1677,11 +1685,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             // failure this project refuses. Throwing here costs the caller a
             // re-prefill, not a wrong answer.
             //
-            // Both are non-nil only for a family that enables them
-            // (Qwen3.8-Flash-Next), so the MoE families keep restoring. Carrying
-            // these buffers in the snapshot, or replaying the prefix to rebuild
-            // them, is the real fix; it is recorded in
-            // the wiki's project tracker.
+            // Both are non-nil only for a family that enables them (Qwen4,
+            // Qwen3.8-Flash-Next), so the other MoE families keep restoring.
+            // The server never asks such a runner to restore
+            // (`canRestoreInferenceState`); this refusal is the backstop.
+            // Carrying these buffers in the snapshot, or replaying the prefix
+            // to rebuild them, is the real fix.
             if qsaIndexer != nil {
                 throw InferenceStateSnapshotError.stateNotInSnapshot("sparse-indexer")
             }

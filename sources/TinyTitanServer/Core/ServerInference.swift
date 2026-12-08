@@ -885,7 +885,14 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     memoryLimitBytes: plannedPromptCacheRAM,
                     diskDirectory: promptCacheDiskDirectory,
                     diskLimitBytes: promptCacheDiskLimitBytes))
-            let persisted = store.loadEntries(domain: promptCacheDomain)
+            var persisted = store.loadEntries(domain: promptCacheDomain)
+            if !runner.canRestoreInferenceState, !persisted.isEmpty {
+                // Snapshots an earlier session saved for this model, which no
+                // request can restore: kept, they are entries that are never
+                // chosen and SSD space under the disk limit.
+                store.remove(entryIDs: persisted.map(\.id))
+                persisted = []
+            }
             if persisted.count > promptCacheMaximumEntries {
                 store.remove(entryIDs: persisted
                     .dropLast(promptCacheMaximumEntries)
@@ -1925,6 +1932,19 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 stopStringFiltered: stopStringFiltered,
                 imageDigests: imageDigests) {
                 promptStateStore?.remove(entryIDs: publication.evictedEntryIDs)
+                if !runner.canRestoreInferenceState {
+                    // The entry serves the live KV, the next turn of this
+                    // conversation; a snapshot could never be restored (Qwen4
+                    // wrote 150-400 MB a turn to the SSD for nothing). The
+                    // turn it continues is no longer live, so it goes too.
+                    deferredSnapshot = nil
+                    if let previousActive, previousActive != publication.entry.id {
+                        promptCache.remove(entryIDs: [previousActive])
+                        promptStateStore?.remove(entryIDs: [previousActive])
+                    }
+                    activePromptCacheEntryID = publication.entry.id
+                    return
+                }
                 do {
                     guard let promptStateStore else {
                         throw ServerPromptStateStoreError.missing(
@@ -2004,11 +2024,29 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func resumableEntryFilter() -> (ServerPromptCacheEntry) -> Bool {
         let liveEntryID = activePromptCacheEntryID
         let livePosition = runner.continuationPosition
+        let restoresSnapshots = runner.canRestoreInferenceState
         let store = promptStateStore
         return { entry in
-            (entry.id == liveEntryID && entry.kvPosition == livePosition)
-                || store?.contains(entry.id) == true
+            Self.isResumable(entry, liveEntryID: liveEntryID, livePosition: livePosition,
+                             restoresSnapshots: restoresSnapshots,
+                             hasSnapshot: { store?.contains($0) == true })
         }
+    }
+
+    /// The rule behind `resumableEntryFilter`. A runner that cannot restore a
+    /// snapshot resumes only from its live KV. Offering it a saved entry let
+    /// a longer, older turn of the same conversation outrank the live one.
+    /// Its restore was refused, and the request re-read the whole prompt
+    /// while the live KV that matched was thrown away. On Qwen4, after a
+    /// screenshot (2026-12-07), four turns in a row re-read ~26k tokens
+    /// (~300 s each), once per older entry.
+    static func isResumable(_ entry: ServerPromptCacheEntry,
+                            liveEntryID: UUID?,
+                            livePosition: Int,
+                            restoresSnapshots: Bool,
+                            hasSnapshot: (UUID) -> Bool) -> Bool {
+        if entry.id == liveEntryID && entry.kvPosition == livePosition { return true }
+        return restoresSnapshots && hasSnapshot(entry.id)
     }
 
     /// Called when `entry` (a new turn) continues `previous`. A model with
@@ -2143,7 +2181,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         cacheRequest: ValidatedChatRequest,
         hasImages: Bool
     ) -> RawCompletionCheckpoint? {
+        // A save point is only ever used by a restore, which a runner with a
+        // sparse indexer cannot do: it would stop the read and write the SSD
+        // for nothing.
         guard Self.systemCheckpointsEnabled, start == .reset, !hasImages,
+              runner.canRestoreInferenceState,
               producer is RealForwardRunner, mtpDecoder == nil,
               promptCacheMode == .multiPrefix, promptStateStore != nil,
               let length = systemPrefixLength(renderTokenizer: renderTokenizer,
