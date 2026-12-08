@@ -26,6 +26,14 @@ func visionPossible(_ arguments: ServerArguments) -> Bool {
     }
 }
 
+// Standard output usually goes to a log file (a client's server log), where it
+// is block-buffered: the per-request lines (`Stowaway prompt_cache hit`,
+// `stored`, `generation`) reached the file kilobytes later or only at exit,
+// out of order with standard error, which hid a cache bug on 2026-12-07.
+// Line buffering writes each line as it is printed, a few per request. Only
+// the timing changes, never the bytes a launcher parses.
+setvbuf(stdout, nil, _IOLBF, 0)
+
 let arguments: ServerArguments
 do {
     arguments = try ServerArguments.parse(Array(CommandLine.arguments.dropFirst()))
