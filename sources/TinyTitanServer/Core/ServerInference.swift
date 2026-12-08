@@ -1282,8 +1282,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
 
     /// Settle what an image request prefills once the cache has answered:
     /// the images a cached prefix already holds are skipped, the rest are
-    /// encoded. Qwen's mRoPE positions are planned for a whole prompt, so a
-    /// Qwen image after a cached prefix prefills the whole prompt instead.
+    /// encoded. A new image after a cached prefix is prefilled as a
+    /// continuation: Qwen's mRoPE positions are planned from where the prefix
+    /// left them. The whole prompt is prefilled instead only when the cache
+    /// cannot be continued (the runner refuses the start, or an image's frame
+    /// would begin inside the prefix).
     private func settleVision(
         _ request: ValidatedChatRequest,
         plan: (ids: [Int32], spans: [VisionImageSpan]),
@@ -1308,7 +1311,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                         : nil
             if let tail,
                covered + tail.spans.count == request.images.count,
-               tail.spans.isEmpty || runner.visionUsesOrdinaryPositions,
+               tail.spans.isEmpty || imagesCanContinue(tail, at: cached, vision: vision),
                tail.ids.count < maxContext {
                 resolved.effectivePromptIDs = tail.ids
                 first = covered
@@ -1326,6 +1329,20 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             request.images.count, first, spans.count, spans.reduce(0) { $0 + $1.tokenCount },
             Date().timeIntervalSince(started), resolved.effectivePromptIDs.count).utf8))
         return (resolved, input)
+    }
+
+    /// Whether `tail`'s new images can be prefilled after its first `cached`
+    /// tokens. The prefix may not end inside an image's run, each new image
+    /// starts after the prefix with a token to spare, since a frame may open
+    /// one token before its run (MiniCPM-V's `<image>`), and the runner
+    /// accepts the start.
+    private func imagesCanContinue(_ tail: (ids: [Int32], spans: [VisionImageSpan]),
+                                   at cached: Int, vision: ServerVision) -> Bool {
+        guard cached > 0, cached <= tail.ids.count,
+              tail.ids[cached - 1] != vision.imageTokenID,
+              tail.spans.allSatisfy({ $0.tokenStart > cached }) else { return false }
+        return runner.visionCanContinue(cachedPrefix: tail.ids[..<cached],
+                                        imageTokenID: vision.imageTokenID)
     }
 
     /// Decide where this request's prefill starts: from scratch, or resumed on

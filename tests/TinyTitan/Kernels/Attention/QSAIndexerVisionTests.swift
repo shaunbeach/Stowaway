@@ -14,7 +14,7 @@ struct QSAIndexerVisionTests {
         // Two text tokens, a 2x3 image at p = 2, then text resuming at 2 + 3.
         let plan = try MRoPEPositions.plan(
             tokenCount: 11, images: [VisionImageSpan(tokenStart: 2, gridHeight: 2, gridWidth: 3)])
-        let buffer = try RealForwardRunner.blockPositions(plan.positions, compressRatio: 4,
+        let buffer = try RealForwardRunner.blockPositions(plan, compressRatio: 4,
                                                           device: device)
         let blocks = buffer.contents().bindMemory(to: SIMD4<Int32>.self, capacity: 3)
         #expect(blocks[0] == plan.positions[0])
@@ -22,6 +22,28 @@ struct QSAIndexerVisionTests {
         #expect(blocks[2] == plan.positions[8])
         // Token 4 is the image's cell (0, 2): (2, 2, 4).
         #expect(blocks[1].x == 2 && blocks[1].y == 2 && blocks[1].z == 4)
+    }
+
+    @Test("A continuation's blocks are the whole prompt's, from its first block on")
+    func continuationBlockPositionsMatchWholePrompt() throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        // Text, a 2x3 image at 3 (a cached earlier screenshot), text; then a
+        // continuation from token 14 -- mid-block, its block's cached members
+        // 12 and 13 text -- holding a 3x3 image at 18 and text after.
+        let ratio = 4, start = 14, tokenCount = 35
+        let cachedImage = VisionImageSpan(tokenStart: 3, gridHeight: 2, gridWidth: 3)
+        let newImage = VisionImageSpan(tokenStart: 18, gridHeight: 3, gridWidth: 3)
+        let whole = try MRoPEPositions.plan(tokenCount: tokenCount, images: [cachedImage, newImage])
+        let prefix = try MRoPEPositions.plan(tokenCount: start, images: [cachedImage])
+        let tail = try MRoPEPositions.plan(tokenCount: tokenCount, images: [newImage],
+                                           from: start, position: start + prefix.delta)
+        let blockCount = (tokenCount - 1) / ratio + 1
+        let wholeBuffer = try RealForwardRunner.blockPositions(whole, compressRatio: ratio, device: device)
+        let tailBuffer = try RealForwardRunner.blockPositions(tail, compressRatio: ratio, device: device)
+        let a = wholeBuffer.contents().bindMemory(to: SIMD4<Int32>.self, capacity: blockCount)
+        let b = tailBuffer.contents().bindMemory(to: SIMD4<Int32>.self, capacity: blockCount)
+        // Every block the continuation pools, its straddling first block on.
+        for block in (start / ratio)..<blockCount { #expect(a[block] == b[block], "block \(block)") }
     }
 
     @Test("On text rows the mRoPE route equals the 1-D route bit for bit")

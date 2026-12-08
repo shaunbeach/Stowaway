@@ -87,6 +87,60 @@ import TinyTitanValidationSupport
         }
     }
 
+    // MARK: - Continuation
+
+    /// A plan started after a prefix, at the rotary position the prefix left,
+    /// is the whole-prompt plan's tail exactly, with the same delta: so an
+    /// image can arrive in a continuation of a cached prompt. Every start that
+    /// does not cut an image's frame, for prompts with several images, in
+    /// both styles.
+    @Test(arguments: [MRoPEPositions.Style.qwen, .canvas])
+    func continuationPlanIsTheWholePlansTail(style: MRoPEPositions.Style) throws {
+        let canvas = style == .canvas
+        let images = [VisionImageSpan(tokenStart: 4, gridHeight: 2, gridWidth: 3, frameTail: canvas ? 2 : 0),
+                      VisionImageSpan(tokenStart: 15, gridHeight: 3, gridWidth: 1, frameTail: canvas ? 1 : 0),
+                      VisionImageSpan(tokenStart: 22, gridHeight: 1, gridWidth: 4, frameTail: canvas ? 2 : 0)]
+        let tokenCount = 33
+        let whole = try MRoPEPositions.plan(tokenCount: tokenCount, images: images, style: style)
+        func frame(_ image: VisionImageSpan) -> Range<Int> {
+            (image.tokenStart - (canvas ? 1 : 0))..<(image.tokenEnd + (canvas ? image.frameTail : 0))
+        }
+        var checked = 0
+        for start in 0...tokenCount where !images.contains(where: {
+            frame($0).contains(start) && frame($0).lowerBound != start
+        }) {
+            let before = images.filter { frame($0).upperBound <= start }
+            let after = images.filter { frame($0).lowerBound >= start }
+            // The position a text token at `start` would take: what the
+            // prefix left, as the runner reads it from the slot's offset.
+            let prefix = try MRoPEPositions.plan(tokenCount: start, images: before, style: style)
+            let tail = try MRoPEPositions.plan(tokenCount: tokenCount, images: after, style: style,
+                                               from: start, position: start + prefix.delta)
+            #expect(tail.firstToken == start)
+            #expect(tail.prefixDelta == prefix.delta)
+            #expect(tail.positions == Array(whole.positions[start...]), "start \(start)")
+            #expect(tail.delta == whole.delta, "start \(start)")
+            if start < tokenCount { #expect(tail.position(ofToken: start) == whole.positions[start]) }
+            checked += 1
+        }
+        #expect(checked > 15)
+    }
+
+    @Test func continuationPlanRejectsABadStart() {
+        // A rotary position ahead of the index: no prefix leaves that.
+        #expect(throws: MRoPEPositions.PlanError.badStart(start: 3, position: 4)) {
+            try MRoPEPositions.plan(tokenCount: 8, images: [], from: 3, position: 4)
+        }
+        #expect(throws: MRoPEPositions.PlanError.badStart(start: 9, position: 9)) {
+            try MRoPEPositions.plan(tokenCount: 8, images: [], from: 9)
+        }
+        // An image before the start belongs to the prefix, not the plan.
+        #expect(throws: MRoPEPositions.PlanError.overlappingSpans(index: 0)) {
+            try MRoPEPositions.plan(tokenCount: 12, images: [
+                VisionImageSpan(tokenStart: 1, gridHeight: 2, gridWidth: 2)], from: 3, position: 3)
+        }
+    }
+
     // MARK: - Kernel
 
     private static let headDim = 256
