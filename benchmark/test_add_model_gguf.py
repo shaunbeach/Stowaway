@@ -34,7 +34,7 @@ BASE = "example/Inkling-2-Mini"
 
 # file name -> bytes served; sizes in the listing come from these.
 FILES = {
-    "Inkling-2-Mini-UD-IQ1_M.gguf": b"g" * 100,
+    "Inkling-2-Mini-UD-TQ1_0.gguf": b"g" * 100,
     "Inkling-2-Mini-UD-Q4_K_XL.gguf": b"g" * 400,
     "Qwen_Qwen3.6-35B-A3B-Q3_K_M.gguf": b"g" * 300,
     "Q8_0/Inkling-2-Mini-Q8_0-00001-of-00002.gguf": b"a" * 500,
@@ -233,9 +233,9 @@ class AddModelGGUFTests(unittest.TestCase):
         events = self.json_run("--check-only")
         check = next(e for e in events if e["event"] == "check")
         files = {f["quant"]: f for f in check["files"]}
-        self.assertEqual(set(files), {"UD-IQ1_M", "UD-Q4_K_XL", "Q3_K_M", "Q8_0"})  # no mmproj
-        self.assertFalse(files["UD-IQ1_M"]["supported"])
-        self.assertEqual(files["UD-IQ1_M"]["reason"], "1-bit experts (IQ1_M/TQ)")
+        self.assertEqual(set(files), {"UD-TQ1_0", "UD-Q4_K_XL", "Q3_K_M", "Q8_0"})  # no mmproj
+        self.assertFalse(files["UD-TQ1_0"]["supported"])
+        self.assertEqual(files["UD-TQ1_0"]["reason"], "ternary experts (TQ)")
         self.assertTrue(files["UD-Q4_K_XL"]["supported"])
         self.assertEqual(check["architecture"], "inkling2_loop")
         self.assertEqual([e["event"] for e in events if e["event"] not in ("message",)], ["check"])
@@ -254,7 +254,7 @@ class AddModelGGUFTests(unittest.TestCase):
     def test_text_check_only_prints_a_table(self) -> None:
         out = self.run_tool(REPO, "--check-only").stdout
         self.assertIn("Inkling 2 Mini (inkling2_loop)", out)
-        self.assertIn("not supported: 1-bit experts (IQ1_M/TQ)", out)
+        self.assertIn("not supported: ternary experts (TQ)", out)
         self.assertIn("2 parts", out)
 
     def test_bartowski_name_drops_the_organisation(self) -> None:
@@ -298,7 +298,7 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def test_unreadable_file_is_refused_before_download(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
-                                       "Inkling-2-Mini-UD-IQ1_M.gguf", "--to", "t7", ok=False),
+                                       "Inkling-2-Mini-UD-TQ1_0.gguf", "--to", "t7", ok=False),
                          "ADD-GGUF-FILE")
         self.assertFalse((self.tmp / "ext" / "add-model-staging").exists())
 

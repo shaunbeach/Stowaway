@@ -1773,6 +1773,7 @@ GGUF_MOE_KERNELS(q5_1, kGGUFFormatQ5_1)
 GGUF_MOE_KERNELS(q2_0, kGGUFFormatQ2_0)
 GGUF_MOE_KERNELS(nvfp4, kGGUFFormatNVFP4)
 GGUF_MOE_KERNELS(iq1_s, kGGUFFormatIQ1_S)
+GGUF_MOE_KERNELS(iq1_m, kGGUFFormatIQ1_M)
 
 // Phase 1 (gate, up, activation) for `active_count` slots listed in
 // `active_slots` (the identity list for a full layer). 16 rows per

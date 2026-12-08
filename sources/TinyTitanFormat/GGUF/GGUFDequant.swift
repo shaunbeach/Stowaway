@@ -117,6 +117,8 @@ package enum GGUFDequant {
             decodeIQ2XS(bytes, offset: offset, into: &values)
         case .iq1S:
             decodeIQ1S(bytes, offset: offset, into: &values)
+        case .iq1M:
+            decodeIQ1M(bytes, offset: offset, into: &values)
         case .iq3S:
             decodeIQ3S(bytes, offset: offset, into: &values)
         case .q4_0, .q4_1, .q5_0, .q5_1:

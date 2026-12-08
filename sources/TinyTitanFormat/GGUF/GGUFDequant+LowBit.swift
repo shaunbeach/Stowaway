@@ -71,6 +71,40 @@ extension GGUFDequant {
         }
     }
 
+    /// IQ1_M: 56 bytes / 256, IQ1_S's grid without an fp16 field. 32 grid-index
+    /// low bytes; per 32 values two bytes, each holding for eight values three
+    /// high index bits (bits 0-2, 4-6) and the delta's sign (bits 3, 7); then
+    /// four uint16 whose low twelve bits are 3-bit scales, one per sixteen
+    /// values, and whose top nibbles together are the block's fp16 scale
+    /// (ggml's `dequantize_row_iq1_m`).
+    static func decodeIQ1M(
+        _ bytes: UnsafeRawBufferPointer, offset: Int, into values: inout [Float]
+    ) {
+        let s0 = Int(u16(bytes, offset + 48))
+        let s1 = Int(u16(bytes, offset + 50))
+        let s2 = Int(u16(bytes, offset + 52))
+        let s3 = Int(u16(bytes, offset + 54))
+        let bits = (s0 >> 12) | ((s1 >> 8) & 0x00F0) | ((s2 >> 4) & 0x0F00) | (s3 & 0xF000)
+        let d = Float(Float16(bitPattern: UInt16(bits)))
+        for ib in 0..<8 {
+            let sc = Int(u16(bytes, offset + 48 + (ib / 2) * 2))
+            for hi in 0..<2 {
+                let dl = d * Float(2 * ((sc >> (6 * (ib % 2) + 3 * hi)) & 7) + 1)
+                let qh = Int(bytes[offset + 32 + ib * 2 + hi])
+                for k in 0..<2 {
+                    let shift = 4 * k
+                    let index = Int(bytes[offset + ib * 4 + hi * 2 + k]) | (((qh >> shift) & 7) << 8)
+                    let delta: Float = (qh >> (shift + 3)) & 1 != 0 ? -0.125 : 0.125
+                    let grid = GGUFIQTables.iq1sGrid[index]
+                    for j in 0..<8 {
+                        let quant = Float(Int8(truncatingIfNeeded: grid >> (8 * j)))
+                        values.append(dl * (quant + delta))
+                    }
+                }
+            }
+        }
+    }
+
     /// Q5_K: 176 bytes / 256. Q4_K's scales plus a 32-byte plane whose bit g of
     /// byte l is the fifth bit of value l of 32-value group g.
     static func decodeQ5K(

@@ -207,7 +207,7 @@ tools/add_model.sh <org>/<name>-GGUF --gguf-file <file>.gguf --to <location> --y
 one `.gguf` file, or a repository with no checkpoint but GGUF files
 (`tools/add_gguf.sh` is the same route under its first name). It lists the
 files smallest first with the disk each needs, marks the ones it cannot read
-(IQ1_M and TQ, MXFP4, BF16) and the ones already installed, and
+(TQ, MXFP4, BF16) and the ones already installed, and
 leaves out projectors, MTP heads, drafts and importance matrices. It reads the
 chosen file's header with a range request before downloading, takes the
 tokenizer from the original model (named in the file, the model card, or the

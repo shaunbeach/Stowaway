@@ -102,7 +102,7 @@ import TinyTitanFormat
         #expect(IndexLoader.quantSpec(forTensor: stem + ".weight", meta: meta) == QuantSpec(bits: 3, mode: "gguf_q3_k"))
 
         for bad in [["bits": 3, "group_size": 64, "mode": "gguf_q3_k"],
-                    ["bits": 1, "group_size": 256, "mode": "gguf_iq1_m"]] as [[String: Any]] {
+                    ["bits": 1, "group_size": 256, "mode": "gguf_tq1_0"]] as [[String: Any]] {
             let dir = try snapshot(quantization: ["bits": 4, "group_size": 64, stem: bad])
             #expect(throws: RepackError.self) { try IndexLoader.load(snapshotDir: dir) }
         }

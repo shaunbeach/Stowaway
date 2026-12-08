@@ -65,16 +65,16 @@ import Testing
     /// the port rather than floating-point noise.
     @Test func matchesGGMLReferenceBitForBit() throws {
         let vectors = try Self.vectors()
-        // Fifteen types from ggml's own decoder, plus Q3_K, IQ3_S and the
+        // Sixteen types from ggml's own decoder, plus Q3_K, IQ3_S and the
         // legacy Q4_0/Q4_1/Q5_0/Q5_1 from gguf-py's (which matches ggml bit
         // for bit on the types they share).
-        #expect(vectors.count == 22, "fixture should carry twenty-two vectors")
+        #expect(vectors.count == 23, "fixture should carry twenty-three vectors")
         #expect(
             Set(vectors.map(\.type.name))
                 == [
                     "Q2_K", "Q3_K", "Q4_K", "Q6_K", "Q8_0", "Q2_0", "IQ4_NL", "IQ4_XS",
                     "IQ2_S", "IQ3_XXS", "NVFP4", "MXFP4", "Q5_K", "IQ2_XXS", "IQ2_XS", "IQ1_S",
-                    "IQ3_S", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
+                    "IQ1_M", "IQ3_S", "Q4_0", "Q4_1", "Q5_0", "Q5_1",
                 ])
         for vector in vectors {
             let got = try GGUFDequant.decode(type: vector.type, bytes: vector.bytes)
@@ -106,8 +106,8 @@ import Testing
     }
 
     @Test func refusesBlockTypesItDoesNotDecode() throws {
-        // IQ1_M is not decoded (1.75 bits; below what the GGUF route takes).
-        let type = GGUFType.iq1M
+        // TQ1_0 is not decoded (ternary packing no GGUF route takes).
+        let type = GGUFType.tq1_0
         #expect(throws: GGUFDequantError.unsupportedType(type.name)) {
             try GGUFDequant.decode(
                 type: type, bytes: [UInt8](repeating: 0, count: Int(type.blockBytes)))

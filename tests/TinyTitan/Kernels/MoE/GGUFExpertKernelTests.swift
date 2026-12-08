@@ -42,6 +42,7 @@ import TinyTitanFormat
         case .q2_0: .q2_0
         case .nvfp4: .nvfp4
         case .iq1S: .iq1S
+        case .iq1M: .iq1M
         }
     }
 
@@ -54,6 +55,7 @@ import TinyTitanFormat
         case .q6K: [208]
         case .q4_1, .q5_1: [0, 2]
         case .nvfp4: []
+        case .iq1M: []  // spread over four nibbles; see `setIQ1MScale`
         default: [0]
         }
     }
@@ -78,7 +80,7 @@ import TinyTitanFormat
         case .q5_1: 31
         case .q2_0: 2
         case .nvfp4: 1  // decoded without its matrix scale; see `matrixScale`
-        case .iq1S: 15 * 1.125
+        case .iq1S, .iq1M: 15 * 1.125
         }
     }
 
@@ -96,8 +98,23 @@ import TinyTitanFormat
                 bytes[block + field] = UInt8(bits & 0xFF)
                 bytes[block + field + 1] = UInt8(bits >> 8)
             }
+            if format == .iq1M {
+                let unit = 0.5 + 1.5 * Double(rng.next() % 1000) / 1000
+                setIQ1MScale(Float16(Float(unit * 0.1 / largestFactor(format))), in: &bytes, block: block)
+            }
         }
         return bytes
+    }
+
+    /// IQ1_M keeps its fp16 block scale in the top nibbles of the four scale
+    /// words at bytes 48-55 (nibble n of the scale in word n), leaving the low
+    /// twelve bits of each word, its 3-bit sub-scales, as they were.
+    static func setIQ1MScale(_ value: Float16, in bytes: inout [UInt8], block: Int) {
+        let bits = value.bitPattern
+        for word in 0..<4 {
+            let index = block + 48 + 2 * word + 1
+            bytes[index] = (bytes[index] & 0x0F) | UInt8((bits >> (4 * word)) & 0x0F) << 4
+        }
     }
 
     static func decodeCPU(_ format: GGUFExpertBlockFormat, _ bytes: ArraySlice<UInt8>) throws -> [Float] {
@@ -216,6 +233,10 @@ import TinyTitanFormat
         // ISTA-DASLab's GSQ-RCO Inkling mixes: IQ1_S gate/up beside Q2_0 or IQ4_NL down.
         GGUFExpertFormats(gateUp: .iq1S, down: .q2_0),
         GGUFExpertFormats(gateUp: .iq1S, down: .iq4NL),
+        // ISTA-DASLab's GSQ-RCO Qwen4 layer 1: IQ1_M gate/up beside IQ3_S
+        // (the IQ3_S build) or IQ2_XXS down (IQ3_XXS).
+        GGUFExpertFormats(gateUp: .iq1M, down: .iq3S),
+        GGUFExpertFormats(gateUp: .iq1M, down: .iq2XXS),
     ]
 
     @Test(arguments: layerFormats)
