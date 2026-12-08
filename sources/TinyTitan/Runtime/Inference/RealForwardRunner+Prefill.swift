@@ -179,8 +179,8 @@ extension RealForwardRunner {
         guard !tokens.isEmpty else {
             return PrefillResult(newPosition: startPosition, seed: .logitsWritten)
         }
-        // Images ride on this prefill only; the positions are planned for the
-        // whole prompt and each chunk takes its slice.
+        // Images ride on this prefill only; the positions are planned once,
+        // from where any cached prefix left them, and each chunk takes its slice.
         let carriesVision = try beginVisionPrefill(tokenCount: tokens.count,
                                                    startPosition: startPosition,
                                                    slot: slot)

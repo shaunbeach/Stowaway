@@ -6,9 +6,10 @@ import Metal
 /// (Qwen) or keep ordinary positions while each image's tokens see the whole
 /// image on the sliding layers (Gemma 4).
 ///
-/// Images are prefilled on slot 0. A Qwen image prompt is prefilled from
-/// position 0, so its mRoPE positions are planned once for the prompt and
-/// sliced per chunk; a Gemma one may also continue a cached sequence. What
+/// Images are prefilled on slot 0, from position 0 or continuing a cached
+/// sequence. A Qwen image prefill plans its mRoPE positions once, from the
+/// rotary position the cached prefix left, and each chunk takes its slice;
+/// Gemma's and Inkling's images keep ordinary positions. What
 /// outlives the prefill is one number per slot, `ropePositionOffsets`: after
 /// a Qwen image a token's rotary position trails its KV index, and decode and
 /// any later text prefill add the difference back. It travels with an
@@ -54,11 +55,23 @@ extension RealForwardRunner {
     /// = "vision"`); the full-attention layers stay causal.
     public var visionUsesBidirectionalBlocks: Bool { cfg.family == .gemma4 }
 
-    /// Families whose image tokens keep ordinary 1-D positions, so an image
-    /// can arrive in a continuation of a cached prompt: Gemma 4, and Inkling 2,
-    /// whose images are causal like its text.
+    /// Families whose image tokens keep ordinary 1-D positions: Gemma 4, and
+    /// Inkling 2, whose images are causal like its text.
     public var visionUsesOrdinaryPositions: Bool {
         visionUsesBidirectionalBlocks || cfg.family == .inkling2
+    }
+
+    /// Whether a prefill carrying images may continue the cached tokens
+    /// `cachedPrefix` (all of them, from index 0) at `cachedPrefix.count`.
+    /// Ordinary positions always can. mRoPE can, given the sparse indexer's
+    /// one assumption (`blockPositions`): the cached members of the block the
+    /// continuation starts in are text, not image tokens.
+    public func visionCanContinue(cachedPrefix: ArraySlice<Int32>, imageTokenID: Int32) -> Bool {
+        if visionUsesOrdinaryPositions { return true }
+        let start = cachedPrefix.endIndex
+        let ratio = qsaIndexer?.compressRatio ?? 1
+        let blockStart = max(cachedPrefix.startIndex, start - start % ratio)
+        return !cachedPrefix[blockStart..<start].contains(imageTokenID)
     }
 
     /// Attach images to the next prefill. Consumed by that prefill; any
@@ -131,23 +144,22 @@ extension RealForwardRunner {
         guard slot == 0 else {
             throw VisionError.unsupportedPrefill("only slot 0 prefills images")
         }
-        // mRoPE positions are planned for a whole prompt; ordinary positions
-        // (Gemma, Inkling) let an image arrive in a continuation too.
-        guard startPosition == 0 || visionUsesOrdinaryPositions else {
-            throw VisionError.unsupportedPrefill(
-                "an image prompt must be prefilled from position 0, not \(startPosition)")
-        }
         guard input.images.allSatisfy({ $0.span.tokenStart >= startPosition
                                         && $0.span.tokenEnd <= startPosition + tokenCount }) else {
             throw VisionError.unsupportedPrefill("an image lies outside the tokens being prefilled")
         }
         if !visionUsesOrdinaryPositions {
+            // A continuation starts where the cached prefix left the rotary
+            // position: its index plus the slot's offset (non-zero once an
+            // earlier image is in the KV). A prefill from 0 starts at 0.
             let plan = try MRoPEPositions.plan(
-                tokenCount: tokenCount, images: input.images.map(\.span), style: input.style)
+                tokenCount: startPosition + tokenCount, images: input.images.map(\.span),
+                style: input.style, from: startPosition,
+                position: startPosition == 0 ? 0 : ropePosition(startPosition, slot: slot))
             activeVisionPositions = plan
             if let indexer = qsaIndexer {
                 qsaVisionBlockPositions = try Self.blockPositions(
-                    plan.positions, compressRatio: indexer.compressRatio, device: ctx.device)
+                    plan, compressRatio: indexer.compressRatio, device: ctx.device)
             }
         }
         visionPrefillActive = true
@@ -180,10 +192,23 @@ extension RealForwardRunner {
 
     /// Each indexer block's rope position: its first member's, all three
     /// components (Transformers keeps "group-start M-RoPE"), one
-    /// `SIMD4<Int32>` per block.
-    static func blockPositions(_ positions: [SIMD4<Int32>], compressRatio: Int,
+    /// `SIMD4<Int32>` per block, indexed by absolute block number up to the
+    /// block holding the plan's last token.
+    ///
+    /// A continuation's first block may begin in the cached prefix: it is
+    /// re-pooled with the new tokens, and roped at its first member's
+    /// position. That member is taken to be text after the last cached image
+    /// (index plus `prefixDelta`), the same assumption a text continuation
+    /// makes; `visionCanContinue` refuses a start where it is not. Blocks
+    /// wholly inside the prefix are never read and get the same formula.
+    static func blockPositions(_ plan: MRoPEPositions.Plan, compressRatio: Int,
                                device: MTLDevice) throws -> MTLBuffer {
-        let firsts = stride(from: 0, to: positions.count, by: compressRatio).map { positions[$0] }
+        let end = plan.firstToken + plan.positions.count
+        let firsts = stride(from: 0, to: end, by: compressRatio).map { first -> SIMD4<Int32> in
+            if first >= plan.firstToken { return plan.position(ofToken: first) }
+            let p = Int32(first + plan.prefixDelta)
+            return SIMD4(p, p, p, 0)
+        }
         guard let buffer = firsts.withUnsafeBytes({
             device.makeBuffer(bytes: $0.baseAddress!, length: max($0.count, 16), options: .storageModeShared)
         }) else {
@@ -237,7 +262,8 @@ extension RealForwardRunner {
             prefillMRoPEBuffer = made
             buffer = made
         }
-        plan.positions[startPosition..<(startPosition + tokenCount)].withUnsafeBytes { raw in
+        let lower = startPosition - plan.firstToken
+        plan.positions[lower..<(lower + tokenCount)].withUnsafeBytes { raw in
             buffer.contents().copyMemory(from: raw.baseAddress!, byteCount: bytes)
         }
         prefillMRoPEChunk = MRoPEChunkPositions(buffer: buffer, offset: 0,

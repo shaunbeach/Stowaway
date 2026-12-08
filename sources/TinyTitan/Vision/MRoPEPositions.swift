@@ -36,6 +36,12 @@ public struct VisionImageSpan: Sendable, Equatable {
 /// it resumes at `p + max(h, w)`. So after an image a token's position is no
 /// longer its index: `delta` is how far the position after the prompt sits
 /// from the prompt's length, and decode adds it to every KV index.
+///
+/// A plan may also start partway through a prompt, after a cached prefix: the
+/// tokens from `start` on are walked from the rotary position the prefix left
+/// (`start` plus its delta). Positions depend only on what precedes a token,
+/// so that tail is exactly the whole-prompt plan's tail, and an image can
+/// arrive in a continuation without re-reading what the cache holds.
 public enum MRoPEPositions {
     /// How an image's tokens are placed.
     public enum Style: Sendable, Equatable {
@@ -52,16 +58,36 @@ public enum MRoPEPositions {
     }
 
     public struct Plan: Sendable, Equatable {
-        /// (temporal, height, width, unused) per prompt token.
+        /// (temporal, height, width, unused) per planned token: the prompt's
+        /// tokens from `firstToken` on, so `positions[i - firstToken]` is
+        /// token `i`'s.
         public let positions: [SIMD4<Int32>]
         /// Rotary position of the token after the prompt, minus its index.
         public let delta: Int
+        /// Index of the first planned token; 0 for a whole prompt.
+        public let firstToken: Int
+        /// What the tokens before `firstToken` left: the rotary position of
+        /// a text token there is its index plus this (0 for a whole prompt).
+        public let prefixDelta: Int
+
+        public init(positions: [SIMD4<Int32>], delta: Int, firstToken: Int = 0, prefixDelta: Int = 0) {
+            self.positions = positions
+            self.delta = delta
+            self.firstToken = firstToken
+            self.prefixDelta = prefixDelta
+        }
+
+        /// Token `index`'s position.
+        public func position(ofToken index: Int) -> SIMD4<Int32> {
+            positions[index - firstToken]
+        }
     }
 
     public enum PlanError: Error, Equatable, CustomStringConvertible {
         case spanOutOfRange(index: Int)
         case overlappingSpans(index: Int)
         case emptyGrid(index: Int)
+        case badStart(start: Int, position: Int)
 
         public var description: String {
             switch self {
@@ -71,18 +97,33 @@ public enum MRoPEPositions {
                 "image \(index) overlaps the image before it"
             case .emptyGrid(let index):
                 "image \(index) has an empty patch grid"
+            case .badStart(let start, let position):
+                "a plan cannot start at token \(start) with rotary position \(position)"
             }
         }
     }
 
+    /// Plans tokens `start..<tokenCount` of a prompt `tokenCount` long.
+    /// `images` are the images among those tokens, at their indices in the
+    /// whole prompt. `position` is the rotary position of token `start`:
+    /// `start` plus the delta the tokens before it left (0 after text alone),
+    /// and it may not exceed `start`: an image only ever pulls positions
+    /// behind the index, never ahead. `start` must not fall inside an
+    /// image's frame; the images before it are the caller's.
+    ///
     /// lint:allow-long one walk over the prompt, text runs and images in
     /// order; the two styles differ only inside an image's own tokens.
     public static func plan(tokenCount: Int, images: [VisionImageSpan],
-                            style: Style = .qwen) throws -> Plan {
+                            style: Style = .qwen,
+                            from start: Int = 0, position: Int? = nil) throws -> Plan {
+        let firstPosition = position ?? start
+        guard start >= 0, start <= tokenCount, firstPosition <= start, firstPosition >= 0 else {
+            throw PlanError.badStart(start: start, position: firstPosition)
+        }
         var positions: [SIMD4<Int32>] = []
-        positions.reserveCapacity(tokenCount)
-        var next = 0
-        var index = 0
+        positions.reserveCapacity(tokenCount - start)
+        var next = firstPosition
+        var index = start
         for (imageIndex, image) in images.enumerated() {
             guard image.gridHeight > 0, image.gridWidth > 0 else {
                 throw PlanError.emptyGrid(index: imageIndex)
@@ -129,6 +170,7 @@ public enum MRoPEPositions {
             next += 1
             index += 1
         }
-        return Plan(positions: positions, delta: next - tokenCount)
+        return Plan(positions: positions, delta: next - tokenCount, firstToken: start,
+                    prefixDelta: firstPosition - start)
     }
 }
