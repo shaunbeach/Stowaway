@@ -16,8 +16,8 @@ public struct PLEConstants: Decodable, Sendable {
     public let pleNumHeads: Int
     public let pleHeadDim: Int
     /// How the table's rows are stored (`table_dtype`): `float16`, which every
-    /// converter-built table is and which an absent key means, or `iq4_nl`
-    /// for a table kept in a GGUF's blocks.
+    /// converter-built table is and which an absent key means, or `iq4_nl`,
+    /// `q8_0` or `q5_1` for a table kept in a GGUF's blocks.
     public var tableDType: String? = nil
 
     enum CodingKeys: String, CodingKey {
@@ -37,7 +37,7 @@ public struct PLEConstants: Decodable, Sendable {
         guard let name = tableDType else { return .float16 }
         guard let format = NgramTableReader.RowFormat(rawValue: name) else {
             throw ModelError.archMismatch(field: "ple_constants.json table_dtype",
-                                          expected: "float16 or iq4_nl", actual: name)
+                                          expected: "float16, iq4_nl, q8_0 or q5_1", actual: name)
         }
         return format
     }

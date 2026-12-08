@@ -33,8 +33,18 @@ import TinyTitanFormat
         GGUFGemma4ImportTests.f32((0..<(rows * columns)).map { base + Float($0 / columns) + Float($0 % columns) / 4096 })
     }
 
-    static func table() -> [UInt8] {
-        (0..<(tableRows * tableRowDim / 32 * 18)).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 11) }
+    /// The table's bytes at `blockBytes` per 32 values (IQ4_NL's 18 unless given).
+    static func table(blockBytes: Int = 18) -> [UInt8] {
+        (0..<(tableRows * tableRowDim / 32 * blockBytes)).map { UInt8(truncatingIfNeeded: $0 &* 37 &+ 11) }
+    }
+
+    /// The fixture with its n-gram table in `type`, at `blockBytes` per 32 values.
+    static func model(tableType type: GGUFType, blockBytes: Int) throws -> Writer {
+        var w = model()
+        let index = try #require(w.tensors.firstIndex { $0.name == "per_layer_token_embd.weight" })
+        w.tensors[index].type = type.rawValue
+        w.tensors[index].data = table(blockBytes: blockBytes)
+        return w
     }
 
     /// lint:allow-long one fixture: every tensor the architecture has.
@@ -254,6 +264,28 @@ import TinyTitanFormat
         #expect((quant["model.language_model.layers.0.linear_attn.in_proj_qkv"] as? [String: Any])?["bits"] as? Int == 8)
         #expect(quant["model.language_model.layers.0.linear_attn.in_proj_a"] == nil, "a/b stay bf16")
         #expect((quant["model.language_model.layers.0.mlp.switch_mlp.gate_proj"] as? [String: Any])?["mode"] as? String == "gguf_q8_0")
+    }
+
+    /// ISTA-DASLab's `ngram/…-Q8_0.gguf` and Unsloth's `engram/` tables: the
+    /// blocks are copied as they are and `table_dtype` names the format.
+    @Test func installsAQ8_0OrQ5_1TableAsItIs() throws {
+        for (type, blockBytes, dtype) in [(GGUFType.q8_0, 34, "q8_0"), (GGUFType.q5_1, 24, "q5_1")] {
+            let dir = try GGUFGemma4ImportTests.temporaryDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let (staging, _) = try Self.convert(Self.model(tableType: type, blockBytes: blockBytes), in: dir)
+            let table = try Data(contentsOf: staging.appendingPathComponent("ngram_table.bin"))
+            #expect([UInt8](table) == Self.table(blockBytes: blockBytes), "\(dtype)")
+            let constants = try JSONSerialization.jsonObject(
+                with: Data(contentsOf: staging.appendingPathComponent("ple_constants.json"))) as! [String: Any]
+            #expect(constants["table_dtype"] as? String == dtype)
+        }
+    }
+
+    @Test func refusesATableTheRuntimeCannotGather() throws {
+        let dir = try GGUFGemma4ImportTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let w = try Self.model(tableType: .q4_0, blockBytes: 18)
+        #expect(throws: GGUFImportError.self) { _ = try Self.convert(w, in: dir) }
     }
 
     @Test func refusesATableThatHeadsAddressPast() throws {

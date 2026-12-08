@@ -35,6 +35,12 @@ enum GGUFQwen4ExpMap {
     static let prefix = "model.language_model."
     static let tableTensor = "per_layer_token_embd.weight"
 
+    /// The GGML types an n-gram table is copied in as it is, and the
+    /// `table_dtype` the runtime's row gather reads each by: Unsloth ships
+    /// IQ4_NL in its quants and Q8_0 / Q5_1 under `engram/`, ISTA-DASLab Q8_0
+    /// (and BF16) under `ngram/`.
+    static let tableDTypes = ["IQ4_NL": "iq4_nl", "Q8_0": "q8_0", "Q5_1": "q5_1"]
+
     /// The hyper-connection stream count and low rank, from the metadata.
     struct HyperConnections: Equatable {
         let count: Int
@@ -117,8 +123,9 @@ enum GGUFQwen4ExpMap {
         guard let table = model.tensor(named: tableTensor)?.tensor, table.dimensions.count == 2 else {
             throw GGUFImportError.metadata("no \(tableTensor)")
         }
-        guard table.type.name == "IQ4_NL" else {
-            throw GGUFImportError.mismatch("\(tableTensor) is \(table.type.name); the runtime reads an IQ4_NL or fp16 table")
+        guard let tableDType = tableDTypes[table.type.name] else {
+            throw GGUFImportError.mismatch(
+                "\(tableTensor) is \(table.type.name); the runtime gathers rows from an IQ4_NL, Q8_0 or Q5_1 table")
         }
         let rowDim = Int(table.dimensions[0])
         guard UInt64(running) <= table.dimensions[1] else {
@@ -128,7 +135,7 @@ enum GGUFQwen4ExpMap {
             "layer_multipliers": multipliers, "ngram_heads_offsets": offsets,
             "ngram_heads_vocab_sizes": sizes, "eos_token_id": try int("ple.eos_token_id"),
             "ngram_size": ngramSize, "heads_per_ngram": headsPerNgram, "ple_n_heads": heads,
-            "ple_head_dim": rowDim, "table_file": "ngram_table.bin", "table_dtype": "iq4_nl",
+            "ple_head_dim": rowDim, "table_file": "ngram_table.bin", "table_dtype": tableDType,
         ]
     }
 

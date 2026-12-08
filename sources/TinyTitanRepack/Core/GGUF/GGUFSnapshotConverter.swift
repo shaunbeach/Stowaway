@@ -384,8 +384,8 @@ public enum GGUFSnapshotConverter {
         try writer.write(biases.withUnsafeBytes { Data($0) }, for: stem + ".biases")
     }
 
-    /// Qwen4's n-gram table: the GGUF's IQ4_NL blocks as they are, the
-    /// runtime decoding each gathered row. Written last and through a
+    /// Qwen4's n-gram table: the GGUF's blocks (IQ4_NL, Q8_0 or Q5_1) as they
+    /// are, the runtime decoding each gathered row. Written last and through a
     /// temporary name, so a table that is present is a whole one.
     static func writeNgramTable(model: GGUFModel, stagingDir: String, log: (String) -> Void) throws {
         let path = (stagingDir as NSString).appendingPathComponent("ngram_table.bin")
@@ -410,7 +410,8 @@ public enum GGUFSnapshotConverter {
         try handle.close()
         try? FileManager.default.removeItem(atPath: path)
         try FileManager.default.moveItem(atPath: partial, toPath: path)
-        log("[gguf] wrote ngram_table.bin (\(written) bytes, IQ4_NL)")
+        let type = model.tensor(named: GGUFQwen4ExpMap.tableTensor)?.tensor.type.name ?? "?"
+        log("[gguf] wrote ngram_table.bin (\(written) bytes, \(type))")
     }
 
     static func writeJSON(_ object: Any, to path: String) throws {
