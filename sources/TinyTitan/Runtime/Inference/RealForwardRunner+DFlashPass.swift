@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import QuartzCore
 
 /// DFlash phase 5, step 1 (docs/plan-dflash.md): a block's rows run layer by
 /// layer instead of token by token, still on decode's own kernels, so each
@@ -41,6 +42,8 @@ extension RealForwardRunner {
         var gdnQKV: [Int: [MTLBuffer]] = [:]
         var gdnA: [Int: [MTLBuffer]] = [:]
         var gdnB: [Int: [MTLBuffer]] = [:]
+        /// `verify_copy_u16`, for the saves and restores.
+        var copy: MTLComputePipelineState?
         /// Where the passes' wall time went, nanoseconds: the setup (gather,
         /// embed), encoding the attention side, waiting for it, expert I/O,
         /// encoding the routed side, the heads, the rollback.
@@ -53,6 +56,11 @@ extension RealForwardRunner {
         var gpuAttn: Double = 0
         var gpuRouted: Double = 0
         var gpuShared: Double = 0
+        /// `TINYTITAN_DFLASH_PASS_TRACE=<pass>`: that pass's buffers, printed
+        /// as a GPU timeline (diagnosis only).
+        var trace: [(String, MTLCommandBuffer)] = []
+        static let tracePass = Int(ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_TRACE"] ?? "") ?? -1
+        var tracing: Bool { passes == Self.tracePass }
 
         func add(_ key: String, since start: UInt64) -> UInt64 {
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
@@ -107,6 +115,33 @@ extension RealForwardRunner {
         return b
     }
 
+    /// One layer's expert reads, started row by row (`startRowFetch`).
+    struct EarlyFetch {
+        var seen = Set<Int>()
+        var parts: [(experts: [Int], plan: RoutedExpertFetchPlan?, load: RoutedExpertLoadOperation?)] = []
+    }
+
+    /// Plans and pins row `row`'s experts not already started this layer and
+    /// starts their reads. Pinned and loading slots are never chosen for
+    /// eviction, so a later row's plan cannot take an earlier row's slot.
+    private func startRowFetch(_ early: inout EarlyFetch, row: Int, layer L: Int,
+                               rows: DFlashPassRows, leases: inout [RoutedExpertLease]) throws {
+        let ptr = rows.indices[row].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
+        var fresh: [Int] = []
+        for k in 0..<cfg.topKExperts {
+            let e = min(Int(ptr[k]), cfg.numExperts - 1)
+            if early.seen.insert(e).inserted { fresh.append(e) }
+        }
+        guard !fresh.isEmpty else { return }
+        if let plan = try model.planRoutedExperts(layer: L, experts: fresh) {
+            leases.append(try model.pinRoutedExperts(for: plan))
+            let load = plan.misses.isEmpty ? nil : try model.beginFetchRoutedExperts(plan: plan)
+            early.parts.append((fresh, plan, load))
+        } else {
+            early.parts.append((fresh, nil, nil))
+        }
+    }
+
     private func ensurePassRows(_ n: Int) throws -> DFlashPassRows {
         let rows = dflashPassRows ?? DFlashPassRows()
         dflashPassRows = rows
@@ -117,8 +152,13 @@ extension RealForwardRunner {
             rows.h1.append(try passBuffer(h1Buf.length, "dflash.pass.h1.\(r)"))
             rows.indices.append(try passBuffer(outIndices.length, "dflash.pass.indices.\(r)"))
             rows.weights.append(try passBuffer(outWeights.length, "dflash.pass.weights.\(r)"))
-            rows.hcNormed.append(try passBuffer(hyperConnection?.normed.length ?? 16, "dflash.pass.hcnormed.\(r)"))
-            rows.ple.append(try passBuffer(pleBlock?.embedding.length ?? 16, "dflash.pass.ple.\(r)"))
+            // One decode row each: the runner's `normed` and PLE `embedding`
+            // are sized for a prefill chunk, and every copy moves the shorter
+            // buffer's length, so a chunk-sized row buffer would copy ~64 MB.
+            let half = MemoryLayout<Float16>.stride
+            rows.hcNormed.append(try passBuffer((hyperConnection.map { $0.dim * $0.streams } ?? 8) * half,
+                                                "dflash.pass.hcnormed.\(r)"))
+            rows.ple.append(try passBuffer((pleBlock?.embedDim ?? 8) * half, "dflash.pass.ple.\(r)"))
             guard let arg = moe.makeEmptyRoutedArgumentBuffer(device: ctx.device) else {
                 throw ModelError.residentBufferWrapFailed
             }
@@ -136,10 +176,28 @@ extension RealForwardRunner {
         return rows
     }
 
+    /// Copies each pair whole (the shorter length), as compute dispatches.
     private func blit(_ cb: MTLCommandBuffer, _ copies: [(MTLBuffer, MTLBuffer)]) throws {
-        guard let enc = cb.makeBlitCommandEncoder() else { throw ModelError.residentBufferWrapFailed }
+        guard let rows = dflashPassRows else { throw ModelError.residentBufferWrapFailed }
+        if rows.copy == nil {
+            let library = try MetalContext.moduleLibrary(device: ctx.device, module: "verify")
+            guard let f = library.makeFunction(name: "verify_copy_u16") else {
+                throw MetalError.missingShaderResource("verify_copy_u16")
+            }
+            rows.copy = try ctx.device.makeComputePipelineState(function: f)
+        }
+        guard let pso = rows.copy, let enc = cb.makeComputeCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        enc.label = "dflash.pass.copy"
+        enc.setComputePipelineState(pso)
         for (from, to) in copies {
-            enc.copy(from: from, sourceOffset: 0, to: to, destinationOffset: 0, size: min(from.length, to.length))
+            var count = UInt32(min(from.length, to.length) / 2)
+            enc.setBuffer(from, offset: 0, index: 0)
+            enc.setBuffer(to, offset: 0, index: 1)
+            enc.setBytes(&count, length: 4, index: 2)
+            enc.dispatchThreads(MTLSize(width: Int(count), height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: min(256, Int(count)), height: 1, depth: 1))
         }
         enc.endEncoding()
     }
@@ -231,9 +289,11 @@ extension RealForwardRunner {
         embedCB.commit()
         mark = rows.add("setup", since: mark)
 
+        let spinner = decodeSpinner
+        var lastTicket: UInt64?
         var pendingRouted: MTLCommandBuffer?
-        var pendingLease: RoutedExpertLease?
-        defer { pendingLease?.release() }
+        var pendingLeases: [RoutedExpertLease] = []
+        defer { pendingLeases.forEach { $0.release() } }
         for L in 0..<cfg.numLayers {
             let isLinear = cfg.layerIsLinear(L)
             let isQSA = qsaIndexer != nil && cfg.fullAttentionLayerMask[L] == 1
@@ -296,6 +356,11 @@ extension RealForwardRunner {
                     selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) })
                 attnCB.commit()
                 softmaxCB?.commit()
+                // The last row's tail is the one the CPU waits for: as in
+                // decode, it signals the spinner, and an awake buffer queued
+                // behind it keeps the GPU's clocks up through the wait.
+                let lastRow = r == N - 1
+                if lastRow, let spinner { lastTicket = spinner.arm(tailCB) }
                 tailCB.commit()
                 tails.append(tailCB)
                 attnSide.append(attnCB)
@@ -303,25 +368,66 @@ extension RealForwardRunner {
                 attnSide.append(tailCB)
                 sharedSide.append(try encodeAndCommitSharedExpert(layer: L, completionClock: nil,
                                                                   x: rows.routedX[r], y: rows.h1[r]))
+                if lastRow, let spinner, let lastTicket {
+                    _ = spinner.commitAwakeBuffer(on: ctx.queue, after: lastTicket)
+                }
             }
             mark = rows.add("encode_attn", since: mark)
+            // When every row's picks fit the layer's cache together, each
+            // row's new experts are planned, pinned and their reads started
+            // as soon as its router has run, so the SSD works while the GPU
+            // runs the later rows' attention. Otherwise the rows are split
+            // into groups below and each group's union is read in turn.
+            let earlyFetch = N * cfg.topKExperts <= (model.routedExpertCacheSlotCount(layer: L) ?? Int.max)
+            var early = EarlyFetch()
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            for cb in tails { try waitForCompletion(cb) }
+            let previousLeases = pendingLeases
+            pendingLeases.removeAll()
+            defer { previousLeases.forEach { $0.release() } }
+            if earlyFetch {
+                for r in 0..<(N - 1) {
+                    try waitForCompletion(tails[r])
+                    try startRowFetch(&early, row: r, layer: L, rows: rows, leases: &pendingLeases)
+                }
+            }
+            if let spinner, let lastTicket, let last = tails.last {
+                // Every earlier buffer ran before the signalled one; their
+                // errors and times are settled at the end of the pass.
+                try spinner.wait(for: lastTicket, of: last, key: L, committedAt: CACurrentMediaTime())
+                try settleDecodeSpunBuffers()
+                if rows.tracing {
+                    rows.trace += splitTimedBuffers.map { ("L\(L) \($0.role)", $0.cb) }
+                    rows.trace += attnSide.enumerated().map { ("L\(L) attnside#\($0.offset)", $0.element) }
+                    rows.trace += sharedSide.enumerated().map { ("L\(L) shared r\($0.offset)", $0.element) }
+                }
+                decodeSpunBuffers.append(contentsOf: splitTimedBuffers)
+                splitTimedBuffers.removeAll(keepingCapacity: true)
+                decodeSpunBuffers.append(contentsOf: attnSide.map { (role: "dflash_pass_attn", cb: $0) })
+                decodeSpunBuffers.append(contentsOf: sharedSide.map { (role: "shared_expert", cb: $0) })
+            } else {
+                for cb in tails { try waitForCompletion(cb) }
+                // Pieces `rotate` committed at stage boundaries.
+                try settleSplitTimedBuffers()
+            }
+            lastTicket = nil
             totalWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait
             mark = rows.add("wait_attn", since: mark)
             for cb in attnSide where cb.status == .completed { rows.gpuAttn += cb.gpuEndTime - cb.gpuStartTime }
-            for cb in sharedSide {
-                try waitForCompletion(cb)
-                rows.gpuShared += cb.gpuEndTime - cb.gpuStartTime
-            }
-            // The previous layer's routed command ran ahead of these tails.
+            for cb in sharedSide where cb.status == .completed { rows.gpuShared += cb.gpuEndTime - cb.gpuStartTime }
+            // The previous layer's routed command ran ahead of these tails,
+            // so it has executed; its lease can go.
             if let pendingRouted {
-                try waitForCompletion(pendingRouted)
-                rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
+                if spinner == nil { try waitForCompletion(pendingRouted) }
+                if pendingRouted.status == .completed {
+                    rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
+                } else {
+                    decodeSpunBuffers.append((role: "dflash_pass_routed", cb: pendingRouted))
+                }
             }
             pendingRouted = nil
-            pendingLease?.release()
-            pendingLease = nil
+            if earlyFetch {
+                try startRowFetch(&early, row: N - 1, layer: L, rows: rows, leases: &pendingLeases)
+            }
 
             // Every row's picks; rows in order, grouped so a group's union
             // fits the layer's cache, each union loaded once.
@@ -334,7 +440,7 @@ extension RealForwardRunner {
             var groups: [Range<Int>] = []
             var start = 0
             var seen = Set<Int>()
-            for r in 0..<N {
+            for r in 0..<N where !earlyFetch {
                 let grown = seen.union(rowExperts[r])
                 if grown.count > slots, r > start {
                     groups.append(start..<r)
@@ -345,6 +451,7 @@ extension RealForwardRunner {
                 }
             }
             groups.append(start..<N)
+            if earlyFetch { groups = [0..<N] }
             let routedOffsets = try model.routedExpertOffsets(layer: L)
             let nvfp4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
             let gguf = routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil
@@ -354,8 +461,8 @@ extension RealForwardRunner {
                     // command has run.
                     try waitForCompletion(pendingRouted)
                     rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
-                    pendingLease?.release()
-                    pendingLease = nil
+                    pendingLeases.forEach { $0.release() }
+                    pendingLeases.removeAll()
                     mark = rows.add("wait_routed", since: mark)
                 }
                 var union: [Int] = []
@@ -370,8 +477,23 @@ extension RealForwardRunner {
                 rows.layerVisits += 1
                 let tIO = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let blobs: [TensorView]
-                if let plan = try model.planRoutedExperts(layer: L, experts: union) {
-                    pendingLease = try model.pinRoutedExperts(for: plan)
+                if earlyFetch {
+                    var views: [Int: TensorView] = [:]
+                    for part in early.parts {
+                        let partViews: [TensorView]
+                        if let plan = part.plan {
+                            partViews = try await part.load?.completion() ?? model.routedExpertBuffers(for: plan)
+                        } else {
+                            partViews = try await model.fetchRoutedExperts(layer: L, experts: part.experts)
+                        }
+                        for (e, v) in zip(part.experts, partViews) { views[e] = v }
+                    }
+                    blobs = try union.map { e in
+                        guard let v = views[e] else { throw ModelError.residentBufferWrapFailed }
+                        return v
+                    }
+                } else if let plan = try model.planRoutedExperts(layer: L, experts: union) {
+                    pendingLeases.append(try model.pinRoutedExperts(for: plan))
                     blobs = plan.misses.isEmpty
                         ? try model.routedExpertBuffers(for: plan)
                         : try await model.beginFetchRoutedExperts(plan: plan).completion()
@@ -401,8 +523,13 @@ extension RealForwardRunner {
                 try encodeResidualExitDecode(commandBuffer: routedCB, hidden: rows.hidden[r], delta: h2Buf,
                                              sublayer: .mlp, layer: L)
                 }
+                let routedTicket = spinner?.arm(routedCB)
                 routedCB.commit()
+                if let spinner, let routedTicket {
+                    _ = spinner.commitAwakeBuffer(on: ctx.queue, after: routedTicket)
+                }
                 pendingRouted = routedCB
+                if rows.tracing { rows.trace.append(("L\(L) routed", routedCB)) }
                 mark = rows.add("encode_routed", since: mark)
             }
         }
@@ -411,8 +538,8 @@ extension RealForwardRunner {
             rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
         }
         mark = rows.add("wait_routed", since: mark)
-        pendingLease?.release()
-        pendingLease = nil
+        pendingLeases.forEach { $0.release() }
+        pendingLeases.removeAll()
 
         // Each row's head, then its target token.
         let fNorm = try model.finalNorm()
@@ -453,6 +580,21 @@ extension RealForwardRunner {
         }
         if decodeSpinner != nil { try settleDecodeSpunBuffers() }
         mark = rows.add("head", since: mark)
+        if rows.tracing {
+            for (_, cb) in rows.trace { try waitForCompletion(cb) }
+            let sorted = rows.trace.sorted { $0.1.gpuStartTime < $1.1.gpuStartTime }
+            var lastEnd = sorted.first?.1.gpuStartTime ?? 0
+            let t0 = lastEnd
+            var lines = ["[dflash-pass trace] pass \(rows.passes) rows \(N): start_ms dur_ms gap_ms label"]
+            for (label, cb) in sorted {
+                lines.append(String(format: "%8.3f %7.3f %7.3f %@", (cb.gpuStartTime - t0) * 1e3,
+                                    (cb.gpuEndTime - cb.gpuStartTime) * 1e3,
+                                    (cb.gpuStartTime - lastEnd) * 1e3, label))
+                lastEnd = max(lastEnd, cb.gpuEndTime)
+            }
+            FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+            rows.trace.removeAll()
+        }
         let n = kept ?? N - 1
 
         // Roll back to just after row n.

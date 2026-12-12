@@ -239,3 +239,18 @@ void verify_int8_gemv_split(
     VERIFY_GEMV_SPLIT(1, R, S) VERIFY_GEMV_SPLIT(2, R, S) VERIFY_GEMV_SPLIT(3, R, S) VERIFY_GEMV_SPLIT(4, R, S)
 VERIFY_GEMV_SPLIT_RS(1, 2) VERIFY_GEMV_SPLIT_RS(2, 2) VERIFY_GEMV_SPLIT_RS(4, 2)
 VERIFY_GEMV_SPLIT_RS(1, 4) VERIFY_GEMV_SPLIT_RS(2, 4) VERIFY_GEMV_SPLIT_RS(4, 4)
+
+// ---------------------------------------------------------------------------
+// Copies for the multi-row verify pass
+
+/// Copies `count` 16-bit words. The pass saves and restores small per-row
+/// buffers between compute stages; a blit encoder there switches the GPU out
+/// of compute and back for a few KiB, so the copies stay compute dispatches.
+kernel void verify_copy_u16(
+    device const ushort* src   [[buffer(0)]],
+    device ushort*       dst   [[buffer(1)]],
+    constant uint&       count [[buffer(2)]],
+    uint                 i     [[thread_position_in_grid]])
+{
+    if (i < count) dst[i] = src[i];
+}
