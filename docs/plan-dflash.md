@@ -285,7 +285,7 @@ Questions 1, 2, 4 and 7 were settled from SGLang's source on 2026-12-12
 | Concern | Today | Change |
 |---|---|---|
 | Import | `GGUFSnapshotConverter` dispatches by architecture; `GGUFQwen4ExpMap` skips the MTP block | New `GGUFDFlashMap` for `general.architecture = dflash`; drafter installed as its own model directory with `TinyTitanRepack --input-gguf` |
-| Family and checks | `.qwen36MTP`, `.qwen38flashMTP` drafts; shape checks in `Model+Loading.swift` (`case .qwen36MTP`, ~line 463) | New family `.qwen4DFlash` with its own checks |
+| Family and checks | `.qwen36MTP`, `.qwen38flashMTP` drafts; shape checks in `Model+Loading.swift` (`case .qwen36MTP`, ~line 463) | Done differently: its own manifest (`DFlashManifestV1`) and loader (`DFlashDrafterWeights`), no `ModelFamily` case; see phase 2 results |
 | Catalogue and session | `TinyTitanServer/Core/ModelCatalog.swift:246` marks drafts "served only beside its target"; `ModelSessionPlan` carries `mtpModelDirectory`, `mtpMemoryMiB` | Same for the DFlash drafter, generalized to "draft model" |
 | Taps | Decode HC read: `RealForwardRunner+Residual.swift:100`; prefill `encodeReadRows`: `:287` | When the sublayer is attention and the layer is a tap, copy `blockInput` rows into a `[5, rows, 2048]` buffer |
 | Drafter runtime | none | New `DFlashDrafter`: weights, 5 rings (5 x 2048 x 256 x 2 x 2 B = 10 MiB at fp16), context commit, draft pass. New `dflash.metal` (conv, block attention, ring store, tap concat, top-16) with a Swift wrapper; reuses the 8-bit GEMV/GEMM, RMSNorm, rope, SwiGLU and embedding kernels |
@@ -427,6 +427,44 @@ not model.
 - `GGUFDFlashMap`, `.qwen4DFlash`, shape checks, receipt, catalogue entry.
 - *Exit:* the drafter installs and verifies; unit tests for the map and checks
   (no model loaded, per the test rules); lint gates pass.
+
+*Phase 2 results (2026-12-12, commits dc4f9f68, 21d02c21, 10ba44d8).* Built
+differently from the bullet above in one respect: the drafter is **not** a
+`ModelFamily` case. It never runs through `RealForwardRunner`, has no
+tokenizer, experts or head of its own, and a family case would have to be
+handled (or refused) in every switch over families. It has its own manifest
+instead, `DFlashManifestV1` (magic `GTURBO-DFLASH`, family `qwen4_dflash2`),
+which records the geometry, the target it needs (family `qwen38flash`, hidden
+2048, vocabulary 248320, at least 37 layers for tap 36) and the tensor table.
+`drafter_weights.bin` is the standard resident index format: matrices 8-bit
+affine group 64 (as the GGUF route stores every non-expert matrix), norms and
+conv bases fp32, exact. There is no `GGUFDFlashMap`; `GGUFDFlashImporter`
+shape-checks every tensor against the manifest's table and refuses unknown
+ones, partial rope, mixed sliding layers and a mask token config.json
+contradicts.
+- `TinyTitanRepack --input-gguf <dflash.gguf> --output <dir>` installs it
+  (`--config-dir` optional; mask token from config.json, `--mask-token-id`, or
+  248077 for the Qwen4 vocabulary). `--verify-install` re-hashes a drafter
+  and checks its index against the manifest.
+- `DFlashDrafterWeights.load` maps it as one no-copy Metal buffer after the
+  receipt (or a full hash) and the index check; `checkPairing` refuses a
+  target of the wrong family, width, vocabulary or depth. The server
+  catalogue skips it as "a DFlash drafter, served only beside its target"
+  (the installed release build skips it too, as an unreadable manifest, on
+  stderr only).
+- Installed: `~/.tinytitan/models/qwen4-35b-a3b-dflash2`, 420 MB, from the Q8_0
+  GGUF, verified, in the model log.
+- Requantization costs nothing measurable. `dflash_reference.py
+  --drafter-install` on the installed weights, generated region, full head
+  and selector: code 1.96 / 2.86 / 3.67 / 4.40 / 5.03 / 6.07 tokens a pass at
+  k = 1, 2, 3, 4, 5, 7 (GGUF: 1.96 / 2.86 / 3.68 / 4.41 / 5.05 / 6.10); document
+  1.77 / 2.29 / 2.62 / 2.82 / 2.94 / 3.02 (GGUF 1.77 / 2.29 / 2.62 / 2.82 / 2.93 /
+  3.01). The first draft is the same token at every code anchor; 97% of all
+  drafted tokens are.
+- 12 new unit tests (toy GGUF through the real importer, the index encoder,
+  manifest validation, the runtime loader's hash, receipt and pairing
+  checks, the catalogue skip); the full package suite passes (1,936 tests);
+  lint passes.
 
 **3. Drafter on Metal, taps, shadow mode.**
 - Tap capture in decode and prefill; context commit (prefill commits the
