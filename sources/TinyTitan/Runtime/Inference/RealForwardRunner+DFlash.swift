@@ -34,6 +34,11 @@ extension RealForwardRunner {
     /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
     /// decode step (phase 4) instead of the multi-row pass (phase 5).
     static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
+    /// `TINYTITAN_DFLASH_PASS_HEAD=0` keeps the pass's head row by row.
+    /// Off as well under `TINYTITAN_INT8_GEMV=affine`, where decode's head is
+    /// not the kernel the N-row one reproduces.
+    static let dflashPassRowHead = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_HEAD"] != "0"
+        && ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
 
     /// Whether this runner verifies DFlash blocks (`TINYTITAN_DFLASH`).
     public var dflashVerifying: Bool { dflashShadow?.verifying == true }

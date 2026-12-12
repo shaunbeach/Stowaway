@@ -44,6 +44,11 @@ extension RealForwardRunner {
         var gdnB: [Int: [MTLBuffer]] = [:]
         /// `verify_copy_u16`, for the saves and restores.
         var copy: MTLComputePipelineState?
+        /// N-row 8-bit GEMVs (`verify_int8_gemv*`), by row count.
+        var verifyGEMV: [Int: MTLComputePipelineState] = [:]
+        /// The head's inputs and outputs for every row: [N][D], [N][vocab].
+        var headX: MTLBuffer?
+        var headLogits: MTLBuffer?
         /// Where the passes' wall time went, nanoseconds: the setup (gather,
         /// embed), encoding the attention side, waiting for it, expert I/O,
         /// encoding the routed side, the heads, the rollback.
@@ -174,6 +179,46 @@ extension RealForwardRunner {
             }
         }
         return rows
+    }
+
+    /// `y[t] = W x[t]` for `rows` input rows in one dispatch, reading each
+    /// weight block once: `verify_int8_gemv`, whose every output row is
+    /// bit-identical to decode's `dequant_int8_gemv_vec` on that row (checked
+    /// over a token's 412 resident matrices, docs/plan-dflash.md). R = 2 up to
+    /// 7 rows, the two-simdgroup split at 8, the faster layout measured.
+    func encodeVerifyGEMV(_ cb: MTLCommandBuffer, _ w: TensorView,
+                          x: MTLBuffer, xStride: Int, y: MTLBuffer, yStride: Int,
+                          m: Int, n: Int, rows: Int) throws {
+        guard let passRows = dflashPassRows, (1...8).contains(rows) else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        let split = rows == 8 ? 2 : 1
+        if passRows.verifyGEMV[rows] == nil {
+            let name = split > 1 ? "verify_int8_gemv_split_t\((rows + 1) / 2)_r2_s2" : "verify_int8_gemv_t\(rows)_r2"
+            let library = try MetalContext.moduleLibrary(device: ctx.device, module: "verify")
+            guard let f = library.makeFunction(name: name) else { throw MetalError.missingShaderResource(name) }
+            passRows.verifyGEMV[rows] = try ctx.device.makeComputePipelineState(function: f)
+        }
+        guard let pso = passRows.verifyGEMV[rows], let enc = cb.makeComputeCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        enc.label = "dflash.pass.gemv"
+        enc.setComputePipelineState(pso)
+        enc.setBuffer(w.buffer, offset: Int(w.offset), index: 0)
+        enc.setBuffer(w.buffer, offset: Int(w.scaleOffset), index: 1)
+        enc.setBuffer(w.buffer, offset: Int(w.biasOffset), index: 2)
+        enc.setBuffer(x, offset: 0, index: 3)
+        enc.setBuffer(y, offset: 0, index: 4)
+        var mm = UInt32(m), nn = UInt32(n), xs = UInt32(xStride), ys = UInt32(yStride), total = UInt32(rows)
+        enc.setBytes(&mm, length: 4, index: 5)
+        enc.setBytes(&nn, length: 4, index: 6)
+        enc.setBytes(&xs, length: 4, index: 7)
+        enc.setBytes(&ys, length: 4, index: 8)
+        if split > 1 { enc.setBytes(&total, length: 4, index: 9) }
+        let perGroup = 8 / split * 2
+        enc.dispatchThreadgroups(MTLSize(width: (m + perGroup - 1) / perGroup, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        enc.endEncoding()
     }
 
     /// Copies each pair whole (the shorter length), as compute dispatches.
@@ -546,7 +591,43 @@ extension RealForwardRunner {
         let lm = try model.lmHead()
         var targets: [Int32] = []
         var kept: Int?
-        for r in 0..<N {
+        // The logits head over every row at once, when the head is the 8-bit
+        // affine one decode runs through `dequant_int8_gemv_vec` and the
+        // caller's logits are CPU-visible: each row's logits are then copied
+        // into `logits` before its target is taken.
+        let vocab = cfg.vocabSize
+        let half = MemoryLayout<Float16>.stride
+        let rowHead = Self.dflashPassRowHead && !useFusedGreedyHead && lm.dtype != 1
+            && affineHead?.weightBits == 8 && logits.storageMode == .shared
+            && logits.length >= vocab * half && hyperConnection != nil
+        if rowHead {
+            if (rows.headX?.length ?? 0) < N * Int(D) * half {
+                rows.headX = try passBuffer(8 * Int(D) * half, "dflash.pass.headX")
+                rows.headLogits = try passBuffer(8 * vocab * half, "dflash.pass.headLogits")
+            }
+            guard let headX = rows.headX, let headLogits = rows.headLogits else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            try runHead({ cb in
+                for r in 0..<N {
+                    try self.hyperConnection!.encodeRead(
+                        commandBuffer: cb, streamsBuffer: rows.hidden[r],
+                        hcNorm: fNorm.buffer, hcNormOffset: Int(fNorm.offset),
+                        down: self.gateWeightsPublic(try self.model.hcMixerDown()),
+                        up: self.gateWeightsPublic(try self.model.hcMixerUp()),
+                        blockInput: headX, blockInputOffset: r * Int(D) * half, eps: eps)
+                }
+                try self.encodeVerifyGEMV(cb, lm, x: headX, xStride: Int(D), y: headLogits, yStride: vocab,
+                                          m: vocab, n: Int(D), rows: N)
+            }, role: "head_logits_rows")
+            for r in 0..<N {
+                memcpy(logits.contents(), headLogits.contents() + r * vocab * half, vocab * half)
+                let out = try target(r)
+                targets.append(out)
+                if kept == nil, !keep(r, out) { kept = r }
+            }
+        }
+        for r in 0..<N where !rowHead {
             if useFusedGreedyHead {
                 try runHead({ cb in
                     try self.fusionHead.encodeGreedyDecode(
