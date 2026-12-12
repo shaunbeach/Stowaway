@@ -105,10 +105,23 @@ public enum VerifiedInstallReceiptReader {
                                 manifest: Manifest,
                                 manifestSha256: String,
                                 manifestSize: UInt64) throws {
+        try validate(receipt, directoryURL: directoryURL,
+                     files: manifest.files.mapValues { (size: $0.size, sha256: $0.sha256) },
+                     manifestSha256: manifestSha256, manifestSize: manifestSize)
+    }
+
+    /// The same check against any manifest's file table (a DFlash drafter's
+    /// manifest is not a `Manifest`): the receipt bound to this directory
+    /// and manifest, listing exactly these files with these sizes and digests.
+    public static func validate(_ receipt: VerifiedInstallReceipt,
+                                directoryURL: URL,
+                                files manifestFiles: [String: (size: UInt64, sha256: String)],
+                                manifestSha256: String,
+                                manifestSize: UInt64) throws {
         try validateManifestBinding(receipt,
                                     directoryURL: directoryURL,
                                     manifestSha256: manifestSha256)
-        var expectedFiles = Set(manifest.files.keys)
+        var expectedFiles = Set(manifestFiles.keys)
         expectedFiles.insert("manifest.json")
         let receiptFiles = Set(receipt.files.keys)
         guard receiptFiles == expectedFiles else {
@@ -127,7 +140,7 @@ public enum VerifiedInstallReceiptReader {
             throw ModelError.trustedReceiptInvalid(detail: "manifest.json SHA mismatch")
         }
 
-        for (rel, manifestEntry) in manifest.files {
+        for (rel, manifestEntry) in manifestFiles {
             guard let receiptEntry = receipt.files[rel] else {
                 throw ModelError.trustedReceiptInvalid(detail: "receipt missing \(rel)")
             }

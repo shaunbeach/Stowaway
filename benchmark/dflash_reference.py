@@ -199,6 +199,55 @@ def load_gguf_drafter(path) -> tuple[DrafterConfig, DrafterWeights]:
     return cfg, weights
 
 
+def load_installed_drafter(directory) -> tuple[DrafterConfig, DrafterWeights]:
+    """Reads a drafter installed by `TinyTitanRepack --input-gguf` (manifest
+    `GTURBO-DFLASH`, `drafter_weights.bin` in the resident index format):
+    the weights the Metal drafter runs, 8-bit affine group 64 for matrices and
+    fp32 for vectors. Compared with the GGUF this measures the requantization."""
+    directory = pathlib.Path(directory)
+    m = json.loads((directory / "manifest.json").read_text())
+    if m.get("magic") != "GTURBO-DFLASH":
+        raise ValueError(f"{directory}: not an installed DFlash drafter")
+    cfg = DrafterConfig(
+        hidden=m["hiddenSize"], layers=m["numLayers"], heads=m["numHeads"], kv_heads=m["numKVHeads"],
+        head_dim=m["headDim"], ffn=m["ffnIntermediate"], rope_theta=m["ropeTheta"],
+        block_size=m["blockSize"], conv_taps=m["convTaps"], conv_group=m["convGroupSize"],
+        selector_rank=m["selectorRank"], selector_top_k=m["selectorTopK"],
+        target_layers=tuple(m["targetLayers"]), window=m["slidingWindow"], causal=m["causal"],
+        eps=m["rmsEps"], logit_scale=m["logitScale"], mask_token=m["maskTokenID"])
+    mm = np.memmap(directory / "drafter_weights.bin", dtype=np.uint8, mode="r")
+    index_size, _resident, count = np.frombuffer(mm[:24].tobytes(), dtype="<u8")
+    entries = {}
+    for i in range(int(count)):
+        raw = mm[24 + 72 * i:24 + 72 * (i + 1)].tobytes()
+        name_off, name_len = np.frombuffer(raw[:4], "<u4")[0], np.frombuffer(raw[4:6], "<u2")[0]
+        dtype = raw[6]
+        off, size = np.frombuffer(raw[8:24], "<u8")
+        shape = tuple(int(d) for d in np.frombuffer(raw[24:40], "<u4") if d)
+        s_off, s_size, b_off, b_size = np.frombuffer(raw[40:72], "<u8")
+        name = mm[name_off:name_off + name_len].tobytes().decode()
+        entries[name] = (dtype, int(off), int(size), shape, int(s_off), int(s_size), int(b_off), int(b_size))
+
+    def rows_of(name, ids=None):
+        dtype, off, size, shape, s_off, _s, b_off, _b = entries[name]
+        if dtype == 3:
+            return np.frombuffer(mm[off:off + size].tobytes(), "<f4").reshape(shape).copy()
+        rows, cols = shape
+        groups = cols // 64
+        ids = np.arange(rows) if ids is None else np.asarray(ids, dtype=np.int64)
+        codes = np.asarray(mm[off:off + size]).reshape(rows, cols)[ids].astype(np.float32)
+        sc = _bf16(np.asarray(mm[s_off:s_off + rows * groups * 2]).view("<u2").reshape(rows, groups)[ids])
+        bi = _bf16(np.asarray(mm[b_off:b_off + rows * groups * 2]).view("<u2").reshape(rows, groups)[ids])
+        return (codes.reshape(len(ids), groups, 64) * sc[:, :, None] + bi[:, :, None]).reshape(len(ids), cols)
+
+    tensors = {name: rows_of(name) for name in entries
+               if name not in ("selector_predecessor.weight", "selector_successor.weight")}
+    weights = DrafterWeights(tensors, lambda ids: rows_of("selector_predecessor.weight", ids),
+                             lambda ids: rows_of("selector_successor.weight", ids))
+    check_shapes(cfg, weights)
+    return cfg, weights
+
+
 def check_shapes(cfg: DrafterConfig, w: DrafterWeights):
     D, H, KV, hd, F = cfg.hidden, cfg.heads, cfg.kv_heads, cfg.head_dim, cfg.ffn
     expected = {
@@ -783,6 +832,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dump", required=True, help="TINYTITAN_ACT_DUMP directory")
     parser.add_argument("--gguf", default=str(DEFAULT_GGUF), help="drafter GGUF (default: the Q8_0 file)")
+    parser.add_argument("--drafter-install", help="read an installed drafter directory instead of the GGUF")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--target", help="Stowaway Qwen4 install directory")
     source.add_argument("--target-gguf", help="target GGUF (token_embd / output)")
@@ -810,10 +860,11 @@ def main(argv=None):
     parser.add_argument("--json", help="write the summary here")
     args = parser.parse_args(argv)
 
-    cfg, weights = load_gguf_drafter(args.gguf)
+    cfg, weights = (load_installed_drafter(args.drafter_install) if args.drafter_install
+                    else load_gguf_drafter(args.gguf))
     block = args.block_size or cfg.block_size
     S = block - 1
-    print(f"drafter {args.gguf}: {cfg.layers} layers, block {block}, taps {list(cfg.target_layers)}, "
+    print(f"drafter {args.drafter_install or args.gguf}: {cfg.layers} layers, block {block}, taps {list(cfg.target_layers)}, "
           f"window {cfg.window}, causal {cfg.causal} (running {args.block_attention})")
 
     target = GTurboTarget(args.target, args.embed_name, args.head_name) if args.target else GGUFTarget(args.target_gguf)

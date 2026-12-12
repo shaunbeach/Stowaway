@@ -232,6 +232,11 @@ public struct ModelCatalog: Sendable {
     }
 
     private static func probeInstall(_ directory: URL) -> Result<Entry, ProbeFailure> {
+        // A DFlash drafter has its own manifest (no layers, tokenizer or head
+        // of its own); like an MTP head it is served only beside its target.
+        if DFlashDrafterWeights.isDrafterDirectory(directory) {
+            return .failure(ProbeFailure(reason: "a DFlash drafter, served only beside its target"))
+        }
         let identity: ManifestIdentity
         do {
             identity = try ManifestReader.peekIdentity(directoryURL: directory)
