@@ -228,6 +228,15 @@ class LayerCache:
     def reset_counts(self) -> None:
         self.use_count = [0] * len(self.use_count)
 
+    def seed(self, experts) -> None:
+        """Starts from a known residency: these experts in the first slots,
+        the rest empty, every count and timestamp zero (decode starts with
+        zeroed counts; the timestamps are not recorded anywhere)."""
+        experts = list(dict.fromkeys(experts))[:self.slots]
+        self.slot_expert = experts + [-1] * (self.slots - len(experts))
+        self.slot_last_use = [0] * self.slots
+        self.reset_counts()
+
     def _evict_key(self, slot):
         expert = self.slot_expert[slot]
         if expert < 0:
@@ -275,6 +284,26 @@ class ModelCache:
     def reset_counts(self):
         for cache in self.layers.values():
             cache.reset_counts()
+
+
+def residency_seeds(prefetch_rows):
+    """`{position: {layer: resident}}` from a prefetch trace: the cache's
+    real contents before each decode plan."""
+    seeds: dict[int, dict[int, list[int]]] = {}
+    for position, layer, _experts, _misses, resident in prefetch_rows:
+        seeds.setdefault(position, {})[layer] = resident
+    return seeds
+
+
+def start_request(cache: ModelCache, request: Request, warm=True, seeds=None):
+    """The cache state at the request's first decode token: the real
+    residency when `seeds` has it, else the prefill replay."""
+    if seeds and request.decode_positions and request.decode_positions[0] in seeds:
+        for layer, resident in seeds[request.decode_positions[0]].items():
+            cache.layer(layer).seed(resident)
+        return
+    if warm:
+        warm_with_prefill(cache, request)
 
 
 def warm_with_prefill(cache: ModelCache, request: Request):
@@ -333,7 +362,7 @@ class ReplayResult:
 
 
 def replay(requests, slots, width, emit=None, skip_decode=0, warm=True,
-           num_experts=NUM_EXPERTS_DEFAULT) -> ReplayResult:
+           num_experts=NUM_EXPERTS_DEFAULT, seeds=None) -> ReplayResult:
     """Replays every request through a fresh cache: prefill warm-up, then
     decode in passes of `width` rows (width 1 is today's decode). Each request
     keeps the cache the previous one left, as the server's does."""
@@ -341,8 +370,7 @@ def replay(requests, slots, width, emit=None, skip_decode=0, warm=True,
     result = ReplayResult()
     emit = float(width) if emit is None else float(emit)
     for request in requests:
-        if warm:
-            warm_with_prefill(cache, request)
+        start_request(cache, request, warm, seeds)
         tokens = request.decode
         # Warm-up tokens: decoded one at a time, not counted.
         warmup = min(skip_decode, len(tokens))
@@ -392,19 +420,22 @@ def read_prefetch_trace(path):
     return rows
 
 
-def check_against_prefetch(requests, prefetch_rows, slots, num_experts=NUM_EXPERTS_DEFAULT):
+def check_against_prefetch(requests, prefetch_rows, slots, num_experts=NUM_EXPERTS_DEFAULT,
+                           seeds=None):
     """Sequential replay alongside the real per-plan residency.
 
     Pairs the n-th decode plan of the replay with the n-th record of the
     prefetch trace (both are written by the decode path, in order) and
     reports how often the two agree on each planned expert's hit or miss,
-    the real and replayed miss totals, and the mean Jaccard overlap of the
+    the real loads (planned experts not resident before the plan, including
+    those a prefetch buffer served, which the trace's `misses` leaves out)
+    against the replayed misses, and the mean Jaccard overlap of the
     resident sets. A count mismatch is reported instead of guessed around.
     """
     plans = []
     cache = ModelCache(slots, num_experts)
     for request in requests:
-        warm_with_prefill(cache, request)
+        start_request(cache, request, True, seeds)
         for position, token in zip(request.decode_positions, request.decode):
             for layer in sorted(token):
                 before = cache.layer(layer).resident()
@@ -414,7 +445,7 @@ def check_against_prefetch(requests, prefetch_rows, slots, num_experts=NUM_EXPER
         return {"error": f"{len(plans)} replayed decode plans but "
                          f"{len(prefetch_rows)} prefetch-trace records"}
     agree = total = 0
-    real_misses = replay_misses = 0
+    real_loads = replay_misses = prefetch_served = 0
     jaccard = []
     mismatched_keys = 0
     for (position, layer, experts, misses, before), real in zip(plans, prefetch_rows):
@@ -422,20 +453,26 @@ def check_against_prefetch(requests, prefetch_rows, slots, num_experts=NUM_EXPER
         if (position, layer) != (r_position, r_layer):
             mismatched_keys += 1
             continue
-        real_miss_set = set(r_misses)
+        # The trace's `misses` leave out experts a predictive-prefetch buffer
+        # served; those were read from the SSD too, a little earlier. What the
+        # plan had to read is every planned expert not resident before it.
+        resident_before = set(r_resident)
+        real_load_set = set(r_experts) - resident_before
+        prefetch_served += len(real_load_set - set(r_misses))
         for expert in experts:
             total += 1
-            agree += (expert in misses) == (expert in real_miss_set)
-        real_misses += len(real_miss_set)
+            agree += (expert in misses) == (expert in real_load_set)
+        real_loads += len(real_load_set)
         replay_misses += len(misses)
-        resident = set(r_resident)
+        resident = resident_before
         union = before | resident
         jaccard.append(len(before & resident) / len(union) if union else 1.0)
     return {
         "plans": len(plans),
         "position_layer_mismatches": mismatched_keys,
         "hit_miss_agreement": agree / total if total else math.nan,
-        "real_misses": real_misses,
+        "real_loads": real_loads,
+        "real_loads_served_by_prefetch": prefetch_served,
         "replayed_misses": replay_misses,
         "resident_jaccard_mean": statistics.fmean(jaccard) if jaccard else math.nan,
     }
@@ -476,6 +513,9 @@ def main(argv=None):
                         help="experts per token (default: from the trace)")
     parser.add_argument("--manifest", help="install manifest.json: expert stride for MB figures")
     parser.add_argument("--prefetch-trace", help="TINYTITAN_PREFETCH_TRACE file from the same run")
+    parser.add_argument("--seed-from-prefetch", action="store_true",
+                        help="start each request's decode from the prefetch trace's real residency "
+                             "instead of the prefill replay (exact only at the run's own slot count)")
     parser.add_argument("--per-layer", action="store_true", help="print the per-layer union means")
     parser.add_argument("--json", help="write every number to this file")
     args = parser.parse_args(argv)
@@ -494,6 +534,16 @@ def main(argv=None):
         num_experts = int(manifest.get("expertsPerLayer", num_experts))
         expert_bytes = int(manifest.get("expertStride", 0)) or None
     slots = [int(s) for s in args.slots.split(",") if s.strip()]
+    prefetch_rows = read_prefetch_trace(args.prefetch_trace) if args.prefetch_trace else None
+    if args.seed_from_prefetch and not prefetch_rows:
+        parser.error("--seed-from-prefetch needs --prefetch-trace")
+    seeds = residency_seeds(prefetch_rows) if args.seed_from_prefetch else None
+    if seeds:
+        first_seed = next(iter(seeds.values()))
+        width = max(len(v) for v in first_seed.values())
+        if any(s != width for s in slots):
+            print(f"note: the seed holds {width} experts a layer; replays at other slot counts "
+                  "start from a cut or padded copy of it, not from a real state")
 
     print(f"trace {args.trace}: {len(requests)} request(s), "
           f"{sum(len(r.prefill) for r in requests)} prefill chunk-layers, "
@@ -512,7 +562,8 @@ def main(argv=None):
             print(f"  N={width}: {means}")
 
     replays = {}
-    print("\nCache replay (LFU, LRU ties; counts reset after prefill)"
+    print("\nCache replay (LFU, LRU ties; counts reset after prefill"
+          + ("; decode starts from the real residency" if seeds else "; prefill replayed") + ")"
           + (f"; {args.skip_decode} warm-up decode tokens a request" if args.skip_decode else ""))
     emit_note = "every draft accepted" if args.emit is None else f"{args.emit} tokens a pass"
     print(f"verify passes emit {emit_note}; rejected rows priced with the actual tokens' routing")
@@ -523,12 +574,12 @@ def main(argv=None):
     print(header)
     for slot_count in slots:
         baseline = replay(requests, slot_count, 1, skip_decode=args.skip_decode,
-                          warm=not args.no_prefill_warm, num_experts=num_experts).as_dict()
+                          warm=not args.no_prefill_warm, num_experts=num_experts, seeds=seeds).as_dict()
         for width in args.windows:
             emit = None if args.emit is None else min(args.emit, width)
             result = baseline if width == 1 else replay(
                 requests, slot_count, width, emit=emit, skip_decode=args.skip_decode,
-                warm=not args.no_prefill_warm, num_experts=num_experts).as_dict()
+                warm=not args.no_prefill_warm, num_experts=num_experts, seeds=seeds).as_dict()
             ratio = (result["misses_per_token"] / baseline["misses_per_token"]
                      if baseline["misses_per_token"] else math.nan)
             result["misses_per_token_vs_sequential"] = ratio
@@ -549,13 +600,14 @@ def main(argv=None):
         print("\nReplay against the prefetch trace's real residency (sequential decode)")
         for slot_count in slots:
             check[slot_count] = check_against_prefetch(
-                requests, read_prefetch_trace(args.prefetch_trace), slot_count, num_experts)
+                requests, prefetch_rows, slot_count, num_experts, seeds)
             c = check[slot_count]
             if "error" in c:
                 print(f"{slot_count:>5}: {c['error']}")
             else:
                 print(f"{slot_count:>5}: hit/miss agreement {100 * c['hit_miss_agreement']:.2f}%, "
-                      f"misses real {c['real_misses']} replayed {c['replayed_misses']}, "
+                      f"loads real {c['real_loads']} (prefetch-served {c['real_loads_served_by_prefetch']}) "
+                      f"replayed {c['replayed_misses']}, "
                       f"resident Jaccard {c['resident_jaccard_mean']:.3f}, "
                       f"key mismatches {c['position_layer_mismatches']}")
         print("Only the slot count the run actually used is a fair comparison.")
@@ -568,6 +620,7 @@ def main(argv=None):
             "top_k": top_k,
             "skip_decode": args.skip_decode,
             "prefill_warm": not args.no_prefill_warm,
+            "seeded_from_prefetch": bool(seeds),
             "emit": args.emit,
             "union": {str(k): v for k, v in table.items()},
             "replay": replays,

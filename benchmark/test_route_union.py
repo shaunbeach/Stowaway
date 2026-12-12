@@ -151,8 +151,26 @@ class ReplayTests(unittest.TestCase):
             rows.append((position, 0, token[0], misses, resident))
         check = ru.check_against_prefetch([request], rows, slots=2)
         self.assertEqual(check["hit_miss_agreement"], 1.0)
-        self.assertEqual(check["real_misses"], check["replayed_misses"])
+        self.assertEqual(check["real_loads"], check["replayed_misses"])
+        self.assertEqual(check["real_loads_served_by_prefetch"], 0)
         self.assertEqual(check["resident_jaccard_mean"], 1.0)
+
+    def test_prefetch_served_experts_count_as_loads(self):
+        tokens = [{0: [1, 2]}, {0: [3, 4]}]
+        request = ru.Request(decode=tokens, decode_positions=[5, 6])
+        # Token 6's expert 4 came from a prefetch buffer: absent from the
+        # trace's misses, but not resident before the plan either.
+        rows = [(5, 0, [1, 2], [1, 2], []), (6, 0, [3, 4], [3], [1, 2])]
+        check = ru.check_against_prefetch([request], rows, slots=4)
+        self.assertEqual(check["real_loads"], 4)
+        self.assertEqual(check["real_loads_served_by_prefetch"], 1)
+        self.assertEqual(check["hit_miss_agreement"], 1.0)
+
+    def test_seeded_start_uses_the_real_residency(self):
+        request = ru.Request(prefill=[(0, [[7, 8]])], decode=[{0: [1, 2]}], decode_positions=[9])
+        seeds = ru.residency_seeds([(9, 0, [1, 2], [], [1, 2])])
+        self.assertEqual(ru.replay([request], slots=4, width=1, seeds=seeds).misses, 0)
+        self.assertEqual(ru.replay([request], slots=4, width=1).misses, 2)
 
 
 if __name__ == "__main__":

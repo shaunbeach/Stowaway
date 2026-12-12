@@ -360,6 +360,69 @@ hashed; header read.
 - *Exit:* questions answered or switch-gated; reference drafts for one dumped
   prompt; the union table.
 
+**Phase 1 results (2026-12-12, commit 7cb33d31, Qwen4 UD-Q4_K_M, CLI, chat
+template, thinking off, HotRod off).** Prompts: the golden code prompt (44
+tokens) and the first 1,136 words of the golden long document plus its
+summary request (1,924 tokens); 256 generated tokens for the traces, 200 for
+the dumps. Files: `.build/dflash-phase1/` in the dflash worktree
+(`run_phase1.sh` reruns every capture).
+
+*The taps are right.* The numpy drafter on Stowaway's `L{L}_attn_in` taps
+drafts the target's own greedy output with first-draft acceptance 0.96 (code)
+and 0.77 (document). Every generated token in both dumps is the argmax of the
+previous position's dumped logits (no mismatch in 199 + 199).
+
+*Acceptance*, greedy, on the generated region (193 anchors each), full head +
+selector; tokens a pass (1 + accepted, capped at k):
+
+| | k=1 | k=2 | k=3 | k=4 | k=5 | k=7 |
+|---|---|---|---|---|---|---|
+| code | 1.96 | 2.86 | 3.68 | 4.41 | 5.05 | 6.10 |
+| document summary | 1.77 | 2.29 | 2.62 | 2.82 | 2.93 | 3.01 |
+
+Cumulative acceptance: code 0.96 / 0.90 / 0.82 / 0.74 / 0.64 / 0.56 / 0.49;
+document 0.77 / 0.52 / 0.33 / 0.20 / 0.11 / 0.05 / 0.03. The selector adds
++0.13 (code) and +0.04 (document) tokens a pass at k=3 over plain top-1; the
+64K head costs 0.12 / 0.06 and the shortlist 0.18 / 0.09 at k=3 (open
+question 3: keep the full head unless its cost says otherwise). Drafts over
+prompt text (teacher-forced user turn and template) are rarely accepted
+(0.17 first draft), which does not matter: only generated text is drafted.
+At T = 0.6 / 1.0 the first draft's acceptance is `p(argmax)` 0.947 / 0.929
+(code), 0.727 / 0.687 (document); sampled drafts' `Σ min(p, q_T)` is 0.939 /
+0.922 and 0.730 / 0.712. Sampled drafts gain nothing on code and +0.003 /
++0.025 on the document's first draft: phase 6b is not justified by these.
+
+*The union*, 255 decode tokens, distinct experts per layer for N consecutive
+tokens: U(2..5) = 1.60 / 2.12 / 2.57 / 2.98 (code), 1.62 / 2.17 / 2.65 / 3.08
+(document); U(8) ≈ 4.1. The replay of the slot cache matches the real one:
+seeded from the prefetch trace's residency at the first decode token, it
+agrees with the real hit/miss of 98.8-99.5% of planned experts and its
+sequential load total is within 1.3% of the real one at 80, 88 and 96 slots
+(real loads = planned experts not resident before the plan; the trace's
+`misses` leave out the ~20% a predictive-prefetch buffer served).
+
+SSD loads per emitted token, 88 slots, if every draft were accepted: code
+37.7 (N=1) -> 36.3 / 35.4 / 34.7 / 34.2 (N=2..5); document 28.5 -> 28.2 /
+28.1 / 27.8 / 27.5. **A verify pass does not raise the SSD bytes per token**:
+the union of N rows grows about as fast as the tokens it emits, so DFlash
+cannot cut expert I/O per token either; it amortizes everything else.
+Rejected rows add reads the replay prices only approximately (it uses the
+next real tokens' routing, which the next pass reuses): at the measured
+acceptance the bounds are, per token at 88 slots, code k=3 34.9-37.6, document
+k=3 28.1-42.3.
+
+*Projection* (cost model with: today's measured ms/token at 88 slots,
+HotRod off — code 119.5, document 92.9; I/O = loads x 2.31 MB / 2.26 GB/s,
+serial; resident 40 ms x f(N); routed compute 8 ms x U(N); idle 10; the
+remainder of today's token time as fixed per pass; draft 8; snapshots 0.5 ms a
+row). Code k=3: +61% to +84%; code k=7: +73% to +118%. Document k=2: +8% to
++38%; k=3: +7% to +46%; k=7: -22% to +45%. The low ends take the prefill
+path's f = 1.65 and the pessimistic reject bound. So phase 1's check passes;
+the document case is where the verify kernels' f(N) and a confidence cut on k
+decide the outcome. Phase 3's shadow mode measures acceptance in the real
+loop, and HotRod's stand-ins change the I/O term, which this projection does
+not model.
+
 **2. Import and install.**
 - `GGUFDFlashMap`, `.qwen4DFlash`, shape checks, receipt, catalogue entry.
 - *Exit:* the drafter installs and verifies; unit tests for the map and checks
@@ -504,9 +567,12 @@ depends on timing by design.
 
 ## Risks
 
-- **Precise (HotRod off) will likely lose.** The code prompt already misses
-  22% of its experts; a union of 2.5x multiplies the SSD reads. Expect DFlash
-  to be enabled per entry, on the HotRod ones.
+- **Precise (HotRod off) may not lose after all.** The worry was that a
+  union of 2.5x multiplies the SSD reads. Phase 1 measured that it does per
+  pass but not per emitted token (the union grows as fast as the tokens it
+  emits), so the I/O term stays flat per token while the rest amortizes. The
+  risk that remains is rejected rows: at low acceptance (document summaries,
+  k large) their reads are wasted. A confidence cut on k addresses that.
 - **Verify overhead.** The M3 pair verify spent ~200 ms a pass on host work.
   Phase 5's host item is as important as the kernels.
 - **Identity.** New small-batch kernels must reproduce decode's sums exactly;
