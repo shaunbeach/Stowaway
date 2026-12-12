@@ -585,6 +585,56 @@ the replay's bound; the host time of the accept/rollback loop; GDN snapshot
 cost beyond the estimate; 256-token runs on one prompt per entry, and only
 the opening of the reasoning.
 
+*f(N) measured, and the gate (2026-12-12, maintainer's rule: +15% on the
+low end, with the 0.7 confidence cut).* Split kernel timing
+(`TINYTITAN_KERNEL_SPLIT=1 TINYTITAN_KERNEL_STATS=all`, Coder configuration)
+puts the resident decode path at ~35.4 ms a token: ~33.1 ms of 8-bit GEMV
+traffic (GDN projections 11.9, LM head 5.4, QSA 4.1, hyper-connection gates
+and router ~9.7, shared expert 2.0) and ~2.3 ms of small kernels (GDN
+recurrence 1.1, sampler 0.5, norms, conv, the attention core).
+`TinyTitanBench verify-cost` runs every 8-bit resident matrix of a token (412
+matrices, 2.39 GB, from the install's own buffer) through decode's
+`dequant_int8_gemv_vec` and through `verify_int8_gemv` (`Metal/Verify/`) for
+N = 1…8 rows, after checking every output row of every N bit-identical to the
+decode kernel (57.3 M outputs). Decode kernel: 24.1 ms (95 GB/s). Median of
+12 interleaved rounds, two A/B runs each, within 0.5%:
+
+| rows N | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|
+| R=2, one simdgroup a weight row pair | 1.032 | 1.041 | 1.061 | 1.102 | 1.355 | 1.614 | 1.976 |
+| R=2, inputs split over 2 simdgroups | 1.044 | 1.149 | 1.155 | 1.371 | 1.376 | 1.693 | 1.696 |
+
+Each simdgroup computes two weight rows (R=2) for all N inputs, reusing one
+conversion of x for both; past N = 5 it is ALU-bound (the ten FMAs a weight
+block and row that identity requires). Forced unrolling of the row loops
+matters (without it R=2 jumped to 1.6 at N = 5). Measured and dropped: R=1
+(3.0 at N = 8), R=4 (2.2), x staged in threadgroup memory as half (2.1-2.3)
+or as float with precomputed sums (2.5-2.8), a separate x-to-float pre-pass
+(2.6).
+
+Taking the better layout per N, g(N) = 1.032 / 1.041 / 1.061 / 1.102 /
+1.355 / 1.614 / 1.696, and f(N) = (33.1 g(N) + 2.3 s(N)) / 35.4 with the
+small kernels at s = N (low end: run N times) or s = 1 (high end: N-step
+kernels; GDN snapshots are priced separately): f low 1.10 / 1.17 / 1.25 /
+1.36 / 1.66 / 1.97 / 2.11, f high 1.03 / 1.04 / 1.06 / 1.10 / 1.33 / 1.57 /
+1.65. The prefill path's 1.65 is therefore right at N = 6-7 and far too
+pessimistic below.
+
+Projection with those tables (everything else as above; low end also loads
+the whole N-row union every pass):
+
+| entry (today) | k=3 | k=4 | k=7 | cut 0.7, k <= 4 | **cut 0.7, k <= 7** |
+|---|---|---|---|---|---|
+| Coder (14.6 tok/s) | +36..+61% | +35..+68% | +12..+55% | +50..+66% | **+54..+73%** (22.5-25.3 tok/s) |
+| Vision (14.0 tok/s) | +38..+62% | +36..+69% | +12..+57% | +50..+67% | **+54..+75%** (21.6-24.4 tok/s) |
+
+**Gate passed** (+54% against +15% on the low end, both entries): go to
+phases 4 and 5. With f climbing past N = 6, the cut is worth more than a long
+fixed k (k = 7 alone is +12% on the low end); capping the cut at k <= 5
+costs 2 points. The model still leaves out the host time of the
+accept/rollback loop, which phase 4 measures, and the earlier Qwen3.8 attempt
+lost ~200 ms a pass there.
+
 **4. Verification bookkeeping.** The accept/rollback loop, proved against
 plain decode. The prefill path cannot be the oracle: its kernels sum in a
 different order from decode's, and the Qwen3.8 pair verify through it

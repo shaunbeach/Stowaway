@@ -80,7 +80,11 @@ def main(argv=None):
     p.add_argument("--expert-mb", type=float, default=2.310144)
     p.add_argument("--ssd-gbs", type=float, default=2.26)
     p.add_argument("--f-low", type=float, default=1.65)
+    p.add_argument("--f-low-table", help="measured f by rows for the low end, e.g. 2:1.03,3:1.05 (overrides --f-low)")
+    p.add_argument("--f-high-table", help="measured f by rows for the high end (default 1.0)")
     p.add_argument("--ks", default="1,2,3,4,5,7")
+    p.add_argument("--cuts", default="0.5,0.7,0.8,0.9", help="confidence cuts to price")
+    p.add_argument("--cut-kmax", default="", help="caps on drafts a pass for the cuts, e.g. 4,5,7 (default: the most the replay covers)")
     p.add_argument("--json", help="write the table here")
     args = p.parse_args(argv)
 
@@ -97,11 +101,18 @@ def main(argv=None):
     print(f"{len(accepted)} drafts; baseline {args.baseline_ms:.1f} ms/token "
           f"({1000 / args.baseline_ms:.2f} tok/s); io_1 {io1_loads:.1f} loads = {io1:.1f} ms; "
           f"fixed {fixed:.1f} ms; draft {draft:.2f} ms")
+    def table(text):
+        return {int(k): float(v) for k, v in (item.split(":") for item in text.split(","))} if text else None
+    f_low_table, f_high_table = table(args.f_low_table), table(args.f_high_table)
+
     def pass_ms(n, tokens, optimistic):
         r = union[f"{args.slots}/{n}"]
         u = r["union_per_layer_pass"] / 8.0
         io = (r["misses_per_token"] * scale * tokens if optimistic else r["misses_per_pass"] * scale) * ms_per_load
-        f = 1.0 if optimistic else args.f_low
+        if optimistic:
+            f = f_high_table[n] if f_high_table else 1.0
+        else:
+            f = f_low_table[n] if f_low_table else args.f_low
         return draft + args.resident_ms * f + args.routed_ms * u + args.idle_ms + fixed + args.snap_ms * (n - 1) + io
 
     def gain(passes, optimistic):
@@ -121,15 +132,18 @@ def main(argv=None):
         print(f"  k={k}: {tpp:.2f} tokens a pass: {lo:+.0%} to {hi:+.0%} "
               f"({(1 + lo) * 1000 / args.baseline_ms:.1f}-{(1 + hi) * 1000 / args.baseline_ms:.1f} tok/s)")
     cuts = []
-    for threshold in (0.5, 0.7, 0.8, 0.9):
-        passes = cut_passes(conf, threshold, max_n - 1)
-        tpp = sum(t for _, t in passes) / len(passes)
-        drafted = sum(k for k, _ in passes) / len(passes)
-        lo, hi = gain(passes, False), gain(passes, True)
-        cuts.append({"threshold": threshold, "k_max": max_n - 1, "tokens_per_pass": tpp,
-                     "drafts_per_pass": drafted, "gain_low": lo, "gain_high": hi})
-        print(f"  cut {threshold} (k <= {max_n - 1}): {tpp:.2f} tokens a pass from {drafted:.2f} drafts: "
-              f"{lo:+.0%} to {hi:+.0%}")
+    caps = [int(c) for c in args.cut_kmax.split(",")] if args.cut_kmax else [max_n - 1]
+    for threshold in (float(c) for c in args.cuts.split(",")):
+        for cap in caps:
+            passes = cut_passes(conf, threshold, min(cap, max_n - 1))
+            tpp = sum(t for _, t in passes) / len(passes)
+            drafted = sum(k for k, _ in passes) / len(passes)
+            lo, hi = gain(passes, False), gain(passes, True)
+            cuts.append({"threshold": threshold, "k_max": cap, "tokens_per_pass": tpp,
+                         "drafts_per_pass": drafted, "gain_low": lo, "gain_high": hi})
+            print(f"  cut {threshold} (k <= {cap}): {tpp:.2f} tokens a pass from {drafted:.2f} drafts: "
+                  f"{lo:+.0%} to {hi:+.0%} ({(1 + lo) * 1000 / args.baseline_ms:.1f}-"
+                  f"{(1 + hi) * 1000 / args.baseline_ms:.1f} tok/s)")
     if args.json:
         with open(args.json, "w") as f:
             json.dump({"drafts": len(accepted), "baseline_ms": args.baseline_ms, "draft_ms": draft,

@@ -112,6 +112,8 @@ public final class MetalContext: @unchecked Sendable {
         "attention": "Metal/Attention",
         // Not in `shaderModules`: compiled when a DFlash drafter is loaded.
         "dflash": "Metal/DFlash",
+        // Not in `shaderModules`: N-row verification kernels, compiled on use.
+        "verify": "Metal/Verify",
         "qsa": "Metal/Attention",
         "mhc": "Metal/MHC",
         "inkling2": "Metal/Inkling2",

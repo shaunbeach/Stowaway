@@ -304,7 +304,9 @@ public func run(args: Args,
             let summary = runner.kernelGPUTimingSummary()
             let occupancy = runner.kernelGPUOccupancy()
             var lines = "\n[gpu by role over \(stats.newTokens) tokens]\n"
-            for entry in summary.prefix(14) {
+            // TINYTITAN_KERNEL_STATS=all lists every role, not the top 14.
+            let roleCount = ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] == "all" ? summary.count : 14
+            for entry in summary.prefix(roleCount) {
                 lines += String(format: "  %-24s %8.1f ms  x%d\n",
                                 (entry.role as NSString).utf8String!,
                                 entry.millis, entry.count)

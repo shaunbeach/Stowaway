@@ -31,6 +31,7 @@ struct TinyTitanBench {
         if try KVCompare.runCommand(CommandLine.arguments) { return }
         if try ParityCompare.runCommand(CommandLine.arguments) { return }
         if try DFlashReplay.runCommand(CommandLine.arguments) { return }
+        if try VerifyCost.runCommand(CommandLine.arguments) { return }
         let kernelName = CommandLine.arguments.count > 1
             ? CommandLine.arguments[1] : "baseline"
         let iterations = CommandLine.arguments.count > 2
