@@ -840,7 +840,9 @@ extension RealForwardRunner {
 
     /// Encodes the n-gram block on the layers that carry one.
     func encodePLEDecode(commandBuffer: MTLCommandBuffer,
-                         layer: Int, position: Int, eps: Float) throws {
+                         layer: Int, position: Int, eps: Float,
+                         streams: MTLBuffer? = nil) throws {
+        let hidden = streams ?? self.hidden
         guard let ple = pleBlock,
               cfg.ple.layerIndices.contains(layer) else { return }
         totalGatherNanos &+= try finishPLEGather()

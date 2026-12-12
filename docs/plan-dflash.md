@@ -689,7 +689,7 @@ prompt cache sees the same K/V-backed tokens as with DFlash off.
 
   Slower, as planned: every row is a full decode step. Note the long prompts
   accept less than phase 3's entry prompts did (1.9-2.6 tokens a block at cut
-  0.7 against 2.7-3.0 at k = 3), and the 0.7 cut drafts only 1.7-2.2 rows a
+  0.7 against 2.7-3.0 at k = 3), and the 0.7 cut drafts only 1.6-2.2 rows a
   block there. Why is not established (the drafter attends to its last 2,048
   positions only; the content also differs); it bears on phase 5's payoff.
 

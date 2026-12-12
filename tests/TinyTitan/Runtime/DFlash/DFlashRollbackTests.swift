@@ -80,4 +80,50 @@ struct DFlashRollbackTests {
             previous = expected
         }
     }
+
+    /// Phase 5's multi-row pass against phase 4's row-by-row verify: every
+    /// row's logits and the 12 following steps', bit for bit, for each kept
+    /// count. With the test above, the pass equals plain decode.
+    @Test func theMultiRowPassMatchesRowByRowVerify() async throws {
+        let shape = Qwen4ExpSyntheticModel.qwen4At35BRatios(indexerBudget: 8)
+        let dir = try await Qwen4ExpEndToEndTests.install(shape, tag: "dflash-pass")
+        defer { try? FileManager.default.removeItem(atPath: dir.deletingLastPathComponent().path) }
+        let arch = try ArchConfig.resolved(forFamily: .qwen38flash, directoryURL: dir)
+        let ctx = try MetalContext()
+        let model = try Model.load(directoryURL: dir, device: ctx.device, expecting: arch)
+        let runner = try RealForwardRunner(model: model, context: ctx, maxContext: 128, slots: 1,
+                                           runtimeConfiguration: try RuntimeConfiguration(forceLogitsHead: true),
+                                           enableSpeculativeGDN: true)
+        #expect(runner.dflashPassUnsupportedReason == nil, "\(runner.dflashPassUnsupportedReason ?? "")")
+        let logits = try #require(ctx.device.makeBuffer(length: arch.vocabSize * 2,
+                                                        options: .storageModeShared))
+        let start = Self.prompt.count
+        let vocab = arch.vocabSize
+        func rowLogits() -> [UInt32] { Fp16Buffer.read(logits, count: vocab).map(\.bitPattern) }
+        for n in 0..<Self.block.count {
+            try await Self.prefill(runner, logits: logits)
+            var seqRows: [[UInt32]] = []
+            let seq = try await runner.verifyRows(Self.block, position: start, into: logits,
+                                                  keep: { j, _ in j < n },
+                                                  target: { _ in seqRows.append(rowLogits()); return 0 })
+            let seqAfter = try await Self.follow(runner, from: start + n + 1, logits: logits, vocab: vocab)
+
+            try await Self.prefill(runner, logits: logits)
+            var passRows: [[UInt32]] = []
+            let pass = try await runner.verifyRowsPass(Self.block, position: start, into: logits,
+                                                       keep: { j, _ in j < n },
+                                                       target: { _ in passRows.append(rowLogits()); return 0 })
+            let passAfter = try await Self.follow(runner, from: start + n + 1, logits: logits, vocab: vocab)
+
+            #expect(pass.kept == seq.kept && pass.kept == n)
+            for (r, (a, b)) in zip(passRows, seqRows).enumerated() {
+                let differing = zip(a, b).filter { $0 != $1 }.count
+                #expect(differing == 0, "n=\(n): row \(r) of the pass differs in \(differing) logits")
+            }
+            for (i, (a, b)) in zip(passAfter, seqAfter).enumerated() {
+                let differing = zip(a, b).filter { $0 != $1 }.count
+                #expect(differing == 0, "n=\(n): step \(i) after the pass differs in \(differing) logits")
+            }
+        }
+    }
 }

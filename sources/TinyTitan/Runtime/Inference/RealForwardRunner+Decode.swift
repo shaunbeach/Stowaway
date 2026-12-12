@@ -1345,8 +1345,14 @@ extension RealForwardRunner {
     /// the largest single component of decode's idle time.
     func encodeAndCommitSharedExpert(
         layer L: Int,
-        completionClock: CommandCompletionClock?
+        completionClock: CommandCompletionClock?,
+        x rowX: MTLBuffer? = nil,
+        y rowY: MTLBuffer? = nil
     ) throws -> MTLCommandBuffer {
+        // A multi-row pass (RealForwardRunner+DFlashPass) gives each row its
+        // own MLP input and shared output; decode uses the runner's.
+        let routedX = rowX ?? self.routedX
+        let h1Buf = rowY ?? self.h1Buf
         let sharedProj = try sharedProjections(layer: L)
         let D = UInt32(cfg.hiddenSize)
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {

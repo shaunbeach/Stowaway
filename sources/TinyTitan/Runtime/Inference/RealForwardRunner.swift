@@ -196,6 +196,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var pendingDumps: [PendingActivationDump] = []
     /// DFlash shadow mode (`TINYTITAN_DFLASH_SHADOW`), nil when off.
     var dflashShadow: DFlashShadow?
+    /// The multi-row verify pass's per-row buffers (RealForwardRunner+DFlashPass).
+    var dflashPassRows: DFlashPassRows?
     let hyperConnection: HyperConnection?
     let mhcKernels: MHCKernels?
     let mhcHPre: MTLBuffer?

@@ -31,6 +31,10 @@ import Metal
 /// - The drafter's context: rows' taps are committed only for kept rows.
 /// - Transient cursors (`resetTransientState`), as the MTP rollback does.
 extension RealForwardRunner {
+    /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
+    /// decode step (phase 4) instead of the multi-row pass (phase 5).
+    static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
+
     /// Whether this runner verifies DFlash blocks (`TINYTITAN_DFLASH`).
     public var dflashVerifying: Bool { dflashShadow?.verifying == true }
 
@@ -59,9 +63,14 @@ extension RealForwardRunner {
             let drafts = try dflash.draftBlock(anchor: anchor, position: position,
                                                limit: maxDrafts, stopTokens: stopTokens)
             let rows = [anchor] + drafts
-            let (targets, kept) = try await verifyRows(rows, position: position, into: logits) { j, token in
-                j < drafts.count && token == drafts[j]
-            } target: { j in try target(j, drafts.prefix(j)) }
+            let keep: (Int, Int32) -> Bool = { j, token in j < drafts.count && token == drafts[j] }
+            let (targets, kept) = Self.dflashPassEnabled && dflashPassSupported
+                ? try await verifyRowsPass(rows, position: position, into: logits, keep: keep) { j in
+                    try target(j, drafts.prefix(j))
+                }
+                : try await verifyRows(rows, position: position, into: logits, keep: keep) { j in
+                    try target(j, drafts.prefix(j))
+                }
             try dflash.commitKept(range: position..<(position + kept + 1))
             dflash.recordBlock(drafted: drafts.count, kept: kept)
             await forwardStepGate.release()
