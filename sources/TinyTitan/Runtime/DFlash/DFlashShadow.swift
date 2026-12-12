@@ -17,10 +17,34 @@ import Metal
 ///
 /// Only slot 0 is shadowed, and a context the drafter did not see (a prompt
 /// restored from the prompt cache past its window) is not drafted on.
+///
+/// `TINYTITAN_DFLASH` (phase 4) instead verifies: the generation loop asks
+/// the runner for a block (`produceDFlashBlock`), whose drafts the target
+/// checks row by row, keeping the agreeing prefix and rolling back the rest.
+/// The drafter, its taps and its context commits are the same object; in
+/// that mode the decode step leaves drafting and committing to the block.
+/// `TINYTITAN_DFLASH_CUT` (default 0.7) cuts a block at the first draft whose
+/// selector confidence falls below it, keeping at least one draft;
+/// `TINYTITAN_DFLASH_KMAX` (default 7, at most block - 1) caps it.
 final class DFlashShadow {
     let drafter: DFlashDrafter
-    private let queue: MTLCommandQueue
+    let queue: MTLCommandQueue
     private let log: FileHandle?
+    /// Verify mode: blocks are drafted and committed by the runner's block
+    /// step, never by the decode step.
+    let verifying: Bool
+    let cut: Float
+    let kMax: Int
+    /// Set while a block runs its rows: their taps are committed only for
+    /// the rows that are kept, after the block.
+    var deferCommit = false
+    /// Verify-mode counts: blocks, drafts run, drafts kept, draft-pass GPU.
+    private(set) var blocks = 0
+    private(set) var draftedRows = 0
+    private(set) var keptRows = 0
+    private(set) var blockDraftGPUMs: [Double] = []
+    /// Blocks per drafted count (index k), and kept per block, for the summary.
+    private(set) var keptHistogram: [Int] = []
 
     /// A draft whose block is still being emitted.
     private struct Open {
@@ -46,10 +70,22 @@ final class DFlashShadow {
     private(set) var walkMs: [Double] = []
     private(set) var commitGPUMs: [Double] = []
 
-    private init(drafter: DFlashDrafter, queue: MTLCommandQueue, log: FileHandle?) {
+    private init(drafter: DFlashDrafter, queue: MTLCommandQueue, log: FileHandle?,
+                 verifying: Bool, cut: Float, kMax: Int) {
         self.drafter = drafter
         self.queue = queue
         self.log = log
+        self.verifying = verifying
+        self.cut = cut
+        self.kMax = kMax
+        self.keptHistogram = Array(repeating: 0, count: drafter.blockSize)
+    }
+
+    /// Whether the environment asks for verify mode. Read before the runner
+    /// allocates its GDN state: verify mode needs the speculative copy.
+    static var verifyRequested: Bool {
+        let value = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH"] ?? ""
+        return !value.isEmpty && value != "0"
     }
 
     /// The shadow the environment asks for, or nil. A drafter that cannot
@@ -57,7 +93,15 @@ final class DFlashShadow {
     /// never stops the target from serving.
     static func fromEnvironment(model: Model, context: MetalContext) -> DFlashShadow? {
         let env = ProcessInfo.processInfo.environment
-        guard let request = env["TINYTITAN_DFLASH_SHADOW"], !request.isEmpty, request != "0" else { return nil }
+        let verifying = verifyRequested
+        let shadowRequest = env["TINYTITAN_DFLASH_SHADOW"] ?? ""
+        let shadowing = !shadowRequest.isEmpty && shadowRequest != "0"
+        guard verifying || shadowing else { return nil }
+        let request = verifying ? env["TINYTITAN_DFLASH"] ?? "1" : shadowRequest
+        let tag = verifying ? "[dflash]" : "[dflash-shadow]"
+        if verifying, shadowing {
+            FileHandle.standardError.write(Data("[dflash] TINYTITAN_DFLASH_SHADOW ignored: verify mode is on\n".utf8))
+        }
         do {
             let directory = try locate(request: request, model: model)
             let weights = try DFlashDrafterWeights.load(directoryURL: directory, device: context.device)
@@ -73,11 +117,15 @@ final class DFlashShadow {
                 FileManager.default.createFile(atPath: path, contents: nil)
                 log = FileHandle(forWritingAtPath: path)
             }
+            let cut = Float(env["TINYTITAN_DFLASH_CUT"] ?? "") ?? 0.7
+            let kMax = min(max(Int(env["TINYTITAN_DFLASH_KMAX"] ?? "") ?? 7, 1), drafter.blockSize - 1)
+            let mode = verifying ? String(format: ", verify cut %.2f k<=%d", cut, kMax) : ""
             FileHandle.standardError.write(Data(
-                "[dflash-shadow] drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\n".utf8))
-            return DFlashShadow(drafter: drafter, queue: context.queue, log: log)
+                "\(tag) drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\(mode)\n".utf8))
+            return DFlashShadow(drafter: drafter, queue: context.queue, log: log,
+                                verifying: verifying, cut: cut, kMax: kMax)
         } catch {
-            FileHandle.standardError.write(Data("[dflash-shadow] off: \(error)\n".utf8))
+            FileHandle.standardError.write(Data("\(tag) off: \(error)\n".utf8))
             return nil
         }
     }
@@ -102,6 +150,7 @@ final class DFlashShadow {
     /// open drafts against it, and when `draft`, commit a draft pass anchored
     /// here (it runs on the GPU ahead of the target's layers).
     func begin(token: Int32, position: Int, draft: Bool) throws -> InFlight? {
+        if verifying { return nil }
         settle(token: token, position: position)
         guard draft, drafter.canDraft(at: position), let cb = queue.makeCommandBuffer() else { return nil }
         cb.label = "dflash.shadow.draft"
@@ -113,6 +162,7 @@ final class DFlashShadow {
     /// End of the step: commit `position` (its taps are written by now, the
     /// target's layers having been encoded ahead of this) and read the draft.
     func end(_ inFlight: InFlight?, position: Int) throws {
+        if deferCommit { return }
         if let last = lastCommit, last.status == .completed {
             commitGPUMs.append((last.gpuEndTime - last.gpuStartTime) * 1e3)
         }
@@ -177,9 +227,59 @@ final class DFlashShadow {
         }
     }
 
+    // MARK: Verify mode
+
+    /// The block's drafts: `k` of them, cut by confidence and `limit`, and
+    /// ending before the first stop token (a stop token is never fed; when
+    /// the target agrees, it comes back as the block's own token). Empty
+    /// when the drafter cannot draft here.
+    func draftBlock(anchor: Int32, position: Int, limit: Int, stopTokens: Set<Int32>) throws -> [Int32] {
+        guard limit > 0, drafter.canDraft(at: position), let cb = queue.makeCommandBuffer() else { return [] }
+        cb.label = "dflash.draft"
+        try drafter.encodeDraft(cb, anchor: anchor, position: position)
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
+        blockDraftGPUMs.append((cb.gpuEndTime - cb.gpuStartTime) * 1e3)
+        let draft = try drafter.readDraft(anchor: anchor)
+        let cap = min(kMax, limit, draft.tokens.count)
+        var k = 1
+        while k < cap, draft.confidence[k] >= cut { k += 1 }
+        var drafts = Array(draft.tokens.prefix(min(k, cap)))
+        if let stop = drafts.firstIndex(where: { stopTokens.contains($0) }) {
+            drafts.removeSubrange(stop...)
+        }
+        return drafts
+    }
+
+    /// Commits the kept rows' taps, `range`, to the drafter's context.
+    func commitKept(range: Range<Int>) throws {
+        guard let cb = queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
+        cb.label = "dflash.commit"
+        try drafter.encodeCommit(cb, range: range)
+        cb.commit()
+        lastCommit = cb
+    }
+
+    func recordBlock(drafted: Int, kept: Int) {
+        blocks += 1
+        draftedRows += drafted
+        keptRows += kept
+        keptHistogram[min(kept, keptHistogram.count - 1)] += 1
+    }
+
     /// One line: scored drafts, tokens a pass for each verify length, and
     /// the draft pass's cost.
     func summary() -> String {
+        if verifying {
+            guard blocks > 0 else { return "[dflash] no block verified" }
+            func median(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
+            return String(format: "[dflash] %d blocks; %.2f tokens a block; %.2f drafts a block, %.1f%% kept; draft pass GPU median %.2f ms; kept per block ",
+                          blocks, Double(blocks + keptRows) / Double(blocks),
+                          Double(draftedRows) / Double(blocks),
+                          draftedRows > 0 ? 100 * Double(keptRows) / Double(draftedRows) : 0,
+                          median(blockDraftGPUMs)) + keptHistogram.map(String.init).joined(separator: "/")
+        }
         guard !accepted.isEmpty else { return "[dflash-shadow] no draft scored" }
         let S = drafter.blockSize - 1
         let perK = (1...S).map { k in

@@ -954,7 +954,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 device: context.device,
                 config: cfg,
                 slots: slots,
-                enableSpeculativeCheckpoint: enableSpeculativeGDN)
+                // A DFlash block checkpoints the GDN state after its last
+                // kept row (RealForwardRunner+DFlash.swift).
+                enableSpeculativeCheckpoint: enableSpeculativeGDN
+                    || DFlashShadow.verifyRequested)
         } else {
             self.gdn = nil
             self.gdnState = nil

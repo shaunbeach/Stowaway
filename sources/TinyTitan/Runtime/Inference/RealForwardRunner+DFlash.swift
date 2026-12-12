@@ -1,0 +1,132 @@
+import Foundation
+import Metal
+
+/// DFlash verification (docs/plan-dflash.md, phase 4): the bookkeeping of a
+/// speculative block, run with the decode step itself so its numerics are
+/// decode's by construction.
+///
+/// A block feeds the anchor (the token the loop just emitted) and `k` drafts
+/// as rows `0...k` at positions `p...p+k`. Row `j`'s output is the target's
+/// token for position `p+j+1`; draft `j` (the row `j+1` token) is kept while
+/// it equals that token. With `n` drafts kept, the block emits them and the
+/// target's token after the last kept row, and the state must end as if rows
+/// `0...n` alone had run.
+///
+/// Every row is run, the rejected ones too: this is the work and the state
+/// damage phase 5's one-pass verify will do, so the rollback is exercised
+/// here first. What a row past the last kept one leaves behind, and how it
+/// is undone:
+/// - GDN state and convolution tails (carried): copied aside after row `n`
+///   (`encodeSpeculativeCapture`) and copied back.
+/// - The n-gram block's convolution window and its hashed token context
+///   (carried): saved after row `n` and put back.
+/// - K/V rows past `p+n` (append-only): the cursor is rewound; the rows are
+///   unreachable and the next step overwrites them.
+/// - The sparse indexer's raw keys and pooled blocks: raw keys past `p+n` are
+///   unreachable like K/V rows. A pooled block a rejected row repooled is the
+///   block position `p+n+1` falls in, or a later one: the next decode step
+///   appends its key and repools that block from raw keys before it scores,
+///   and a later block is repooled from its first member when a kept row
+///   first reaches it. Scoring reads blocks up to the current position only.
+/// - The drafter's context: rows' taps are committed only for kept rows.
+/// - Transient cursors (`resetTransientState`), as the MTP rollback does.
+extension RealForwardRunner {
+    /// Whether this runner verifies DFlash blocks (`TINYTITAN_DFLASH`).
+    public var dflashVerifying: Bool { dflashShadow?.verifying == true }
+
+    /// One DFlash block anchored at `anchor`, `position`, for slot 0: drafts
+    /// at most `maxDrafts` (and never a token of `stopTokens`), verifies them
+    /// and returns the kept drafts followed by the target's own next token.
+    /// All but the last returned token are in the K/V afterwards; the last
+    /// is not, as after a plain decode step. `target(j)` reads the target's
+    /// token from row `j`'s output (the fused greedy head's argmax, or a
+    /// sample of the logits). With nothing to draft it is one decode step.
+    public func produceDFlashBlock(anchor: Int32, position: Int, maxDrafts: Int,
+                                   stopTokens: Set<Int32>, into logits: MTLBuffer,
+                                   target: (Int) throws -> Int32) async throws -> [Int32] {
+        try await forwardStepGate.acquire()
+        do {
+            try prefillChunkState.requireClean(operation: "produceDFlashBlock")
+            guard pendingVision == nil else {
+                throw VisionError.unsupportedPrefill("images need the chunked prefill")
+            }
+            guard let dflash = dflashShadow, dflash.verifying else {
+                throw GeneratorError.invalidGenerationConfig("DFlash verification is not on")
+            }
+            let drafts = try dflash.draftBlock(anchor: anchor, position: position,
+                                               limit: maxDrafts, stopTokens: stopTokens)
+            let rows = [anchor] + drafts
+            let (targets, kept) = try await verifyRows(rows, position: position, into: logits) { j, token in
+                j < drafts.count && token == drafts[j]
+            } target: { j in try target(j) }
+            try dflash.commitKept(range: position..<(position + kept + 1))
+            dflash.recordBlock(drafted: drafts.count, kept: kept)
+            await forwardStepGate.release()
+            return Array(drafts.prefix(kept)) + [targets[kept]]
+        } catch {
+            dflashShadow?.deferCommit = false
+            await forwardStepGate.release()
+            throw error
+        }
+    }
+
+    /// Runs `rows` at `position...` through the decode step, keeping rows
+    /// `1...n` where `n` counts the leading rows `j` whose output `keep(j, token)`
+    /// accepts, then rolls the state back to just after row `n`. Returns
+    /// every row's target token and `n`. Called with the step gate held.
+    ///
+    /// The checkpoint is taken after the first row whose output is not kept
+    /// (row `n`), unless that is the last row, which needs no rollback.
+    func verifyRows(_ rows: [Int32], position: Int, into logits: MTLBuffer,
+                    keep: (Int, Int32) -> Bool,
+                    target: (Int) throws -> Int32) async throws -> (targets: [Int32], kept: Int) {
+        precondition(!rows.isEmpty, "a block has at least its anchor row")
+        dflashShadow?.deferCommit = true
+        defer { dflashShadow?.deferCommit = false }
+        var targets: [Int32] = []
+        targets.reserveCapacity(rows.count)
+        var kept: Int?
+        var savedContext: [Int32] = []
+        for (j, token) in rows.enumerated() {
+            try await produceToken(token: token, position: position + j, slot: 0,
+                                   into: logits, emitHead: true,
+                                   outputMode: .greedyIfAvailable)
+            let out = try target(j)
+            targets.append(out)
+            guard kept == nil, !keep(j, out) else { continue }
+            kept = j
+            if j < rows.count - 1 {
+                savedContext = pleContext
+                try saveSpeculativeState()
+            }
+        }
+        let n = kept ?? rows.count - 1
+        if n < rows.count - 1 {
+            try restoreSpeculativeState(context: savedContext, keptPosition: position + n)
+        }
+        return (targets, n)
+    }
+
+    /// Copies aside what a rejected row would overwrite and cannot rewind:
+    /// the GDN state and the n-gram window. Queued after the rows before it.
+    private func saveSpeculativeState() throws {
+        guard let cb = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
+        cb.label = "dflash.checkpoint"
+        try gdnState?.encodeSpeculativeCapture(commandBuffer: cb)
+        try pleBlock?.encodeSaveWindow(commandBuffer: cb)
+        cb.commit()
+    }
+
+    /// Puts the state back to just after the row at `keptPosition`.
+    private func restoreSpeculativeState(context: [Int32], keptPosition: Int) throws {
+        guard let cb = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
+        cb.label = "dflash.rollback"
+        try gdnState?.encodeSpeculativeRestore(commandBuffer: cb)
+        try pleBlock?.encodeRestoreWindow(commandBuffer: cb)
+        cb.commit()
+        try waitForCompletion(cb)
+        if pleBlock != nil { pleContext = context }
+        try kv?.rewind(slot: 0, to: keptPosition + 1)
+        resetTransientState()
+    }
+}
