@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import sys
 import unittest
+import warnings
 
 import numpy as np
 
@@ -27,11 +29,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 def _load(name: str, path: str):
     spec = importlib.util.spec_from_file_location(name, ROOT / path)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module   # dataclasses look their module up here
     spec.loader.exec_module(module)
     return module
 
 
 ref = _load("dflash_reference", "benchmark/dflash_reference.py")
+
+# numpy 2.x on macOS raises spurious FP flags from BLAS matmul even on
+# small random float32 inputs; the tests check finiteness themselves.
+warnings.filterwarnings("ignore", message=r".* encountered in matmul")
 
 VOCAB = 64
 
@@ -114,7 +121,8 @@ class BlockTests(unittest.TestCase):
         tokens = np.array([3, 9])
         long = drafter.block_hidden(anchors, tokens, target.embed_rows, block_size=8)
         short = drafter.block_hidden(anchors, tokens, target.embed_rows, block_size=4)
-        np.testing.assert_allclose(short, long[:, :4], rtol=1e-5, atol=1e-5)
+        self.assertTrue(np.isfinite(long).all())
+        np.testing.assert_allclose(short, long[:, :4], rtol=1e-5, atol=1e-5, equal_nan=False)
 
     def test_bidirectional_shorter_block_differs(self):
         cfg = tiny_config()
