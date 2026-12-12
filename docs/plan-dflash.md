@@ -98,13 +98,13 @@ agree), a 2,048-token sliding window and "Selector: Rank 256, top-k 16".
 | `block_count` | 5 | layers |
 | `embedding_length` / `feed_forward_length` | 2048 / 6144 | dense SwiGLU MLP |
 | `head_count` / `head_count_kv` / `key_length` | 16 / 2 / 128 | GQA 8 |
-| `rope.freq_base` / `rope.dimension_count` | 1e7 / 128 | rope over all 128 dims; `dimension_sections = [64,0,0,0]`, text positions only |
+| `rope.freq_base` / `rope.dimension_count` | 1e7 / 128 | rope over all 128 dims, NeoX style (pairs `i`, `i + 64`; `config.json` `rope_is_neox_style`); `dimension_sections = [64,0,0,0]`, text positions only |
 | `block_size` | 8 | anchor + 7 draft positions |
 | `conv_kernel_size` / `conv_group_size` | 2 / 16 | 128 groups of 16 channels |
 | `selector_rank` / `selector_top_k` | 256 / 16 | candidate re-ranker |
 | `target_layers` | `[20, 24, 28, 32, 36]` | which target hidden states feed it |
 | `attention.sliding_window` | 2048 | context window over target features |
-| `attention.causal` | True | **see open question 2** |
+| `attention.causal` | True | causal inside the block (open question 2, settled) |
 | `mask_token_id` | 248077 | fills the draft positions |
 | `layer_norm_rms_epsilon` | 1e-6 | |
 
@@ -120,8 +120,8 @@ rows of 2048):
 | `selector_hidden.weight` | 256 x 2048 | selector projection |
 | `selector_predecessor.weight`, `selector_successor.weight` | 248320 x 256 each | selector codebooks (most of the file's size) |
 | `blk.N.attn_norm`, `ffn_norm` | 2048 | pre-attention / pre-MLP RMSNorm |
-| `blk.N.attn_conv_base`, `ffn_conv_base` | 2 convs x 2 taps x 2048, F32 | static conv kernel |
-| `blk.N.attn_conv_proj`, `ffn_conv_proj` | 512 x 2048 | dynamic conv kernel (4 x 128 groups) |
+| `blk.N.attn_conv_base`, `ffn_conv_base` | [side][tap][channel] = 2 x 2 x 2048, F32 | static conv kernel; side 0 convolves the sublayer input, side 1 its output |
+| `blk.N.attn_conv_proj`, `ffn_conv_proj` | 512 x 2048 | dynamic conv kernel, output laid out [side][tap][group] (2 x 2 x 128) |
 | `blk.N.attn_q` / `attn_k` / `attn_v` / `attn_output` | 2048 / 256 / 256 x 2048, 2048 x 2048 | attention |
 | `blk.N.attn_q_norm`, `attn_k_norm` | 128 | per-head norms |
 | `blk.N.ffn_gate` / `ffn_up` / `ffn_down` | 6144 x 2048, 2048 x 6144 | MLP |
@@ -129,7 +129,7 @@ rows of 2048):
 Q8_0 file: all matrices Q8_0, norms and conv bases F32. Q4_K_M file: Q4_K, with
 Q6_K for some `attn_v` and `ffn_down`; the selector codebooks are Q4_K too.
 
-### The forward pass (as warpgrid implements it)
+### The forward pass (as SGLang implements it; warpgrid agrees except the block mask)
 
 **Context path**, for every target token at position `t` once the target has
 committed it:
@@ -152,23 +152,27 @@ token, not yet in the context ring):
 2. Per layer:
    - `x = RMSNorm(r, attn_norm)`; `dyn = attn_conv_proj(x)` (512 per token)
    - `xc = conv(x, base[0], dyn[0:256])`, a 2-tap conv along block positions:
-     `out[t] = (base0[d] + dyn0[t,g]) * x[t] + (base1[d] + dyn1[t,g]) * x[t-1]`,
-     `x[-1] = 0`, `g = d / 16`
+     `out[t] = (base[0][0][d] + dyn[t][0*128+g]) * x[t]
+             + (base[0][1][d] + dyn[t][1*128+g]) * x[t-1]`,
+     `x[-1] = 0` (the tap never reaches across a block), `g = d / 16`
    - `q, k, v` from `xc`; `q_norm`/`k_norm` per head; rope at `p+i`
-   - attention: each block query attends to ring keys `[max(0, p+i+1-2048), p)`
-     plus the block's own keys (warpgrid: **all** block positions; open
-     question 2)
+   - attention (scale `128^-0.5`, GQA: q head `h` reads kv head `h / 8`):
+     block query `i` attends to ring keys `[max(0, p+i-2047), p)` plus block
+     keys `p … p+i`, **causal** (warpgrid lets every block position see every
+     other, which the reference does not)
    - `o = attn_output(attn)`; `oc = conv(o, base[1], dyn[256:512])` (same `dyn`)
    - `r += oc`; `x = RMSNorm(r, ffn_norm)`
    - the same shape for the MLP: `dyn2 = ffn_conv_proj(x)`, conv, SwiGLU,
      `ffn_down`, second conv, `r += …`
 3. Positions 1…B-1: `RMSNorm(r, output_norm)` → target LM head → top-16.
-   Warpgrid uses a 64K-row head: target rows `0 … 65,279` plus the specials
-   from 248,044 up.
-4. Selector, on the CPU: `h = selector_hidden(x_i)` (256); for each of the 16
-   candidates `c`, `score = logit(c) + Σ_r pred[prev][r] · h[r] · succ[c][r]`;
-   the draft is the argmax, and becomes `prev` for the next position. The draft
-   distribution is one-hot.
+   The reference uses the full head; warpgrid uses a 64K-row head (target rows
+   `0 … 65,279` plus the specials from 248,044 up).
+4. Selector: `h = selector_hidden(x_i)` (256); for each of the 16 candidates
+   `c`, `score = logit(c) + Σ_r pred[prev][r] · h[r] · succ[c][r]`, where
+   `prev` is the anchor for the first draft and the previous slot's chosen
+   candidate after it. Greedy: the argmax, giving a one-hot draft. At
+   temperature `T > 0` SGLang samples each step from `softmax(score / T)`
+   and passes those rows on as `q` (open question 4).
 
 **Bytes a draft pass reads** (*estimate*): ~250 MB of drafter matrices at
 8 bits, plus 134 MB for the 64K head rows (508 MB for the full head), plus a few
@@ -177,46 +181,104 @@ are small (`fc` plus 10 projections per accepted token).
 
 ## Open questions, to settle before or during phase 1
 
-1. **Tap convention.** Both sources agree on the layers. Confirm against
-   RadixArk's modeling code that the tap is the hyper-connection read output
-   (the attention input), not the layer's output streams averaged. Warpgrid
-   keeps the averaged variant as `df2_tap_mode = 0` and defaults to the read
-   output. A wrong tap shows only as low acceptance.
-2. **Causal or bidirectional inside the block.** The GGUF says
-   `attention.causal = True` and the card says "causal GQA layers"; warpgrid's
-   `dflash2_block_attn_kernel` lets every block position see every other. The
-   conv is causal along the block either way. Read the SGLang build; build both
-   behind a switch; shadow-mode acceptance decides if the code is unclear.
+Questions 1, 2, 4 and 7 were settled from SGLang's source on 2026-12-12
+(question 8 says which source).
+
+1. **Tap convention. Settled: the attention input, after the gated
+   hyper-connection read.** SGLang (`models/qwen4_exp.py`,
+   `_prepare_attn_stage`) captures `attn_boundary.prepare(...)`'s output,
+   the gated read that "normalize[s] the streams itself" (Qwen4 layers have
+   no separate `input_layernorm`), at the start of layer `id + 1` for each
+   `target_layer_ids` entry `[19, 23, 27, 31, 35]`
+   (`qwen3_5_text.py`, `set_dflash_layers_to_capture`), so layers 20, 24, 28,
+   32 and 36: what the GGUF's `target_layers` says. In Stowaway that is the
+   attention sublayer's `blockInput`, the buffer decode dumps as
+   `L{L}_attn_in`. All five are GDN layers (full attention is `L % 4 == 3`).
+   fc's input is the five taps concatenated in layer order.
+2. **Causal or bidirectional inside the block. Settled: causal.** RadixArk's
+   `config.json` has `"is_causal": true` and every `layer_types` entry is
+   `"sliding_attention"`, which SGLang maps to `AttentionType.DECODER`
+   (`dflash.py`, `_get_dflash_layer_attention_params`); the GGUF and the card
+   agree. Warpgrid's all-to-all `dflash2_block_attn_kernel` does not match
+   the reference. The window is HF's: a query at position `q` sees keys
+   `q - 2047 … q` (`get_dflash_attention_sliding_window_size` stores
+   `sliding_window - 1`), so ring keys `[max(0, p+i-2047), p)` plus block keys
+   `p … p+i`. The conv is causal and never crosses a block (`position mod
+   block_size >= tap`). Keep `TINYTITAN_DFLASH_BLOCK_ATTN` only as a
+   diagnostic.
 3. **The 64K head** is warpgrid's shortcut, not the reference. Use the full
    head in the numpy reference and measure the acceptance cost of 64K. Measure
    a third option beside it: coastline-mlx's prompt-adaptive shortlist (the
    first 32K rows, the special tokens, and the 16-row tiles of every token in
    the prompt and output so far; `build_draft_shortlist_tiles` in its
    `mtp.py`). A narrower head costs only acceptance, never output.
-4. **Selector inputs.** Warpgrid ignores its `DFlash2SelectParams`. Check
-   whether the reference applies temperature or other settings to selection.
+4. **Selector inputs. Settled, and it changes phase 6.** SGLang
+   (`dflash.py`, `CandidateSelector`, `DFlash2DraftModel.compute_candidates`;
+   `dflash_worker_v2.py`, `_selector_lattice`):
+   - Rows 1…B-1 of the drafter's final-normed output go through the
+     **full** target LM head; the top 16 per row are the candidates, their raw
+     logits the unary scores (`logit_scale` / `output_multiplier` 1.0, no
+     softcap).
+   - `h = selector_hidden(row)` (rank 256). Edge score for slot `e`,
+     predecessor candidate `p`, candidate `c`:
+     `unary[e][c] + Σ_r pred[prev(e,p)][r] · h_e[r] · succ[cand[e][c]][r]`,
+     where `prev(0, ·)` is the anchor token and `prev(e, p) = cand[e-1][p]`.
+     `pred` is `selector_predecessor`, `succ` is `selector_successor`.
+   - The walk: greedy rows take the argmax at each step, following the chosen
+     predecessor. **At temperature > 0 the path is sampled**: slot 0 from
+     `softmax(score[0, ·, ·] / T)`, then each transition from
+     `softmax(score[e, chosen, ·] / T)`, with the request's temperature and no
+     top-p or top-k, and the realized rows are returned as the draft
+     distribution `q` for verification (`sample_path`). Sampling is on by
+     default (`_selector_sampling_enabled = not _is_npu`).
+   - Verification then uses `q`: token-wise rejection sampling, or block
+     verification when `--speculative-use-block-verification` is set, as
+     every Qwen4 DFlash2 recipe in SGLang's cookbook does. SGLang's own
+     comment: for a greedy (point-mass) draft "token-wise verification already
+     accepts every prefix with its target probability" and block
+     verification changes nothing. RadixArk's T = 1.0 acceptance (4.35
+     tokens a step) is measured that way, with sampled drafts, so this
+     plan's argmax-draft rule should be expected to accept less at T > 0.
+     Phase 6 now weighs the two (see there).
+   - SGLang also trims verification by confidence: `DSparkVerifyPlanner`
+     with an `OnlineAcceptanceEstimator`, a per-position logistic model
+     `p_k = sigmoid(slope · logit(q_max_k) + intercept_k)` refitted on verify
+     outcomes while serving. The feature is the row's maximum `q`, never the
+     drawn token's probability, which "would select on the proposal and bias
+     the output". For argmax drafts any cut is lossless.
 5. **Q8_0 or Q4_K_M.** Stowaway converts GGUF residents to 8-bit affine on
    import, so the Q4 file would not save memory without a 4-bit path. Start
    from Q8_0 (near-lossless requantization); compare Q4 acceptance later.
 6. **Images.** The drafter ropes 1-D text positions. Qwen4 image prompts use
    interleaved mRoPE in the target. Disable DFlash for requests with images
    until checked.
-7. **k = 3 against k = 7 (block_size 8), at temperature > 0.** The drafter was
-   trained and is served at block 8 (anchor + 7); RadixArk publishes no
-   shorter setting and no acceptance by position. Before k is locked:
-   - Read in the SGLang build how a shorter draft is handled: does it run the
-     8-position block and verify a prefix, or build a shorter block? With
-     causal block attention the two give the same first k drafts; with
-     bidirectional attention a shorter block changes them (positions see
-     fewer mask tokens) and is off the training distribution.
-   - Default to drafting the full block of 8, as trained, and choosing the
-     **verify** length separately. The draft pass is weight-bound, so 8
-     positions cost about what 4 do; k then becomes purely a verify-cost
-     choice, which the union table and the cost model price.
+7. **k = 3 against k = 7 (block_size 8), at temperature > 0. Partly
+   settled.** SGLang serves shorter blocks: `--speculative-num-draft-tokens`
+   overrides the checkpoint's `block_size`, and `set_block_size` passes it to
+   the convolutions. With causal attention and a conv that only looks back
+   (question 2), a block of `k + 1` gives exactly the first `k` drafts of the
+   block of 8, so the two ways of drafting are the same and nothing is off
+   the training distribution. What stays open is the cost side, plus
+   acceptance by position at T > 0:
+   - Draft the full block of 8 (the pass is weight-bound, so 8 positions cost
+     about what 4 do) and choose the **verify** length separately: fixed k,
+     or a confidence cut as in question 4. k is then purely a verify-cost
+     choice, priced by the union table and the cost model.
    - Measure per-position acceptance for k = 3 and k = 7 in shadow mode at
      temperature 0, at 0.6 (the server's default) and at 1.0 (RadixArk's
      published setting, with top-p 0.95 and top-k 20, to check against the
-     card's 4.35), so the choice is made at the temperature users run.
+     card's 4.35), for argmax drafts and for sampled drafts (phase 6).
+8. **Which SGLang.** The card names `radixark/sglang-day0-qwen4` at
+   `e5465283`; that is not a public GitHub repo, and `e5465283` is not in
+   `sgl-project/sglang` (probably a Docker image tag). The answers above are
+   from public `sgl-project/sglang` `main` as of 2026-12-12 (`9759145`).
+   RadixArk's `config.json` records its export for SGLang `c19e9c7d`
+   (2026-11-23). At that commit the drafter code (conv, edge scores, path
+   walk, attention type) is the same as on `main`, but Qwen4 captured no aux
+   hidden states at all: the tap above arrived with `0f853ba64` (2026-12-09,
+   PR #55681), "split out of #55182 (Qwen4 day-0 support)", which captures
+   "the attention-stage input of selected layers". So the tap is the day-0
+   build's, not an inference.
 
 ## Where it plugs into Stowaway
 
@@ -240,7 +302,8 @@ Switches (proposed): `TINYTITAN_DFLASH=0|1`, `TINYTITAN_DFLASH_K` (verify
 length; the default, 3 for now, is set at the go/no-go by open question 7),
 `TINYTITAN_DFLASH_MIN_CONF` (optional confidence cut on the verify length),
 `TINYTITAN_DFLASH_SHADOW=1`, `TINYTITAN_DFLASH_HOT_VOCAB`,
-`TINYTITAN_DFLASH_BLOCK_ATTN=bidirectional|causal`.
+`TINYTITAN_DFLASH_BLOCK_ATTN=bidirectional|causal` (diagnostic only: the
+reference is causal).
 
 ## Phases
 
@@ -251,14 +314,38 @@ here runs beside a serving model. Each phase ends in a commit on `dflash`.
 hashed; header read.
 
 **1. Offline groundwork.** No Swift changes.
-- Read the SGLang build's DFlash2 code (`radixark/sglang-day0-qwen4` at
-  `e5465283`) for open questions 1, 2, 4 and 7.
-- `benchmark/dflash_reference.py`: a numpy drafter that reads the GGUF (Q8_0
-  dequantizes simply) and takes taps from a `TINYTITAN_ACT_DUMP` run. This is
-  the reference the Metal drafter is checked against.
+- Read SGLang's DFlash2 code for open questions 1, 2, 4 and 7. **Done
+  2026-12-12** (the answers are in the questions; question 8 says which
+  SGLang).
+- `benchmark/dflash_reference.py`: a numpy drafter that reads the GGUF and
+  takes taps from a `TINYTITAN_ACT_DUMP` run. This is the reference the Metal
+  drafter is checked against. **Written 2026-12-12, not yet run.** The dump
+  it needs (one CLI run, greedy, machine free):
+
+      TINYTITAN_ACT_DUMP=<dir> TINYTITAN_ACT_DUMP_LAYERS=36 \
+      TINYTITAN_ACT_DUMP_POSITIONS=<prompt + generated tokens> \
+      TINYTITAN_SEQUENTIAL_PREFILL=1 \
+      .build/release/TinyTitanCLI --model <Qwen4 install> \
+        --prompt "$(cat <prompt file>)" --temperature 0 --max-new <n>
+
+  `--temperature 0` because the CLI otherwise takes the family's sampling,
+  and greedy generated tokens are what acceptance is scored against.
+  `TINYTITAN_SEQUENTIAL_PREFILL=1` sends the prompt through the decode step,
+  the only path that dumps `L{L}_attn_in` for GDN layers (the prefill dump
+  `L{L}_in` covers full-attention layers only); `ACT_DUMP_LAYERS=36` reaches
+  the deepest tap. Each position writes ~40 layers of stage dumps plus a
+  0.5 MB `logits.f16` where the head runs, so keep the run to a few hundred
+  tokens.
 - `benchmark/route_union.py`: from one `TINYTITAN_ROUTE_TRACE` run (document
   and code prompts), the distinct experts per layer for windows of 2-5 tokens,
   and how many are cached at 80, 88 and 96 slots. This prices verification.
+  **Written 2026-12-12, not yet run.** The trace is plain text, `position
+  layer e0 … e7`, before HotRod stand-ins, prefill and decode both; it holds
+  no residency, so the script replays the slot cache's own policy (LFU, LRU
+  ties, empty slots first, counts reset at the prefill-to-decode switch;
+  `PreadExpertStreamer.shouldEvictSlot`). `TINYTITAN_PREFETCH_TRACE` records
+  real residency before each decode plan; given one, the script checks its
+  replay against it.
 - *Exit:* questions answered or switch-gated; reference drafts for one dumped
   prompt; the union table.
 
@@ -345,6 +432,21 @@ removed and renormalized, which is what coastline-mlx's general residual
   on; a unit test on synthetic logits with the marginal computed exactly, as
   coastline-mlx's `test_stochastic_shortlist_rejection_exact_marginal` does,
   for the unseeded path; HotRod-entry speed at the default sampling.
+
+**The alternative, from the reference (open question 4).** SGLang samples
+the draft path at the request's temperature and verifies against that `q`,
+with block verification in every Qwen4 recipe. That accepts more at T > 0:
+token-wise, the chance of accepting a draft is `Σ_x min(p(x), q(x))` instead
+of `p(argmax)`, and block verification adds to that. It costs two things this
+plan values. Sampled output is then distribution-exact only, not
+byte-identical under a seed, because the draft consumes randomness and the
+rejection residual `(p - q)+` is a new distribution. And it needs real
+probability code: the target's filtered distribution per row, the residual,
+and the block rule. Phase 3's shadow mode logs both, so the choice is made on
+numbers: per draft position, `p(argmax draft)` (argmax drafts) and
+`Σ min(p, q_T)` (sampled drafts, token-wise) at T = 0.6 and 1.0. If the
+sampled arm wins by enough to matter, it becomes phase 6b, behind its own
+switch, with the identity bar replaced by the exact-marginal test.
 
 **7. Integration.** Memory planner; the drafter's rings stored in prompt-cache
 snapshots (~10 MiB; without it a restored conversation drafts with no context
