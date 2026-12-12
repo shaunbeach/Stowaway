@@ -335,7 +335,13 @@ hashed; header read.
   `L{L}_in` covers full-attention layers only); `ACT_DUMP_LAYERS=36` reaches
   the deepest tap. Each position writes ~40 layers of stage dumps plus a
   0.5 MB `logits.f16` where the head runs, so keep the run to a few hundred
-  tokens.
+  tokens. Then `python3 benchmark/dflash_reference.py --dump <dir> --target
+  <Qwen4 install> --prompt-tokens <prompt length> --json <out>`: greedy
+  acceptance and tokens a pass for k = 1…7, full head vs 64K vs shortlist,
+  selector vs plain top-1, split prompt / generated; with `logits.f16`
+  present, `p(argmax)` and `Σ min(p, q_T)` at T 0.6 and 1.0;
+  `--trace-anchor P` saves one block's intermediates for phase 3.
+  Model-free tests: `test_dflash_reference`.
 - `benchmark/route_union.py`: from one `TINYTITAN_ROUTE_TRACE` run (document
   and code prompts), the distinct experts per layer for windows of 2-5 tokens,
   and how many are cached at 80, 88 and 96 slots. This prices verification.
@@ -345,7 +351,12 @@ hashed; header read.
   ties, empty slots first, counts reset at the prefill-to-decode switch;
   `PreadExpertStreamer.shouldEvictSlot`). `TINYTITAN_PREFETCH_TRACE` records
   real residency before each decode plan; given one, the script checks its
-  replay against it.
+  replay against it (HotRod off: that trace records experts after
+  stand-ins). Run: `python3 benchmark/route_union.py <trace> --manifest
+  <install>/manifest.json [--emit <tokens a pass>] [--prefetch-trace <f>]
+  --json <out>`. Verify passes reuse the real next tokens' routing for every
+  row, so `--emit` below N prices rejected rows only approximately.
+  Model-free tests: `test_route_union`.
 - *Exit:* questions answered or switch-gated; reference drafts for one dumped
   prompt; the union table.
 
