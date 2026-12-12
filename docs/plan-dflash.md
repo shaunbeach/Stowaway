@@ -1,9 +1,10 @@
 # Plan: DFlash2 speculative decoding for Qwen4 35B-A3B
 
-**Status: proposed, 2026-12-10. Nothing is built.** Branch `dflash`, worktree
-`~/Documents/Stowaway_dflash`. This is the plan for review; every number marked
-*estimate* is arithmetic from measurements elsewhere, not a measurement of this
-feature.
+**Status: proposed 2026-12-10, revised 2026-12-12 after a code review against
+coastline-mlx and the RadixArk and Unsloth pages. Nothing is built.** Branch
+`dflash`, worktree `~/Documents/Stowaway_dflash`. This is the plan for review;
+every number marked *estimate* is arithmetic from measurements elsewhere, not a
+measurement of this feature.
 
 ## Why try speculation again
 
@@ -30,18 +31,31 @@ DFlash2 is a better draft source here than Qwen4's own MTP layer:
 
 | | DFlash2 | Qwen4 MTP layer |
 |---|---|---|
-| Size | 240 MB (Q4_K_M) / 431 MB (Q8_0) | 1.58-3.76 GB standalone; also built into every Unsloth quant |
+| Size | 240 MB (Q4_K_M) / 431 MB (Q8_0) | built into every Unsloth quant as `blk.40` (0.49-0.92 GB by quant; `GGUFQwen4ExpMap` skips it); 1.58-3.76 GB as the optional standalone `MTP/mtp-*.gguf` |
 | Drafting k tokens | one pass of a 5-layer dense model over the block | k sequential passes, each with 256-expert routing and a CPU round trip |
 | LM head reads a pass | one, over 64K rows (warpgrid) or all 248K | k full-vocabulary reads, ~5.3 ms each here |
-| Reported acceptance | 77% at k=5, greedy (warpgrid, DGX Spark) | 0.85 / 0.68 / 0.54 at k=3, greedy (Unsloth, B200) |
+| Reported acceptance | RadixArk, block 8 (anchor + 7): 4.66 tokens a verify step greedy, 4.35 at T=1.0 (six benchmarks pooled; MT-Bench 3.01 / 2.79); warpgrid 77% at k=5, greedy | Unsloth docs: "about 0.89 at `--spec-draft-n-max 1`, 0.68 at 2 and 0.48-0.51 at 3", 1.3x in llama.cpp, depth 2 recommended, 3 and 4 slower |
+
+RadixArk's "acceptance length" is output tokens divided by verification steps,
+so it includes the bonus token. Unsloth's figures are not labelled per-position
+or cumulative; read as an average acceptance rate at each depth setting, they
+are not the cumulative profile the cost model needs.
+
+Unsloth updated the MTP weights after release and ships `MTP/graft_mtp.py`,
+which splices the new `blk.40.*` bytes into GGUFs already downloaded (it changes
+no draft settings). Stowaway's installs do not carry `blk.40` and keep the
+n-gram table in their own `ngram_table.bin`, so grafting a source GGUF changes
+nothing installed. It matters only if the MTP path is ever revisited.
 
 ## The bar
 
 - Greedy output with DFlash on is **byte-identical** to DFlash off (HotRod
   off), on the qwen4-4 golden and on multi-chunk prompts. Verification decides
   every token, so the drafter's own precision affects only acceptance.
-- Sampled output is distribution-exact (the standard accept/resample rule), not
-  byte-identical.
+- Sampled output is distribution-exact. With a fixed request `seed` it is also
+  **byte-identical** to DFlash off: phase 6's rule samples each verify row with
+  the existing sampler, whose randomness is keyed by position, so every
+  emitted token is the one non-speculative decode would have drawn.
 - A speedup is reported per AGENTS.md's protocol on the client entries
   (Vision, Coder, Chat, Precise). Gains are expected on the HotRod entries
   only; see Risks.
@@ -63,6 +77,15 @@ revision `162f0a55c9d0649a91eaf7d4514df15f6c5c95c8`, "converted to GGUF and
 quantized; they were not otherwise modified". That is the drafter warpgrid
 runs (`src/models/qwen4/metal/model.mm`, `draft_tokens`,
 `commit_dspark_context`), which is the working reference for everything below.
+
+RadixArk's Hugging Face repo holds only `config.json`, `model.safetensors`, the
+card and the license: **no modeling code**. Its card serves the drafter through
+SGLang with `--trust-remote-code`, build `radixark/sglang-day0-qwen4` at
+`e5465283`, `--speculative-dflash-block-size 8`. That SGLang build is the
+authoritative reference for open questions 1, 2, 4 and 7. The card itself says
+"5 causal GQA layers", "Auxiliary target layers: `[19, 23, 27, 31, 35]`"
+(0-based; the GGUF's `[20, 24, 28, 32, 36]` and warpgrid's `l - 1` convention
+agree), a 2,048-token sliding window and "Selector: Rank 256, top-k 16".
 
 ## What the drafter is
 
@@ -160,12 +183,16 @@ are small (`fc` plus 10 projections per accepted token).
    keeps the averaged variant as `df2_tap_mode = 0` and defaults to the read
    output. A wrong tap shows only as low acceptance.
 2. **Causal or bidirectional inside the block.** The GGUF says
-   `attention.causal = True`; warpgrid's `dflash2_block_attn_kernel` lets every
-   block position see every other. The conv is causal along the block either
-   way. Read RadixArk's code; build both behind a switch; shadow-mode acceptance
-   decides if the code is unclear.
+   `attention.causal = True` and the card says "causal GQA layers"; warpgrid's
+   `dflash2_block_attn_kernel` lets every block position see every other. The
+   conv is causal along the block either way. Read the SGLang build; build both
+   behind a switch; shadow-mode acceptance decides if the code is unclear.
 3. **The 64K head** is warpgrid's shortcut, not the reference. Use the full
-   head in the numpy reference and measure the acceptance cost of 64K.
+   head in the numpy reference and measure the acceptance cost of 64K. Measure
+   a third option beside it: coastline-mlx's prompt-adaptive shortlist (the
+   first 32K rows, the special tokens, and the 16-row tiles of every token in
+   the prompt and output so far; `build_draft_shortlist_tiles` in its
+   `mtp.py`). A narrower head costs only acceptance, never output.
 4. **Selector inputs.** Warpgrid ignores its `DFlash2SelectParams`. Check
    whether the reference applies temperature or other settings to selection.
 5. **Q8_0 or Q4_K_M.** Stowaway converts GGUF residents to 8-bit affine on
@@ -174,6 +201,22 @@ are small (`fc` plus 10 projections per accepted token).
 6. **Images.** The drafter ropes 1-D text positions. Qwen4 image prompts use
    interleaved mRoPE in the target. Disable DFlash for requests with images
    until checked.
+7. **k = 3 against k = 7 (block_size 8), at temperature > 0.** The drafter was
+   trained and is served at block 8 (anchor + 7); RadixArk publishes no
+   shorter setting and no acceptance by position. Before k is locked:
+   - Read in the SGLang build how a shorter draft is handled: does it run the
+     8-position block and verify a prefix, or build a shorter block? With
+     causal block attention the two give the same first k drafts; with
+     bidirectional attention a shorter block changes them (positions see
+     fewer mask tokens) and is off the training distribution.
+   - Default to drafting the full block of 8, as trained, and choosing the
+     **verify** length separately. The draft pass is weight-bound, so 8
+     positions cost about what 4 do; k then becomes purely a verify-cost
+     choice, which the union table and the cost model price.
+   - Measure per-position acceptance for k = 3 and k = 7 in shadow mode at
+     temperature 0, at 0.6 (the server's default) and at 1.0 (RadixArk's
+     published setting, with top-p 0.95 and top-k 20, to check against the
+     card's 4.35), so the choice is made at the temperature users run.
 
 ## Where it plugs into Stowaway
 
@@ -181,19 +224,22 @@ are small (`fc` plus 10 projections per accepted token).
 |---|---|---|
 | Import | `GGUFSnapshotConverter` dispatches by architecture; `GGUFQwen4ExpMap` skips the MTP block | New `GGUFDFlashMap` for `general.architecture = dflash`; drafter installed as its own model directory with `TinyTitanRepack --input-gguf` |
 | Family and checks | `.qwen36MTP`, `.qwen38flashMTP` drafts; shape checks in `Model+Loading.swift` (`case .qwen36MTP`, ~line 463) | New family `.qwen4DFlash` with its own checks |
-| Catalogue and session | `ModelCatalog.swift:242` marks drafts "served only beside its target"; `ModelSessionPlan` carries `mtpModelDirectory`, `mtpMemoryMiB` | Same for the DFlash drafter, generalized to "draft model" |
+| Catalogue and session | `TinyTitanServer/Core/ModelCatalog.swift:246` marks drafts "served only beside its target"; `ModelSessionPlan` carries `mtpModelDirectory`, `mtpMemoryMiB` | Same for the DFlash drafter, generalized to "draft model" |
 | Taps | Decode HC read: `RealForwardRunner+Residual.swift:100`; prefill `encodeReadRows`: `:287` | When the sublayer is attention and the layer is a tap, copy `blockInput` rows into a `[5, rows, 2048]` buffer |
 | Drafter runtime | none | New `DFlashDrafter`: weights, 5 rings (5 x 2048 x 256 x 2 x 2 B = 10 MiB at fp16), context commit, draft pass. New `dflash.metal` (conv, block attention, ring store, tap concat, top-16) with a Swift wrapper; reuses the 8-bit GEMV/GEMM, RMSNorm, rope, SwiGLU and embedding kernels |
 | Verify | `verifyGreedyPair` (`RealForwardRunner+MTP.swift:103`) runs exactly 2 rows; `executePrefillChunk` refuses `snapshotGDNAfterFirstToken` unless `tokens.count == 2` (`RealForwardRunner+Prefill.swift:331`) | `verifyGreedy(tokens:)` for N ≤ 5: a GDN snapshot after every row but the last, restore to any row |
-| GDN state | one speculative copy (`GDNStateManager.encodeSpeculativeRestore`, line 269) | N-1 copies: 60 MiB each in fp32 across 30 layers. bf16 would halve that but break identity |
+| GDN state | one speculative copy, written inside the delta kernel after row 0 (`gdn.metal`, `checkpointEnabled && t == 0u`) and copied back on rejection (`GDNStateManager.encodeSpeculativeRestore`, line 269) | N-1 copies, still written inside the kernel (`t < N - 1`, a snapshot stride): 60 MiB each in fp32 across 30 layers (32 x 128 x 128 x 4 B a layer). bf16 would halve that but break identity. Rollback picks the live copy by slot index, since state is already bound by (buffer, offset), so there is no 60 MiB copy back. The conv tail can be rebuilt from the old tail plus the pass's kept input rows instead of being saved per row |
+| n-gram rows | read asynchronously one token ahead (`startPLEGather`, 16 rows a token) | The draft tokens' rows are known once the draft pass ends: read all N rows' rows then, overlapped with the end of drafting (~64 rows, ~1 ms at the SSD's ~58k rows/s) |
 | Other carried state | `rewindPLE(acceptedRows:passRows:)` is general; `KVCacheManager.rewind(to:)` is general | Check the QSA indexer: a 4-token pooled block closed inside a partly rejected pass must be recomputed; the current comment relies on the replacing row, which holds for 2 rows |
 | Expert plan | the pair schedule needs `slots >= 2 * topK` | Plan the union of N rows; need `slots >= N * topK` (40 at N=5; every entry has 80+) |
 | Loop | `StreamingMTP` (`produce`, `advance`): greedy only (`config.isPureGreedy`, `RawCompletion.swift:91`) | A `StreamingDFlash` producer: draft k, verify k+1, accept prefix, rollback, commit context |
 | Memory | elastic slots already off beside a draft | Count drafter weights, rings and GDN snapshots in the `--ram` plan |
 | Timings | `GenerationTimings` has MTP drafted/accepted | Reuse; add per-position acceptance and the verify union |
 
-Switches (proposed): `TINYTITAN_DFLASH=0|1`, `TINYTITAN_DFLASH_K` (draft
-length, default 3), `TINYTITAN_DFLASH_SHADOW=1`, `TINYTITAN_DFLASH_HOT_VOCAB`,
+Switches (proposed): `TINYTITAN_DFLASH=0|1`, `TINYTITAN_DFLASH_K` (verify
+length; the default, 3 for now, is set at the go/no-go by open question 7),
+`TINYTITAN_DFLASH_MIN_CONF` (optional confidence cut on the verify length),
+`TINYTITAN_DFLASH_SHADOW=1`, `TINYTITAN_DFLASH_HOT_VOCAB`,
 `TINYTITAN_DFLASH_BLOCK_ATTN=bidirectional|causal`.
 
 ## Phases
@@ -205,7 +251,8 @@ here runs beside a serving model. Each phase ends in a commit on `dflash`.
 hashed; header read.
 
 **1. Offline groundwork.** No Swift changes.
-- Read RadixArk's modeling code for open questions 1, 2 and 4.
+- Read the SGLang build's DFlash2 code (`radixark/sglang-day0-qwen4` at
+  `e5465283`) for open questions 1, 2, 4 and 7.
 - `benchmark/dflash_reference.py`: a numpy drafter that reads the GGUF (Q8_0
   dequantizes simply) and takes taps from a `TINYTITAN_ACT_DUMP` run. This is
   the reference the Metal drafter is checked against.
@@ -225,18 +272,39 @@ hashed; header read.
   last 2048 tokens); draft pass; selector.
 - Shadow mode: the drafter proposes, the target decodes as today, and the
   server logs what verification would have accepted. Output is untouched.
+  Per draft position it logs: whether the draft matched; the target's
+  probability of the draft under the request's sampler; the drafter's own
+  confidence (softmax over its 16 candidate scores); and the same for the 64K
+  head and the shortlist (open question 3). Confidence is for a verify cut:
+  verify cost grows with the union of N rows' experts, so stopping the block
+  where confidence drops (coastline-mlx's `dynamic_mode`) may beat a fixed k.
 - *Exit:* Metal drafts match the numpy reference on dumped taps (same top-1,
-  logits within tolerance); per-position acceptance on cold and warm document
-  and the code prompt, HotRod off and 0.05; the cost of shadow mode per token.
+  logits within tolerance); per-position acceptance for k = 3 and k = 7 at
+  temperature 0, 0.6 and 1.0 (open question 7) on cold and warm document and
+  the code prompt, HotRod off and 0.05; acceptance against a confidence cut;
+  the cost of shadow mode per token.
 - **Go/no-go.** Put acceptance and the union table into the cost model below.
   Continue only if the projected gain on the Coder and Vision entries clears a
   threshold agreed with the maintainer (suggested +15%).
 
-**4. Verification, simple path.** Widen the pair verify to N rows through the
-existing prefill path; greedy accept; rollback.
+**4. Verification bookkeeping.** The accept/rollback loop, proved against
+plain decode. The prefill path cannot be the oracle: its kernels sum in a
+different order from decode's, and the Qwen3.8 pair verify through it
+diverged from scalar decode at character 553
+(`docs/qwen38-speculation-and-compression-verdict.md`). So this phase verifies
+the N rows **sequentially with the decode kernels**: run every row whatever the
+drafts, save the GDN state after each, then accept and roll back. The numerics
+are decode's by construction, so any mismatch is a bookkeeping bug.
+- Covers: GDN slot-index rollback and conv tail, `KVCacheManager.rewind`,
+  `rewindPLE`, the QSA indexer's pooled blocks across a partly rejected pass,
+  the sampler's penalty history, timings.
+- A unit test on the synthetic Qwen4 (no model loaded), after coastline-mlx's
+  `test_exact_gdn_and_kv_rollback_parity` but bitwise: verify a block of 5, roll
+  back to n for each n in 0...4, and require state and the next token's logits
+  to equal n + 1 sequential decode steps exactly.
 - *Exit:* byte-identical greedy output with DFlash on and off (HotRod off) on
-  the qwen4-4 golden, the 8k/12k-token prompts and a 20k+ multi-chunk prompt;
-  speed measured. Expected flat or slower, as the M3 pair verify was.
+  the qwen4-4 golden, the 8k/12k-token prompts and a 20k+ multi-chunk prompt.
+  Slower than off by design; speed is phase 5's job.
 
 **5. Verification, fast path.** Decode-style kernels for N ≤ 5 rows, each
 reading weights once:
@@ -244,22 +312,39 @@ reading weights once:
 - the GGUF expert kernels for every format the installs use (Q4_K, Q5_K, Q6_K
   and IQ4_XS for Q4; IQ3_S, IQ4_XS and Q4_K for Q3), with experts de-duplicated across
   rows (warpgrid's `qwen4_moe_nvfp4_gate_up_dedup_kernel` is the pattern);
-- GDN: N sequential steps in one dispatch, writing the per-step snapshots;
+- GDN: N sequential steps in one dispatch, writing the per-step snapshots from
+  registers (the existing row-0 checkpoint generalized; coastline-mlx's
+  `fused_gated_delta_with_snapshots` is the same pattern, though checked only
+  to 1e-5);
 - QSA/attention for N queries; the LM head over N rows;
 - host: one command buffer chain and one cache plan a pass.
 
 Each row must sum in the same order as the decode kernel, or identity is lost.
 - *Exit:* identity as in phase 4; speed by the protocol against DFlash off.
 
-**6. Sampling.** One-hot drafts make the rule simple. For each draft position,
-build the target's filtered distribution exactly as the sampler would
-(temperature, top-p, top-k, min-p, presence penalty updated over the tokens
-accepted so far, reasoning budget). Accept with probability `p(draft)`;
-otherwise sample from `p` with the draft removed and renormalized. After k
-accepts, sample the bonus token from the last row.
-- *Exit:* a unit test, over many seeds and synthetic logits, that emitted
-  tokens follow the target sampler's distribution; HotRod-entry speed at the
-  server's default sampling.
+**6. Sampling.** Drafts are one-hot, so no new probability code is needed:
+**sample each verify row with the existing sampler and accept while the
+sampled token equals the draft**; the first mismatch is emitted as the
+correction, and if every draft matches, the last row's sample is the bonus
+token. With a one-hot draft `d` this is exactly the Leviathan/Chen rule:
+acceptance has probability `p(d)`, and on rejection the token is `p` with `d`
+removed and renormalized, which is what coastline-mlx's general residual
+`(p - q)+` reduces to.
+- The sampler keys its randomness by position (`Sampler.seedFor(config:position:)`,
+  `lmhead_gumbel_for(seed, position, row)`), so row `i` must be sampled at
+  position `p + i`. Then, with a fixed seed, each emitted token is the one
+  DFlash off would emit, given bit-identical logits (phase 5).
+- Row `i`'s penalty history assumes drafts `1 … i-1` were accepted (it is used
+  only if they were); rollback drops the rejected rows from it.
+- The reasoning budget: a pass stops at the row where the budget forces its
+  message.
+- All N samples go in the pass's command buffer; the prefix is taken on the
+  CPU.
+- *Exit:* the seeded identity check (same seed, DFlash on and off, identical
+  bytes, HotRod off) at the server's default sampling with presence penalty
+  on; a unit test on synthetic logits with the marginal computed exactly, as
+  coastline-mlx's `test_stochastic_shortlist_rejection_exact_marginal` does,
+  for the unseeded path; HotRod-entry speed at the default sampling.
 
 **7. Integration.** Memory planner; the drafter's rings stored in prompt-cache
 snapshots (~10 MiB; without it a restored conversation drafts with no context
@@ -271,7 +356,13 @@ section; goldens for every family unchanged with DFlash off.
 Per target pass, verifying N = k + 1 rows:
 
     t_pass ≈ t_draft + t_resident·f(N) + t_routed·U(N) + t_idle + t_host
+             + t_snap(N) + t_ngram(N)
     tokens per pass = 1 + Σ_{i=1..k} P(first i drafts accepted)
+
+`P(first i accepted)` is cumulative: a per-position rate profile `a_1, a_2, …`
+gives `a_1`, `a_1·a_2`, …. `t_snap(N)` writes (N-1) x 60 MiB of GDN state, about
+1.5-2 ms at N = 4 (*estimate*); `t_ngram` is ~1 ms of SSD reads that should
+overlap the draft pass and so mostly cost nothing.
 
 From `docs/qwen4.md` (Q4, 80 slots, HotRod 0.05, warm document): resident
 ~40 ms, routed ~8, idle ~10. `U(2) = 1.585` was measured on Qwen3.6 (same 256
@@ -279,11 +370,15 @@ experts, top-8); `U(3..5)` comes from phase 1, and `f(N)` from phase 5's
 kernels (1.0 is the ideal; the prefill path measured 1.6-1.7).
 
 *Estimate, for scale only:* k = 3, `f = 1.1`, `U = 2.5`, `t_draft = 8`, host
-2 ms, and Unsloth's MTP acceptance profile (1 + 0.85 + 0.68 + 0.54 = 3.07):
-`t_pass ≈ 8 + 44 + 20 + 10 + 2 = 84 ms` for 3.07 tokens, about 36 tok/s against
-17.5 today, greedy, with every expert cached. Sampling lowers acceptance;
-misses in the union raise `U`. Phase 3 and phase 1 replace each assumption with
-a measurement.
+2 ms, snapshots 2 ms, and the MTP acceptance figures first quoted here
+(0.85 / 0.68 / 0.54) read as cumulative, 1 + 0.85 + 0.68 + 0.54 = 3.07 tokens a
+pass; read as per-position rates they give 1 + 0.85 + 0.58 + 0.31 = 2.74:
+`t_pass ≈ 8 + 44 + 20 + 10 + 2 + 2 = 86 ms`, about 36 tok/s (32 at 2.74) against
+17.5 today, greedy, with every expert cached. Sampling lowers acceptance
+(RadixArk: 4.35 against 4.66 tokens a step at T = 1.0 with k = 7); misses in the
+union raise `U`. Price k = 7 the same way: RadixArk's greedy 4.66 tokens a pass
+against `U(8)` and `f(8)`. Phase 3 and phase 1 replace each assumption with a
+measurement.
 
 ## Measuring
 
