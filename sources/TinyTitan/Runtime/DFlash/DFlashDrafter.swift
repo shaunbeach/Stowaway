@@ -4,7 +4,11 @@ import TinyTitanFormat
 
 /// The drafter's pipelines, compiled from `dflash.metal` on first use.
 final class DFlashKernels {
-    let tapCopy, gemvF16, gemvF32, embed, rmsF32, rmsF16, headNormRope: MTLComputePipelineState
+    let tapCopy, embed, rmsF32, rmsF16, headNormRope: MTLComputePipelineState
+    /// The 8-bit GEMV by row count 1…8 (index 0 is 1 row), fp16 and fp32 out.
+    let gemvF16, gemvF32: [MTLComputePipelineState]
+    /// Output rows a simdgroup computes (`TINYTITAN_DFLASH_GEMV_ROWS`, 1, 2 or 4; 2 measured fastest: head 6.0 ms against 16.1 at 1 and 8.0 at 4).
+    let gemvRows: Int
     let convF16, convAdd, swiglu, attention, top16: MTLComputePipelineState
 
     init(context: MetalContext) throws {
@@ -16,8 +20,11 @@ final class DFlashKernels {
             return try context.device.makeComputePipelineState(function: function)
         }
         tapCopy = try make("dflash_tap_copy")
-        gemvF16 = try make("dflash_gemv8_f16")
-        gemvF32 = try make("dflash_gemv8_f32")
+        let rows = Int(ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_GEMV_ROWS"] ?? "") ?? 2
+        let r = [1, 2, 4].contains(rows) ? rows : 2
+        gemvRows = r
+        gemvF16 = try (1...8).map { try make("dflash_gemv8_half_t\($0)_r\(r)") }
+        gemvF32 = try (1...8).map { try make("dflash_gemv8_float_t\($0)_r\(r)") }
         embed = try make("dflash_embed8_f32")
         rmsF32 = try make("dflash_rmsnorm_f32in")
         rmsF16 = try make("dflash_rmsnorm_f16in")
@@ -345,6 +352,63 @@ public final class DFlashDrafter {
         return draft
     }
 
+    /// GPU milliseconds of the draft pass's parts, each run `iterations`
+    /// times in its own command buffer after one full pass at `position`
+    /// (the context must reach it). For tuning; not on any serving path.
+    public func profile(anchor token: Int32, position p: Int, iterations: Int = 10) throws -> [String: Double] {
+        let D = m.hiddenSize, B = m.blockSize, F = m.ffnIntermediate
+        func time(_ body: (MTLComputeCommandEncoder) throws -> Void) throws -> Double {
+            var total = 0.0
+            for _ in 0..<iterations {
+                guard let cb = context.queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
+                    throw MetalError.commandEncoderFailed
+                }
+                try body(enc)
+                enc.endEncoding()
+                cb.commit()
+                cb.waitUntilCompleted()
+                total += cb.gpuEndTime - cb.gpuStartTime
+            }
+            return total / Double(iterations) * 1e3
+        }
+        var out: [String: Double] = [:]
+        guard let cb = context.queue.makeCommandBuffer() else { throw MetalError.commandEncoderFailed }
+        try encodeDraft(cb, anchor: token, position: p)
+        cb.commit()
+        cb.waitUntilCompleted()
+        out["draft"] = (cb.gpuEndTime - cb.gpuStartTime) * 1e3
+        out["head"] = try time { try gemvF32($0, head, x: final, xOffset: D * 2, y: logits, rows: B - 1, n: vocab, k: D) }
+        out["top16"] = try time { enc in
+            enc.setComputePipelineState(k.top16)
+            enc.setBuffer(logits, offset: 0, index: 0)
+            enc.setBuffer(topIDs, offset: 0, index: 1)
+            enc.setBuffer(topVals, offset: 0, index: 2)
+            setU32(enc, [vocab], from: 3)
+            enc.dispatchThreadgroups(MTLSize(width: B - 1, height: 1, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+        }
+        out["layer0.matrices"] = try time { enc in
+            for name in ["attn_conv_proj", "attn_q", "attn_k", "attn_v", "ffn_conv_proj", "ffn_gate", "ffn_up"] {
+                try gemv(enc, weights.tensor("blk.0.\(name).weight"), x: normed, y: name.hasPrefix("ffn_g") ? gate : up, rows: B)
+            }
+            try gemvF32(enc, weights.tensor("blk.0.attn_output.weight"), x: attn, xOffset: 0, y: o, rows: B, n: D,
+                        k: m.numHeads * m.headDim)
+            try gemvF32(enc, weights.tensor("blk.0.ffn_down.weight"), x: act, xOffset: 0, y: mlp, rows: B, n: D, k: F)
+        }
+        out["layer0.attention"] = try time { enc in
+            enc.setComputePipelineState(k.attention)
+            for (i, buf) in [q, kb, vb, ringK[0], ringV[0], attn].enumerated() { enc.setBuffer(buf, offset: 0, index: i) }
+            setU32(enc, [p, m.slidingWindow, ring, m.numHeads, m.numKVHeads], from: 6)
+            enc.dispatchThreadgroups(MTLSize(width: m.numHeads, height: B, depth: 1),
+                                     threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+        }
+        out["selector_hidden"] = try time {
+            try gemvF32($0, weights.tensor("selector_hidden.weight"), x: final, xOffset: D * 2, y: selectorHidden,
+                        rows: B - 1, n: m.selectorRank, k: D)
+        }
+        return out
+    }
+
     // MARK: Encoding helpers
 
     private func setU32(_ enc: MTLComputeCommandEncoder, _ values: [Int], from index: Int) {
@@ -386,17 +450,19 @@ public final class DFlashDrafter {
                 rows: rows, n: n, k: K)
     }
 
-    private func gemvRaw(_ enc: MTLComputeCommandEncoder, _ pso: MTLComputePipelineState, _ view: TensorView,
+    private func gemvRaw(_ enc: MTLComputeCommandEncoder, _ psos: [MTLComputePipelineState], _ view: TensorView,
                          x: MTLBuffer, xOffset: Int, xStride: Int, y: MTLBuffer, yOffset: Int, yStride: Int,
                          rows: Int, n: Int, k K: Int) {
-        enc.setComputePipelineState(pso)
+        precondition((1...8).contains(rows), "the GEMV takes 1 to 8 rows")
+        enc.setComputePipelineState(psos[rows - 1])
         enc.setBuffer(view.buffer, offset: Int(view.offset), index: 0)
         enc.setBuffer(view.buffer, offset: Int(view.scaleOffset), index: 1)
         enc.setBuffer(view.buffer, offset: Int(view.biasOffset), index: 2)
         enc.setBuffer(x, offset: xOffset, index: 3)
         enc.setBuffer(y, offset: yOffset, index: 4)
-        setU32(enc, [rows, n, K, xStride, yStride], from: 5)
-        enc.dispatchThreadgroups(MTLSize(width: (n + 7) / 8, height: 1, depth: 1),
+        setU32(enc, [n, K, xStride, yStride], from: 6)
+        let perGroup = 8 * k.gemvRows
+        enc.dispatchThreadgroups(MTLSize(width: (n + perGroup - 1) / perGroup, height: 1, depth: 1),
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
     }
 

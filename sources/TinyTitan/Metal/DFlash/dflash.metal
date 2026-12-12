@@ -40,65 +40,62 @@ kernel void dflash_tap_copy(
 // Matrices: up to 8 rows against an 8-bit affine matrix
 
 /// `Y[t][n] = Σ_k X[t][k] · (q[n][k] · scale[n][k/64] + bias[n][k/64])` for
-/// `T <= 8` rows. One simdgroup an output row; each lane reads 8 consecutive
-/// weights a step, so a group of 64 is 8 lanes. `X` rows are `xStride`
-/// halves apart and `Y` rows `yStride` elements apart.
-template <typename OutT>
-inline void dflash_gemv8_body(
-    device const uchar*  W, device const bfloat* scales, device const bfloat* biases,
-    device const half* X, device OutT* Y,
-    uint T, uint N, uint K, uint xStride, uint yStride,
-    uint n, uint lane)
+/// `T` rows (1…8, a template parameter so the per-row loops unroll and the
+/// accumulators stay in registers; a runtime count spilled them and ran at
+/// ~30 GB/s). A simdgroup computes `R` consecutive output rows: each lane
+/// loads 8 consecutive inputs of every row once a step and applies them to
+/// all `R` weight rows. A group of 64 weights is 8 lanes. `X` rows are
+/// `xStride` halves apart and `Y` rows `yStride` elements apart.
+template <typename OutT, uint T, uint R>
+kernel void dflash_gemv8(
+    device const uchar*  W [[buffer(0)]], device const bfloat* scales [[buffer(1)]],
+    device const bfloat* biases [[buffer(2)]], device const half* X [[buffer(3)]],
+    device OutT* Y [[buffer(4)]], constant uint& N [[buffer(6)]],
+    constant uint& K [[buffer(7)]], constant uint& xStride [[buffer(8)]], constant uint& yStride [[buffer(9)]],
+    uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]], uint sgs [[simdgroups_per_threadgroup]])
 {
-    if (n >= N) return;
-    float acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+    const uint n0 = (tg * sgs + sg) * R;
+    if (n0 >= N) return;
+    float acc[R][T];
+    for (uint r = 0; r < R; ++r) for (uint t = 0; t < T; ++t) acc[r][t] = 0;
     const uint groups = K / kDFlashGroup;
-    device const uchar* row = W + (ulong)n * K;
     for (uint k0 = lane * 8; k0 < K; k0 += 256) {
-        const uint g = k0 / kDFlashGroup;
-        const float s = float(scales[(ulong)n * groups + g]);
-        const float b = float(biases[(ulong)n * groups + g]);
-        const uchar4 qa = *(device const uchar4*)(row + k0);
-        const uchar4 qb = *(device const uchar4*)(row + k0 + 4);
-        float w[8] = {float(qa.x) * s + b, float(qa.y) * s + b, float(qa.z) * s + b, float(qa.w) * s + b,
-                      float(qb.x) * s + b, float(qb.y) * s + b, float(qb.z) * s + b, float(qb.w) * s + b};
-        for (uint t = 0; t < 8; ++t) {
-            if (t >= T) break;
+        float4 xa[T], xb[T];
+        for (uint t = 0; t < T; ++t) {
             device const half* x = X + (ulong)t * xStride + k0;
-            const half4 xa = *(device const half4*)x;
-            const half4 xb = *(device const half4*)(x + 4);
-            acc[t] += w[0] * float(xa.x) + w[1] * float(xa.y) + w[2] * float(xa.z) + w[3] * float(xa.w)
-                    + w[4] * float(xb.x) + w[5] * float(xb.y) + w[6] * float(xb.z) + w[7] * float(xb.w);
+            xa[t] = float4(*(device const half4*)x);
+            xb[t] = float4(*(device const half4*)(x + 4));
+        }
+        const uint g = k0 / kDFlashGroup;
+        for (uint r = 0; r < R; ++r) {
+            const uint n = min(n0 + r, N - 1);
+            const float s = float(scales[(ulong)n * groups + g]);
+            const float b = float(biases[(ulong)n * groups + g]);
+            const float4 wa = float4(*(device const uchar4*)(W + (ulong)n * K + k0)) * s + b;
+            const float4 wb = float4(*(device const uchar4*)(W + (ulong)n * K + k0 + 4)) * s + b;
+            for (uint t = 0; t < T; ++t) acc[r][t] += dot(wa, xa[t]) + dot(wb, xb[t]);
         }
     }
-    for (uint t = 0; t < 8; ++t) {
-        if (t >= T) break;
-        const float total = simd_sum(acc[t]);
-        if (lane == 0) Y[(ulong)t * yStride + n] = OutT(total);
+    for (uint r = 0; r < R; ++r) {
+        if (n0 + r >= N) break;
+        for (uint t = 0; t < T; ++t) {
+            const float total = simd_sum(acc[r][t]);
+            if (lane == 0) Y[(ulong)t * yStride + n0 + r] = OutT(total);
+        }
     }
 }
 
-kernel void dflash_gemv8_f16(
-    device const uchar*  W [[buffer(0)]], device const bfloat* scales [[buffer(1)]],
-    device const bfloat* biases [[buffer(2)]], device const half* X [[buffer(3)]],
-    device half* Y [[buffer(4)]], constant uint& T [[buffer(5)]], constant uint& N [[buffer(6)]],
-    constant uint& K [[buffer(7)]], constant uint& xStride [[buffer(8)]], constant uint& yStride [[buffer(9)]],
-    uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]], uint sgs [[simdgroups_per_threadgroup]])
-{
-    dflash_gemv8_body<half>(W, scales, biases, X, Y, T, N, K, xStride, yStride, tg * sgs + sg, lane);
-}
-
-kernel void dflash_gemv8_f32(
-    device const uchar*  W [[buffer(0)]], device const bfloat* scales [[buffer(1)]],
-    device const bfloat* biases [[buffer(2)]], device const half* X [[buffer(3)]],
-    device float* Y [[buffer(4)]], constant uint& T [[buffer(5)]], constant uint& N [[buffer(6)]],
-    constant uint& K [[buffer(7)]], constant uint& xStride [[buffer(8)]], constant uint& yStride [[buffer(9)]],
-    uint tg [[threadgroup_position_in_grid]], uint sg [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]], uint sgs [[simdgroups_per_threadgroup]])
-{
-    dflash_gemv8_body<float>(W, scales, biases, X, Y, T, N, K, xStride, yStride, tg * sgs + sg, lane);
-}
+#define DFLASH_GEMV(OUT, T, R) \
+    template [[host_name("dflash_gemv8_" #OUT "_t" #T "_r" #R)]] kernel void dflash_gemv8<OUT, T, R>( \
+        device const uchar*, device const bfloat*, device const bfloat*, device const half*, device OUT*, \
+        constant uint&, constant uint&, constant uint&, constant uint&, uint, uint, uint, uint);
+#define DFLASH_GEMV_ALL_T(OUT, R) \
+    DFLASH_GEMV(OUT, 1, R) DFLASH_GEMV(OUT, 2, R) DFLASH_GEMV(OUT, 3, R) DFLASH_GEMV(OUT, 4, R) \
+    DFLASH_GEMV(OUT, 5, R) DFLASH_GEMV(OUT, 6, R) DFLASH_GEMV(OUT, 7, R) DFLASH_GEMV(OUT, 8, R)
+DFLASH_GEMV_ALL_T(half, 1) DFLASH_GEMV_ALL_T(float, 1)
+DFLASH_GEMV_ALL_T(half, 2) DFLASH_GEMV_ALL_T(float, 2)
+DFLASH_GEMV_ALL_T(half, 4) DFLASH_GEMV_ALL_T(float, 4)
 
 /// The target's 8-bit embedding rows for `tokens`, dequantized to fp32.
 kernel void dflash_embed8_f32(
