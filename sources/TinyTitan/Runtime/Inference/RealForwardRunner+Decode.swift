@@ -135,6 +135,8 @@ extension RealForwardRunner {
         }
         // A decode step at `position` makes position + 1 keys visible.
         try requireQSAExact(visibleKeys: position + 1)
+        let shadowDraft = slot == 0
+            ? try dflashShadow?.begin(token: token, position: position, draft: emitHead) : nil
         let D    = UInt32(cfg.hiddenSize)
         let eps = Float(cfg.rmsNormEps)
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
@@ -317,6 +319,10 @@ extension RealForwardRunner {
                                               out: normed, sublayer: .attention,
                                               layer: L, eps: eps)
             try rotate(&attnCB, role: "glue.entry_attn")
+            }
+            // DFlash taps: this layer's block input, for the drafter's context.
+            if slot == 0, let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
+                try shadow.drafter.encodeTapCopy(attnCB, tap: tap, src: normed, rows: 1, start: position)
             }
             var softmaxCB: MTLCommandBuffer?
             guard var tailCB = ctx.queue.makeCommandBuffer() else {
@@ -701,6 +707,7 @@ extension RealForwardRunner {
         }
         // Normally finished by the n-gram layer already; a no-op then.
         totalGatherNanos &+= try finishPLEGather()
+        if slot == 0 { try dflashShadow?.end(shadowDraft, position: position) }
 
         kv?.advance(slot: slot, by: 1)
     }

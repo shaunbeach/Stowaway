@@ -1,0 +1,194 @@
+import Foundation
+import Metal
+
+/// DFlash shadow mode (docs/plan-dflash.md, phase 3): the drafter proposes
+/// a block at every decode step and the target decodes exactly as it would
+/// without it. Each draft is then scored against the tokens the target went
+/// on to emit, which is what verification would have accepted: under greedy
+/// decoding, and under sampling with the per-position seeds the sampler uses
+/// (phase 6's sample-and-compare rule accepts a draft when the target's
+/// sample at that position equals it). Output is untouched.
+///
+/// `TINYTITAN_DFLASH_SHADOW` names the drafter directory, or `1` for one
+/// next to the target install whose manifest pairs with it.
+/// `TINYTITAN_DFLASH_SHADOW_LOG` names a JSON-lines file that gets one line
+/// per scored draft: the drafts, the emitted tokens, the selector's
+/// confidence and the head's top candidate per slot, and the pass's GPU time.
+///
+/// Only slot 0 is shadowed, and a context the drafter did not see (a prompt
+/// restored from the prompt cache past its window) is not drafted on.
+final class DFlashShadow {
+    let drafter: DFlashDrafter
+    private let queue: MTLCommandQueue
+    private let log: FileHandle?
+
+    /// A draft whose block is still being emitted.
+    private struct Open {
+        let anchor: Int
+        let draft: DFlashDraft
+        var truth: [Int32] = []
+        let gpuMs: Double
+        let walkMs: Double
+    }
+
+    /// A draft pass committed this step, read at its end.
+    struct InFlight {
+        let anchor: Int
+        let token: Int32
+        let cb: MTLCommandBuffer
+    }
+
+    private var open: [Open] = []
+    /// The last commit, timed at the next step (it has finished by then).
+    private var lastCommit: MTLCommandBuffer?
+    private(set) var accepted: [Int] = []
+    private(set) var draftGPUMs: [Double] = []
+    private(set) var walkMs: [Double] = []
+    private(set) var commitGPUMs: [Double] = []
+
+    private init(drafter: DFlashDrafter, queue: MTLCommandQueue, log: FileHandle?) {
+        self.drafter = drafter
+        self.queue = queue
+        self.log = log
+    }
+
+    /// The shadow the environment asks for, or nil. A drafter that cannot
+    /// pair with this target is reported on stderr and left off: shadow mode
+    /// never stops the target from serving.
+    static func fromEnvironment(model: Model, context: MetalContext) -> DFlashShadow? {
+        let env = ProcessInfo.processInfo.environment
+        guard let request = env["TINYTITAN_DFLASH_SHADOW"], !request.isEmpty, request != "0" else { return nil }
+        do {
+            let directory = try locate(request: request, model: model)
+            let weights = try DFlashDrafterWeights.load(directoryURL: directory, device: context.device)
+            try weights.checkPairing(targetFamily: model.config.family.rawValue,
+                                     hiddenSize: model.config.hiddenSize,
+                                     vocabSize: model.config.vocabSize, numLayers: model.config.numLayers)
+            let drafter = try DFlashDrafter(weights: weights, context: context,
+                                            embedding: model.embedding(), embeddingBits: model.embeddingWeightBits,
+                                            head: model.lmHead(), headBits: model.lmHeadWeightBits,
+                                            vocab: model.config.vocabSize)
+            var log: FileHandle?
+            if let path = env["TINYTITAN_DFLASH_SHADOW_LOG"], !path.isEmpty {
+                FileManager.default.createFile(atPath: path, contents: nil)
+                log = FileHandle(forWritingAtPath: path)
+            }
+            FileHandle.standardError.write(Data(
+                "[dflash-shadow] drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\n".utf8))
+            return DFlashShadow(drafter: drafter, queue: context.queue, log: log)
+        } catch {
+            FileHandle.standardError.write(Data("[dflash-shadow] off: \(error)\n".utf8))
+            return nil
+        }
+    }
+
+    /// The drafter directory: the request itself, or for `1` the one
+    /// drafter install beside the target that names the target's family.
+    private static func locate(request: String, model: Model) throws -> URL {
+        if request != "1" { return URL(fileURLWithPath: (request as NSString).expandingTildeInPath) }
+        let parent = model.directoryURL.deletingLastPathComponent()
+        let siblings = (try? FileManager.default.contentsOfDirectory(
+            at: parent, includingPropertiesForKeys: nil)) ?? []
+        let drafters = siblings.filter { DFlashDrafterWeights.isDrafterDirectory($0) }.sorted { $0.path < $1.path }
+        guard let first = drafters.first else {
+            throw ModelError.missingFile(name: "a DFlash drafter install beside \(model.directoryURL.path)")
+        }
+        return first
+    }
+
+    // MARK: The decode step
+
+    /// Start of the decode step that feeds `token` at `position`: score the
+    /// open drafts against it, and when `draft`, commit a draft pass anchored
+    /// here (it runs on the GPU ahead of the target's layers).
+    func begin(token: Int32, position: Int, draft: Bool) throws -> InFlight? {
+        settle(token: token, position: position)
+        guard draft, drafter.canDraft(at: position), let cb = queue.makeCommandBuffer() else { return nil }
+        cb.label = "dflash.shadow.draft"
+        try drafter.encodeDraft(cb, anchor: token, position: position)
+        cb.commit()
+        return InFlight(anchor: position, token: token, cb: cb)
+    }
+
+    /// End of the step: commit `position` (its taps are written by now, the
+    /// target's layers having been encoded ahead of this) and read the draft.
+    func end(_ inFlight: InFlight?, position: Int) throws {
+        if let last = lastCommit, last.status == .completed {
+            commitGPUMs.append((last.gpuEndTime - last.gpuStartTime) * 1e3)
+        }
+        guard let cb = queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
+        cb.label = "dflash.shadow.commit"
+        try drafter.encodeCommit(cb, range: position..<(position + 1))
+        cb.commit()
+        lastCommit = cb
+        guard let inFlight else { return }
+        inFlight.cb.waitUntilCompleted()
+        if let error = inFlight.cb.error { throw error }
+        let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let draft = try drafter.readDraft(anchor: inFlight.token)
+        let walk = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6
+        let gpu = (inFlight.cb.gpuEndTime - inFlight.cb.gpuStartTime) * 1e3
+        open.append(Open(anchor: inFlight.anchor, draft: draft, gpuMs: gpu, walkMs: walk))
+    }
+
+    /// After a chunked prefill of `range`: commit its last window.
+    func afterPrefill(range: Range<Int>) throws {
+        guard !range.isEmpty, let cb = queue.makeCommandBuffer() else { return }
+        cb.label = "dflash.shadow.prefill-commit"
+        if range.lowerBound > 0, drafter.committed.upperBound != range.lowerBound {
+            // A prompt continued from cache: the drafter missed what came before.
+            drafter.resetContext()
+        }
+        try drafter.encodeCommit(cb, range: range)
+        cb.commit()
+        cb.waitUntilCompleted()
+        if let error = cb.error { throw error }
+    }
+
+    private func settle(token: Int32, position: Int) {
+        let S = drafter.blockSize - 1
+        var still: [Open] = []
+        for var entry in open {
+            let j = position - entry.anchor - 1
+            if j < 0 || j >= S { continue }   // a rewound or new sequence, or already full
+            entry.truth.append(token)
+            if entry.truth.count == S { finish(entry) } else { still.append(entry) }
+        }
+        open = still
+    }
+
+    private func finish(_ entry: Open) {
+        var n = 0
+        while n < entry.truth.count, entry.draft.tokens[n] == entry.truth[n] { n += 1 }
+        accepted.append(n)
+        draftGPUMs.append(entry.gpuMs)
+        walkMs.append(entry.walkMs)
+        guard let log else { return }
+        let line: [String: Any] = [
+            "anchor": entry.anchor, "accepted": n,
+            "drafts": entry.draft.tokens.map(Int.init), "truth": entry.truth.map(Int.init),
+            "confidence": entry.draft.confidence.map(Double.init),
+            "head_top1": entry.draft.headTop1.map(Int.init),
+            "gpu_ms": entry.gpuMs, "walk_ms": entry.walkMs,
+        ]
+        if var data = try? JSONSerialization.data(withJSONObject: line, options: [.sortedKeys]) {
+            data.append(0x0A)
+            log.write(data)
+        }
+    }
+
+    /// One line: scored drafts, tokens a pass for each verify length, and
+    /// the draft pass's cost.
+    func summary() -> String {
+        guard !accepted.isEmpty else { return "[dflash-shadow] no draft scored" }
+        let S = drafter.blockSize - 1
+        let perK = (1...S).map { k in
+            String(format: "%.2f", Double(accepted.map { 1 + min($0, k) }.reduce(0, +)) / Double(accepted.count))
+        }
+        func median(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
+        return "[dflash-shadow] \(accepted.count) drafts; tokens a pass at k=1…\(S): \(perK.joined(separator: " "))"
+            + String(format: "; first-draft acceptance %.3f", Double(accepted.filter { $0 >= 1 }.count) / Double(accepted.count))
+            + String(format: "; draft pass GPU median %.2f ms, selector walk %.2f ms, commit %.2f ms",
+                     median(draftGPUMs), median(walkMs), median(commitGPUMs))
+    }
+}

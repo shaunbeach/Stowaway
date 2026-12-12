@@ -194,6 +194,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// The runner is single-flight per generation, so this needs no lock; it is
     /// only ever touched from the encoding task.
     var pendingDumps: [PendingActivationDump] = []
+    /// DFlash shadow mode (`TINYTITAN_DFLASH_SHADOW`), nil when off.
+    var dflashShadow: DFlashShadow?
     let hyperConnection: HyperConnection?
     let mhcKernels: MHCKernels?
     let mhcHPre: MTLBuffer?
@@ -1350,7 +1352,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             slotResidency.attach(to: context.queue)
             moe.slotResidency = slotResidency
         }
+        self.dflashShadow = DFlashShadow.fromEnvironment(model: model, context: context)
     }
+
+    /// The DFlash shadow's scores so far, one line, or nil when shadow mode is off.
+    public func dflashShadowSummary() -> String? { dflashShadow?.summary() }
 
     deinit {
         // Set only together with the attach at the end of init.
