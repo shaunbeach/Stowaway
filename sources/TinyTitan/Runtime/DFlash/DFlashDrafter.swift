@@ -112,10 +112,10 @@ public final class DFlashDrafter {
                     + "this target has \(embeddingBits)-bit and \(headBits)-bit")
         }
         let m = weights.manifest
-        guard m.headDim == 128, m.blockSize <= 8, m.convTaps >= 1,
-              m.hiddenSize % 256 == 0, m.ffnIntermediate % 256 == 0 else {
+        guard m.headDim == 128, (2...8).contains(m.blockSize), m.convTaps >= 1, m.selectorTopK == 16,
+              m.hiddenSize % 256 == 0, m.ffnIntermediate % 256 == 0, m.numHeads % m.numKVHeads == 0 else {
             throw ModelError.unsupportedArchitecture(
-                detail: "DFlash kernels need head_dim 128, a block of at most 8 and widths in 256s")
+                detail: "DFlash kernels need head_dim 128, a block of 2 to 8, 16 candidates and widths in 256s")
         }
         self.weights = weights
         self.m = m
