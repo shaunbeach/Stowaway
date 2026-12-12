@@ -396,6 +396,7 @@ public func run(args: Args,
             stderr.write(Data(footer.utf8))
         }
         if let shadow = runner.dflashShadowSummary() { stderr.write(Data((shadow + "\n").utf8)) }
+        if let pass = runner.dflashPassSummary() { stderr.write(Data((pass + "\n").utf8)) }
         return RunResult(exitCode: 0)
     } catch is CancellationError {
         stdout.write(Data("\n".utf8))

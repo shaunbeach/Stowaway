@@ -41,6 +41,40 @@ extension RealForwardRunner {
         var gdnQKV: [Int: [MTLBuffer]] = [:]
         var gdnA: [Int: [MTLBuffer]] = [:]
         var gdnB: [Int: [MTLBuffer]] = [:]
+        /// Where the passes' wall time went, nanoseconds: the setup (gather,
+        /// embed), encoding the attention side, waiting for it, expert I/O,
+        /// encoding the routed side, the heads, the rollback.
+        var nanos: [String: UInt64] = [:]
+        var passes = 0
+        var rowsRun = 0
+        var unionExperts = 0
+        var layerVisits = 0
+        /// GPU-busy time of the pass's attention-side and routed buffers.
+        var gpuAttn: Double = 0
+        var gpuRouted: Double = 0
+        var gpuShared: Double = 0
+
+        func add(_ key: String, since start: UInt64) -> UInt64 {
+            let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            nanos[key, default: 0] &+= now - start
+            return now
+        }
+    }
+
+    /// One line on where the passes' time went, or nil before any pass.
+    public func dflashPassSummary() -> String? {
+        guard let rows = dflashPassRows, rows.passes > 0 else { return nil }
+        let order = ["setup", "encode_attn", "wait_attn", "io", "encode_routed", "wait_routed", "head", "rollback"]
+        var parts = order.map { key in
+            String(format: "%@ %.1f", key, Double(rows.nanos[key] ?? 0) / 1e6 / Double(rows.passes))
+        }
+        let k = 1e3 / Double(rows.passes)
+        parts.append(String(format: "GPU busy: attn %.1f, shared %.1f, routed %.1f",
+                            rows.gpuAttn * k, rows.gpuShared * k, rows.gpuRouted * k))
+        return String(format: "[dflash-pass] %d passes, %.2f rows a pass, %.1f experts a layer (union); ms a pass: ",
+                      rows.passes, Double(rows.rowsRun) / Double(rows.passes),
+                      Double(rows.unionExperts) / Double(max(1, rows.layerVisits)))
+            + parts.joined(separator: ", ")
     }
 
     /// Whether this runner can take the multi-row pass: the Qwen4 decode
@@ -145,6 +179,9 @@ extension RealForwardRunner {
         try qsaIndexer?.reserve(tokens: p + N)
         adjustElasticExpertSlots()
         let rows = try ensurePassRows(N)
+        rows.passes += 1
+        rows.rowsRun += N
+        var mark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let D = UInt32(cfg.hiddenSize)
         let FmoE = UInt32(cfg.moeIntermediateSize)
         let topK = UInt32(cfg.topKExperts)
@@ -192,6 +229,7 @@ extension RealForwardRunner {
         }
         if N > 1 { try gdnState?.encodeSpeculativeCapture(commandBuffer: embedCB) }
         embedCB.commit()
+        mark = rows.add("setup", since: mark)
 
         var pendingRouted: MTLCommandBuffer?
         var pendingLease: RoutedExpertLease?
@@ -204,6 +242,8 @@ extension RealForwardRunner {
             let routerW = try model.router(layer: L)
             let selectionBias = cfg.routerSigmoidBias ? try model.routerExpertBias(layer: L) : nil
             var tails: [MTLCommandBuffer] = []
+            var attnSide: [MTLCommandBuffer] = []
+            var sharedSide: [MTLCommandBuffer] = []
             for r in 0..<N {
                 let position = p + r
                 try requireQSAExact(visibleKeys: position + 1)
@@ -258,14 +298,27 @@ extension RealForwardRunner {
                 softmaxCB?.commit()
                 tailCB.commit()
                 tails.append(tailCB)
-                _ = try encodeAndCommitSharedExpert(layer: L, completionClock: nil,
-                                                    x: rows.routedX[r], y: rows.h1[r])
+                attnSide.append(attnCB)
+                if let softmaxCB { attnSide.append(softmaxCB) }
+                attnSide.append(tailCB)
+                sharedSide.append(try encodeAndCommitSharedExpert(layer: L, completionClock: nil,
+                                                                  x: rows.routedX[r], y: rows.h1[r]))
             }
+            mark = rows.add("encode_attn", since: mark)
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             for cb in tails { try waitForCompletion(cb) }
             totalWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait
+            mark = rows.add("wait_attn", since: mark)
+            for cb in attnSide where cb.status == .completed { rows.gpuAttn += cb.gpuEndTime - cb.gpuStartTime }
+            for cb in sharedSide {
+                try waitForCompletion(cb)
+                rows.gpuShared += cb.gpuEndTime - cb.gpuStartTime
+            }
             // The previous layer's routed command ran ahead of these tails.
-            if let pendingRouted { try waitForCompletion(pendingRouted) }
+            if let pendingRouted {
+                try waitForCompletion(pendingRouted)
+                rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
+            }
             pendingRouted = nil
             pendingLease?.release()
             pendingLease = nil
@@ -300,8 +353,10 @@ extension RealForwardRunner {
                     // An earlier group's experts must stay put until its
                     // command has run.
                     try waitForCompletion(pendingRouted)
+                    rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
                     pendingLease?.release()
                     pendingLease = nil
+                    mark = rows.add("wait_routed", since: mark)
                 }
                 var union: [Int] = []
                 var unionIndex: [Int: Int] = [:]
@@ -311,6 +366,8 @@ extension RealForwardRunner {
                         union.append(e)
                     }
                 }
+                rows.unionExperts += union.count
+                rows.layerVisits += 1
                 let tIO = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let blobs: [TensorView]
                 if let plan = try model.planRoutedExperts(layer: L, experts: union) {
@@ -322,6 +379,7 @@ extension RealForwardRunner {
                     blobs = try await model.fetchRoutedExperts(layer: L, experts: union)
                 }
                 totalIoNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tIO
+                mark = rows.add("io", since: mark)
                 guard let routedCB = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
                 routedCB.label = "dflash.pass.routed.L\(L)"
                 for r in group {
@@ -345,9 +403,14 @@ extension RealForwardRunner {
                 }
                 routedCB.commit()
                 pendingRouted = routedCB
+                mark = rows.add("encode_routed", since: mark)
             }
         }
-        if let pendingRouted { try waitForCompletion(pendingRouted) }
+        if let pendingRouted {
+            try waitForCompletion(pendingRouted)
+            rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
+        }
+        mark = rows.add("wait_routed", since: mark)
         pendingLease?.release()
         pendingLease = nil
 
@@ -389,6 +452,7 @@ extension RealForwardRunner {
             if kept == nil, !keep(r, out) { kept = r }
         }
         if decodeSpinner != nil { try settleDecodeSpunBuffers() }
+        mark = rows.add("head", since: mark)
         let n = kept ?? N - 1
 
         // Roll back to just after row n.
@@ -403,6 +467,7 @@ extension RealForwardRunner {
         try waitForCompletion(cb)
         kv.advance(slot: 0, by: n + 1)
         resetTransientState()
+        _ = rows.add("rollback", since: mark)
         return (targets, n)
     }
 
