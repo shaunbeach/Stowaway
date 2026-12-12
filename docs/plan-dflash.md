@@ -486,6 +486,105 @@ contradicts.
   Continue only if the projected gain on the Coder and Vision entries clears a
   threshold agreed with the maintainer (suggested +15%).
 
+*Phase 3 results (2026-12-12, commits 7891f3ec, ef580be8, 35608a38,
+e069af1a; Qwen4 UD-Q4_K_M, CLI, 256 new tokens, the phase-1 prompts).*
+Files: `.build/dflash-phase1/` (`run_phase3.sh`, `run_ab.sh`, `run_entry.sh`,
+`run_goldens.sh` rerun every arm); projection: `benchmark/dflash_projection.py`.
+
+*The Metal drafter matches the reference.* `TinyTitanBench dflash-replay` on
+the phase-1 dumps (235 code anchors): head top-1 identical at every slot, the
+first draft identical at every anchor, 99.7% of all drafted tokens identical
+(4 anchors differ, at slots 4-7), logits |diff| mean 0.003, max 0.36; tokens a
+pass equal to numpy's on both prompts. Three of the drafter's sums do not fit
+fp16 (MLP output reaches 9e4, the residual 7e6): the residual and the
+`attn_output` and `ffn_down` outputs are fp32. A model-free test
+(`DFlashDrafterTests`) checks the kernels against a CPU reference past two
+ring wraps. Draft pass 12.1 ms GPU on code, 14.9 on the document (the block
+attends over more context), of which the 248K head is 6.0; selector walk
+0.04 ms; commit 0.3-0.7 ms a token.
+
+*Output unchanged with shadow mode off:* `tools/golden-baseline.sh --check`
+qwen4-4, gemma4-4, ornith-4 and qwen36-4 (the last three from the T7) all
+byte-identical at e069af1a, all four prompts each.
+
+*Shadow mode* (`TINYTITAN_DFLASH_SHADOW=1` beside the target, or a path;
+`TINYTITAN_DFLASH_SHADOW_LOG` writes one JSON line per anchor; the CLI prints
+a summary). Taps are copied in decode and in chunked prefill; prefill commits
+the context. Logged per anchor: the 7 drafts, the tokens the target emitted,
+the drafter's confidence per slot, the head's own top-1, GPU and walk times.
+Deviations from the bullet above: acceptance is measured directly (draft ==
+emitted token; with the CLI's per-position seeded sampler that is the phase-6
+sample-and-compare rule), not as the target's probability of the draft; the
+64K head and the shortlist are not logged, phase 1 measured both offline and
+both lose. "Warm document" was not run: the CLI starts cold, and warmth
+changes acceptance only through HotRod's stand-ins (cold HotRod 0.05 against
+HotRod off moves it by about 0.1 token a pass either way).
+
+*Cost of shadow mode* (interleaved, 75 s cool-down, two rounds, decode
+ms/token off -> on): code HotRod off 99.9 -> 105.7 (+5.9; output
+byte-identical, md5 8a7b3b46 in all four runs); code HotRod 0.05 59.7 -> 74.3
+(+14.6); document HotRod 0.05 63.5 -> 78.4 (+14.9). With few SSD waits to hide
+behind, the draft pass costs its full time. HotRod 0.05 output differs run to
+run with shadow on *and* off (its stand-ins depend on timing).
+
+*Acceptance*, tokens a pass at k = 1…7 (248 anchors each; one run per arm
+unless noted):
+
+| arm | k=1 | k=2 | k=3 | k=4 | k=5 | k=7 | first draft |
+|---|---|---|---|---|---|---|---|
+| code T0, HotRod off | 1.96 | 2.84 | 3.61 | 4.29 | 4.89 | 5.82 | 0.956 |
+| code T0.6 / T1.0, off (same output) | 1.93 | 2.77 | 3.54 | 4.23 | 4.84 | 5.90 | 0.927 |
+| code T0, 0.05 (3 runs) | 1.91-1.93 | 2.72-2.76 | 3.42-3.51 | 4.05-4.17 | 4.60-4.77 | 5.48-5.71 | 0.91-0.93 |
+| code T0.6, 0.05 | 1.90 | 2.67 | 3.34 | 3.92 | 4.42 | 5.21 | 0.899 |
+| code T1.0, 0.05 | 1.91 | 2.73 | 3.44 | 4.09 | 4.65 | 5.56 | 0.907 |
+| document T0, off | 1.73 | 2.23 | 2.58 | 2.81 | 2.96 | 3.12 | 0.734 |
+| document T0.6, off | 1.73 | 2.21 | 2.54 | 2.77 | 2.92 | 3.04 | 0.734 |
+| document T1.0, off | 1.73 | 2.21 | 2.54 | 2.75 | 2.88 | 3.00 | 0.726 |
+| document T0, 0.05 (3 runs) | 1.75-1.83 | 2.29-2.43 | 2.67-2.87 | 2.92-3.21 | 3.11-3.44 | 3.31-3.73 | 0.75-0.83 |
+| document T0.6, 0.05 | 1.72 | 2.23 | 2.58 | 2.82 | 2.98 | 3.17 | 0.722 |
+| document T1.0, 0.05 | 1.69 | 2.12 | 2.42 | 2.63 | 2.77 | 2.90 | 0.685 |
+| **Coder**: code, thinking high, T1.0, 0.02, 88 slots (2 runs) | 1.74-1.77 | 2.31-2.32 | 2.74-2.75 | 3.04-3.11 | 3.27-3.42 | 3.60-3.80 | 0.74-0.77 |
+| **Vision**: document, thinking high, T1.0, 0.02, 80 slots (2 runs) | 1.81-1.83 | 2.45-2.46 | 2.93-2.96 | 3.29-3.33 | 3.56-3.61 | 3.96-3.98 | 0.82-0.84 |
+
+Temperature costs little (open question 7): code loses 0.07 tokens a pass at
+k=3 from T0 to T1.0, the document 0.04. **Reasoning text drafts much worse
+than answers**: with thinking on, 256 tokens of reasoning give 2.74 tokens a
+pass at k=3 on the code prompt against 3.61 for the code answer. The entries
+run with thinking on, so the entry rows are the ones that decide.
+
+*Confidence cut* (stop the block at the first slot whose confidence is below
+the cut, at most 7 drafts): it reaches k=7's tokens with fewer rows. Coder at
+0.7: 3.14 tokens a pass from 2.88 drafts (k=3: 2.74 from 3); Vision 3.48 from
+3.23 (k=3: 2.94 from 3); code T0 HotRod off 5.21 from 4.86.
+
+*Projection* (`dflash_projection.py`; baseline = the A/B's shadow-off ms/token
+for that arm; I/O = the run's own SSD loads a token scaled by the replay's
+union growth, re-run to N = 8; draft = the measured in-loop shadow cost, 14.6
+code / 14.9 document; resident 40 ms x f(N), routed 8 x U(N), idle 10,
+snapshots 0.5 ms a row. Low end f = 1.65 and the whole N-row union loaded
+every pass; high end f = 1.0 and SSD loads per token as at N = 1):
+
+| entry (today) | k=2 | k=3 | k=4 | k=7 | cut 0.7 |
+|---|---|---|---|---|---|
+| **Coder** 68.5 ms (14.6 tok/s) | +13..+48% | +22..+64% | +25..+73% | +22..+85% | +42..+82% |
+| **Vision** 71.6 ms (14.0 tok/s) | +17..+51% | +25..+65% | +28..+74% | +21..+83% | +46..+85% |
+| code T0, HotRod off, 99.9 ms | +29..+50% | +40..+65% | +46..+76% | +45..+93% | +61..+89% |
+| code T0, HotRod 0.05, 59.7 ms | +37..+78% | +62..+109% | +80..+131% | +110..+173% | +110..+165% |
+| document T0, HotRod 0.05, 63.5 ms | +17..+54% | +27..+68% | +31..+77% | +27..+81% | +44..+86% |
+
+So at k = 3 the Coder entry projects 17.8-23.9 tok/s against 14.6, and Vision
+17.5-23.0 against 14.0; with a 0.7 confidence cut, 20.7-26.6 and 20.4-25.8.
+k = 1 alone does not pay (-4..+26%). The low end rests on f(N), which nothing
+has measured on decode kernels yet: at f = 2.0 and a 20 ms draft pass the
+Coder's k=3 low end falls to +8%. Phase 5 measures f(N); phase 4 by itself
+verifies rows sequentially and is no faster than today.
+
+What the projection does not model: HotRod's stand-in rate for verify rows
+(assumed equal to the measured per-token rate); rejected rows' reads beyond
+the replay's bound; the host time of the accept/rollback loop; GDN snapshot
+cost beyond the estimate; 256-token runs on one prompt per entry, and only
+the opening of the reasoning.
+
 **4. Verification bookkeeping.** The accept/rollback loop, proved against
 plain decode. The prefill path cannot be the oracle: its kernels sum in a
 different order from decode's, and the Qwen3.8 pair verify through it

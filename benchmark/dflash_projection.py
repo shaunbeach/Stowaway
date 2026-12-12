@@ -49,22 +49,20 @@ def tokens_per_pass(accepted, k):
     return sum(1 + min(a, k) for a in accepted) / len(accepted)
 
 
-def confidence_cut(conf, threshold, k_max):
-    """Tokens a pass and rows verified a pass when the block is cut at the
-    first slot whose confidence falls below `threshold` (at least one row,
-    at most k_max)."""
-    tokens = rows = 0
+def cut_passes(conf, threshold, k_max):
+    """Per pass (drafted rows k, tokens emitted) when the block is cut at
+    the first slot whose confidence falls below `threshold` (at least one
+    draft, at most k_max)."""
+    passes = []
     for confidence, drafts, truth in conf:
-        k = 0
-        while k < k_max and (k == 0 or confidence[k] >= threshold):
+        k = 1
+        while k < k_max and confidence[k] >= threshold:
             k += 1
         acc = 0
         while acc < k and drafts[acc] == truth[acc]:
             acc += 1
-        tokens += 1 + acc
-        rows += k + 1
-    n = len(conf)
-    return tokens / n, rows / n
+        passes.append((k, 1 + acc))
+    return passes
 
 
 def main(argv=None):
@@ -99,30 +97,39 @@ def main(argv=None):
     print(f"{len(accepted)} drafts; baseline {args.baseline_ms:.1f} ms/token "
           f"({1000 / args.baseline_ms:.2f} tok/s); io_1 {io1_loads:.1f} loads = {io1:.1f} ms; "
           f"fixed {fixed:.1f} ms; draft {draft:.2f} ms")
-    rows = []
-    for k in [int(x) for x in args.ks.split(",")]:
-        n = k + 1
-        key = f"{args.slots}/{n}"
-        if key not in union:
-            continue
-        r = union[key]
-        tpp = tokens_per_pass(accepted, k)
+    def pass_ms(n, tokens, optimistic):
+        r = union[f"{args.slots}/{n}"]
         u = r["union_per_layer_pass"] / 8.0
-        io_opt = r["misses_per_token"] * scale * tpp * ms_per_load
-        io_pes = r["misses_per_pass"] * scale * ms_per_load
-        common = draft + args.routed_ms * u + args.idle_ms + fixed + args.snap_ms * (n - 1)
-        hi = tpp * args.baseline_ms / (common + args.resident_ms * 1.0 + io_opt) - 1
-        lo = tpp * args.baseline_ms / (common + args.resident_ms * args.f_low + io_pes) - 1
-        rows.append({"k": k, "tokens_per_pass": tpp, "U": u, "gain_low": lo, "gain_high": hi,
-                     "tok_s_low": (1 + lo) * 1000 / args.baseline_ms,
-                     "tok_s_high": (1 + hi) * 1000 / args.baseline_ms})
-        print(f"  k={k}: {tpp:.2f} tokens a pass, U={u:.2f}: {lo:+.0%} to {hi:+.0%} "
-              f"({rows[-1]['tok_s_low']:.1f}-{rows[-1]['tok_s_high']:.1f} tok/s)")
+        io = (r["misses_per_token"] * scale * tokens if optimistic else r["misses_per_pass"] * scale) * ms_per_load
+        f = 1.0 if optimistic else args.f_low
+        return draft + args.resident_ms * f + args.routed_ms * u + args.idle_ms + fixed + args.snap_ms * (n - 1) + io
+
+    def gain(passes, optimistic):
+        tokens = sum(t for _, t in passes)
+        ms = sum(pass_ms(k + 1, t, optimistic) for k, t in passes)
+        return tokens * args.baseline_ms / ms - 1
+
+    rows = []
+    max_n = max(int(key.split("/")[1]) for key in union if key.startswith(f"{args.slots}/"))
+    for k in [int(x) for x in args.ks.split(",")]:
+        if k + 1 > max_n:
+            continue
+        passes = [(k, 1 + min(a, k)) for a in accepted]
+        tpp = tokens_per_pass(accepted, k)
+        lo, hi = gain(passes, False), gain(passes, True)
+        rows.append({"k": k, "tokens_per_pass": tpp, "gain_low": lo, "gain_high": hi})
+        print(f"  k={k}: {tpp:.2f} tokens a pass: {lo:+.0%} to {hi:+.0%} "
+              f"({(1 + lo) * 1000 / args.baseline_ms:.1f}-{(1 + hi) * 1000 / args.baseline_ms:.1f} tok/s)")
     cuts = []
-    for threshold in (0.3, 0.5, 0.7, 0.9):
-        tpp, verified = confidence_cut(conf, threshold, 7)
-        cuts.append({"threshold": threshold, "tokens_per_pass": tpp, "rows_per_pass": verified})
-        print(f"  confidence cut {threshold}: {tpp:.2f} tokens a pass verifying {verified:.2f} rows")
+    for threshold in (0.5, 0.7, 0.8, 0.9):
+        passes = cut_passes(conf, threshold, max_n - 1)
+        tpp = sum(t for _, t in passes) / len(passes)
+        drafted = sum(k for k, _ in passes) / len(passes)
+        lo, hi = gain(passes, False), gain(passes, True)
+        cuts.append({"threshold": threshold, "k_max": max_n - 1, "tokens_per_pass": tpp,
+                     "drafts_per_pass": drafted, "gain_low": lo, "gain_high": hi})
+        print(f"  cut {threshold} (k <= {max_n - 1}): {tpp:.2f} tokens a pass from {drafted:.2f} drafts: "
+              f"{lo:+.0%} to {hi:+.0%}")
     if args.json:
         with open(args.json, "w") as f:
             json.dump({"drafts": len(accepted), "baseline_ms": args.baseline_ms, "draft_ms": draft,
