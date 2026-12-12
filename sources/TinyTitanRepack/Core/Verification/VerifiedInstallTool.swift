@@ -42,6 +42,11 @@ public enum VerifiedInstallTool {
             manifestPath, field: "manifest.files.manifest.json")
         let manifestSize = try access.fileSize(manifestPath)
         let manifestSha = try access.hash(manifestPath, noCache: true)
+        let manifestData = try loadMetadataJSON(access: access, relativePath: manifestPath)
+        if DFlashManifestV1.isDFlashManifest(manifestData) {
+            return try runDFlash(access: access, manifestData: manifestData,
+                                 manifestSize: manifestSize, manifestSha: manifestSha)
+        }
         let manifest = try loadManifest(access: access)
         try validatePackedExpertLayout(access: access, manifest: manifest)
         try validateQuantAgainstResident(access: access, manifest: manifest)
@@ -489,6 +494,61 @@ public enum VerifiedInstallTool {
         let fd = try Posix.openReadNoFollow(path)
         defer { close(fd) }
         return UInt64(try Posix.fileSize(fd: fd, path: path))
+    }
+
+    /// `--verify-install` on a DFlash drafter directory: every file the
+    /// manifest lists re-hashed against it, the weights' index checked
+    /// against the manifest's tensor table, and the receipt re-issued.
+    private static func runDFlash(access: GTurboDirectoryAccess, manifestData: Data,
+                                  manifestSize: UInt64, manifestSha: String) throws -> VerifyInstallResult {
+        let manifest: DFlashManifestV1
+        do {
+            manifest = try DFlashManifestV1.decode(manifestData)
+        } catch {
+            throw RepackError.configurationInvalid(detail: "manifest.json (DFlash drafter) invalid: \(error)")
+        }
+        var files: [RepackAudit.OutputFile] = []
+        var bytesVerified = manifestSize
+        for relativePath in manifest.files.keys.sorted() {
+            let entry = manifest.files[relativePath]!
+            try GTurboPathValidator.validateRelativePath(relativePath, field: "manifest.files.\(relativePath)")
+            guard entry.size <= payloadMaxBytes else {
+                throw RepackError.configurationInvalid(detail: "\(relativePath) manifest size \(entry.size) is absurd")
+            }
+            let actualSize = try access.fileSize(relativePath)
+            guard actualSize == entry.size else {
+                throw RepackError.configurationInvalid(
+                    detail: "\(relativePath) size \(actualSize) != manifest \(entry.size)")
+            }
+            let actualSha = try access.hash(relativePath, noCache: true)
+            guard actualSha.lowercased() == entry.sha256.lowercased() else {
+                throw RepackError.configurationInvalid(detail: "\(relativePath) SHA mismatch")
+            }
+            bytesVerified += actualSize
+            files.append(RepackAudit.OutputFile(relativePath: relativePath, size: actualSize, sha256: actualSha))
+        }
+        let head = try access.readPrefix(DFlashManifestV1.weightsFileName,
+                                         maxBytes: GTurboFormatV1.residentIndexMaxBytes)
+        let entries = try head.withUnsafeBytes { raw -> [GTurboResidentIndexEntryV1] in
+            let header = try GTurboResidentIndexCodec.decodeHeader(raw)
+            return try GTurboResidentIndexCodec.decodeRegion(raw, header: header)
+        }
+        do {
+            try manifest.checkEntries(entries)
+        } catch {
+            throw RepackError.configurationInvalid(detail: "\(DFlashManifestV1.weightsFileName): \(error)")
+        }
+        let allowed = Set(manifest.files.keys).union(["manifest.json", VerifiedInstallReceiptWriter.fileName])
+        let unexpected = try access.relativeEntries()
+            .filter { !allowed.contains($0) && $0 != ".DS_Store" && !$0.hasSuffix("/.DS_Store") }.sorted()
+        let receiptData = try VerifiedInstallReceiptWriter.encode(
+            outputDir: access.rootPath, manifestSha256: manifestSha, manifestSize: manifestSize,
+            sourceRepoID: manifest.source.name, sourceRevision: manifest.source.sha256,
+            toolVersion: "TinyTitanRepack verify-install", files: files)
+        let receiptPath = access.rootPath + "/" + VerifiedInstallReceiptWriter.fileName
+        try receiptData.write(to: URL(fileURLWithPath: receiptPath), options: .atomic)
+        return VerifyInstallResult(receiptPath: receiptPath, fileCount: files.count + 1,
+                                   bytesVerified: bytesVerified, unexpectedEntries: unexpected)
     }
 
     private static func findUnexpectedEntries(access: GTurboDirectoryAccess,

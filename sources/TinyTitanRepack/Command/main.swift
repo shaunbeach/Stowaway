@@ -9,6 +9,7 @@ Usage:
   TinyTitanRepack --input-snapshot <affine-safetensors-dir> --model-id <id> --output <model.gturbo> [--overwrite]
   TinyTitanRepack --input-gguf <model.gguf> --config-dir <original-repo-dir> --model-id <id> --output <model.gturbo> [--overwrite]
   TinyTitanRepack --input-gguf <model.gguf> --config-dir <original-repo-dir> --snapshot-only --output <snapshot-dir>
+  TinyTitanRepack --input-gguf <dflash-drafter.gguf> --output <drafter-dir> [--model-id <id>] [--config-dir <drafter-repo-dir> | --mask-token-id <id>] [--overwrite]
   TinyTitanRepack --discard-partial --output <model.gturbo>
   TinyTitanRepack --verify-install --input-gturbo <model.gturbo>
   TinyTitanRepack --help
@@ -32,6 +33,12 @@ template. A split GGUF is named by any of its shards. --snapshot-only writes
 the converted snapshot to --output and stops before installing, for building
 a snapshot from parts (e.g. the GGUF's experts with residents from elsewhere)
 that --input-snapshot then installs.
+
+A DFlash drafter GGUF (general.architecture = dflash, RadixArk's DFlash2 for
+Qwen4) installs as its own directory, served only beside its target. Its
+matrices are requantized to 8-bit; --config-dir (the drafter's repository,
+for dflash_config.mask_token_id) is optional, and without it the mask token
+is --mask-token-id or, for the Qwen4 vocabulary, RadixArk's 248077.
 """
 
 private struct Arguments {
@@ -50,6 +57,9 @@ private struct Arguments {
     var shareNgramTable = false
     var inputGGUF: String?
     var configDir: String?
+    var maskTokenID: Int?
+    /// Set by `validateGGUFImport` when the GGUF is a DFlash drafter.
+    var dflashDrafter = false
 
     static func parse(_ values: [String]) throws -> Arguments {
         var parsed = Arguments()
@@ -90,11 +100,11 @@ private struct Arguments {
                 parsed.shareNgramTable = true
                 index += 1
             case "--output", "--input-gturbo", "--input-snapshot", "--model-id",
-                 "--input-gguf", "--config-dir":
-                guard index + 1 < values.count else {
-                    throw ParseError.missingValue(flag)
-                }
-                if flag == "--input-gguf" {
+                 "--input-gguf", "--config-dir", "--mask-token-id":
+                guard index + 1 < values.count else { throw ParseError.missingValue(flag) }
+                if flag == "--mask-token-id" {
+                    parsed.maskTokenID = try tokenID(values, after: index)
+                } else if flag == "--input-gguf" {
                     parsed.inputGGUF = values[index + 1]
                 } else if flag == "--config-dir" {
                     parsed.configDir = values[index + 1]
@@ -130,7 +140,7 @@ private struct Arguments {
             }
             return parsed
         }
-        if parsed.inputGGUF != nil || parsed.configDir != nil {
+        if parsed.inputGGUF != nil || parsed.configDir != nil || parsed.maskTokenID != nil {
             try parsed.validateGGUFImport()
             return parsed
         }
@@ -174,8 +184,30 @@ private struct Arguments {
 }
 
 extension Arguments {
-    func validateGGUFImport() throws {
-        guard inputGGUF != nil else { throw ParseError.missingRequired("--input-gguf") }
+    /// The token id following the flag at `index` (present: the caller checked).
+    static func tokenID(_ values: [String], after index: Int) throws -> Int {
+        guard let id = Int(values[index + 1]), id >= 0 else {
+            throw ParseError.invalidMode("\(values[index]) takes a token id")
+        }
+        return id
+    }
+
+    mutating func validateGGUFImport() throws {
+        guard let gguf = inputGGUF else { throw ParseError.missingRequired("--input-gguf") }
+        if GGUFDFlashImporter.isDFlashGGUF(gguf) {
+            dflashDrafter = true
+            guard output != nil else { throw ParseError.missingRequired("--output") }
+            guard !snapshotOnly, inputSnapshot == nil, inputGTurbo == nil, !modelExplicit, !resume,
+                  !discardPartial, !verifyInstall, !draftHead, !shareNgramTable else {
+                throw ParseError.invalidMode(
+                    "a DFlash drafter import accepts only --input-gguf, --output, --model-id, --config-dir, "
+                        + "--mask-token-id and --overwrite")
+            }
+            return
+        }
+        guard maskTokenID == nil else {
+            throw ParseError.invalidMode("--mask-token-id goes with a DFlash drafter GGUF only")
+        }
         guard configDir != nil else { throw ParseError.missingRequired("--config-dir") }
         guard localModelID != nil || snapshotOnly else { throw ParseError.missingRequired("--model-id") }
         guard output != nil else { throw ParseError.missingRequired("--output") }
@@ -228,6 +260,25 @@ private func runGGUFImport(_ arguments: Arguments) async -> Int32 {
         return 0
     } catch {
         printError("GGUF import failed: \(error)\n(the staged snapshot is kept at \(staging))")
+        return 1
+    }
+}
+
+/// Installs a DFlash drafter GGUF as its own directory.
+private func runDFlashImport(_ arguments: Arguments) -> Int32 {
+    guard let gguf = arguments.inputGGUF, let output = arguments.output else { return 2 }
+    do {
+        let started = Date()
+        let result = try GGUFDFlashImporter.install(.init(
+            gguf: gguf, output: output, modelID: arguments.localModelID,
+            maskTokenID: arguments.maskTokenID, configDir: arguments.configDir,
+            overwrite: arguments.overwrite))
+        print("Installed DFlash drafter \(result.modelID): \(result.tensorCount) tensors, "
+              + "\(result.weightsBytes) bytes in \(Int(Date().timeIntervalSince(started))) s")
+        print("Drafter: \(result.outputDir)")
+        return 0
+    } catch {
+        printError("DFlash drafter import failed: \(error)")
         return 1
     }
 }
@@ -294,6 +345,9 @@ private func run(_ values: [String]) async -> Int32 {
         }
     }
 
+    if arguments.dflashDrafter {
+        return runDFlashImport(arguments)
+    }
     if arguments.inputGGUF != nil {
         return await runGGUFImport(arguments)
     }
