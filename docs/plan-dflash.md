@@ -654,6 +654,45 @@ are decode's by construction, so any mismatch is a bookkeeping bug.
   the qwen4-4 golden, the 8k/12k-token prompts and a 20k+ multi-chunk prompt.
   Slower than off by design; speed is phase 5's job.
 
+*Phase 4 results (2026-12-12, commits 8774fbe8, 97a4b084).* Built as
+`RealForwardRunner+DFlash.swift`, on with `TINYTITAN_DFLASH=1` (cut
+`TINYTITAN_DFLASH_CUT`, default 0.7; cap `TINYTITAN_DFLASH_KMAX`, default 7).
+Every row of a block runs through the decode step; after the first row whose
+output disagrees with the next draft, the GDN state and conv tails (the
+speculative copy, now captured by a blit), the n-gram window (a blit) and its
+hashed context are saved; the rows after it still run, then everything is put
+back and the K/V cursor rewound. The QSA indexer needs nothing: decode
+appends and repools a block before scoring, and scores only blocks up to its
+own position, so a rejected row's raw keys and pooled blocks are never read.
+The drafter's context is committed for kept rows only. Drafts stop before any
+stop token, and a block drafts at most the tokens still allowed, so a stop
+token or max tokens always ends on the block's unfed last token and the
+prompt cache sees the same K/V-backed tokens as with DFlash off.
+- The CLI and server apply the family's presence penalty at temperature 0,
+  which takes the logits head, not the fused greedy one. Row j samples with
+  the drafts before it in its history, and the sampler unfolds the rejected
+  drafts from its incremental penalty table (`unfoldPenaltyHistory`).
+- Unit test (`DFlashRollbackTests`): the synthetic Qwen4 at indexer budget 8,
+  a block of 5 rolled back to n = 0...4, then 12 more steps; their logits
+  equal n + 1 plain steps' bit for bit. Leaving out the GDN, window or context
+  restore each fails it (~1,020 of 1,024 logits differ).
+- Identity on Qwen4 UD-Q4_K_M, temperature 0, HotRod off, 88 slots, all exit 0:
+
+  | Prompt | Tokens | New | md5 off = on | tokens a block | drafts kept | decode off → on |
+  |---|---|---|---|---|---|---|
+  | qwen4-4 golden (4 prompts) | | | identical to baseline | | | |
+  | code, thinking off | 44 | 256 | 8a7b3b46 | 4.72 | 81.7% | 25.6 → 29.4 s |
+  | long document, thinking off | 9,248 | 384 | bd9c8dd0 | 2.41 | 63.6% | 36.8 → 49.4 s |
+  | engine source, thinking on | 9,722 | 512 | 3f95aacf | 2.10 | 64.7% | 45.1 → 62.3 s |
+  | engine source, thinking on | 12,980 | 512 | bd01233d | 1.93 | 57.2% | 44.5 → 63.2 s |
+  | engine source, thinking on, 6 chunks | 21,206 | 512 | cfc9a371 | 2.57 | 71.4% | 55.0 → 66.9 s |
+
+  Slower, as planned: every row is a full decode step. Note the long prompts
+  accept less than phase 3's entry prompts did (1.9-2.6 tokens a block at cut
+  0.7 against 2.7-3.0 at k = 3), and the 0.7 cut drafts only 1.7-2.2 rows a
+  block there. Why is not established (the drafter attends to its last 2,048
+  positions only; the content also differs); it bears on phase 5's payoff.
+
 **5. Verification, fast path.** Decode-style kernels for N ≤ 5 rows, each
 reading weights once:
 - the 8-bit resident GEMV (`dequant_int8_gemv_vec`), with fused HC gates;
