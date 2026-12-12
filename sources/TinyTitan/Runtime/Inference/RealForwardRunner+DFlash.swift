@@ -36,14 +36,17 @@ extension RealForwardRunner {
 
     /// One DFlash block anchored at `anchor`, `position`, for slot 0: drafts
     /// at most `maxDrafts` (and never a token of `stopTokens`), verifies them
-    /// and returns the kept drafts followed by the target's own next token.
-    /// All but the last returned token are in the K/V afterwards; the last
-    /// is not, as after a plain decode step. `target(j)` reads the target's
-    /// token from row `j`'s output (the fused greedy head's argmax, or a
-    /// sample of the logits). With nothing to draft it is one decode step.
+    /// and returns the kept drafts followed by the target's own next token,
+    /// and the drafts it ran. All but the last returned token are in the K/V
+    /// afterwards; the last is not, as after a plain decode step.
+    /// `target(j, fed)` reads the target's token from row `j`'s output (the
+    /// fused greedy head's argmax, or a sample of the logits); `fed` are the
+    /// drafts fed before that row, which a penalized sample counts as
+    /// history. With nothing to draft it is one decode step.
     public func produceDFlashBlock(anchor: Int32, position: Int, maxDrafts: Int,
                                    stopTokens: Set<Int32>, into logits: MTLBuffer,
-                                   target: (Int) throws -> Int32) async throws -> [Int32] {
+                                   target: (Int, ArraySlice<Int32>) throws -> Int32) async throws
+        -> (tokens: [Int32], drafts: [Int32]) {
         try await forwardStepGate.acquire()
         do {
             try prefillChunkState.requireClean(operation: "produceDFlashBlock")
@@ -58,11 +61,11 @@ extension RealForwardRunner {
             let rows = [anchor] + drafts
             let (targets, kept) = try await verifyRows(rows, position: position, into: logits) { j, token in
                 j < drafts.count && token == drafts[j]
-            } target: { j in try target(j) }
+            } target: { j in try target(j, drafts.prefix(j)) }
             try dflash.commitKept(range: position..<(position + kept + 1))
             dflash.recordBlock(drafted: drafts.count, kept: kept)
             await forwardStepGate.release()
-            return Array(drafts.prefix(kept)) + [targets[kept]]
+            return (Array(drafts.prefix(kept)) + [targets[kept]], drafts)
         } catch {
             dflashShadow?.deferCommit = false
             await forwardStepGate.release()

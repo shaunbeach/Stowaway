@@ -287,4 +287,28 @@ import TinyTitanValidationSupport
         #expect(distinct > v / 4, "only \(distinct)/\(v) tokens drawn — too concentrated")
     }
 
+
+    /// A DFlash block samples its rows with the drafts in the history, so the
+    /// incremental presence table counts them; unfolding the rejected ones
+    /// leaves it as the kept history alone would. Token 5 leads token 6 by
+    /// less than the penalty, so whether 5 is counted decides the pick.
+    @Test func unfoldingRejectedDraftsRestoresThePenaltyTable() throws {
+        let v = 64
+        let rig = try Rig(vocab: v)
+        var logits = [Float](repeating: 0, count: v)
+        logits[5] = 1.0
+        logits[6] = 0.9
+        let cfg = GenerationConfig(temperature: 0, presencePenalty: 0.5)
+        #expect(try rig.draw(logits, config: cfg, history: [1, 2]).id == 5)
+        // The block's last row counted a rejected draft, 5.
+        #expect(try rig.draw(logits, config: cfg, history: [1, 2, 5]).id == 6)
+        rig.sampler.unfoldPenaltyHistory([5], to: 2)
+        // The loop goes on with the target's own token, 7, in its place: the
+        // same history length, so only the unfold keeps 5 from being counted.
+        #expect(try rig.draw(logits, config: cfg, history: [1, 2, 7]).id == 5)
+        // Out of step (the table holds 3 ids, not 2 + 2): dropped and
+        // re-seeded from the next history, never left wrong.
+        rig.sampler.unfoldPenaltyHistory([7, 9], to: 2)
+        #expect(try rig.draw(logits, config: cfg, history: [1, 2, 5]).id == 6)
+    }
 }

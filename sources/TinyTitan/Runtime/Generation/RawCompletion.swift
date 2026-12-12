@@ -322,7 +322,7 @@ public func runRawCompletion(producer: any LogitProducer,
     // never under a reasoning budget: a forced close has to replace the next
     // token, and a block has already fed the ones after it.
     let dflash = fusedRunner.flatMap {
-        $0.dflashVerifying && slot == 0 && config.isPureGreedy && config.constraint == nil
+        $0.dflashVerifying && slot == 0 && config.temperature == 0 && config.constraint == nil
             && config.reasoningBudget?.isActive != true ? $0 : nil
     }
     let stopTokens = tokenizer.stopTokenIDs.union(config.extraStopTokens)
@@ -435,17 +435,25 @@ public func runRawCompletion(producer: any LogitProducer,
         } else if let dflash {
             // At most the tokens still allowed, so a max-tokens stop always
             // falls on the block's last (unfed) token, as it does on a step.
+            // Row j samples as the plain loop would after the drafts before
+            // it were emitted: they are in its history (the penalties).
             let sampleHistory = history
-            pending = try await dflash.produceDFlashBlock(
+            let block = try await dflash.produceDFlashBlock(
                 anchor: tokenID, position: position,
                 maxDrafts: config.maxNewTokens - generated - 1,
-                stopTokens: stopTokens, into: scratch.logits) { row in
+                stopTokens: stopTokens, into: scratch.logits) { row, fed in
                     if fusedGreedy { return Int32(bitPattern: dflash.lastGreedyToken) }
                     return try sampleOnce(scratch: scratch, context: context,
-                                          history: sampleHistory, config: config,
+                                          history: sampleHistory + fed, config: config,
                                           position: generated + row, timing: dflash)
                 }
+            pending = block.tokens
             pendingFed = pending.count - 1
+            if !fusedGreedy {
+                // The last row counted every draft; keep the kept ones.
+                scratch.sampler.unfoldPenaltyHistory(block.drafts[pendingFed...],
+                                                     to: sampleHistory.count + pendingFed)
+            }
         } else {
             try await producer.produce(token: tokenID, position: position, slot: slot,
                                        into: scratch.logits)
