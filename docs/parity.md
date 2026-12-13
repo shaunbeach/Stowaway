@@ -59,7 +59,7 @@ Inside a chat turn the two agree:
 | Qwen4 35B-A3B UD-Q4_K_M | 593 | 97.64% | 0.0189 / 0.0001 / 0.374 |
 
 The six disagreements are at llama.cpp margins of 0.05-0.25 nats. Results and
-logs: `/Volumes/T7/LLMs/parity-2026-11-30` on the maintainer's drive.
+logs: `<external drive>/LLMs/parity-2026-11-30` on the maintainer's drive.
 
 ### Qwen4
 
@@ -95,6 +95,6 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   against the reference, so the untried items above would have nothing to
   recover in KLD.
 
-Logs: `/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/{kld,parity}` on the maintainer's
+Logs: `<external drive>/LLMs/gguf/qwen4-35b-a3b/{kld,parity}` on the maintainer's
 drive.
 

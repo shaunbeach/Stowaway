@@ -24,7 +24,7 @@ Usage:
 
 `--record --baseline <previous>` measures, writes the new record, prints the
 comparison, and exits non-zero when a performance metric regressed by more than
-the threshold. That is the release gate; see docs/release-process.md.
+the threshold.
 
 Records are per (model, prompt): with no `--baseline`, the comparison picks the
 newest previous record **for the same model and prompt**, because a 125B MoE's

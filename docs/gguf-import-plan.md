@@ -84,7 +84,7 @@ decoder of about 37,000 lines.
 ### First install: bartowski Qwen 3.6 35B-A3B Q3_K_M
 
 File SHA-256 `17350b13...033794f` (17.1 GB), 40 layers: gate/up Q3_K, down
-Q3_K on 20 layers and Q4_K on 20. Installed in 3 min 19 s to the T7 as
+Q3_K on 20 layers and Q4_K on 20. Installed in 3 min 19 s to the external drive as
 `qwen3.6_35B_A3B_Q3KM` (17 GB: 14 GB of experts against C1's 18 GB; an expert
 read is 1,490,944 bytes, 84% of the 4-bit 1,769,472).
 
@@ -102,7 +102,7 @@ KLD against the Q8 reference (`kld-qwen36/tests-2026-10/ref-q8-c4096.bin`,
 File SHA-256 `a832b968...b515617` (16.8 GB): gate/up IQ3_XXS, down IQ4_XS on
 36 layers and Q5_K/Q6_K on 4. Installed in 4 min 16 s (16 GB; experts average
 79% of the 4-bit size). Same KLD harness, and a speed A/B against C1 on the
-T7 (fresh server per run, warm start and prompt cache off, kv 8,
+external drive (fresh server per run, warm start and prompt cache off, kv 8,
 `--ram-budget 10G`, 1,822-token prompt, 256 tokens, two interleaved rounds,
 75 s cool-down):
 
@@ -132,7 +132,7 @@ eight layers' gate/up from NVFP4 and kept the scale.
 Unsloth's UD-Q4_K_XL, UD-Q4_K_M and UD-IQ4_XS carry the vendor's NVFP4
 experts in 20 of 24 layers, like the NVFP4 install; they differ from it only
 in layers 20-23 (Q8_0, Q5_K/Q8_0 or a 4-5-bit mix against the install's
-4-bit affine). Speed on the T7 (`--ram-budget 10G`, two rounds, warm decode):
+4-bit affine). Speed on the external drive (`--ram-budget 10G`, two rounds, warm decode):
 all three and the install 2.7-2.9 tok/s with HotRod off and 8.9-10.1 with it
 on (budget 2); UD-Q3_K_XL 4.2 and 12.8. Quality was not measured: the files
 can only differ in those four layers, which HotRod's own cost outweighs.
@@ -162,7 +162,7 @@ expert kernels already applied Gemma's GELU and cover its 2816/704 shapes.
 
 Unsloth's files keep the 704-column down projections in 32-value formats:
 UD-IQ4_XS is IQ3_S gate/up with IQ4_NL down (one layer IQ4_XS/Q8_0),
-UD-Q4_K_S is Q4_K with Q5_0 down (one layer Q8_0 down). Installed on the T7:
+UD-Q4_K_S is Q4_K with Q5_0 down (one layer Q8_0 down). Installed on the external drive:
 13 GB and 16 GB, each with 2.5 GB of 8-bit resident weights (the MLX 4-bit
 install's are 4-bit); a typical expert is 2.8 MB (IQ4_XS) and 3.4 MB (Q4_K_S)
 against the MLX install's 3.4 MB.
@@ -183,7 +183,7 @@ HotRod off), against this importer's Q8_0:
 | UD-IQ4_XS via this importer | 0.130 | 2.12 | 92.1% |
 | MLX 4-bit (`mlx-community/gemma-4-26b-a4b-it-4bit`) | 0.657 | 8.07 | 81.8% |
 
-Speed on the T7 (0.7 GB/s; `--ram-budget 10G`, `--no-mmproj`, prompt cache
+Speed on the external drive (0.7 GB/s; `--ram-budget 10G`, `--no-mmproj`, prompt cache
 off, 256 tokens at temperature 0 after a ~3.7k-token prompt, cold then warm
 expert cache, two interleaved rounds with 75 s cool-downs):
 
@@ -197,7 +197,7 @@ IQ4_XS's smaller experts buy back its 1.1 GB larger resident floor (the same
 72 slots); warm decode is 12% under the MLX install because the 8-bit
 attention, dense MLP and tied head read twice the resident bytes a token.
 Q4_K_S's 3.4 MB experts beside that floor land on the 48-slot rung, and on
-the T7 the misses dominate; it is the most accurate of the three.
+the external drive the misses dominate; it is the most accurate of the three.
 
 The same test on the internal SSD (2.2 GB/s; installs copied there, receipts
 re-issued, same protocol):
@@ -212,7 +212,7 @@ IQ4_XS is 15-16% under the MLX install there (cold and warm), Q4_K_S 35-38%:
 with misses cheaper, the 8-bit resident weights' extra bytes a token show
 fully, and Q4_K_S still pays for its 48 slots.
 
-Files: `/Volumes/T7/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's drive
+Files: `<external drive>/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's drive
 (the llama.cpp reference, the chat text, the dumps and logs).
 
 ## Open

@@ -15,8 +15,7 @@ tools/internal-speeds.py --compare benchmark/internal-speeds/v5.5.json \
 
 `--record` compares against the newest previous record **for the same model and
 prompt** (or the explicit `--baseline`), prints the diff, and exits non-zero when
-a performance metric regressed by more than 10% (`--threshold`). That non-zero
-exit is the release gate; see `docs/release-process.md`.
+a performance metric regressed by more than 10% (`--threshold`).
 
 ## What is measured
 

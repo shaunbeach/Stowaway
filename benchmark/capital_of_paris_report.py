@@ -148,7 +148,6 @@ def main():
     models = len({(r["label"], r["quant"], r["engine"]) for r in rows})
     ok = sum(1 for r in rows if r["status"] == "ok")
 
-    print('<img src="assets/wordmark.svg" alt="TinyTitan" height="34">\n')
     print("# \"Capital of Paris\" on every served model and engine\n")
     print("A fixed, deliberately ambiguous prompt -- *\"Capital of Paris\"* -- sent to")
     print(f"every model the local server serves, on every engine it serves it on, plus a")

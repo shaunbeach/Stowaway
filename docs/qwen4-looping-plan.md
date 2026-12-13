@@ -71,7 +71,7 @@ arithmetic that decides the speed question, and a staged plan with stop points.
 - **KLD needs care:** the looped model is meant to differ from stock, as Swift differs from Inkling.
   KLD against stock Q8_0 rises by design and says nothing about quality.
   - Quantization and HotRod damage under looping must be measured against a **looped reference**:
-    Stowaway running looped Q8_0 with HotRod off (the Unsloth Q8_0 is on the T7).
+    Stowaway running looped Q8_0 with HotRod off (the Unsloth Q8_0 is on the external drive).
   - Whether looping helps at all is a task-test question.
 - **The realistic prize is quality, not speed.** For example, looped Q4 with HotRod 0.05 at ~9 tok/s
   could beat stock Precise (HotRod off, 5.8 tok/s, KLD 0.037) on code. That would put the loop's
@@ -80,7 +80,7 @@ arithmetic that decides the speed question, and a staged plan with stop points.
 ## Step 1 findings (2026-12-05)
 
 Sources: github.com/jasontitus/loopedqwen cloned at 6eb74bd (2026-12-05) and the Hugging Face repo at
-7b08957d (2026-12-05), both in /Volumes/T7/LLMs/looped-qwen4/ (`loopedqwen/`, `hf/`). No code from them
+7b08957d (2026-12-05), both in <external drive>/LLMs/looped-qwen4/ (`loopedqwen/`, `hf/`). No code from them
 was run.
 
 **The add-on** (`hf/loop/loop_adapter_mlx.safetensors`, sha256 c589e2b9…, identical to
@@ -150,7 +150,7 @@ and every state index are the same as before):
 | `TINYTITAN_LOOP_PASSES=<n>` | 1 turns the loop off; otherwise must equal the sidecar's `num_passes` (its gates are folded for that count) |
 
 A runner with the loop on prints `Stowaway loop passes=3 core=12..<28 mixers=15,19,23,27 rank=128 adapter=...`
-on stderr. Sidecars on the T7: `/Volumes/T7/LLMs/looped-qwen4/hf/loop/` (T=3, sushi-compatible, sha
+on stderr. Sidecars on the external drive: `<external drive>/LLMs/looped-qwen4/hf/loop/` (T=3, sushi-compatible, sha
 `c589e2b9`), `mlx/default_t3/` (T=3, full v4 export, `524a7968`), `mlx/default_t2/` (T=2, `28aa4d1c`),
 plus the training checkpoint `ckpt_best.safetensors` (rev `7b08957d`).
 

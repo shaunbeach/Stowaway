@@ -244,13 +244,11 @@ The project's bar, in this order:
 1. **It loads and answers** through the CLI, and the continuations this project
    uses behave: `Once upon a` → " time", `The capital of France is` → " Paris",
    `The quick brown fox jumps over the lazy` → " dog".
-2. **A golden baseline**, added to `tools/golden-baseline.sh` (target table) and
-   to `release.sh`'s `check_golden` list, captured only for a deliberate
-   numerics change — never re-captured to make a mismatch go away. Declare both
-   **before** the install exists: `release.sh` verifies only the targets that
-   have an install under `models/`, reports every one it could not check, and
-   `--publish` requires the notes to name them — so the gate neither fails on a
-   machine that has not installed the model nor lets that pass unrecorded, and
+2. **A golden baseline**, added to `tools/golden-baseline.sh` (target table),
+   captured only for a deliberate numerics change — never re-captured to make a
+   mismatch go away. Declare it **before** the install exists: a target is inert
+   until its install is present, so the check neither fails on a machine that
+   has not installed the model nor lets a present install go unchecked, and
    it never downloads the model to close the gap. Until the baseline is
    captured, a direct `--check <target>` fails closed with "no verified install"
    or "no baseline", which is the guard working.

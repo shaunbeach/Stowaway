@@ -67,7 +67,7 @@ prompts, HotRod off:
 | mixed (affine 4-bit experts, 8-bit rest) | 15 GB | 0.018 / 0.015 | 95.6 / 97.8% |
 | **NVFP4** (vendor experts, 8-bit rest) | 15 GB | **0.005 / 0.009** | **98.4 / 98.4%** |
 
-Builds kept on the T7: the mixed and all-4-bit installs in
+Builds kept on the external drive: the mixed and all-4-bit installs in
 `tinytitan/backups`, the NVFP4 source install in `LLMs/inkling-2-mini_nvfp4-d8`.
 
 ## HotRod on Inkling

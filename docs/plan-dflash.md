@@ -504,7 +504,7 @@ attends over more context), of which the 248K head is 6.0; selector walk
 0.04 ms; commit 0.3-0.7 ms a token.
 
 *Output unchanged with shadow mode off:* `tools/golden-baseline.sh --check`
-qwen4-4, gemma4-4, ornith-4 and qwen36-4 (the last three from the T7) all
+qwen4-4, gemma4-4, ornith-4 and qwen36-4 (the last three from the external drive) all
 byte-identical at e069af1a, all four prompts each.
 
 *Shadow mode* (`TINYTITAN_DFLASH_SHADOW=1` beside the target, or a path;

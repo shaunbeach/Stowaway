@@ -1,7 +1,7 @@
 # Stowaway: quickstart
 
-Stowaway runs big mixture-of-experts models (Ornith 1.5 35B, Qwen3.8 Flash
-125B, Gemma 4 26B…) on a 16 GB Mac by streaming their experts from the SSD. It
+Stowaway runs big mixture-of-experts models (Qwen4 35B, Ornith 1.5 35B,
+Qwen3.8 Flash 125B, Gemma 4 26B…) on a 16 GB Mac by streaming their experts from the SSD. It
 began as [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10: it reads
 prompts several times faster, and keeps writing at full speed in long
 conversations (see [What's changed](#whats-changed)).
@@ -70,9 +70,9 @@ stowaway --ram 10 --thinking on
 
 | Part | Why |
 |---|---|
-| port 8081 | `stowaway` uses it by default, keeping off 8080, which Arc uses for its own llama.cpp models (`--port` changes it) |
+| port 8081 | `stowaway` uses it by default, keeping off 8080, which llama.cpp-based tools often take (`--port` changes it) |
 | `--ram 10` | Memory target in GB. 10 suits a 16 GB Mac; use 8 if the Mac feels tight |
-| `--thinking on` | Or `off`. **Must match Arc's mode** (see step 6) |
+| `--thinking on` | Or `off`. **Must match your client's thinking setting** (see step 6) |
 
 It asks a few questions; pressing Return accepts each answer. It's ready when
 it prints the server address. Leave that Terminal window open; Ctrl+C stops it.
@@ -86,11 +86,31 @@ When you start it, it also reads back the experts it had cached last time
 (about 3 s, in the background), so the first reply doesn't start on an empty
 cache. `TINYTITAN_WARM_START=0` turns that off.
 
-## 5. Add it to Arc
+## 5. Connect a client
 
-Arc setup: <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then
-add this under `providers:` in `~/.arc/models.yml` (two spaces before
-`stowaway:`):
+The server speaks the OpenAI and Anthropic APIs on your Mac only. Any client
+that takes an OpenAI-compatible base URL works (Zed, Codex, Claude Code
+through its Anthropic setting, scripts):
+
+| Setting | Value |
+|---|---|
+| Base URL | `http://127.0.0.1:8081/v1` |
+| API key | anything (the server does not check it) |
+| Model | an id from `curl -s localhost:8081/v1/models` |
+
+A first request from the terminal:
+
+```bash
+curl -s localhost:8081/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"<id from /v1/models>","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+The launcher can also start a supported coding client against the server: run
+it without `--client` and it asks which.
+
+**Example: Arc.** Arc setup:
+<https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then add this
+under `providers:` in `~/.arc/models.yml` (two spaces before `stowaway:`):
 
 ```yaml
   stowaway:
@@ -108,19 +128,16 @@ add this under `providers:` in `~/.arc/models.yml` (two spaces before
 
 ## 6. Use it
 
-```bash
-cd ~/some-project
-arc -m Stowaway
-```
-
-**The one rule:** Arc's mode must match how the server was started.
+**The one rule:** the client's thinking setting must match how the server was
+started. In Arc (`cd ~/some-project`, then `arc -m Stowaway`):
 
 | Server started with | In Arc use |
 |---|---|
 | `--thinking on` | `/mode thinking` |
 | `--thinking off` | `/mode instruct` |
 
-If they don't match it still works, but Stowaway re-reads the whole
+Other clients have their own reasoning or thinking switch. If they don't
+match it still works, but Stowaway re-reads the whole
 conversation on every message, which is very slow. To switch, stop the
 server (Ctrl+C) and start it again with the other setting.
 
@@ -135,7 +152,7 @@ llama.cpp model: together they don't fit in 16 GB, and everything crawls.
 |---|---|
 | Start (thinking) | `stowaway --ram 10 --thinking on` |
 | Start (fast answers) | `stowaway --ram 10 --thinking off` |
-| Use it | `arc -m Stowaway`, in a project folder |
+| Use it | point your client at `http://127.0.0.1:8081/v1` (Arc: `arc -m Stowaway`) |
 | Is it running? | `curl -s localhost:8081/v1/models` |
 | Stop | Ctrl+C in the server's window |
 | Keep the Mac awake on a long job | `caffeinate -ims stowaway …` |

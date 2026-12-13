@@ -418,7 +418,7 @@ check_shell_portability() {
   version="$("$old_bash" --version 2>/dev/null | sed -n 's/.*version \([0-9][0-9.]*\).*/\1/p' | head -1)"
 
   # Every shell script in the tree, not only the ones the installer runs: the
-  # rule is a property of the shell, and `docs/paper/build.sh` is a script too.
+  # rule is a property of the shell, wherever the script lives.
   while IFS= read -r f; do scripts+=("$f"); done < <(
     find "$ROOT/tools" "$ROOT/benchmark" "$ROOT/docs" -name '*.sh' -not -path '*/.build/*' 2>/dev/null | sort)
 

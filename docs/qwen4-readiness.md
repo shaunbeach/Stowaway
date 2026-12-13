@@ -35,7 +35,7 @@ architecture from loading.
   selection live: repack, verify, resolve, load, 40 decode steps and a
   chunked prefill, with finite logits and prefill agreeing with decode. It
   finds shape assumptions; with no reference it cannot find wrong math.
-- **Golden baseline for Flash-Next** (`qwen38-4`, on the T7): the guard that
+- **Golden baseline for Flash-Next** (`qwen38-4`, on the external drive): the guard that
   the above changed nothing for the model that exists. Its `longdoc` file is
   empty on purpose: on that raw (non-chat) prompt Flash-Next ends its turn
   after one token, which the rerun with the installed build reproduced
@@ -50,8 +50,8 @@ directory, replace `ngram_table.bin` with a one-line `ngram_table.location`
 naming the table's absolute path:
 
 ```bash
-mv  <install>/ngram_table.bin /Volumes/T7/tables/<model>.ngram_table.bin
-echo /Volumes/T7/tables/<model>.ngram_table.bin > <install>/ngram_table.location
+mv  <install>/ngram_table.bin <external drive>/tables/<model>.ngram_table.bin
+echo <external drive>/tables/<model>.ngram_table.bin > <install>/ngram_table.location
 TinyTitanRepack --verify-install --input-gturbo <install>
 ```
 
