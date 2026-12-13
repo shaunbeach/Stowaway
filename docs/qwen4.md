@@ -73,19 +73,19 @@ server at the same plan with the prompt cache off, 2 interleaved rounds against
 | C1-style, `qwen4-35b-a3b` (deleted) | 4-bit affine, imatrix-calibrated (1.77 MB) | 8-bit affine | 20 GB |
 | res4, `qwen4-35b-a3b-q4_res4` (deleted) | the C1-style build's (hard-linked) | as the hybrid | ~2.5 GB of its own |
 
-Since 2026-12-13 the hybrid lives on the external drive. Its
-`ngram_table.location` still names the internal UD-Q4_K_M install's table,
-so it loads only while that install stays where it is.
+The hybrid was moved to the external drive and then deleted on 2026-12-13
+(worse KLD than UD-Q4_K_M at every HotRod budget for ~10% more warm speed);
+its snapshot below can rebuild it.
 
 The hybrid reads the GGUF install's n-gram table through
 `ngram_table.location` (same SHA-256), and its expert files are hard links to
 the GGUF install's, so deleting either keeps the other whole. Its snapshot,
-`/Volumes/T7/LLMs/gguf/qwen4-35b-a3b/snap-hyb`, is the backup (reinstall:
+`<external drive>/LLMs/gguf/qwen4-35b-a3b/snap-hyb`, is the backup (reinstall:
 `TinyTitanRepack --input-snapshot`, ~10 minutes).
 
 The C1-style and res4 builds lost to these two on both quality and speed and
 were deleted on 2026-12-04 with their snapshots; the commands below rebuild
-them from `qwen-src` (the BF16 release, kept on the T7 with the Q8_0
+them from `qwen-src` (the BF16 release, kept on the external drive with the Q8_0
 reference and its logits).
 
 ## Quality
@@ -155,7 +155,7 @@ residents buy ~20%. The next ~2.6 ms would be a 4-bit LM head; not tried.
 ## Building the hybrid
 
 ```bash
-D=/Volumes/T7/LLMs/gguf/qwen4-35b-a3b
+D=$EXT/LLMs/gguf/qwen4-35b-a3b   # EXT: a folder on the external drive
 # 1. calibrated 4-bit residents (the experts are reused, not quantized again)
 python3.13 benchmark/prepare_qwen4_calibrated.py --source $D/qwen-src --tokenizer $D/config-dir \
   --ngram-from <install with the table> --imatrix $D/imatrix_unsloth.gguf_file \
@@ -421,10 +421,10 @@ table (`per_layer_token_embd`, IQ4_NL); the Q8_0 reference has its own at
 Q8_0. A GGUF import
 stages a full snapshot on the destination drive first (about twice the
 install), which did not fit the internal drive, so the Q3 was installed to
-the T7 from a staged snapshot, with its own table. Until 2026-12-06 a copy
+the external drive from a staged snapshot, with its own table. Until 2026-12-06 a copy
 without the table sat on the internal drive, reading the Q4 install's
 n-gram table through `ngram_table.location` (same SHA-256); no client setup
-used it, so it was removed after the T7 install was re-verified.
+used it, so it was removed after the external drive install was re-verified.
 
 **Quality.** KLD against Unsloth's Q8_0 (llama.cpp logits) at each install's
 slot count: WikiText-2, 4 x 4,096 tokens, as in the tables above; and a
