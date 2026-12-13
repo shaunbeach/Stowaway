@@ -13,7 +13,7 @@
 # qwen35-{2b,4b,9b}-{4,8}, inkling-4, inkling-mixed, inkling-nvfp4, gemma4-4
 # and qwen4-4. The katcoder and qwen35 targets are declared whether
 # or not their install is present: a target is inert until the directory is
-# there, and release.sh demands the baseline as soon as it is.
+# there, and checked as soon as it is.
 # Bare 4 and 8 still mean
 # Ornith, because the stored baselines are named for it.
 #

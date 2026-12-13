@@ -32,8 +32,7 @@ programs in `~/.tinytitan/bin` are built from this checkout by
 this checkout's launcher (only where there is none, or one it wrote). The
 maintainer's wrapper commands (listed in `AGENTS.local.md` when present) run
 this checkout's `tools/` too. A change reaches the running server only after
-that script has been run again. Upstream's `tools/install_tinytitan.sh` is not
-part of setting up Stowaway.
+that script has been run again.
 
 **What a person sees is called Stowaway; the TinyTitan names underneath are
 deliberate.** The `stowaway` command, the ready banner (`Stowaway 1.0
@@ -52,10 +51,12 @@ receipt fields, and never edit the golden prompts, which mention TinyTitan.
 the other project is meant, say "upstream TinyTitan".
 
 **Upstream** is the git remote `upstream` (fetch only; pushing to it is
-disabled and must stay disabled). `docs/` and `RELEASE.md` are mostly
-upstream's history: they describe upstream's 24 GB M3, its releases, wiki and
-installs, and are context, not instructions for this project.
-`docs/handover-tinytitan.md` is upstream's last handover, not a current one.
+disabled and must stay disabled). Upstream's release tooling, release notes,
+paper and older plans were removed on 2026-12-13; tag `upstream-5.10` is the
+tree as forked and `pre-cleanup-2026-12-13` the tree before that removal. The
+upstream docs still under `docs/` describe upstream's 24 GB M3 and are context,
+not instructions for this project; `docs/handover-tinytitan.md` is upstream's
+last handover, not a current one.
 
 ## The machine
 
@@ -245,9 +246,8 @@ is too large for it, or is still in RAM when the server stops; a snapshot is
 Publishing means pushing `main` to the remote `mine`. Commit or push only when
 the user asks. Never push to `upstream`. Stowaway's version is
 `ServerVersion.current` (1.0; `ServerVersion.upstreamBase` records the
-upstream release it was taken from). It has no release archives and no wiki;
-upstream's `tools/release.sh` and `RELEASE.md` do not apply unless the user
-decides to start releasing.
+upstream release it was taken from). It has no release archives, release
+tooling or wiki.
 
 ## Issues
 
