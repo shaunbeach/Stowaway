@@ -46,6 +46,20 @@ extension RealForwardRunner {
         var copy: MTLComputePipelineState?
         /// N-row 8-bit GEMVs (`verify_int8_gemv*`), by row count.
         var verifyGEMV: [Int: MTLComputePipelineState] = [:]
+        /// Signalled by the CPU when a layer's reads are in (`commitIOWakeBuffer`).
+        var ioEvent: MTLSharedEvent?
+        var ioValue: UInt64 = 0
+        var ioScratch: MTLBuffer?
+        /// A staged GDN layer's rows (`encodeGDNLayerRows`): the block
+        /// inputs [8][D], the input projections' outputs, the gated norm's
+        /// output [8][valueDim] and the out projection's [8][D].
+        var gdnX: MTLBuffer?
+        var gdnQKVRows: MTLBuffer?
+        var gdnZRows: MTLBuffer?
+        var gdnARows: MTLBuffer?
+        var gdnBRows: MTLBuffer?
+        var gdnORows: MTLBuffer?
+        var gdnYRows: MTLBuffer?
         /// The head's inputs and outputs for every row: [N][D], [N][vocab].
         var headX: MTLBuffer?
         var headLogits: MTLBuffer?
@@ -118,6 +132,138 @@ extension RealForwardRunner {
         }
         b.label = label
         return b
+    }
+
+    /// Whether linear layer `L` can run staged over the rows: its input and
+    /// output projections are the 8-bit vectorized GEMVs decode runs (the
+    /// fused `gdn_in_proj_gemv_i8` has the same row body and operand order as
+    /// `dequant_int8_gemv_vec`, so `verify_int8_gemv` reproduces both), and
+    /// the residual is the hyper-connection one whose `normed` the pass
+    /// saves per row. Only when `dflashPassStagedGDN` is set.
+    func dflashPassStagesGDN(layer L: Int) throws -> Bool {
+        guard dflashPassStagedGDN, cfg.layerIsLinear(L), hyperConnection != nil,
+              mhcKernels == nil, Self.ablationTarget == nil,
+              affine?.weightBits == 8, Self.int8VectorizedGEMV,
+              try gdnFusedInputBits(layer: L) == 8,
+              try model.linearOutProj(layer: L).dtype == 0 else { return false }
+        return true
+    }
+
+    /// The attention half of linear layer `L` for every row, in one command
+    /// buffer (pieces of it may be committed at `rotate`'s stage
+    /// boundaries): each row's entry, then the input projections over all
+    /// rows, each row's recurrence in order on decode's own buffers, and the
+    /// out projection over all rows. Leaves row r's block output at row r of
+    /// `gdnYRows` and its entry's `normed` in `hcNormed[r]`, which the row's
+    /// exit must restore.
+    func encodeGDNLayerRows(layer L: Int, rows: DFlashPassRows, count N: Int, position p: Int,
+                            inNorm: TensorView, eps: Float) throws -> MTLCommandBuffer {
+        guard let hc = hyperConnection, let gdnQKVRaw, let gdnZ, let gdnA, let gdnB, let gdnOut,
+              var cb = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        let la = cfg.linearAttention
+        let D = cfg.hiddenSize
+        let half = MemoryLayout<Float16>.stride
+        if rows.gdnX == nil {
+            rows.gdnX = try passBuffer(8 * D * half, "dflash.pass.gdn.x")
+            rows.gdnQKVRows = try passBuffer(8 * la.qkvDim * half, "dflash.pass.gdn.qkv")
+            rows.gdnZRows = try passBuffer(8 * la.valueDim * half, "dflash.pass.gdn.z")
+            rows.gdnARows = try passBuffer(8 * la.numVHeads * half, "dflash.pass.gdn.a")
+            rows.gdnBRows = try passBuffer(8 * la.numVHeads * half, "dflash.pass.gdn.b")
+            rows.gdnORows = try passBuffer(8 * la.valueDim * half, "dflash.pass.gdn.o")
+            rows.gdnYRows = try passBuffer(8 * D * half, "dflash.pass.gdn.y")
+        }
+        guard let X = rows.gdnX, let QKV = rows.gdnQKVRows, let Z = rows.gdnZRows,
+              let A = rows.gdnARows, let B = rows.gdnBRows, let O = rows.gdnORows,
+              let Y = rows.gdnYRows else { throw ModelError.residentBufferWrapFailed }
+        let hcBytes = rows.hcNormed[0].length
+        let S = stateLayer(L)
+
+        // Each row's entry.
+        for r in 0..<N {
+            let position = p + r
+            if let ple = pleBlock, cfg.ple.layerIndices.contains(L) {
+                try blit(cb, [(rows.ple[r], ple.embedding)])
+                try encodePLEDecode(commandBuffer: cb, layer: L, position: position,
+                                    eps: eps, streams: rows.hidden[r])
+                try ple.encodeSaveWindow(commandBuffer: cb, slot: r)
+            }
+            try encodeResidualEntryDecode(commandBuffer: cb, hidden: rows.hidden[r], norm: inNorm,
+                                          out: normed, sublayer: .attention, layer: L, eps: eps)
+            if let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
+                try shadow.drafter.encodeTapCopy(cb, tap: tap, src: normed, rows: 1, start: position)
+            }
+            try copyRanges(cb, [(hc.normed, 0, rows.hcNormed[r], 0, hcBytes),
+                                (normed, 0, X, r * D * half, D * half)])
+        }
+
+        // The input projections over every row.
+        let qkvW = try model.linearInProjQKV(layer: L)
+        let zW = try model.linearInProjZ(layer: L)
+        let aW = try model.linearInProjA(layer: L)
+        let bW = try model.linearInProjB(layer: L)
+        try encodeVerifyGEMV(cb, qkvW, x: X, xStride: D, y: QKV, yStride: la.qkvDim,
+                             m: la.qkvDim, n: D, rows: N)
+        try encodeVerifyGEMV(cb, zW, x: X, xStride: D, y: Z, yStride: la.valueDim,
+                             m: la.valueDim, n: D, rows: N)
+        if aW.dtype == 1 {
+            // bf16 a/b (a GGUF import's ssm_alpha / ssm_beta): the fused
+            // kernel runs `bf16_gemv_simd`'s row body for them, so each row
+            // runs that GEMV.
+            for r in 0..<N {
+                try bf16Projection.encode(commandBuffer: cb, weights: aW.buffer, weightsOffset: Int(aW.offset),
+                                          x: X, xOffset: r * D * half, y: A, yOffset: r * la.numVHeads * half,
+                                          m: UInt32(la.numVHeads), n: UInt32(D))
+                try bf16Projection.encode(commandBuffer: cb, weights: bW.buffer, weightsOffset: Int(bW.offset),
+                                          x: X, xOffset: r * D * half, y: B, yOffset: r * la.numVHeads * half,
+                                          m: UInt32(la.numVHeads), n: UInt32(D))
+            }
+        } else {
+            try encodeVerifyGEMV(cb, aW, x: X, xStride: D, y: A, yStride: la.numVHeads,
+                                 m: la.numVHeads, n: D, rows: N)
+            try encodeVerifyGEMV(cb, bW, x: X, xStride: D, y: B, yStride: la.numVHeads,
+                                 m: la.numVHeads, n: D, rows: N)
+        }
+        try rotate(&cb, role: "gdn.inproj")
+
+        // Each row's recurrence, in order, on decode's buffers; the inputs are
+        // also kept for a rollback's replay.
+        let qkvBytes = la.qkvDim * half, zBytes = la.valueDim * half, abBytes = la.numVHeads * half
+        for r in 0..<N {
+            try copyRanges(cb, [
+                (QKV, r * qkvBytes, gdnQKVRaw, 0, qkvBytes), (Z, r * zBytes, gdnZ, 0, zBytes),
+                (A, r * abBytes, gdnA, 0, abBytes), (B, r * abBytes, gdnB, 0, abBytes),
+                (QKV, r * qkvBytes, rows.gdnQKV[S]![r], 0, qkvBytes),
+                (A, r * abBytes, rows.gdnA[S]![r], 0, abBytes), (B, r * abBytes, rows.gdnB[S]![r], 0, abBytes)])
+            try encodeGDNRecurrenceDecode(&cb, layer: L, slot: 0)
+            try copyRanges(cb, [(gdnOut, 0, O, r * zBytes, zBytes)])
+        }
+
+        // The out projection over every row.
+        try encodeVerifyGEMV(cb, try model.linearOutProj(layer: L), x: O, xStride: la.valueDim,
+                             y: Y, yStride: D, m: D, n: la.valueDim, rows: N)
+        try rotate(&cb, role: "gdn.outproj")
+        cb.commit()
+        return cb
+    }
+
+    /// Commits a one-thread buffer that waits for the next value of the
+    /// pass's I/O event, and returns that value; the caller signals it from
+    /// the CPU once the layer's reads have completed. Nothing waits for this
+    /// buffer and its kernel writes a scratch word nothing reads.
+    func commitIOWakeBuffer(_ rows: DFlashPassRows) throws -> UInt64 {
+        if rows.ioEvent == nil { rows.ioEvent = ctx.device.makeSharedEvent() }
+        guard let event = rows.ioEvent, let cb = ctx.queue.makeCommandBufferWithUnretainedReferences() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        rows.ioValue &+= 1
+        cb.label = "dflash.pass.iowake"
+        cb.encodeWaitForEvent(event, value: rows.ioValue)
+        if rows.ioScratch == nil { rows.ioScratch = try passBuffer(16, "dflash.pass.iowake.scratch") }
+        try copyRanges(cb, [(rows.ioScratch!, 0, rows.ioScratch!, 8, 2)])
+        cb.commit()
+        return rows.ioValue
     }
 
     /// One layer's expert reads, started row by row (`startRowFetch`).
@@ -223,6 +369,12 @@ extension RealForwardRunner {
 
     /// Copies each pair whole (the shorter length), as compute dispatches.
     private func blit(_ cb: MTLCommandBuffer, _ copies: [(MTLBuffer, MTLBuffer)]) throws {
+        try copyRanges(cb, copies.map { ($0.0, 0, $0.1, 0, min($0.0.length, $0.1.length)) })
+    }
+
+    /// Copies `bytes` (even) from each source offset to each destination
+    /// offset, as compute dispatches.
+    private func copyRanges(_ cb: MTLCommandBuffer, _ copies: [(MTLBuffer, Int, MTLBuffer, Int, Int)]) throws {
         guard let rows = dflashPassRows else { throw ModelError.residentBufferWrapFailed }
         if rows.copy == nil {
             let library = try MetalContext.moduleLibrary(device: ctx.device, module: "verify")
@@ -236,10 +388,10 @@ extension RealForwardRunner {
         }
         enc.label = "dflash.pass.copy"
         enc.setComputePipelineState(pso)
-        for (from, to) in copies {
-            var count = UInt32(min(from.length, to.length) / 2)
-            enc.setBuffer(from, offset: 0, index: 0)
-            enc.setBuffer(to, offset: 0, index: 1)
+        for (from, fromOffset, to, toOffset, bytes) in copies {
+            var count = UInt32(bytes / 2)
+            enc.setBuffer(from, offset: fromOffset, index: 0)
+            enc.setBuffer(to, offset: toOffset, index: 1)
             enc.setBytes(&count, length: 4, index: 2)
             enc.dispatchThreads(MTLSize(width: Int(count), height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: min(256, Int(count)), height: 1, depth: 1))
@@ -349,11 +501,27 @@ extension RealForwardRunner {
             var tails: [MTLCommandBuffer] = []
             var attnSide: [MTLCommandBuffer] = []
             var sharedSide: [MTLCommandBuffer] = []
+            let staged = try dflashPassStagesGDN(layer: L)
+            if staged {
+                attnSide.append(try encodeGDNLayerRows(layer: L, rows: rows, count: N, position: p,
+                                                       inNorm: inNorm, eps: eps))
+            }
             for r in 0..<N {
                 let position = p + r
                 try requireQSAExact(visibleKeys: position + 1)
-                guard var attnCB = ctx.queue.makeCommandBuffer(),
-                      let tailCB = ctx.queue.makeCommandBuffer() else {
+                guard let tailCB = ctx.queue.makeCommandBuffer() else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                var softmaxCB: MTLCommandBuffer?
+                if staged {
+                    // Row r's block output, and its entry's `normed` for the
+                    // exit's write gate.
+                    let half = MemoryLayout<Float16>.stride
+                    try copyRanges(tailCB, [(rows.gdnYRows!, r * Int(D) * half, oOut, 0, Int(D) * half),
+                                            (rows.hcNormed[r], 0, hyperConnection!.normed, 0,
+                                             rows.hcNormed[r].length)])
+                } else {
+                guard var attnCB = ctx.queue.makeCommandBuffer() else {
                     throw ModelError.residentBufferWrapFailed
                 }
                 if let ple = pleBlock, cfg.ple.layerIndices.contains(L) {
@@ -375,13 +543,15 @@ extension RealForwardRunner {
                 if let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
                     try shadow.drafter.encodeTapCopy(attnCB, tap: tap, src: normed, rows: 1, start: position)
                 }
-                var softmaxCB: MTLCommandBuffer?
                 try encodeDecodeAttention(attnCB: &attnCB, tailCB: tailCB, softmaxCB: &softmaxCB,
                                           layer: L, position: position, slot: 0,
                                           isLinear: isLinear, rmsEps: eps, keepMask: keepMask)
                 if isLinear, let qkv = gdnQKVRaw, let a = gdnA, let b = gdnB {
                     let S = stateLayer(L)
                     try blit(attnCB, [(qkv, rows.gdnQKV[S]![r]), (a, rows.gdnA[S]![r]), (b, rows.gdnB[S]![r])])
+                }
+                attnCB.commit()
+                attnSide.append(attnCB)
                 }
                 try encodeResidualExitDecode(commandBuffer: tailCB, hidden: rows.hidden[r], delta: oOut,
                                              sublayer: .attention, layer: L)
@@ -399,7 +569,6 @@ extension RealForwardRunner {
                     outIndices: rows.indices[r], outWeights: rows.weights[r],
                     numExperts: UInt32(cfg.numExperts), d: D, topK: topK,
                     selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) })
-                attnCB.commit()
                 softmaxCB?.commit()
                 // The last row's tail is the one the CPU waits for: as in
                 // decode, it signals the spinner, and an awake buffer queued
@@ -408,7 +577,6 @@ extension RealForwardRunner {
                 if lastRow, let spinner { lastTicket = spinner.arm(tailCB) }
                 tailCB.commit()
                 tails.append(tailCB)
-                attnSide.append(attnCB)
                 if let softmaxCB { attnSide.append(softmaxCB) }
                 attnSide.append(tailCB)
                 sharedSide.append(try encodeAndCommitSharedExpert(layer: L, completionClock: nil,
@@ -523,6 +691,15 @@ extension RealForwardRunner {
                 let tIO = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 let blobs: [TensorView]
                 if earlyFetch {
+                    // While the CPU waits on reads the GPU has nothing queued
+                    // and drops its clocks (the next layer's input
+                    // projection was measured 3.5x slower after a 9 ms read).
+                    // A buffer waiting on an event the CPU signals once the
+                    // bytes are in keeps them up, as decode's awake buffer
+                    // does; it orders nothing the pass reads.
+                    let reading = Self.dflashPassIOWake && early.parts.contains { $0.load != nil || $0.plan == nil }
+                    let ioWake = reading ? try commitIOWakeBuffer(rows) : nil
+                    defer { if let ioWake { rows.ioEvent?.signaledValue = ioWake } }
                     var views: [Int: TensorView] = [:]
                     for part in early.parts {
                         let partViews: [TensorView]

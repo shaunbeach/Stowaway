@@ -83,10 +83,14 @@ struct DFlashRollbackTests {
 
     /// Phase 5's multi-row pass against phase 4's row-by-row verify: every
     /// row's logits and the 12 following steps', bit for bit, for each kept
-    /// count. With the test above, the pass equals plain decode.
-    @Test func theMultiRowPassMatchesRowByRowVerify() async throws {
-        let shape = Qwen4ExpSyntheticModel.qwen4At35BRatios(indexerBudget: 8)
-        let dir = try await Qwen4ExpEndToEndTests.install(shape, tag: "dflash-pass")
+    /// count. With the test above, the pass equals plain decode. At 8-bit
+    /// residents (the UD installs' layout) the linear layers run staged, with
+    /// N-row projections; at 4 bits row by row.
+    @Test(arguments: [4, 8])
+    func theMultiRowPassMatchesRowByRowVerify(residentBits: Int) async throws {
+        var shape = Qwen4ExpSyntheticModel.qwen4At35BRatios(indexerBudget: 8)
+        shape.residentBits = residentBits
+        let dir = try await Qwen4ExpEndToEndTests.install(shape, tag: "dflash-pass-\(residentBits)")
         defer { try? FileManager.default.removeItem(atPath: dir.deletingLastPathComponent().path) }
         let arch = try ArchConfig.resolved(forFamily: .qwen38flash, directoryURL: dir)
         let ctx = try MetalContext()
@@ -95,6 +99,8 @@ struct DFlashRollbackTests {
                                            runtimeConfiguration: try RuntimeConfiguration(forceLogitsHead: true),
                                            enableSpeculativeGDN: true)
         #expect(runner.dflashPassUnsupportedReason == nil, "\(runner.dflashPassUnsupportedReason ?? "")")
+        runner.dflashPassStagedGDN = true
+        #expect(try runner.dflashPassStagesGDN(layer: 0) == (residentBits == 8))
         let logits = try #require(ctx.device.makeBuffer(length: arch.vocabSize * 2,
                                                         options: .storageModeShared))
         let start = Self.prompt.count

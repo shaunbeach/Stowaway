@@ -34,6 +34,15 @@ extension RealForwardRunner {
     /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
     /// decode step (phase 4) instead of the multi-row pass (phase 5).
     static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
+    /// `TINYTITAN_DFLASH_PASS_IOWAKE=0` drops the buffer that keeps the GPU
+    /// awake while the pass waits on expert reads.
+    static let dflashPassIOWake = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_IOWAKE"] != "0"
+    /// `TINYTITAN_DFLASH_PASS_GEMV=1` stages the pass's linear layers with
+    /// N-row projections (`encodeGDNLayerRows`). Off by default: identical
+    /// output, but measured slower (code prompt, 256 tokens: 27.8 / 28.9 s
+    /// against 23.5 / 23.9 s row by row), because the expert reads that hid
+    /// under the slower row-by-row attention are exposed once it is fast.
+    static let dflashPassStagedGDNDefault = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"] == "1"
     /// `TINYTITAN_DFLASH_PASS_HEAD=0` keeps the pass's head row by row.
     /// Off as well under `TINYTITAN_INT8_GEMV=affine`, where decode's head is
     /// not the kernel the N-row one reproduces.

@@ -198,6 +198,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var dflashShadow: DFlashShadow?
     /// The multi-row verify pass's per-row buffers (RealForwardRunner+DFlashPass).
     var dflashPassRows: DFlashPassRows?
+    /// Whether the multi-row pass stages linear layers with N-row
+    /// projections (`TINYTITAN_DFLASH_PASS_GEMV=1`; tests set it directly).
+    public var dflashPassStagedGDN = RealForwardRunner.dflashPassStagedGDNDefault
     let hyperConnection: HyperConnection?
     let mhcKernels: MHCKernels?
     let mhcHPre: MTLBuffer?
