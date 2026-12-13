@@ -56,12 +56,21 @@ extension RealForwardRunner {
     /// `TINYTITAN_DFLASH_PASS_IOWAKE=0` drops the buffer that keeps the GPU
     /// awake while the pass waits on expert reads.
     static let dflashPassIOWake = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_IOWAKE"] != "0"
-    /// `TINYTITAN_DFLASH_PASS_GEMV=1` stages the pass's linear layers with
-    /// N-row projections (`encodeGDNLayerRows`). Off by default: identical
-    /// output, but measured slower (code prompt, 256 tokens: 27.8 / 28.9 s
-    /// against 23.5 / 23.9 s row by row), because the expert reads that hid
-    /// under the slower row-by-row attention are exposed once it is fast.
-    static let dflashPassStagedGDNDefault = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"] == "1"
+    /// Whether the pass stages its linear layers with N-row projections
+    /// (`encodeGDNLayerRows`): `TINYTITAN_DFLASH_PASS_GEMV=1` or `=0` when
+    /// set, otherwise on exactly under HotRod. Identical output either way;
+    /// the speed flips with HotRod (docs/plan-dflash.md). Without it the
+    /// expert reads hid under the slower row-by-row attention and staging
+    /// exposed them (code prompt, 256 tokens: 21.2-21.6 s against 19.65 s);
+    /// under HotRod 0.05 the reads are short and staging wins on every
+    /// prompt (code 14.0-14.3 s against 16.3 s row by row).
+    static func dflashPassStagedGDNDefault(environment value: String?, hotrod: Bool) -> Bool {
+        switch value {
+        case "1": return true
+        case "0": return false
+        default: return hotrod
+        }
+    }
     /// `TINYTITAN_DFLASH_PASS_HEAD=0` keeps the pass's head row by row.
     /// Off as well under `TINYTITAN_INT8_GEMV=affine`, where decode's head is
     /// not the kernel the N-row one reproduces.
@@ -71,6 +80,13 @@ extension RealForwardRunner {
     /// Whether this runner verifies DFlash blocks (`TINYTITAN_DFLASH`).
     public var dflashVerifying: Bool { dflashShadow?.verifying == true }
 
+    /// The generation loop's adaptive switch, as a line for the `[dflash]`
+    /// summary.
+    var dflashAdaptiveSummary: String? {
+        get { dflashShadow?.adaptiveSummary }
+        set { dflashShadow?.adaptiveSummary = newValue }
+    }
+
     /// One DFlash block anchored at `anchor`, `position`, for slot 0: drafts
     /// at most `maxDrafts` (and never a token of `stopTokens`), verifies them
     /// and returns the kept drafts followed by the target's own next token,
@@ -79,11 +95,14 @@ extension RealForwardRunner {
     /// `target(j, fed)` reads the target's token from row `j`'s output (the
     /// fused greedy head's argmax, or a sample of the logits); `fed` are the
     /// drafts fed before that row, which a penalized sample counts as
-    /// history. With nothing to draft it is one decode step.
+    /// history. With nothing to draft (the drafter cannot here, or is
+    /// unsure of the first draft) it is one plain decode step, never a pass:
+    /// a pass of one row costs more than the step and emits the same token.
+    /// `draftNanos` is the draft pass's wall time.
     public func produceDFlashBlock(anchor: Int32, position: Int, maxDrafts: Int,
                                    stopTokens: Set<Int32>, into logits: MTLBuffer,
                                    target: (Int, ArraySlice<Int32>) throws -> Int32) async throws
-        -> (tokens: [Int32], drafts: [Int32]) {
+        -> (tokens: [Int32], drafts: [Int32], draftNanos: UInt64) {
         try await forwardStepGate.acquire()
         do {
             try prefillChunkState.requireClean(operation: "produceDFlashBlock")
@@ -93,8 +112,19 @@ extension RealForwardRunner {
             guard let dflash = dflashShadow, dflash.verifying else {
                 throw GeneratorError.invalidGenerationConfig("DFlash verification is not on")
             }
+            let draftStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let drafts = try dflash.draftBlock(anchor: anchor, position: position,
                                                limit: maxDrafts, stopTokens: stopTokens)
+            let draftNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - draftStart
+            if drafts.isEmpty {
+                // The decode step commits its own taps to the drafter.
+                try await produceToken(token: anchor, position: position, slot: 0,
+                                       into: logits, emitHead: true, outputMode: .greedyIfAvailable)
+                let token = try target(0, [])
+                dflash.recordPlainStep()
+                await forwardStepGate.release()
+                return ([token], [], draftNanos)
+            }
             let rows = [anchor] + drafts
             let keep: (Int, Int32) -> Bool = { j, token in j < drafts.count && token == drafts[j] }
             let (targets, kept) = Self.dflashPassEnabled && dflashPassSupported
@@ -109,7 +139,7 @@ extension RealForwardRunner {
             await forwardStepGate.release()
             let emitted = Self.dflashEmitted(drafts: drafts, targets: targets)
             assert(emitted.kept == kept)
-            return (emitted.tokens, drafts)
+            return (emitted.tokens, drafts, draftNanos)
         } catch {
             dflashShadow?.deferCommit = false
             await forwardStepGate.release()

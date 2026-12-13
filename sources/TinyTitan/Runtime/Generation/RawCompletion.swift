@@ -337,6 +337,12 @@ public func runRawCompletion(producer: any LogitProducer,
     var pending: [Int32] = []
     var pendingFed = 0
     var fedToken: Int32?
+    // Whether each step drafts a block or decodes plainly, from what each
+    // has cost in this generation (DFlashAdaptiveSwitch). A step is timed
+    // from its start to the next step's start; `openStep` is the one running.
+    var adaptive = DFlashAdaptiveSwitch()
+    var openStep: (start: UInt64, rows: Int, emitted: Int, draftNanos: UInt64)?
+    defer { dflash?.dflashAdaptiveSummary = adaptive.summary }
 
     while true {
         try Task.checkCancellation()
@@ -434,10 +440,21 @@ public func runRawCompletion(producer: any LogitProducer,
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             fusedRunner.totalLoopOtherNanos &+= now - loopMark
         }
+        let stepStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if fedToken == nil, dflash != nil, let step = openStep {
+            let nanos = stepStart - step.start
+            if step.rows == 0 {
+                adaptive.recordPlain(nanos: nanos)
+            } else {
+                adaptive.recordBlock(nanos: nanos, rows: step.rows, emitted: step.emitted,
+                                     draftNanos: step.draftNanos)
+            }
+            openStep = nil
+        }
         if fedToken != nil {
             // A block already ran this row.
             fedToken = nil
-        } else if let dflash {
+        } else if let dflash, adaptive.shouldDraft {
             // At most the tokens still allowed, so a max-tokens stop always
             // falls on the block's last (unfed) token, as it does on a step.
             // Row j samples as the plain loop would after the drafts before
@@ -454,6 +471,7 @@ public func runRawCompletion(producer: any LogitProducer,
                 }
             pending = block.tokens
             pendingFed = pending.count - 1
+            openStep = (stepStart, block.drafts.count + 1, block.tokens.count, block.draftNanos)
             if !fusedGreedy {
                 // The last row counted every draft; keep the kept ones.
                 scratch.sampler.unfoldPenaltyHistory(block.drafts[pendingFed...],
@@ -462,6 +480,7 @@ public func runRawCompletion(producer: any LogitProducer,
         } else {
             try await producer.produce(token: tokenID, position: position, slot: slot,
                                        into: scratch.logits)
+            if dflash != nil { openStep = (stepStart, 0, 1, 0) }
         }
         loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         position += 1

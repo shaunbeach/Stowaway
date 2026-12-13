@@ -199,8 +199,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// The multi-row verify pass's per-row buffers (RealForwardRunner+DFlashPass).
     var dflashPassRows: DFlashPassRows?
     /// Whether the multi-row pass stages linear layers with N-row
-    /// projections (`TINYTITAN_DFLASH_PASS_GEMV=1`; tests set it directly).
-    public var dflashPassStagedGDN = RealForwardRunner.dflashPassStagedGDNDefault
+    /// projections: on under HotRod, off without it
+    /// (`dflashPassStagedGDNDefault`; `TINYTITAN_DFLASH_PASS_GEMV` overrides,
+    /// tests set it directly).
+    public var dflashPassStagedGDN = false
     let hyperConnection: HyperConnection?
     let mhcKernels: MHCKernels?
     let mhcHPre: MTLBuffer?
@@ -637,6 +639,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                         attentionBits: model.qoProjectionWeightBits,
                                         nvfp4Experts: nvfp4Layers.contains(true),
                                         hyperConnections: model.config.hyperConnections.enabled)
+        self.dflashPassStagedGDN = Self.dflashPassStagedGDNDefault(
+            environment: ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"],
+            hotrod: hotrodMode)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }

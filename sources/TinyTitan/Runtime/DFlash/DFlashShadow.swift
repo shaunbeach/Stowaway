@@ -23,9 +23,11 @@ import Metal
 /// checks row by row, keeping the agreeing prefix and rolling back the rest.
 /// The drafter, its taps and its context commits are the same object; in
 /// that mode the decode step leaves drafting and committing to the block.
-/// `TINYTITAN_DFLASH_CUT` (default 0.7) cuts a block at the first draft whose
-/// selector confidence falls below it, keeping at least one draft;
-/// `TINYTITAN_DFLASH_KMAX` (default 7, at most block - 1) caps it.
+/// `TINYTITAN_DFLASH_CUT` (default 0.7) cuts a block at the first draft after
+/// the first whose selector confidence falls below it;
+/// `TINYTITAN_DFLASH_CUT0` (default 0.5) drops the first draft too below it,
+/// and the block is then a plain decode step; `TINYTITAN_DFLASH_KMAX`
+/// (default 7, at most block - 1) caps it.
 final class DFlashShadow {
     let drafter: DFlashDrafter
     let queue: MTLCommandQueue
@@ -34,6 +36,12 @@ final class DFlashShadow {
     /// step, never by the decode step.
     let verifying: Bool
     let cut: Float
+    /// The first draft's own cut: below it the block drafts nothing. Lower
+    /// than `cut`, because a first draft decides whether the block is a pass
+    /// at all. The drafter's logs (phase 1, HotRod off and 0.05) keep a first
+    /// draft below 0.5 confidence 0-40% of the time on a document and about
+    /// 80% above 0.6; a two-row pass costs 1.2-1.8 plain decode tokens.
+    let cutFirst: Float
     let kMax: Int
     /// Set while a block runs its rows: their taps are committed only for
     /// the rows that are kept, after the block.
@@ -43,6 +51,11 @@ final class DFlashShadow {
     private(set) var draftedRows = 0
     private(set) var keptRows = 0
     private(set) var blockDraftGPUMs: [Double] = []
+    /// Blocks that drafted nothing and ran as plain decode steps.
+    private(set) var plainSteps = 0
+    /// The generation loop's adaptive switch, for the summary (its last
+    /// generation's line).
+    var adaptiveSummary: String?
     /// Blocks per drafted count (index k), and kept per block, for the summary.
     private(set) var keptHistogram: [Int] = []
 
@@ -71,12 +84,13 @@ final class DFlashShadow {
     private(set) var commitGPUMs: [Double] = []
 
     private init(drafter: DFlashDrafter, queue: MTLCommandQueue, log: FileHandle?,
-                 verifying: Bool, cut: Float, kMax: Int) {
+                 verifying: Bool, cut: Float, cutFirst: Float, kMax: Int) {
         self.drafter = drafter
         self.queue = queue
         self.log = log
         self.verifying = verifying
         self.cut = cut
+        self.cutFirst = cutFirst
         self.kMax = kMax
         self.keptHistogram = Array(repeating: 0, count: drafter.blockSize)
     }
@@ -118,12 +132,13 @@ final class DFlashShadow {
                 log = FileHandle(forWritingAtPath: path)
             }
             let cut = Float(env["TINYTITAN_DFLASH_CUT"] ?? "") ?? 0.7
+            let cutFirst = Float(env["TINYTITAN_DFLASH_CUT0"] ?? "") ?? 0.5
             let kMax = min(max(Int(env["TINYTITAN_DFLASH_KMAX"] ?? "") ?? 7, 1), drafter.blockSize - 1)
-            let mode = verifying ? String(format: ", verify cut %.2f k<=%d", cut, kMax) : ""
+            let mode = verifying ? String(format: ", verify cut %.2f (first %.2f) k<=%d", cut, cutFirst, kMax) : ""
             FileHandle.standardError.write(Data(
                 "\(tag) drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\(mode)\n".utf8))
             return DFlashShadow(drafter: drafter, queue: context.queue, log: log,
-                                verifying: verifying, cut: cut, kMax: kMax)
+                                verifying: verifying, cut: cut, cutFirst: cutFirst, kMax: kMax)
         } catch {
             FileHandle.standardError.write(Data("\(tag) off: \(error)\n".utf8))
             return nil
@@ -229,10 +244,10 @@ final class DFlashShadow {
 
     // MARK: Verify mode
 
-    /// The block's drafts: `k` of them, cut by confidence and `limit`, and
-    /// ending before the first stop token (a stop token is never fed; when
-    /// the target agrees, it comes back as the block's own token). Empty
-    /// when the drafter cannot draft here.
+    /// The block's drafts: `k` of them, cut by confidence (`draftCount`) and
+    /// `limit`, and ending before the first stop token (a stop token is never
+    /// fed; when the target agrees, it comes back as the block's own token).
+    /// Empty when the drafter cannot draft here or is unsure of the first.
     func draftBlock(anchor: Int32, position: Int, limit: Int, stopTokens: Set<Int32>) throws -> [Int32] {
         guard limit > 0, drafter.canDraft(at: position), let cb = queue.makeCommandBuffer() else { return [] }
         cb.label = "dflash.draft"
@@ -242,14 +257,23 @@ final class DFlashShadow {
         if let error = cb.error { throw error }
         blockDraftGPUMs.append((cb.gpuEndTime - cb.gpuStartTime) * 1e3)
         let draft = try drafter.readDraft(anchor: anchor)
-        let cap = min(kMax, limit, draft.tokens.count)
-        var k = 1
-        while k < cap, draft.confidence[k] >= cut { k += 1 }
-        var drafts = Array(draft.tokens.prefix(min(k, cap)))
+        let k = Self.draftCount(confidence: draft.confidence, cap: min(kMax, limit, draft.tokens.count),
+                                cutFirst: cutFirst, cut: cut)
+        var drafts = Array(draft.tokens.prefix(k))
         if let stop = drafts.firstIndex(where: { stopTokens.contains($0) }) {
             drafts.removeSubrange(stop...)
         }
         return drafts
+    }
+
+    /// How many leading drafts a block feeds: none when the first falls
+    /// below `cutFirst`, otherwise up to the first later one below `cut`, at
+    /// most `cap`.
+    static func draftCount(confidence: [Float], cap: Int, cutFirst: Float, cut: Float) -> Int {
+        guard cap > 0, let first = confidence.first, first >= cutFirst else { return 0 }
+        var k = 1
+        while k < cap, k < confidence.count, confidence[k] >= cut { k += 1 }
+        return k
     }
 
     /// Commits the kept rows' taps, `range`, to the drafter's context.
@@ -260,6 +284,8 @@ final class DFlashShadow {
         cb.commit()
         lastCommit = cb
     }
+
+    func recordPlainStep() { plainSteps += 1 }
 
     func recordBlock(drafted: Int, kept: Int) {
         blocks += 1
@@ -272,13 +298,17 @@ final class DFlashShadow {
     /// the draft pass's cost.
     func summary() -> String {
         if verifying {
-            guard blocks > 0 else { return "[dflash] no block verified" }
+            guard blocks > 0 else {
+                return "[dflash] no block verified; \(plainSteps) blocks drafted nothing"
+                    + (adaptiveSummary.map { "; " + $0 } ?? "")
+            }
             func median(_ v: [Double]) -> Double { v.isEmpty ? 0 : v.sorted()[v.count / 2] }
             return String(format: "[dflash] %d blocks; %.2f tokens a block; %.2f drafts a block, %.1f%% kept; draft pass GPU median %.2f ms; kept per block ",
                           blocks, Double(blocks + keptRows) / Double(blocks),
                           Double(draftedRows) / Double(blocks),
                           draftedRows > 0 ? 100 * Double(keptRows) / Double(draftedRows) : 0,
                           median(blockDraftGPUMs)) + keptHistogram.map(String.init).joined(separator: "/")
+                + "; \(plainSteps) blocks drafted nothing" + (adaptiveSummary.map { "; " + $0 } ?? "")
         }
         guard !accepted.isEmpty else { return "[dflash-shadow] no draft scored" }
         let S = drafter.blockSize - 1
