@@ -70,9 +70,6 @@ docs/personal/
 # Per-machine facts for agents (see AGENTS.md); imported by CLAUDE.md when present
 AGENTS.local.md
 
-# Published study results: sanitized logs, kept despite *.log above
-!benchmark/results/qwen36-kld-2026-10/**/*.log
-
 # A GGUF import stages its snapshot beside the output (removed on success)
 *.gguf-staging/
 

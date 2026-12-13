@@ -5,8 +5,8 @@ Air M4. It records what we started with, every source we pulled
 from, what we measured, what we threw away, and how the final model was built,
 in enough detail for someone else to check or redo it.
 
-Raw logs for every number below are in
-[`benchmark/results/qwen36-kld-2026-10/`](../benchmark/results/qwen36-kld-2026-10/).
+Raw logs for every number below were kept in the repository until 2026-12-13;
+they are in git at tag `pre-cleanup-2026-12-13`, under `benchmark/results/qwen36-kld-2026-10/`.
 
 ---
 
@@ -487,10 +487,10 @@ install folder.
 | Original plain 4-bit (backup) | `$EXT_MODELS/qwen3.6_35B_A3B_4Bit` on the external drive (moved with `tools/model_manager.sh move`, which re-issues the receipt) |
 | UD, DWQ, 8-bit, C3, C1 test installs | `$EXT_MODELS/qwen3.6-ud_…`, `qwen3.6-dwq_…`, `qwen3.6_35B_A3B_8Bit`, `qwen3.6-calibC3_…`, `qwen3.6-calibC1_…` |
 | Reference, GGUFs, snapshots, imatrix, wikitext | `$WORK` (external drive) |
-| Raw logs (copied for review) | `benchmark/results/qwen36-kld-2026-10/` |
+| Raw logs (copied for review) | `benchmark/results/qwen36-kld-2026-10/` at tag `pre-cleanup-2026-12-13` |
 | Scoring mode | `sources/TinyTitanCLI/KLDivergence.swift`, tests in `tests/TinyTitan/CLI/KLDivergenceTests.swift` |
 | Quantizer | `benchmark/calibrated_expert_quant.py` |
-| Build + score driver used for C3/C1 | `benchmark/results/qwen36-kld-2026-10/run_c3_c1.sh` |
+| Build + score driver used for C3/C1 | `benchmark/results/qwen36-kld-2026-10/run_c3_c1.sh` at tag `pre-cleanup-2026-12-13` |
 
 **To reproduce the final model:**
 
@@ -532,7 +532,7 @@ weights.
 
 After C1 was installed, five tests were run back to back, unattended. Logs,
 scripts and every per-problem answer are in
-[`benchmark/results/qwen36-kld-2026-10/validation/`](../benchmark/results/qwen36-kld-2026-10/validation/).
+`benchmark/results/qwen36-kld-2026-10/validation/` (git tag `pre-cleanup-2026-12-13`).
 
 **Engine for all tests:** commit `8b7a189` for the CLI and the already
 installed server binary (built at `6a92726`; the commits since touch only the
@@ -690,7 +690,7 @@ it:
 ## 13. Recovering C1's speed (13–14 October 2026)
 
 Logs and scripts:
-[`benchmark/results/qwen36-kld-2026-10/speedup/`](../benchmark/results/qwen36-kld-2026-10/speedup/).
+`benchmark/results/qwen36-kld-2026-10/speedup/` (git tag `pre-cleanup-2026-12-13`).
 
 **Before anything was changed, C1 was protected:**
 - the installed copy was compared file by file with its test copy on the
