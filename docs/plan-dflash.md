@@ -766,6 +766,19 @@ The pass decodes this prompt 1.36x as fast as DFlash off (13.0 against 9.5-9.6
 tok/s), at 4.72 tokens a block. Staging the linear layers still loses, by
 less: its reads are still exposed.
 
+*Long prompts (commit bcf8b056, same protocol, temperature 0).* Where the
+drafter accepts little, the pass loses: every row's experts are read, kept
+or not (misses +52% on the document), and the reads are what a pass waits on.
+
+| prompt | tokens a block | DFlash off | DFlash on | change |
+|---|---|---|---|---|
+| code, 44 tokens, 256 new | 4.72 | 27.00 / 26.64 s | 19.67 / 19.63 s | 1.36x faster |
+| document, 9,248 tokens, thinking off, 384 new | 2.41 | 36.91 / 36.47 s | 40.08 / 39.87 s | 8.6-9.3% slower |
+| engine source, 21,206 tokens, thinking on, 512 new | 2.57 | 56.08 / 56.19 s | 54.68 / 54.04 s | 2.5-3.8% faster |
+
+Break-even is therefore near 2.5 tokens a block. Next: let the pass turn
+itself off while recent blocks accept less than that, and probe again later.
+
 *Next-layer prediction, measured and dropped.* Each row's tail ran layer
 L+1's router on its layer-L MLP input; once layer L's own reads were queued,
 the pass planned, pinned and read the predicted experts not resident, and
