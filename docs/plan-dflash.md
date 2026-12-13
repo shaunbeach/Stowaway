@@ -779,6 +779,29 @@ or not (misses +52% on the document), and the reads are what a pass waits on.
 Break-even is therefore near 2.5 tokens a block. Next: let the pass turn
 itself off while recent blocks accept less than that, and probe again later.
 
+*Under HotRod 0.05 (commit e777dc7b, same protocol, 88 slots).* The pass
+now takes HotRod: each row gets decode's stand-in rule (`HotRodPlan`) on its
+own router logits, over the layer's resident experts plus those the earlier
+rows started reading; the synthetic test is bit-identical to row-by-row
+decode under HotRod (64 slots, prefetch ring off). Decode time, round 1 / 2:
+
+| prompt | DFlash off | pass | pass + staged GDN (`_PASS_GEMV=1`) |
+|---|---|---|---|
+| code T0, 256 | 15.67 / 15.29 s | 16.36 / 16.34 s (-5%) | 14.29 / 13.96 s (+10%) |
+| code seeded T1.0, 256 | 15.65 / 15.89 s | 16.08 / 16.02 s (-2%) | 13.86 / 13.44 s (+16%) |
+| document 9.2k, 384 | 25.17 / 24.86 s | 31.70 / 31.81 s (-21%) | 27.62 / 29.50 s (-12%) |
+| source 21k, thinking, 512 | 36.14 / 33.86 s | 41.25 / 40.18 s (-14%) | 40.13 / 39.28 s (-12%) |
+| source 21k + "write Swift", thinking off | 34.66 / 34.04 s | 38.15 / 39.21 s (-11%) | 37.10 / 37.65 s (-8%) |
+| same, thinking on (512 tokens all reasoning) | 34.04 / 34.84 s | 41.47 / 42.17 s (-18%) | 39.97 / 37.85 s (-12%) |
+
+HotRod cuts the pass's reads to 16-34 ms, so each row's own resident work is
+exposed: a row costs 0.73-0.99 plain decode tokens under HotRod against
+0.62-0.82 with HotRod off. In all 13 arms measured (HotRod off and on) the
+pass won exactly when tokens kept per row run exceeded that row cost, which
+is the quantity an adaptive switch should watch. Staged GDN beats the plain
+pass under HotRod everywhere (it loses with HotRod off). Report:
+https://claude.ai/artifact/KFiGHix8xC5beyg4r2yMB7
+
 *Next-layer prediction, measured and dropped.* Each row's tail ran layer
 L+1's router on its layer-L MLP input; once layer L's own reads were queued,
 the pass planned, pinned and read the predicted experts not resident, and
