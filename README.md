@@ -285,12 +285,37 @@ llama.cpp on the same file: mean KLD 0.022 over 4,094 WikiText-2 positions
 Gemma 4's 99.0%; where the difference comes from is still open
 ([docs/parity.md](docs/parity.md#qwen4)).
 
-Speed and quality on a 16 GB M4 Air: the UD-Q4_K_M install decodes 10.8 tok/s
-on a warm 1.8k-token document (KLD 0.040 against Unsloth's Q8_0), 15.2 with
-`--hotrod` (KLD 0.170), 14.9 with `--hotrod --hotrod-budget 0.05` (0.097). A
-hybrid build, Unsloth's experts with imatrix-calibrated 4-bit residents,
-reaches 17.8 at budget 0.05 (0.153) and 18.2 unbounded (0.234). Builds, the
-full table and how each was made: [docs/qwen4.md](docs/qwen4.md).
+Speed and quality on a 16 GB M4 Air (2026-12-13), the UD-Q4_K_M install at
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj` (88 expert slots), KV 8-bit.
+KLD is against Unsloth's Q8_0 over 4 x 4,096 tokens each of code and of
+WikiText; speed is decode on a 1.8k-token document read cold, then warm, and
+on a short code prompt, 256 tokens at temperature 0:
+
+| HotRod | KLD code | KLD WikiText | tok/s cold / warm / code |
+|---|---|---|---|
+| off (80 slots, 2026-12-05/08) | 0.0069 | 0.037 | 9.8-10.1 / 12.0-12.2 / 5.7-5.9 |
+| `--hotrod-budget 0.03` | 0.0122 | 0.063 | 14.7 / 17.2 / 13.8 |
+| `--hotrod-budget 0.04` | 0.0133 | 0.071 | 15.3 / 17.5 / 15.2 |
+| `--hotrod-budget 0.05` | 0.0146 | 0.075 | 15.7 / 17.5 / 15.8 |
+
+Each step down in budget lowers KLD by about 8% and costs speed mostly on
+code. Unsloth's Q8_0 n-gram table in place of the IQ4_NL one changed neither
+KLD nor speed measurably. A hybrid build, Unsloth's experts with
+imatrix-calibrated 4-bit residents, is ~10% faster on warm documents but
+scores worse (0.126 WikiText at budget 0.05). Builds, every measurement and
+how each was made: [docs/qwen4.md](docs/qwen4.md).
+
+**DFlash speculative decoding (experimental, opt-in).** With the DFlash2
+drafter for Qwen4 installed beside the model (a GGUF conversion of
+`RadixArk/Qwen4-35B-A3B-Dflash2`, installed with `TinyTitanRepack
+--input-gguf`, 0.4 GB), `TINYTITAN_DFLASH=1` drafts a block of tokens each
+step and checks them in one pass of the full model. With HotRod off the output
+is byte-identical to DFlash off, greedy and seeded sampling alike. Measured:
+code +24% with HotRod off and +8% at budget 0.05; a 9.2k-token document is
+even with HotRod off and 4-15% slower at 0.05. An adaptive switch pauses
+drafting when it is not paying (`TINYTITAN_DFLASH_ADAPTIVE=0` turns it off).
+The drafter's memory is not yet counted in `--ram`, and there is no server
+flag for it. Plan and results: [docs/plan-dflash.md](docs/plan-dflash.md).
 
 ### Gemma 4
 

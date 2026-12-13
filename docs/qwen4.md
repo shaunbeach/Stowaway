@@ -5,7 +5,17 @@ and how to go back. Measurements follow AGENTS.md's protocol unless a line
 says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
 `--ram 10`, KV 8-bit, prompt cache off, temperature 0.
 
-## The setups in use (2026-12-06)
+## The setups in use (2026-12-13)
+
+The daily entry is now **`Qwen4-35B-A3B-hotrod-04`**: UD-Q4_K_M, `--ram 11.2
+--prompt-cache-ram 0 --hotrod-budget 0.04 --no-mmproj`, thinking high, 88
+slots, `TINYTITAN_ELASTIC_SLOTS=1`. Alongside it the client offers the same
+setup with HotRod off and at 0.02, Vision (now at budget 0.02) and Precise.
+The hybrid moved to the external drive on 2026-12-13, where `stowaway-dev`
+(the internal drive's models) does not serve it. Why 0.04: "HotRod budget
+and the Q8_0 n-gram table at 88 slots (2026-12-13)" below.
+
+### As of 2026-12-06
 
 What the client (Arc) starts, each through `stowaway-dev` (this checkout's
 launcher and build, port 8081) with `--client server --answers default
@@ -60,8 +70,12 @@ server at the same plan with the prompt cache off, 2 interleaved rounds against
 |---|---|---|---|
 | `qwen4-35b-a3b-ud-q4_k_m` | Unsloth UD-Q4_K_M: IQ4_XS gate/up, Q5_K down, Q5_K/Q6_K in the last layers (~5.0 bits a weight, 1.97 MB an expert on average) | 8-bit affine | 32.4 GB, holds the 11.5 GB IQ4_NL n-gram table |
 | hybrid, `qwen4-35b-a3b-ud-q4_k_m_r4` | the GGUF install's, byte for byte (hard-linked) | 4-bit affine, imatrix-calibrated; embedding, LM head, routers 8-bit | ~1.5 GB of its own |
-| C1-style, `qwen4-35b-a3b` | 4-bit affine, imatrix-calibrated (1.77 MB) | 8-bit affine | 20 GB |
-| res4, `qwen4-35b-a3b-q4_res4` | the C1-style build's (hard-linked) | as the hybrid | ~2.5 GB of its own |
+| C1-style, `qwen4-35b-a3b` (deleted) | 4-bit affine, imatrix-calibrated (1.77 MB) | 8-bit affine | 20 GB |
+| res4, `qwen4-35b-a3b-q4_res4` (deleted) | the C1-style build's (hard-linked) | as the hybrid | ~2.5 GB of its own |
+
+Since 2026-12-13 the hybrid lives on the external drive. Its
+`ngram_table.location` still names the internal UD-Q4_K_M install's table,
+so it loads only while that install stays where it is.
 
 The hybrid reads the GGUF install's n-gram table through
 `ngram_table.location` (same SHA-256), and its expert files are hard links to
@@ -961,6 +975,40 @@ the speed is the same (`tools/speed-check.sh`, Vision settings, 2 rounds,
 
 The hit rates match (95.2 / 99.2 / 93.6% against 95.2 / 99.2 / 93.5%).
 Under HotRod the hashes differ from run to run in both arms, as they do.
+
+## HotRod budget and the Q8_0 n-gram table at 88 slots (2026-12-13)
+
+The daily setup's question: does Unsloth's Q8_0 n-gram table (the second file
+of their Q8_0 split, 21.7 GB) do better than the UD-Q4_K_M split's IQ4_NL
+table, and which budget? An install with the Q8_0 table (UD-Q4_K_M shard 1
+plus Q8_0 shard 2, `--input-gguf`) was built on the internal drive, its
+other 46 files hard links to the UD-Q4_K_M install's. Commit 3fd60eee, 88
+slots, KV 8-bit. KLD: `TinyTitanCLI --kld-base <ref> --kv-bits 8
+--expert-cache-slots 88`, `TINYTITAN_HOTROD=1 TINYTITAN_HOTROD_BUDGET=<b>`,
+against the saved Q8_0 logits (code and WikiText, 4 x 4,096 tokens each), one
+run per arm. Speed: the server as the client starts it (`--ram-budget 11.2G
+--no-mmproj --prompt-cache-mode off`), the 1.8k document cold and warm and the
+code prompt, 256 tokens, temperature 0, two interleaved rounds, 120 s
+cool-down; the two sessions ran 1.5 hours apart, each with its own Q4 0.05
+arm.
+
+| Table | HotRod | KLD code | same top | KLD WikiText | same top | tok/s cold / warm / code |
+|---|---|---|---|---|---|---|
+| IQ4_NL | 0.05 | 0.0146 +/- 0.0007 | 97.8% | 0.0754 +/- 0.0023 | 90.3% | 15.3 / 17.3 / 15.3 (session 1); 15.7 / 17.5 / 15.8 (session 2) |
+| Q8_0 | 0.05 | 0.0141 | 97.8% | 0.0767 | 89.9% | 15.3 / 17.0 / 15.0 |
+| Q8_0 | 0.04 | 0.0136 | 98.1% | 0.0687 | 90.2% | 15.0 / 17.3 / 15.3 |
+| IQ4_NL | 0.04 | 0.0133 | 97.9% | 0.0706 | 90.0% | 15.3 / 17.5 / 15.2 |
+| IQ4_NL | 0.03 | 0.0122 | 97.8% | 0.0631 | 90.3% | 14.7 / 17.2 / 13.8 |
+| Q8_0 | 0.03 | 0.0123 | 98.1% | 0.0630 | 90.2% | 14.5 / 17.1 / 14.0 |
+
+- **The Q8_0 table changes nothing measurable**, at either budget, in KLD or
+  speed. Its internal copy was deleted; the import stays on the external drive.
+- **Each 0.01 step down lowers KLD by about 8%** on both texts; the same top
+  token barely moves, so the gain is in the probabilities, not the choices.
+- **The cost is mostly on code**: 0.04 is within 2-4% of 0.05, 0.03 is 13%
+  slower on the code prompt, as fewer stand-ins mean more reads (round 1 code:
+  9,565 / 10,681 / 11,627 MiB of experts read at 0.05 / 0.04 / 0.03).
+- The daily entry moved from 0.05 to 0.04.
 
 ## Fixes made for Qwen4
 

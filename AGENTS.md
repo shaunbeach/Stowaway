@@ -22,8 +22,8 @@ Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
 (taken at 5.10): a Swift and Metal engine for Apple Silicon that runs
 mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
-Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 35B-A3B, Qwen3.8-Flash-Next, Gemma 4
-26B-A4B and the dense Qwen 3.5, with images. **The README is the authority on what is
+Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 / Qwen4 35B-A3B, Inkling 2 Mini,
+Qwen3.8-Flash-Next, Gemma 4 26B-A4B and the dense Qwen 3.5, with images. **The README is the authority on what is
 supported.**
 
 **This is the only source tree.** There is no second copy to keep in step: the
@@ -163,9 +163,13 @@ the selected install complete, and no running
 If a check fails, tell the user and stop; never kill a server you did not start,
 never delete or reinstall a model. Run one model process at a time.
 
-Ad-hoc model runs here use **Ornith 1.5 4-bit**
-(`~/.tinytitan/models/ornith-1.5_35B_A3B_4Bit`), the user's daily model. Qwen
-3.6 4-bit is the second install. The dense Qwen 3.5 models are not installed.
+Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
+(`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), the user's daily model, run
+as the client runs it: `--ram 11.2 --prompt-cache-ram 0 --no-mmproj
+--hotrod-budget 0.04` (88 expert slots). Swift Inkling 2 Mini is the other
+install on the internal drive; Ornith 1.5, Qwen 3.6 and the rest are on the
+external drive (`AGENTS.local.md` lists which). The dense Qwen 3.5 models are
+not installed.
 
 `tools/lint.sh` runs the gates CI enforces beyond the compiler (`tools/lint.sh
 <gate>` runs one): no `as!`/`try!` under `sources/` without a
@@ -189,7 +193,8 @@ output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
 `Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
 `~/.tinytitan/models`; when an install is on the external drive, check it from
 there with `TINYTITAN_MODELS_DIR=<that models folder>` (one model directory per
-run). The Mac16,12 files were captured with the build from
+run). The daily model has its own baseline, `--check qwen4-4`; run it too for
+any change Qwen4 reaches. The Mac16,12 files were captured with the build from
 before this project's speed work (`73e2ff1`), so a pass means output is
 unchanged since then. A change to the shared decode loop also runs
 `--check gemma4-4`: Gemma 4 takes the ungated-attention and sandwich-norm
