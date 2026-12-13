@@ -193,8 +193,7 @@ output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
 `Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
 `~/.tinytitan/models`; when an install is on the external drive, check it from
 there with `TINYTITAN_MODELS_DIR=<that models folder>` (one model directory per
-run). The daily model has its own baseline, `--check qwen4-4`; run it too for
-any change Qwen4 reaches. The Mac16,12 files were captured with the build from
+run). The Mac16,12 files were captured with the build from
 before this project's speed work (`73e2ff1`), so a pass means output is
 unchanged since then. A change to the shared decode loop also runs
 `--check gemma4-4`: Gemma 4 takes the ungated-attention and sandwich-norm
