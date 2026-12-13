@@ -316,13 +316,18 @@ public func runRawCompletion(producer: any LogitProducer,
         budget: config.constraint == nil ? config.reasoningBudget : nil,
         tokenizer: tokenizer, promptIDs: promptIds)
     var loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-    // DFlash verification (docs/plan-dflash.md, phase 4): a block replaces
-    // the decode step and hands back several tokens, which the loop then
-    // takes in order instead of sampling. Greedy only for now, slot 0, and
-    // never under a reasoning budget: a forced close has to replace the next
-    // token, and a block has already fed the ones after it.
+    // DFlash verification (docs/plan-dflash.md, phases 4-6): a block
+    // replaces the decode step and hands back several tokens, which the loop
+    // then takes in order instead of sampling. Each row is sampled with the
+    // ordinary sampler at its own position, with the drafts before it in its
+    // history, and the block keeps drafts while the sample equals them: a
+    // one-hot draft makes that the exact speculative rule, and the sampler's
+    // per-position seed makes a seeded run byte-identical to DFlash off.
+    // Slot 0 only, no grammar, and never under a reasoning budget: a forced
+    // close has to replace the next token, and a block has already fed the
+    // ones after it.
     let dflash = fusedRunner.flatMap {
-        $0.dflashVerifying && slot == 0 && config.temperature == 0 && config.constraint == nil
+        $0.dflashVerifying && slot == 0 && config.constraint == nil
             && config.reasoningBudget?.isActive != true ? $0 : nil
     }
     let stopTokens = tokenizer.stopTokenIDs.union(config.extraStopTokens)

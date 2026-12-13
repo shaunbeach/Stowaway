@@ -807,6 +807,25 @@ removed and renormalized, which is what coastline-mlx's general residual
   coastline-mlx's `test_stochastic_shortlist_rejection_exact_marginal` does,
   for the unseeded path; HotRod-entry speed at the default sampling.
 
+*Phase 6 results (2026-12-12).* Lifting the temperature-0 gate was all it
+took: the loop already sampled every row with the ordinary sampler at
+position `generated + row`, with the drafts before it in its history, and
+kept drafts while the sample equalled them. The rule is factored as
+`dflashEmitted(drafts:targets:)`; `DFlashAcceptTests` enumerates every
+sample outcome of a two-draft block over a three-token toy target and finds
+the emitted joint equal to the target's to 1e-12 (a rule that emits the
+draft instead of the correction fails it, 97 issues). Seeded identity, code
+prompt, 256 tokens, `--seed 42`, HotRod off, single runs:
+
+| sampling | md5 off = on | decode off → on | tokens a block | drafts kept |
+|---|---|---|---|---|
+| T 0.6 (top-k 20, top-p 0.95, presence 1.5) | d689f101 | 27.27 → 21.93 s | 3.75 | 74.2% |
+| model default (T 1.0) | 846c6d01 | 26.91 → 22.42 s | 3.54 | 72.6% |
+
+HotRod is not covered: the pass refuses it (stand-ins depend on what is
+resident, so a pass's union plan would pick different ones than decode) and
+falls back to phase 4's row-by-row verify.
+
 **The alternative, from the reference (open question 4).** SGLang samples
 the draft path at the request's temperature and verifies against that `q`,
 with block verification in every Qwen4 recipe. That accepts more at T > 0:

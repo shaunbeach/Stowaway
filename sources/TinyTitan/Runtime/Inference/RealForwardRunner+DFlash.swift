@@ -31,6 +31,21 @@ import Metal
 /// - The drafter's context: rows' taps are committed only for kept rows.
 /// - Transient cursors (`resetTransientState`), as the MTP rollback does.
 extension RealForwardRunner {
+    /// The speculative rule for one-hot drafts: row `j`'s target token (its
+    /// sample, or its argmax at temperature 0) keeps draft `j` while they are
+    /// equal; the block emits the kept drafts and then the first row's target
+    /// that is not a kept draft (a correction, or after every draft the bonus
+    /// token). Each emitted token is therefore the target's own sample at its
+    /// position given the tokens before it, so the output's distribution is
+    /// the target's, and with a seeded sampler its bytes (`DFlashAcceptTests`).
+    /// `targets` has one entry a row: `drafts.count + 1`.
+    static func dflashEmitted(drafts: [Int32], targets: [Int32]) -> (tokens: [Int32], kept: Int) {
+        precondition(targets.count == drafts.count + 1)
+        var kept = 0
+        while kept < drafts.count, targets[kept] == drafts[kept] { kept += 1 }
+        return (Array(drafts.prefix(kept)) + [targets[kept]], kept)
+    }
+
     /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
     /// decode step (phase 4) instead of the multi-row pass (phase 5).
     static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
@@ -92,7 +107,9 @@ extension RealForwardRunner {
             try dflash.commitKept(range: position..<(position + kept + 1))
             dflash.recordBlock(drafted: drafts.count, kept: kept)
             await forwardStepGate.release()
-            return (Array(drafts.prefix(kept)) + [targets[kept]], drafts)
+            let emitted = Self.dflashEmitted(drafts: drafts, targets: targets)
+            assert(emitted.kept == kept)
+            return (emitted.tokens, drafts)
         } catch {
             dflashShadow?.deferCommit = false
             await forwardStepGate.release()
