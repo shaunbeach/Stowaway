@@ -802,6 +802,38 @@ is the quantity an adaptive switch should watch. Staged GDN beats the plain
 pass under HotRod everywhere (it loses with HotRod off). Report:
 https://claude.ai/artifact/KFiGHix8xC5beyg4r2yMB7
 
+*Opt-in wrap-up (commit 5d89dda7).* Three changes, then a sanity grid:
+- A block whose first draft is below `TINYTITAN_DFLASH_CUT0` (0.5) drafts
+  nothing and runs as one plain decode step. Before, the first draft was fed
+  whatever its confidence, so no block ever drafted nothing (the 0 in the
+  kept-per-block histograms counts rejected first drafts, not empty blocks).
+- `TINYTITAN_DFLASH_PASS_GEMV` defaults to HotRod's setting; `=1`/`=0` override.
+- `DFlashAdaptiveSwitch`: 8 plain warm-up steps, then runs of 8 blocks; a run
+  keeping fewer tokens per row than a row costs (block wall time per row over
+  the recent plain step, both timed start to next start in the loop) pauses
+  drafting for 16 plain steps, doubling to 256 while probes lose.
+  `TINYTITAN_DFLASH_ADAPTIVE=0` drafts every step.
+
+Golden checks qwen4-4 (DFlash off and on), ornith-4, gemma4-4: all identical.
+Full package suite: 1,951 tests pass. Lint exit 0. Sanity grid, T0, 88 slots,
+interleaved, 75 s cool-downs, decode round 1 / 2, all 16 runs exit 0:
+
+| prompt | HotRod | DFlash off | DFlash on | change | switch |
+|---|---|---|---|---|---|
+| code, 256 | off | 24.86 / 25.80 s | 20.64 / 20.24 s | +24% (same md5) | 0 pauses; row cost 0.47-0.52 |
+| code, 256 | 0.05 | 15.34 / 15.20 s | 14.36 / 13.88 s | +8% | 0 pauses; row cost 0.43-0.64 |
+| document 9.2k, 384 | off | 36.65 / 36.24 s | 36.51 / 36.70 s | -0.4% (same md5) | 6 pauses each; 152 / 184 plain steps |
+| document 9.2k, 384 | 0.05 | 24.70 / 24.59 s | 25.59 / 28.40 s | -4% / -15% | 5 / 6 pauses; 291 / 170 plain steps |
+
+The HotRod-off document regression is gone (-9% before). Under HotRod 0.05
+the document still loses: kept per row (0.86-0.95) sits just under the row
+cost (0.96-1.01), so runs flip between winning and losing on noise and each
+win resets the pause to 16; misses rise 2,235 -> 3,669 in round 2, which
+slows the plain steps after a pass and is charged to them, not the pass.
+The code prompt's +24% is below phase 5's 1.36x mostly through a faster
+off arm (25.3 against 26.8 s); the on arm is 20.4 against 19.65 s (warm-up
+steps, two empty blocks).
+
 *Next-layer prediction, measured and dropped.* Each row's tail ran layer
 L+1's router on its layer-L MLP input; once layer L's own reads were queued,
 the pass planned, pinned and read the predicted experts not resident, and
