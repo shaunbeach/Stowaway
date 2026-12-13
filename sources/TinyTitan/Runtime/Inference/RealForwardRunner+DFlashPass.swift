@@ -35,6 +35,8 @@ extension RealForwardRunner {
         var h1: [MTLBuffer] = []
         var indices: [MTLBuffer] = []
         var weights: [MTLBuffer] = []
+        /// Each row's raw router logits, which HotRod's stand-in rule reads.
+        var routerLogits: [MTLBuffer] = []
         var hcNormed: [MTLBuffer] = []
         var ple: [MTLBuffer] = []
         var args: [MTLBuffer] = []
@@ -117,7 +119,6 @@ extension RealForwardRunner {
             return "a core-loop adapter"
         }
         if cfg.ffnSandwichNorms { return "sandwich norms" }
-        if hotrodMode { return "HotRod" }
         if decodeExpertExecution == .gpuResidency { return "GPU residency classification" }
         if activationDumpDirectory != nil || splitKernelTiming { return "activation dumps or split kernel timing" }
         if !(0..<cfg.numLayers).allSatisfy({ !cfg.layerHasDenseFFN($0) && cfg.layerRunsSharedStage($0) }) {
@@ -277,6 +278,7 @@ extension RealForwardRunner {
     /// eviction, so a later row's plan cannot take an earlier row's slot.
     private func startRowFetch(_ early: inout EarlyFetch, row: Int, layer L: Int,
                                rows: DFlashPassRows, leases: inout [RoutedExpertLease]) throws {
+        try applyPassStandIns(row: row, layer: L, rows: rows, alsoAvailable: early.seen)
         let ptr = rows.indices[row].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
         var fresh: [Int] = []
         for k in 0..<cfg.topKExperts {
@@ -293,6 +295,35 @@ extension RealForwardRunner {
         }
     }
 
+    /// HotRod's stand-ins for one row, written back into its picks: decode's
+    /// rule (`HotRodPlan`) on the row's own router logits and weights. What
+    /// is available is what decode would find after the rows before it: the
+    /// layer's resident experts, plus `alsoAvailable`, the experts the earlier
+    /// rows of this pass started reading (they are in before this row's
+    /// routed MLP runs). Under HotRod output depends on what is resident, so
+    /// a pass matches decode's rule, not decode's bytes.
+    private func applyPassStandIns(row r: Int, layer L: Int, rows: DFlashPassRows,
+                                   alsoAvailable: Set<Int>) throws {
+        guard hotrodMode else { return }
+        let k = cfg.topKExperts
+        let ptr = rows.indices[r].contents().bindMemory(to: UInt32.self, capacity: k)
+        let experts = (0..<k).map { min(Int(ptr[$0]), cfg.numExperts - 1) }
+        let available = Set(try model.routedExpertResidentIDs(layer: L)).union(alsoAvailable)
+        let logits = rows.routerLogits[r].contents().bindMemory(to: Float.self, capacity: cfg.numExperts)
+        let plan = HotRodPlan.applyStandIns(
+            experts: experts, weight: routingWeightReader(rows.weights[r]), logit: { logits[$0] },
+            available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        guard plan.substitutions > 0 else { return }
+        if hotRodSubstitutionsByRank.count < k {
+            hotRodSubstitutionsByRank += [UInt64](repeating: 0, count: k - hotRodSubstitutionsByRank.count)
+        }
+        for i in 0..<k where experts[i] != plan.experts[i] {
+            hotRodSubstitutionsByRank[i] &+= 1
+            ptr[i] = UInt32(plan.experts[i])
+        }
+        totalHotRodSubstitutions &+= UInt64(plan.substitutions)
+    }
+
     private func ensurePassRows(_ n: Int) throws -> DFlashPassRows {
         let rows = dflashPassRows ?? DFlashPassRows()
         dflashPassRows = rows
@@ -303,6 +334,7 @@ extension RealForwardRunner {
             rows.h1.append(try passBuffer(h1Buf.length, "dflash.pass.h1.\(r)"))
             rows.indices.append(try passBuffer(outIndices.length, "dflash.pass.indices.\(r)"))
             rows.weights.append(try passBuffer(outWeights.length, "dflash.pass.weights.\(r)"))
+            rows.routerLogits.append(try passBuffer(moe.routerLogits.length, "dflash.pass.routerLogits.\(r)"))
             // One decode row each: the runner's `normed` and PLE `embedding`
             // are sized for a prefill chunk, and every copy moves the shorter
             // buffer's length, so a chunk-sized row buffer would copy ~64 MB.
@@ -573,7 +605,8 @@ extension RealForwardRunner {
                     perExpertScale: onesPerExpertScale!, perExpertScaleOffset: 0,
                     outIndices: rows.indices[r], outWeights: rows.weights[r],
                     numExperts: UInt32(cfg.numExperts), d: D, topK: topK,
-                    selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) })
+                    selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) },
+                    logits: rows.routerLogits[r])
                 softmaxCB?.commit()
                 // The last row's tail is the one the CPU waits for: as in
                 // decode, it signals the spinner, and an awake buffer queued
@@ -655,9 +688,15 @@ extension RealForwardRunner {
             // Every row's picks; rows in order, grouped so a group's union
             // fits the layer's cache, each union loaded once.
             var rowExperts: [[Int]] = []
+            var earlier = Set<Int>()
             for r in 0..<N {
+                if !earlyFetch {
+                    // (Early fetches applied them as each row's reads began.)
+                    try applyPassStandIns(row: r, layer: L, rows: rows, alsoAvailable: earlier)
+                }
                 let ptr = rows.indices[r].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
                 rowExperts.append((0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) })
+                earlier.formUnion(rowExperts[r])
             }
             let slots = model.routedExpertCacheSlotCount(layer: L) ?? Int.max
             var groups: [Range<Int>] = []

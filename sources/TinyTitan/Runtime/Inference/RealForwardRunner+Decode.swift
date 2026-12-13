@@ -1425,7 +1425,7 @@ extension RealForwardRunner {
 
     /// Reads rank `i`'s routing weight from a router output buffer, which
     /// holds fp32 weights or, when too small for those, fp16.
-    private func routingWeightReader(_ buffer: MTLBuffer) -> (Int) -> Float {
+    func routingWeightReader(_ buffer: MTLBuffer) -> (Int) -> Float {
         let k = cfg.topKExperts
         if buffer.length >= k * MemoryLayout<Float>.stride {
             let p = buffer.contents().bindMemory(to: Float.self, capacity: k)

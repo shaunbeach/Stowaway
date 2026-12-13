@@ -560,7 +560,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Stand-ins by the router rank of the pick they replaced (0 = top pick),
     /// for diagnostics; grows to top-k on the first stand-in.
     public internal(set) var hotRodSubstitutionsByRank: [UInt64] = []
-    let predictivePrefetch: ExpertPrefetchRing?
+    /// Set once at construction; a `var` only so a test can drop the ring
+    /// before the first step, which is the state a profile without
+    /// prefetch builds.
+    var predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
     public let rdadvisePolicyMode: RDAdvicePolicyMode

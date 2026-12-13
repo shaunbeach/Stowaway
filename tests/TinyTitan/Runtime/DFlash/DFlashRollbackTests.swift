@@ -85,21 +85,38 @@ struct DFlashRollbackTests {
     /// row's logits and the 12 following steps', bit for bit, for each kept
     /// count. With the test above, the pass equals plain decode. At 8-bit
     /// residents (the UD installs' layout) the linear layers run staged, with
-    /// N-row projections; at 4 bits row by row.
-    @Test(arguments: [4, 8])
-    func theMultiRowPassMatchesRowByRowVerify(residentBits: Int) async throws {
+    /// N-row projections; at 4 bits row by row. Under HotRod (a budget large
+    /// enough that stand-ins happen) each row of the pass must pick the same
+    /// stand-ins row-by-row decode picks: resident experts plus those the
+    /// earlier rows read. That holds when the rows' reads fit the cache
+    /// together (64 slots here, as 88 do for 8 rows on the real model) and
+    /// decode's one-read prefetch ring, which the pass leaves idle and which
+    /// adds what it happens to have finished, is off.
+    @Test(arguments: [(4, false), (8, false), (4, true), (8, true)])
+    func theMultiRowPassMatchesRowByRowVerify(residentBits: Int, hotrod: Bool) async throws {
         var shape = Qwen4ExpSyntheticModel.qwen4At35BRatios(indexerBudget: 8)
         shape.residentBits = residentBits
-        let dir = try await Qwen4ExpEndToEndTests.install(shape, tag: "dflash-pass-\(residentBits)")
+        let dir = try await Qwen4ExpEndToEndTests.install(shape, tag: "dflash-pass-\(residentBits)-\(hotrod)")
         defer { try? FileManager.default.removeItem(atPath: dir.deletingLastPathComponent().path) }
         let arch = try ArchConfig.resolved(forFamily: .qwen38flash, directoryURL: dir)
         let ctx = try MetalContext()
-        let model = try Model.load(directoryURL: dir, device: ctx.device, expecting: arch)
-        let runner = try RealForwardRunner(model: model, context: ctx, maxContext: 128, slots: 1,
-                                           runtimeConfiguration: try RuntimeConfiguration(forceLogitsHead: true),
-                                           enableSpeculativeGDN: true)
+        // Under HotRod the stand-ins depend on what is resident, so each arm
+        // starts from a fresh model (a cold cache) rather than the one the
+        // other arm warmed.
+        func makeRunner() throws -> RealForwardRunner {
+            let model = try Model.load(directoryURL: dir, device: ctx.device, expecting: arch,
+                                       streamingMode: .pread(slotCount: hotrod ? 64 : 32))
+            let runner = try RealForwardRunner(model: model, context: ctx, maxContext: 128, slots: 1,
+                                               runtimeConfiguration: try RuntimeConfiguration(
+                                                   forceLogitsHead: true, hotrodMode: hotrod,
+                                                   hotrodBudget: hotrod ? 1e30 : nil),
+                                               enableSpeculativeGDN: true)
+            runner.dflashPassStagedGDN = true
+            if hotrod { runner.predictivePrefetch = nil }
+            return runner
+        }
+        var runner = try makeRunner()
         #expect(runner.dflashPassUnsupportedReason == nil, "\(runner.dflashPassUnsupportedReason ?? "")")
-        runner.dflashPassStagedGDN = true
         #expect(try runner.dflashPassStagesGDN(layer: 0) == (residentBits == 8))
         let logits = try #require(ctx.device.makeBuffer(length: arch.vocabSize * 2,
                                                         options: .storageModeShared))
@@ -107,6 +124,7 @@ struct DFlashRollbackTests {
         let vocab = arch.vocabSize
         func rowLogits() -> [UInt32] { Fp16Buffer.read(logits, count: vocab).map(\.bitPattern) }
         for n in 0..<Self.block.count {
+            if hotrod { runner = try makeRunner() }
             try await Self.prefill(runner, logits: logits)
             var seqRows: [[UInt32]] = []
             let seq = try await runner.verifyRows(Self.block, position: start, into: logits,
@@ -114,6 +132,10 @@ struct DFlashRollbackTests {
                                                   target: { _ in seqRows.append(rowLogits()); return 0 })
             let seqAfter = try await Self.follow(runner, from: start + n + 1, logits: logits, vocab: vocab)
 
+            if hotrod {
+                #expect(runner.totalHotRodSubstitutions > 0, "HotRod made no stand-ins")
+                runner = try makeRunner()
+            }
             try await Self.prefill(runner, logits: logits)
             var passRows: [[UInt32]] = []
             let pass = try await runner.verifyRowsPass(Self.block, position: start, into: logits,
@@ -122,6 +144,9 @@ struct DFlashRollbackTests {
             let passAfter = try await Self.follow(runner, from: start + n + 1, logits: logits, vocab: vocab)
 
             #expect(pass.kept == seq.kept && pass.kept == n)
+            if hotrod {
+                #expect(runner.totalHotRodSubstitutions > 0, "HotRod made no stand-ins")
+            }
             for (r, (a, b)) in zip(passRows, seqRows).enumerated() {
                 let differing = zip(a, b).filter { $0 != $1 }.count
                 #expect(differing == 0, "n=\(n): row \(r) of the pass differs in \(differing) logits")
