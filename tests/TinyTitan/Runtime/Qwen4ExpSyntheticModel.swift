@@ -36,6 +36,10 @@ struct Qwen4ExpSyntheticModel {
     /// Write the n-gram table as IQ4_NL blocks (`table_dtype: iq4_nl`), as a
     /// GGUF import installs Qwen4's; needs `pleHeadDim` a multiple of 32.
     var iq4NLTable = false
+    /// Width of every tensor but the routed experts' (which stay at 4 bits):
+    /// 8 is the UD installs' layout, whose resident projections run the 8-bit
+    /// vectorized GEMVs.
+    var residentBits = 4
     let groupSize = 64
     let convKernel = 4
 
@@ -71,7 +75,8 @@ struct Qwen4ExpSyntheticModel {
         var t: [Tensor] = []
         let p = "model.language_model."
 
-        func q(_ name: String, _ outer: [Int], _ inner: Int, bits: Int = 4) {
+        func q(_ name: String, _ outer: [Int], _ inner: Int, bits: Int? = nil) {
+            let bits = bits ?? (name.contains("switch_mlp") ? 4 : residentBits)
             t.append(contentsOf: Self.quantized(name, outer: outer, inner: inner, bits: bits,
                                                 groupSize: groupSize, rng: &rng))
         }
@@ -149,7 +154,8 @@ struct Qwen4ExpSyntheticModel {
         for name in names where name.hasSuffix(".weight") {
             let base = String(name.dropLast(".weight".count))
             if base.hasSuffix("embed_tokens") || base == "lm_head"
-                || base.hasSuffix(".mlp.gate") || base.hasSuffix(".mlp.shared_expert_gate") {
+                || base.hasSuffix(".mlp.gate") || base.hasSuffix(".mlp.shared_expert_gate")
+                || (residentBits == 8 && !base.contains("switch_mlp")) {
                 quant[base] = ["bits": 8, "group_size": groupSize]
             }
         }

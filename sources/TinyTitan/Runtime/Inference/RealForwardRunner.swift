@@ -194,6 +194,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// The runner is single-flight per generation, so this needs no lock; it is
     /// only ever touched from the encoding task.
     var pendingDumps: [PendingActivationDump] = []
+    /// DFlash shadow mode (`TINYTITAN_DFLASH_SHADOW`), nil when off.
+    var dflashShadow: DFlashShadow?
+    /// The multi-row verify pass's per-row buffers (RealForwardRunner+DFlashPass).
+    var dflashPassRows: DFlashPassRows?
+    /// Whether the multi-row pass stages linear layers with N-row
+    /// projections: on under HotRod, off without it
+    /// (`dflashPassStagedGDNDefault`; `TINYTITAN_DFLASH_PASS_GEMV` overrides,
+    /// tests set it directly).
+    public var dflashPassStagedGDN = false
     let hyperConnection: HyperConnection?
     let mhcKernels: MHCKernels?
     let mhcHPre: MTLBuffer?
@@ -553,7 +562,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Stand-ins by the router rank of the pick they replaced (0 = top pick),
     /// for diagnostics; grows to top-k on the first stand-in.
     public internal(set) var hotRodSubstitutionsByRank: [UInt64] = []
-    let predictivePrefetch: ExpertPrefetchRing?
+    /// Set once at construction; a `var` only so a test can drop the ring
+    /// before the first step, which is the state a profile without
+    /// prefetch builds.
+    var predictivePrefetch: ExpertPrefetchRing?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
     public let rdadvisePolicyMode: RDAdvicePolicyMode
@@ -627,6 +639,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                         attentionBits: model.qoProjectionWeightBits,
                                         nvfp4Experts: nvfp4Layers.contains(true),
                                         hyperConnections: model.config.hyperConnections.enabled)
+        self.dflashPassStagedGDN = Self.dflashPassStagedGDNDefault(
+            environment: ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"],
+            hotrod: hotrodMode)
         if hotrodMode {
             FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
@@ -952,7 +967,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 device: context.device,
                 config: cfg,
                 slots: slots,
-                enableSpeculativeCheckpoint: enableSpeculativeGDN)
+                // A DFlash block checkpoints the GDN state after its last
+                // kept row (RealForwardRunner+DFlash.swift).
+                enableSpeculativeCheckpoint: enableSpeculativeGDN
+                    || DFlashShadow.verifyRequested)
         } else {
             self.gdn = nil
             self.gdnState = nil
@@ -1350,7 +1368,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             slotResidency.attach(to: context.queue)
             moe.slotResidency = slotResidency
         }
+        self.dflashShadow = DFlashShadow.fromEnvironment(model: model, context: context)
     }
+
+    /// The DFlash shadow's scores so far, one line, or nil when shadow mode is off.
+    public func dflashShadowSummary() -> String? { dflashShadow?.summary() }
 
     deinit {
         // Set only together with the attach at the end of init.

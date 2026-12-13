@@ -264,6 +264,31 @@ public final class GDNStateManager {
         return offset
     }
 
+    /// Copy slot 0's state and convolution tails into the speculative
+    /// buffers: the checkpoint a DFlash block takes after its last accepted
+    /// row, before running the rows past it.
+    func encodeSpeculativeCapture(commandBuffer: MTLCommandBuffer) throws {
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        for layer in 0..<config.stateLayerCount where stateBuffers[layer] != nil {
+            guard let state = stateBuffers[layer],
+                  let tail = convTailBuffers[layer],
+                  let speculativeState = speculativeStateBuffers[layer],
+                  let speculativeTail = speculativeConvTailBuffers[layer] else {
+                blit.endEncoding()
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            blit.copy(from: state, sourceOffset: 0,
+                      to: speculativeState, destinationOffset: 0,
+                      size: stateBytesPerLayer)
+            blit.copy(from: tail, sourceOffset: 0,
+                      to: speculativeTail, destinationOffset: 0,
+                      size: convTailBytesPerLayer)
+        }
+        blit.endEncoding()
+    }
+
     /// Restore the on-GPU state captured immediately after the confirmed row
     /// of a two-token target verification batch.
     func encodeSpeculativeRestore(commandBuffer: MTLCommandBuffer) throws {

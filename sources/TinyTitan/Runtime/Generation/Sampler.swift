@@ -499,6 +499,26 @@ final class Sampler {
 
     /// Clear the incremental penalty history. The scratch sampler outlives a
     /// single generation, so the caller resets it at the start of each one.
+    /// Takes back the last `ids` folded into the penalty table: the drafts of
+    /// a DFlash block that were sampled past and then rejected. Exact when
+    /// the table holds `count + ids.count` ids; otherwise (nothing folded, or
+    /// out of step) the table is dropped and re-seeded from the next history.
+    func unfoldPenaltyHistory(_ ids: ArraySlice<Int32>, to count: Int) {
+        guard penaltyHistorySeeded, !ids.isEmpty else { return }
+        guard penaltyHistoryCount == count + ids.count else {
+            resetPenaltyHistory()
+            return
+        }
+        for id in ids where id >= 0 && Int(id) < vocab {
+            if let n = penaltyFrequency[id], n > 1 {
+                penaltyFrequency[id] = n - 1
+            } else {
+                penaltyFrequency[id] = nil
+            }
+        }
+        penaltyHistoryCount = count
+    }
+
     func resetPenaltyHistory() {
         penaltyFrequency.removeAll(keepingCapacity: true)
         penaltyHistorySeeded = false

@@ -20,8 +20,43 @@ extension RealForwardRunner {
 
     func encodeLinearAttentionDecode(_ cb: inout MTLCommandBuffer, layer L: Int,
                                      slot: Int = 0) throws {
-        guard let gdn, let gdnState, let gdnQKVRaw, let gdnConvOut,
-              let gdnZ, let gdnA, let gdnB, let gdnY, let gdnOut else {
+        try encodeGDNInputProjectionsDecode(cb, layer: L)
+        try rotate(&cb, role: "gdn.inproj")
+        try encodeGDNRecurrenceDecode(&cb, layer: L, slot: slot)
+        guard let gdnOut else { throw ModelError.residentBufferWrapFailed }
+        let outW = try model.linearOutProj(layer: L)
+        if !ablated("outproj") {
+        try encodePrimaryGEMV(commandBuffer: cb,
+                    weights: outW.buffer, weightsOffset: Int(outW.offset),
+                    scales: outW.buffer, scalesOffset: Int(outW.scaleOffset),
+                    biases: outW.buffer, biasesOffset: Int(outW.biasOffset),
+                    x: gdnOut, y: oOut, m: UInt32(cfg.hiddenSize), n: UInt32(cfg.linearAttention.valueDim))
+        }
+        try rotate(&cb, role: "gdn.outproj")
+    }
+
+    /// The input projections' kernel width when they run as one fused 8-bit
+    /// or 4-bit dispatch (`gdn_in_proj_gemv_*`), nil when they run as four
+    /// separate GEMVs.
+    func gdnFusedInputBits(layer L: Int) throws -> Int? {
+        let qkvW = try model.linearInProjQKV(layer: L)
+        let zW = try model.linearInProjZ(layer: L)
+        let aW = try model.linearInProjA(layer: L)
+        let bW = try model.linearInProjB(layer: L)
+        let abAffine = aW.dtype == 0 && bW.dtype == 0 && !model.gdnABIsBF16
+        let abBF16 = Self.gdnFuseBF16AB && aW.dtype == 1 && bW.dtype == 1 && model.gdnABIsBF16
+        let qkvZAffine = qkvW.dtype == 0 && zW.dtype == 0
+        return !qkvZAffine ? nil
+            : model.attentionWeightBits == 4 ? (abAffine ? 4 : nil)
+            : (model.gdnProjectionWeightBits == 8 && Self.int8VectorizedGEMV
+               && (abAffine || abBF16)) ? 8
+            : nil
+    }
+
+    /// The input projections of one decode step: `normed` into `gdnQKVRaw`,
+    /// `gdnZ`, `gdnA` and `gdnB`.
+    func encodeGDNInputProjectionsDecode(_ cb: MTLCommandBuffer, layer L: Int) throws {
+        guard let gdn, let gdnQKVRaw, let gdnZ, let gdnA, let gdnB else {
             throw ModelError.internalInconsistency(
                 detail: "linear-attention layer \(L) without GDN kernels (arch mask misconfiguration)")
         }
@@ -31,11 +66,6 @@ extension RealForwardRunner {
         let zW = try model.linearInProjZ(layer: L)
         let aW = try model.linearInProjA(layer: L)
         let bW = try model.linearInProjB(layer: L)
-        let outW = try model.linearOutProj(layer: L)
-        let convW = try model.linearConv1d(layer: L)
-        let aLog = try model.linearALog(layer: L)
-        let dtBias = try model.linearDtBias(layer: L)
-        let gatedNormW = try model.linearNorm(layer: L)
 
         // One dispatch over the concatenated qkv/z/a/b row space instead of four
         // separate GEMVs (a and b were 4 threadgroups each). The fused kernel
@@ -55,15 +85,7 @@ extension RealForwardRunner {
         // GGUF install. The 4-bit kernel has the same branch, but the dense
         // Qwen 3.5 installs that would take it are not checked, so it keeps
         // affine a/b only.
-        let abAffine = aW.dtype == 0 && bW.dtype == 0 && !model.gdnABIsBF16
-        let abBF16 = Self.gdnFuseBF16AB && aW.dtype == 1 && bW.dtype == 1 && model.gdnABIsBF16
-        let qkvZAffine = qkvW.dtype == 0 && zW.dtype == 0
-        let fusedBits: Int? = !qkvZAffine ? nil
-            : model.attentionWeightBits == 4 ? (abAffine ? 4 : nil)
-            : (model.gdnProjectionWeightBits == 8 && Self.int8VectorizedGEMV
-               && (abAffine || abBF16)) ? 8
-            : nil
-        if let fusedBits {
+        if let fusedBits = try gdnFusedInputBits(layer: L) {
             if !ablated("inproj") {
         try gdn.encodeInputProjections(commandBuffer: cb,
                                        x: normed,
@@ -92,8 +114,21 @@ extension RealForwardRunner {
                               x: normed, y: gdnB,
                               m: UInt32(la.numVHeads), n: D)
         }
-        try rotate(&cb, role: "gdn.inproj")
+    }
 
+    /// Conv, q/k norm, the delta-rule step and the gated norm of one decode
+    /// step: `gdnQKVRaw`, `gdnZ`, `gdnA`, `gdnB` and the slot's state into
+    /// `gdnOut`.
+    func encodeGDNRecurrenceDecode(_ cb: inout MTLCommandBuffer, layer L: Int, slot: Int = 0) throws {
+        guard let gdn, let gdnState, let gdnQKVRaw, let gdnConvOut,
+              let gdnZ, let gdnA, let gdnB, let gdnY, let gdnOut else {
+            throw ModelError.internalInconsistency(
+                detail: "linear-attention layer \(L) without GDN kernels (arch mask misconfiguration)")
+        }
+        let convW = try model.linearConv1d(layer: L)
+        let aLog = try model.linearALog(layer: L)
+        let dtBias = try model.linearDtBias(layer: L)
+        let gatedNormW = try model.linearNorm(layer: L)
         if !ablated("conv") {
         let tail = gdnState.convTailSlot(layer: stateLayer(L), slot: slot)
         try gdn.encodeConvDecode(commandBuffer: cb,
@@ -129,14 +164,6 @@ extension RealForwardRunner {
                                 out: gdnOut)
         }
         try rotate(&cb, role: "gdn.gatednorm")
-        if !ablated("outproj") {
-        try encodePrimaryGEMV(commandBuffer: cb,
-                    weights: outW.buffer, weightsOffset: Int(outW.offset),
-                    scales: outW.buffer, scalesOffset: Int(outW.scaleOffset),
-                    biases: outW.buffer, biasesOffset: Int(outW.biasOffset),
-                    x: gdnOut, y: oOut, m: D, n: UInt32(la.valueDim))
-        }
-        try rotate(&cb, role: "gdn.outproj")
     }
 
     /// Qwen full attention (attn_output_gate), one decode step: packed

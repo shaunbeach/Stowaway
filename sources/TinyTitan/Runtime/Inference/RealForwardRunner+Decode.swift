@@ -135,6 +135,8 @@ extension RealForwardRunner {
         }
         // A decode step at `position` makes position + 1 keys visible.
         try requireQSAExact(visibleKeys: position + 1)
+        let shadowDraft = slot == 0
+            ? try dflashShadow?.begin(token: token, position: position, draft: emitHead) : nil
         let D    = UInt32(cfg.hiddenSize)
         let eps = Float(cfg.rmsNormEps)
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
@@ -317,6 +319,10 @@ extension RealForwardRunner {
                                               out: normed, sublayer: .attention,
                                               layer: L, eps: eps)
             try rotate(&attnCB, role: "glue.entry_attn")
+            }
+            // DFlash taps: this layer's block input, for the drafter's context.
+            if slot == 0, let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
+                try shadow.drafter.encodeTapCopy(attnCB, tap: tap, src: normed, rows: 1, start: position)
             }
             var softmaxCB: MTLCommandBuffer?
             guard var tailCB = ctx.queue.makeCommandBuffer() else {
@@ -701,6 +707,7 @@ extension RealForwardRunner {
         }
         // Normally finished by the n-gram layer already; a no-op then.
         totalGatherNanos &+= try finishPLEGather()
+        if slot == 0 { try dflashShadow?.end(shadowDraft, position: position) }
 
         kv?.advance(slot: slot, by: 1)
     }
@@ -1338,8 +1345,14 @@ extension RealForwardRunner {
     /// the largest single component of decode's idle time.
     func encodeAndCommitSharedExpert(
         layer L: Int,
-        completionClock: CommandCompletionClock?
+        completionClock: CommandCompletionClock?,
+        x rowX: MTLBuffer? = nil,
+        y rowY: MTLBuffer? = nil
     ) throws -> MTLCommandBuffer {
+        // A multi-row pass (RealForwardRunner+DFlashPass) gives each row its
+        // own MLP input and shared output; decode uses the runner's.
+        let routedX = rowX ?? self.routedX
+        let h1Buf = rowY ?? self.h1Buf
         let sharedProj = try sharedProjections(layer: L)
         let D = UInt32(cfg.hiddenSize)
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
@@ -1412,7 +1425,7 @@ extension RealForwardRunner {
 
     /// Reads rank `i`'s routing weight from a router output buffer, which
     /// holds fp32 weights or, when too small for those, fp16.
-    private func routingWeightReader(_ buffer: MTLBuffer) -> (Int) -> Float {
+    func routingWeightReader(_ buffer: MTLBuffer) -> (Int) -> Float {
         let k = cfg.topKExperts
         if buffer.length >= k * MemoryLayout<Float>.stride {
             let p = buffer.contents().bindMemory(to: Float.self, capacity: k)

@@ -316,13 +316,46 @@ public func runRawCompletion(producer: any LogitProducer,
         budget: config.constraint == nil ? config.reasoningBudget : nil,
         tokenizer: tokenizer, promptIDs: promptIds)
     var loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    // DFlash verification (docs/plan-dflash.md, phases 4-6): a block
+    // replaces the decode step and hands back several tokens, which the loop
+    // then takes in order instead of sampling. Each row is sampled with the
+    // ordinary sampler at its own position, with the drafts before it in its
+    // history, and the block keeps drafts while the sample equals them: a
+    // one-hot draft makes that the exact speculative rule, and the sampler's
+    // per-position seed makes a seeded run byte-identical to DFlash off.
+    // Slot 0 only, no grammar, and never under a reasoning budget: a forced
+    // close has to replace the next token, and a block has already fed the
+    // ones after it.
+    let dflash = fusedRunner.flatMap {
+        $0.dflashVerifying && slot == 0 && config.constraint == nil
+            && config.reasoningBudget?.isActive != true ? $0 : nil
+    }
+    let stopTokens = tokenizer.stopTokenIDs.union(config.extraStopTokens)
+    // A block's tokens not yet through the loop; the first `pendingFed` of
+    // them are in the K/V already. `fedToken` is this iteration's token
+    // when it is one of those.
+    var pending: [Int32] = []
+    var pendingFed = 0
+    var fedToken: Int32?
+    // Whether each step drafts a block or decodes plainly, from what each
+    // has cost in this generation (DFlashAdaptiveSwitch). A step is timed
+    // from its start to the next step's start; `openStep` is the one running.
+    var adaptive = DFlashAdaptiveSwitch()
+    var openStep: (start: UInt64, rows: Int, emitted: Int, draftNanos: UInt64)?
+    defer { dflash?.dflashAdaptiveSummary = adaptive.summary }
 
     while true {
         try Task.checkCancellation()
 
         let tokenID: Int32
         let tSample = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        if let forced = thinking.forcedToken() {
+        if !pending.isEmpty {
+            tokenID = pending.removeFirst()
+            if pendingFed > 0 {
+                pendingFed -= 1
+                fedToken = tokenID
+            }
+        } else if let forced = thinking.forcedToken() {
             // The budget is spent: the message and the end-of-thinking tag
             // replace what the model would have sampled here.
             tokenID = forced
@@ -407,13 +440,58 @@ public func runRawCompletion(producer: any LogitProducer,
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             fusedRunner.totalLoopOtherNanos &+= now - loopMark
         }
-        try await producer.produce(token: tokenID, position: position, slot: slot,
-                                   into: scratch.logits)
+        let stepStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if fedToken == nil, dflash != nil, let step = openStep {
+            let nanos = stepStart - step.start
+            if step.rows == 0 {
+                adaptive.recordPlain(nanos: nanos)
+            } else {
+                adaptive.recordBlock(nanos: nanos, rows: step.rows, emitted: step.emitted,
+                                     draftNanos: step.draftNanos)
+            }
+            openStep = nil
+        }
+        if fedToken != nil {
+            // A block already ran this row.
+            fedToken = nil
+        } else if let dflash, adaptive.shouldDraft {
+            // At most the tokens still allowed, so a max-tokens stop always
+            // falls on the block's last (unfed) token, as it does on a step.
+            // Row j samples as the plain loop would after the drafts before
+            // it were emitted: they are in its history (the penalties).
+            let sampleHistory = history
+            let block = try await dflash.produceDFlashBlock(
+                anchor: tokenID, position: position,
+                maxDrafts: config.maxNewTokens - generated - 1,
+                stopTokens: stopTokens, into: scratch.logits) { row, fed in
+                    if fusedGreedy { return Int32(bitPattern: dflash.lastGreedyToken) }
+                    return try sampleOnce(scratch: scratch, context: context,
+                                          history: sampleHistory + fed, config: config,
+                                          position: generated + row, timing: dflash)
+                }
+            pending = block.tokens
+            pendingFed = pending.count - 1
+            openStep = (stepStart, block.drafts.count + 1, block.tokens.count, block.draftNanos)
+            if !fusedGreedy {
+                // The last row counted every draft; keep the kept ones.
+                scratch.sampler.unfoldPenaltyHistory(block.drafts[pendingFed...],
+                                                     to: sampleHistory.count + pendingFed)
+            }
+        } else {
+            try await producer.produce(token: tokenID, position: position, slot: slot,
+                                       into: scratch.logits)
+            if dflash != nil { openStep = (stepStart, 0, 1, 0) }
+        }
         loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         position += 1
         uncommittedBoundaryTokenIDs.removeAll(keepingCapacity: true)
     }
 
+    // A stop inside a DFlash block (a stop string, or the caller's) leaves
+    // the block's later rows in the K/V: report them, so the K/V-backed
+    // tokens stay exactly what the K/V holds. A stop token or max tokens
+    // always ends on the block's unfed last token, so this is empty then.
+    let outstanding = (fedToken.map { [$0] } ?? []) + pending.prefix(pendingFed)
     return RawDecodeResult(prefillTokens: promptIds.count,
                            cachedPromptTokens: cachedPromptTokens,
                            computedPrefillTokens: computedPrefillTokens,
@@ -421,9 +499,10 @@ public func runRawCompletion(producer: any LogitProducer,
                            newTokens: generated,
                            decodeSeconds: Date().timeIntervalSince(decodeStart),
                            reason: reason,
-                           kvPosition: position,
-                           kvBackedTokenIDs: history,
-                           uncommittedBoundaryTokenIDs: uncommittedBoundaryTokenIDs,
+                           kvPosition: position + outstanding.count,
+                           kvBackedTokenIDs: history + outstanding,
+                           uncommittedBoundaryTokenIDs: outstanding.isEmpty
+                               ? uncommittedBoundaryTokenIDs : [],
                            thinkingTokens: thinking.thinkingTokens,
                            reasoningBudgetHit: thinking.budgetHit)
 }

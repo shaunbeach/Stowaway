@@ -226,6 +226,9 @@ extension RealForwardRunner {
                 }
             }
             if carriesVision { finishVisionPrefill(slot: slot) }
+            if slot == 0 {
+                try dflashShadow?.afterPrefill(range: startPosition..<(startPosition + tokens.count))
+            }
         } catch {
             // Any failure — cancellation, a GPU command-buffer error, an I/O
             // error mid-routed-fetch — may have written partial KV rows and
@@ -1716,6 +1719,9 @@ extension RealForwardRunner {
                                        out: scratch.normed,
                                        sublayer: .attention, layer: L,
                                        tokens: t, eps: eps)
+        if slot == 0, let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
+            try shadow.drafter.encodeTapCopy(cb, tap: tap, src: scratch.normed, rows: t, start: startPosition)
+        }
         // The indexer caches a key for every prefilled token, in or out
         // of the dense-exact window: decode crossing the boundary later
         // must not find holes behind it.

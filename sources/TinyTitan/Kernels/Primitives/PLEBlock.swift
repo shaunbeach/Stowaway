@@ -161,6 +161,40 @@ final class PLEBlock {
                history * rowBytes)
     }
 
+    /// The window as it stands, saved by `encodeSaveWindow` for a later
+    /// `encodeRestoreWindow` (a DFlash block that ran past its last accepted
+    /// row), by slot: a multi-row pass saves one per row. Allocated on first
+    /// use.
+    private var savedWindows: [Int: MTLBuffer] = [:]
+
+    /// Saves the convolution window (the `history` rows the next token's
+    /// row is convolved with). Encoded on `commandBuffer`, so it sees every
+    /// row encoded before it on the same queue.
+    func encodeSaveWindow(commandBuffer: MTLCommandBuffer, slot: Int = 0) throws {
+        let bytes = history * hcDim * MemoryLayout<Float16>.stride
+        guard bytes > 0 else { return }
+        if savedWindows[slot] == nil {
+            savedWindows[slot] = xpad[0].device.makeBuffer(length: bytes, options: .storageModeShared)
+        }
+        guard let saved = savedWindows[slot], let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw MetalError.bufferAllocationFailed("PLE saved window")
+        }
+        blit.copy(from: xpad[xpadIndex], sourceOffset: 0, to: saved, destinationOffset: 0, size: bytes)
+        blit.endEncoding()
+    }
+
+    /// Puts back the window `encodeSaveWindow` saved, as the window the next
+    /// token reads, however many rows have run since.
+    func encodeRestoreWindow(commandBuffer: MTLCommandBuffer, slot: Int = 0) throws {
+        let bytes = history * hcDim * MemoryLayout<Float16>.stride
+        guard bytes > 0 else { return }
+        guard let saved = savedWindows[slot], let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw MetalError.bufferAllocationFailed("PLE saved window")
+        }
+        blit.copy(from: saved, sourceOffset: 0, to: xpad[xpadIndex], destinationOffset: 0, size: bytes)
+        blit.endEncoding()
+    }
+
     /// Clears the carried convolution history. Call between completions: a
     /// state left over from a previous prompt would leak that prompt's
     /// n-grams into the first tokens of the next one.

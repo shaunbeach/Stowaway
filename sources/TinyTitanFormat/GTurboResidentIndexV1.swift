@@ -227,3 +227,58 @@ package enum GTurboResidentIndexCodec {
         return value
     }
 }
+extension GTurboResidentIndexCodec {
+    /// Size of the index region for these entries: header, entry table and
+    /// string table, padded to `GTurboFormatV1.alignmentBytes`. Payload
+    /// offsets start here.
+    package static func indexSize(names: [String]) -> UInt64 {
+        let raw = GTurboFormatV1.residentHeaderBytes
+            + names.count * GTurboFormatV1.residentEntryBytes
+            + names.reduce(0) { $0 + $1.utf8.count }
+        let a = GTurboFormatV1.alignmentBytes
+        return (UInt64(raw) + a - 1) / a * a
+    }
+
+    /// The index region `decodeRegion` reads back: the inverse of the decoder,
+    /// for writers outside the installer's planner (the DFlash drafter).
+    /// `entries` must already carry their payload offsets (at or past
+    /// `indexSize(names:)`); `residentSize` is the payload region's length.
+    package static func encode(entries: [GTurboResidentIndexEntryV1],
+                               residentSize: UInt64) throws -> Data {
+        let indexSize = indexSize(names: entries.map(\.name))
+        guard indexSize <= GTurboFormatV1.residentIndexMaxBytes else {
+            throw TinyTitanFormatError.invalid(field: "resident.indexSize", reason: "exceeds v1 metadata cap")
+        }
+        var data = Data(count: Int(indexSize))
+        func put<T: FixedWidthInteger>(_ value: T, at offset: Int) {
+            withUnsafeBytes(of: value.littleEndian) { bytes in
+                data.replaceSubrange(offset..<(offset + bytes.count), with: bytes)
+            }
+        }
+        put(indexSize, at: 0)
+        put(residentSize, at: 8)
+        put(UInt64(entries.count), at: 16)
+        var nameOffset = GTurboFormatV1.residentHeaderBytes + entries.count * GTurboFormatV1.residentEntryBytes
+        for (index, entry) in entries.enumerated() {
+            let name = Array(entry.name.utf8)
+            guard !name.isEmpty, name.count <= Int(UInt16.max), entry.shape.count == 4 else {
+                throw TinyTitanFormatError.invalid(field: "resident.entries[\(index)]", reason: "name or shape")
+            }
+            let base = GTurboFormatV1.residentHeaderBytes + index * GTurboFormatV1.residentEntryBytes
+            put(UInt32(nameOffset), at: base)
+            put(UInt16(name.count), at: base + 4)
+            put(entry.dtype, at: base + 6)
+            put(UInt8(0), at: base + 7)
+            put(entry.fileOffset, at: base + 8)
+            put(entry.sizeBytes, at: base + 16)
+            for (d, dimension) in entry.shape.enumerated() { put(dimension, at: base + 24 + 4 * d) }
+            put(entry.scaleOffset, at: base + 40)
+            put(entry.scaleSize, at: base + 48)
+            put(entry.biasOffset, at: base + 56)
+            put(entry.biasSize, at: base + 64)
+            data.replaceSubrange(nameOffset..<(nameOffset + name.count), with: name)
+            nameOffset += name.count
+        }
+        return data
+    }
+}

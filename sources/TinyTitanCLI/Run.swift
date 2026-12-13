@@ -304,7 +304,9 @@ public func run(args: Args,
             let summary = runner.kernelGPUTimingSummary()
             let occupancy = runner.kernelGPUOccupancy()
             var lines = "\n[gpu by role over \(stats.newTokens) tokens]\n"
-            for entry in summary.prefix(14) {
+            // TINYTITAN_KERNEL_STATS=all lists every role, not the top 14.
+            let roleCount = ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] == "all" ? summary.count : 14
+            for entry in summary.prefix(roleCount) {
                 lines += String(format: "  %-24s %8.1f ms  x%d\n",
                                 (entry.role as NSString).utf8String!,
                                 entry.millis, entry.count)
@@ -393,6 +395,8 @@ public func run(args: Args,
             let footer = "\n[stop=\(String(describing: stats.reason)) prefill=\(stats.prefillTokens)tok/\(String(format: "%.2f", stats.prefillSeconds))s new=\(stats.newTokens)tok decode=\(String(format: "%.2f", stats.decodeSeconds))s tok/s=\(String(format: "%.3f", tokensPerSecond))]\n"
             stderr.write(Data(footer.utf8))
         }
+        if let shadow = runner.dflashShadowSummary() { stderr.write(Data((shadow + "\n").utf8)) }
+        if let pass = runner.dflashPassSummary() { stderr.write(Data((pass + "\n").utf8)) }
         return RunResult(exitCode: 0)
     } catch is CancellationError {
         stdout.write(Data("\n".utf8))

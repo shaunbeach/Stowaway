@@ -95,6 +95,9 @@ struct ModelCatalogTests {
         try Data("not json".utf8).write(to: broken.appendingPathComponent("manifest.json"))
         _ = try CatalogFixture.directory(root, "gguf")
         _ = try CatalogFixture.directory(root, ".cache")
+        let drafter = try CatalogFixture.directory(root, "qwen4-dflash2")
+        try Data(#"{"magic": "GTURBO-DFLASH", "family": "qwen4_dflash2"}"#.utf8)
+            .write(to: drafter.appendingPathComponent("manifest.json"))
         try Data().write(to: root.appendingPathComponent("qwen3.6_35B_A3B_8Bit.install.lock"))
 
         let catalog = ModelCatalog.scan(directory: root)
@@ -119,7 +122,8 @@ struct ModelCatalogTests {
             ($0.path.lastPathComponent, $0.reason)
         })
         #expect(Set(skipped.keys) == ["qwen3.6_35B_A3B_MTP_4Bit", "no-tokenizer", "llama",
-                                      "unquantised", "half-written", "broken", "gguf"])
+                                      "unquantised", "half-written", "broken", "gguf", "qwen4-dflash2"])
+        #expect(skipped["qwen4-dflash2"] == "a DFlash drafter, served only beside its target")
         #expect(skipped["qwen3.6_35B_A3B_MTP_4Bit"]?.contains("draft head") == true)
         #expect(skipped["llama"]?.contains("does not implement") == true)
         #expect(skipped["half-written"]?.contains("incomplete") == true)
