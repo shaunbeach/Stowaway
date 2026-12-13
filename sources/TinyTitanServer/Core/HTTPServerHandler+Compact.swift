@@ -177,9 +177,7 @@ extension ServerHTTPHandler {
             temperature: 0,
             maxCompletionTokens: budget,
             // The summariser must not think. A model that reasons inside its own
-            // output cap spends the cap on thoughts and returns an empty note —
-            // the same reason `plugins/dsh-tinytitan` forces this for the
-            // harness's auxiliary calls.
+            // output cap spends the cap on thoughts and returns an empty note.
             reasoningEffort: "off")
         let validated = try validate(request, for: target)
         return try await coordinator.run {

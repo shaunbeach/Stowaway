@@ -78,11 +78,6 @@
 #              swapping. GPU models only: the CPU engine runs one generation at a
 #              time whatever it is told.
 #   --memory        enable persistent agent memory for this project
-#   --web           after the server is up, open TinyTitan's own DeepSeek
-#              Harness in the default browser: a local page with a prompt box,
-#              installed under ~/.tinytitan and isolated from any dsh you run
-#              yourself (see tools/dsh_local.sh). 7788 is its port, or the next
-#              free one.
 #   --dry-run       print the server command and client setup; start nothing
 #   --prompt-cache <multi-prefix|off>  prompt-state reuse (default multi-prefix,
 #              1 GiB in RAM, spilling to ~/.tinytitan/prompt-cache). `off` is for the cache A/B harnesses, which
@@ -202,12 +197,6 @@ CACHE_ARG=""; CACHE_RAM_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY
 HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
 NO_MMPROJ=0
 REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
-# --web: after the server is up, hand the terminal over to TinyTitan's own
-# DeepSeek Harness, which opens a prompt box in the default browser. It is a
-# mode rather than a `--client` entry on purpose: the client list in
-# tools/tinytitan_models.sh is shared with the coder benchmark, which rejects
-# any kind that is not `coder` or `editor` and asserts the id set exactly.
-WEB=0
 # Defined before the argument parse, which takes a positional thinking level
 # by asking this; defined after it (as it was), the call failed with its
 # error discarded and every positional level was silently dropped.
@@ -296,7 +285,6 @@ while [[ $# -gt 0 ]]; do
       REASONING_BUDGET_MESSAGE="$2"; REASONING_BUDGET_MESSAGE_SET=1; shift 2 ;;
     --no-mmproj) NO_MMPROJ=1; shift ;;
     --memory)   MEMORY=1; shift ;;
-    --web)      WEB=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
     --help|-h)  usage; exit 0 ;;
     --)         shift; while [[ $# -gt 0 ]]; do positional+=("$1"); shift; done ;;
@@ -401,10 +389,7 @@ normalize_client() {
   return 1
 }
 
-# --web is its own handover, so it does not ask the client question: the browser
-# page is what comes next, and a coder CLI on top of it would fight for the
-# terminal.
-if [[ -z "$CLIENT" ]] && (( INTERACTIVE )) && (( ! WEB )); then
+if [[ -z "$CLIENT" ]] && (( INTERACTIVE )); then
   menu_ids=()
   while IFS= read -r id; do menu_ids+=("$id"); done < <(tinytitan_client_ids)
   echo "What do you want to launch?"
@@ -1301,23 +1286,10 @@ print_setup() {
     echo "  Model:      $launch_model $api_model_note"
     echo "  Endpoints:  POST /v1/chat/completions, POST /v1/responses"
   fi
-  if (( WEB )); then
+  if (( non_default_port )); then
     echo ""
-    echo "DeepSeek Harness is opening in your default browser: a prompt box"
-    echo "pointed at this server. It is this install's own copy under"
-    echo "~/.tinytitan (port ${TINYTITAN_DSH_PORT:-7788}, or the next free one), so a"
-    echo "DeepSeek Harness you run yourself is not touched."
-    echo "Engine is in fast mode: the coding agent's system prompt and tool"
-    echo "definitions are stripped before prefill, so answers start in seconds."
-  fi
-  # The launcher's own route is written by `dsh_local.sh ensure --port` on the
-  # --web path, so the "regenerate it yourself" advice below would be noise there.
-  if (( non_default_port && ! WEB )); then
-    echo ""
-    echo "Port $PORT is not the default, so anything that assumes ${TINYTITAN_DEFAULT_PORT} needs"
-    echo "telling. The DeepSeek Harness route is one of those; regenerate it"
-    echo "against this server with:"
-    echo "  TINYTITAN_PORT=$PORT tools/dsh_route.sh --write"
+    echo "Port $PORT is not the default, so a client that assumes ${TINYTITAN_DEFAULT_PORT} needs"
+    echo "telling: give it http://127.0.0.1:${PORT}/v1."
   fi
   echo ""
   if (( dynamic )); then
@@ -1424,19 +1396,7 @@ fi
 
 echo "Starting Stowaway ($MODEL_NAME ${MODEL_QUANT}-bit, $model_word, $mode_word, thinking $think_word) on port $PORT..."
 
-# --web runs the engine in **fast mode**: TINYTITAN_STRIP_CLI_PROMPT enables the
-# same CLI-strip the "<model>-fast" alias selects, for every request. The harness
-# is a coding agent, so each turn carries a multi-thousand-token system prompt
-# and 27 tool definitions that a plain prompt box never needs; stripping them
-# leaves the real user/assistant conversation — a few hundred tokens instead of
-# several thousand — which is the difference between an answer in seconds and the
-# page sitting on "Deep diving...". The engine logs a strip report per request,
-# so what was removed is visible rather than assumed.
-if (( WEB )); then
-  TINYTITAN_STRIP_CLI_PROMPT=1 "${server_cmd[@]+"${server_cmd[@]}"}" &
-else
-  "${server_cmd[@]+"${server_cmd[@]}"}" &
-fi
+"${server_cmd[@]+"${server_cmd[@]}"}" &
 server_pid=$!
 
 # The trap belongs here, with the server, not only on the client path below.
@@ -1730,75 +1690,6 @@ esac
 # through --dry-run, so the default `server` path — which is what the installer
 # hands off to — started a server and never told the user its address.
 print_setup
-
-# --web: bring up TinyTitan's own DeepSeek Harness and let it take the terminal.
-# It opens the default browser itself and prints the tokenised URL, so there is
-# nothing else to tell the user. `ensure` writes the route against *this*
-# server's port, which is why it runs here rather than at install time: the port
-# is not known until now. The child is not `exec`ed — the trap above has to
-# survive so Ctrl-C stops the model with the page.
-if (( WEB )); then
-  # `--model` sets the harness's own default model: it ships pointing at
-  # DeepSeek's hosted route, so without this the window opens on a provider we
-  # have no key for. The launcher knows the served id; the harness does not.
-  # `--reasoning` has to travel with it: the route's declared level is what the
-  # harness asks for per request, and a route that says "think" against a server
-  # started thinking-off is the page hanging on "Deep diving..." forever.
-  if ! "$SCRIPT_DIR/dsh_local.sh" ensure --port "$PORT" --model "$MODEL" \
-       --reasoning "$thinking_level"; then
-    echo "ERROR: could not set up DeepSeek Harness (see above)." >&2
-    echo "       The server is still running on http://127.0.0.1:${PORT}/v1 —" >&2
-    echo "       point any OpenAI-compatible client at it." >&2
-    wait "$server_pid"
-    exit $?
-  fi
-  # Warm the expert cache before the window opens.
-  #
-  # The first request after a load pays for every expert sweep it misses.
-  # Measured on the 35B-A3B 4-bit: the same ~4.2k-token prompt took **161s cold**
-  # and **72s** once the cache held the working set. A throwaway prefill moves
-  # that cost to startup, where this script can say what it is doing, instead of
-  # leaving it on the person's first question with the page stuck on "Deep
-  # diving...". Set TINYTITAN_WARM=0 to skip it, or TINYTITAN_WARM_TOKENS to
-  # change the size.
-  if [[ "${TINYTITAN_WARM:-1}" != "0" ]]; then
-    warm_tokens="${TINYTITAN_WARM_TOKENS:-4000}"
-    echo
-    echo "Warming the expert cache (one throwaway prompt, ~$warm_tokens tokens;"
-    echo "this is the slow part of the first answer, moved here)."
-    # Built in shell rather than by python3 for two reasons. It keeps a python3
-    # requirement out of a path that has to work on a Mac that has none — and a
-    # single-quoted heredoc containing an apostrophe inside `$( )` is a **bash 3.2
-    # parse error**, and /bin/bash is 3.2 on a factory Mac, so the script failed
-    # to parse at all before it ran a line. Reproduced in isolation; the same
-    # heredoc parses under 5.x, which is why it went unnoticed here.
-    warm_sentence="The quick brown fox jumps over the lazy dog. "
-    warm_repeat=$(( warm_tokens / 11 ))
-    (( warm_repeat < 1 )) && warm_repeat=1
-    warm_text=""
-    warm_i=0
-    while (( warm_i < warm_repeat )); do
-      warm_text="${warm_text}${warm_sentence}"
-      warm_i=$(( warm_i + 1 ))
-    done
-    warm_body="$(printf '{"model":"%s","messages":[{"role":"user","content":"%s\\nReply with the single word: ready"}],"max_tokens":1,"stream":false}' "$MODEL" "$warm_text")"
-    warm_started="$(date +%s)"
-    if curl -s --max-time "${TINYTITAN_WARM_TIMEOUT:-900}" \
-         "http://127.0.0.1:${PORT}/v1/chat/completions" \
-         -H 'Content-Type: application/json' -d "$warm_body" >/dev/null 2>&1; then
-      echo "Expert cache warm ($(( $(date +%s) - warm_started ))s)."
-    else
-      warn_red "The warm-up did not finish; the first answer will be slower."
-    fi
-  fi
-  echo
-  echo "Opening DeepSeek Harness in your default browser..."
-  # `--port` matters here as much as it does to `ensure`: `web` exports it as
-  # TINYTITAN_PORT so the plugin's boot-time route refresh keeps this server's
-  # address instead of rewriting it to the default 8080.
-  "$SCRIPT_DIR/dsh_local.sh" web --port "$PORT"
-  exit $?
-fi
 
 # A server-only run stays in the foreground so Ctrl-C stops the model.
 if [[ "$CLIENT" == "server" ]]; then
