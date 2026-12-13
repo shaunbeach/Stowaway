@@ -489,8 +489,13 @@ extension RealForwardRunner {
         let spinner = decodeSpinner
         var lastTicket: UInt64?
         var pendingRouted: MTLCommandBuffer?
+        /// Earlier rows' routed buffers of the same layer: they ran before
+        /// `pendingRouted`, and are settled with it.
+        var pendingRowRouted: [MTLCommandBuffer] = []
         var pendingLeases: [RoutedExpertLease] = []
-        defer { pendingLeases.forEach { $0.release() } }
+        defer {
+            pendingLeases.forEach { $0.release() }
+        }
         for L in 0..<cfg.numLayers {
             let isLinear = cfg.layerIsLinear(L)
             let isQSA = qsaIndexer != nil && cfg.fullAttentionLayerMask[L] == 1
@@ -637,6 +642,11 @@ extension RealForwardRunner {
                     decodeSpunBuffers.append((role: "dflash_pass_routed", cb: pendingRouted))
                 }
             }
+            for cb in pendingRowRouted {
+                try waitForCompletion(cb)
+                rows.gpuRouted += cb.gpuEndTime - cb.gpuStartTime
+            }
+            pendingRowRouted.removeAll()
             pendingRouted = nil
             if earlyFetch {
                 try startRowFetch(&early, row: N - 1, layer: L, rows: rows, leases: &pendingLeases)
@@ -688,63 +698,102 @@ extension RealForwardRunner {
                 }
                 rows.unionExperts += union.count
                 rows.layerVisits += 1
+                // Row r's routed MLP, into its own residual.
+                func encodeRowRouted(_ cb: MTLCommandBuffer, row r: Int, views: [TensorView]) throws {
+                    let bufs = views.map(\.buffer)
+                    let offsets = views.map { Int($0.offset) }
+                    moe.writeRoutedArgumentBuffer(rows.args[r], routedBlobs: bufs, topK: topK,
+                                                  routedBufferOffsets: offsets)
+                    try moe.encodeRoutedPersistentPhase1U16Load(
+                        commandBuffer: cb, routedArgBuffer: rows.args[r], routedBlobs: bufs,
+                        routedOffsets: routedOffsets, x: rows.routedX[r], acts: moeActs,
+                        d: D, f: FmoE, topK: topK, nvfp4: nvfp4, gguf: gguf)
+                    try moe.encodeRoutedPersistentPhase2Reduce(
+                        commandBuffer: cb, routedArgBuffer: rows.args[r], routedBlobs: bufs,
+                        routedOffsets: routedOffsets, acts: moeActs, routingWeights: rows.weights[r],
+                        residual: rows.h1[r], y: h2Buf, d: D, f: FmoE, topK: topK,
+                        nvfp4: nvfp4, gguf: gguf)
+                    try blit(cb, [(rows.hcNormed[r], hyperConnection!.normed)])
+                    try encodeResidualExitDecode(commandBuffer: cb, hidden: rows.hidden[r], delta: h2Buf,
+                                                 sublayer: .mlp, layer: L)
+                }
                 let tIO = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-                let blobs: [TensorView]
+                let routedCB: MTLCommandBuffer
                 if earlyFetch {
-                    // While the CPU waits on reads the GPU has nothing queued
-                    // and drops its clocks (the next layer's input
-                    // projection was measured 3.5x slower after a 9 ms read).
-                    // A buffer waiting on an event the CPU signals once the
-                    // bytes are in keeps them up, as decode's awake buffer
-                    // does; it orders nothing the pass reads.
-                    let reading = Self.dflashPassIOWake && early.parts.contains { $0.load != nil || $0.plan == nil }
-                    let ioWake = reading ? try commitIOWakeBuffer(rows) : nil
-                    defer { if let ioWake { rows.ioEvent?.signaledValue = ioWake } }
+                    // Row r needs only the parts started for rows 0...r, so
+                    // its routed MLP is committed as soon as those are in,
+                    // and runs under the later rows' reads.
                     var views: [Int: TensorView] = [:]
-                    for part in early.parts {
-                        let partViews: [TensorView]
-                        if let plan = part.plan {
-                            partViews = try await part.load?.completion() ?? model.routedExpertBuffers(for: plan)
-                        } else {
-                            partViews = try await model.fetchRoutedExperts(layer: L, experts: part.experts)
+                    var nextPart = 0
+                    var rowCB: MTLCommandBuffer?
+                    // `TINYTITAN_DFLASH_PASS_ROW_ROUTED=0`: every read first,
+                    // then one buffer for all rows.
+                    let perRow = Self.dflashPassRowRouted
+                    let sharedCB = perRow ? nil : ctx.queue.makeCommandBuffer()
+                    for r in group {
+                        do {
+                            // While the CPU waits on reads the GPU may have
+                            // nothing queued and drop its clocks; a buffer
+                            // waiting on an event the CPU signals once the
+                            // bytes are in keeps them up. It must be
+                            // signalled before this row's buffer is queued
+                            // behind it.
+                            var ioWake: UInt64?
+                            defer { if let ioWake { rows.ioEvent?.signaledValue = ioWake } }
+                            while !perRow || rowExperts[r].contains(where: { views[$0] == nil }),
+                                  nextPart < early.parts.count {
+                                let part = early.parts[nextPart]
+                                nextPart += 1
+                                if ioWake == nil, Self.dflashPassIOWake, part.load != nil || part.plan == nil {
+                                    ioWake = try commitIOWakeBuffer(rows)
+                                }
+                                let partViews: [TensorView]
+                                if let plan = part.plan {
+                                    partViews = try await part.load?.completion() ?? model.routedExpertBuffers(for: plan)
+                                } else {
+                                    partViews = try await model.fetchRoutedExperts(layer: L, experts: part.experts)
+                                }
+                                for (e, v) in zip(part.experts, partViews) { views[e] = v }
+                            }
                         }
-                        for (e, v) in zip(part.experts, partViews) { views[e] = v }
+                        let rowViews = try rowExperts[r].map { e in
+                            guard let v = views[e] else { throw ModelError.residentBufferWrapFailed }
+                            return v
+                        }
+                        guard let cb = sharedCB ?? ctx.queue.makeCommandBuffer() else {
+                            throw ModelError.residentBufferWrapFailed
+                        }
+                        cb.label = "dflash.pass.routed.L\(L).r\(r)"
+                        try encodeRowRouted(cb, row: r, views: rowViews)
+                        if r == group.last {
+                            rowCB = cb   // committed below, armed for the spinner
+                        } else if perRow {
+                            cb.commit()
+                            pendingRowRouted.append(cb)
+                            if rows.tracing { rows.trace.append(("L\(L) routed r\(r)", cb)) }
+                        }
                     }
-                    blobs = try union.map { e in
-                        guard let v = views[e] else { throw ModelError.residentBufferWrapFailed }
-                        return v
-                    }
-                } else if let plan = try model.planRoutedExperts(layer: L, experts: union) {
-                    pendingLeases.append(try model.pinRoutedExperts(for: plan))
-                    blobs = plan.misses.isEmpty
-                        ? try model.routedExpertBuffers(for: plan)
-                        : try await model.beginFetchRoutedExperts(plan: plan).completion()
+                    guard let last = rowCB else { throw ModelError.residentBufferWrapFailed }
+                    routedCB = last
                 } else {
-                    blobs = try await model.fetchRoutedExperts(layer: L, experts: union)
+                    let blobs: [TensorView]
+                    if let plan = try model.planRoutedExperts(layer: L, experts: union) {
+                        pendingLeases.append(try model.pinRoutedExperts(for: plan))
+                        blobs = plan.misses.isEmpty
+                            ? try model.routedExpertBuffers(for: plan)
+                            : try await model.beginFetchRoutedExperts(plan: plan).completion()
+                    } else {
+                        blobs = try await model.fetchRoutedExperts(layer: L, experts: union)
+                    }
+                    guard let cb = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
+                    cb.label = "dflash.pass.routed.L\(L)"
+                    for r in group {
+                        try encodeRowRouted(cb, row: r, views: rowExperts[r].map { blobs[unionIndex[$0]!] })
+                    }
+                    routedCB = cb
                 }
                 totalIoNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tIO
                 mark = rows.add("io", since: mark)
-                guard let routedCB = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
-                routedCB.label = "dflash.pass.routed.L\(L)"
-                for r in group {
-                let views = rowExperts[r].map { blobs[unionIndex[$0]!] }
-                let bufs = views.map(\.buffer)
-                let offsets = views.map { Int($0.offset) }
-                moe.writeRoutedArgumentBuffer(rows.args[r], routedBlobs: bufs, topK: topK,
-                                              routedBufferOffsets: offsets)
-                try moe.encodeRoutedPersistentPhase1U16Load(
-                    commandBuffer: routedCB, routedArgBuffer: rows.args[r], routedBlobs: bufs,
-                    routedOffsets: routedOffsets, x: rows.routedX[r], acts: moeActs,
-                    d: D, f: FmoE, topK: topK, nvfp4: nvfp4, gguf: gguf)
-                try moe.encodeRoutedPersistentPhase2Reduce(
-                    commandBuffer: routedCB, routedArgBuffer: rows.args[r], routedBlobs: bufs,
-                    routedOffsets: routedOffsets, acts: moeActs, routingWeights: rows.weights[r],
-                    residual: rows.h1[r], y: h2Buf, d: D, f: FmoE, topK: topK,
-                    nvfp4: nvfp4, gguf: gguf)
-                try blit(routedCB, [(rows.hcNormed[r], hyperConnection!.normed)])
-                try encodeResidualExitDecode(commandBuffer: routedCB, hidden: rows.hidden[r], delta: h2Buf,
-                                             sublayer: .mlp, layer: L)
-                }
                 let routedTicket = spinner?.arm(routedCB)
                 routedCB.commit()
                 if let spinner, let routedTicket {
@@ -759,6 +808,11 @@ extension RealForwardRunner {
             try waitForCompletion(pendingRouted)
             rows.gpuRouted += pendingRouted.gpuEndTime - pendingRouted.gpuStartTime
         }
+        for cb in pendingRowRouted {
+            try waitForCompletion(cb)
+            rows.gpuRouted += cb.gpuEndTime - cb.gpuStartTime
+        }
+        pendingRowRouted.removeAll()
         mark = rows.add("wait_routed", since: mark)
         pendingLeases.forEach { $0.release() }
         pendingLeases.removeAll()

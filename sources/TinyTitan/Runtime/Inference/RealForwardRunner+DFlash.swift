@@ -34,6 +34,10 @@ extension RealForwardRunner {
     /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
     /// decode step (phase 4) instead of the multi-row pass (phase 5).
     static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
+    /// `TINYTITAN_DFLASH_PASS_ROW_ROUTED=0` waits for all of a layer's reads
+    /// and runs its rows' routed MLPs in one buffer, instead of each row's
+    /// as soon as its experts are in.
+    static let dflashPassRowRouted = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_ROW_ROUTED"] != "0"
     /// `TINYTITAN_DFLASH_PASS_IOWAKE=0` drops the buffer that keeps the GPU
     /// awake while the pass waits on expert reads.
     static let dflashPassIOWake = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_IOWAKE"] != "0"

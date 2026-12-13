@@ -709,6 +709,80 @@ reading weights once:
 Each row must sum in the same order as the decode kernel, or identity is lost.
 - *Exit:* identity as in phase 4; speed by the protocol against DFlash off.
 
+*Phase 5 progress (2026-12-12, commits 5b5c9a1c … 3decc568).* The pass
+(`RealForwardRunner+DFlashPass.swift`, on whenever `TINYTITAN_DFLASH=1`;
+`TINYTITAN_DFLASH_PASS=0` goes back to phase 4's row-by-row verify) runs a
+block's rows layer-major on decode's kernels: per layer, each row's attention
+and router, then every row's experts as one union read once, then each row's
+routed MLP. Identity: the pass equals row-by-row verify on every row's logits
+and the 12 steps after, at 4- and 8-bit residents (`DFlashRollbackTests`), and
+every real run below printed DFlash off's md5.
+- First timing, 2x slower a row than row by row, was two bugs, found with a
+  per-pass time breakdown and a GPU timeline (`[dflash-pass]` line,
+  `TINYTITAN_DFLASH_PASS_TRACE=<pass>`): the per-row hyper-connection and
+  n-gram saves were sized like the runner's prefill-chunk buffers, so every
+  row copied ~64 MB twice a layer; and every expert read waited until all
+  rows' attention had run. Row buffers are one decode row now, and each row's
+  new experts are planned, pinned and read as soon as its router has run, so
+  the reads overlap the later rows' attention.
+- The logits head runs once over all rows (`verify_int8_gemv`, R=2): 32 → 12
+  ms a pass.
+- Linear layers can run staged, with the input and output projections as
+  N-row GEMVs (`TINYTITAN_DFLASH_PASS_GEMV=1`; decode's GDN step split into
+  `encodeGDNInputProjectionsDecode` / `encodeGDNRecurrenceDecode`,
+  unchanged). Correct, but slower: once the attention is fast, the expert
+  reads it used to hide are exposed. Off by default.
+
+Interleaved A/B, 75 s cool-downs, 2 rounds; Qwen4 UD-Q4_K_M, the code prompt
+(44 tokens, thinking off), 256 new tokens, temperature 0, HotRod off, 88
+slots; every arm md5 8a7b3b46:
+
+| Arm | Round 1 | Round 2 | io ms a pass |
+|---|---|---|---|
+| DFlash off | 27.16 s | 26.54 s | |
+| pass, layers row by row (default) | 23.46 s | 23.90 s | 103 |
+| pass, staged GDN | 27.82 s | 28.85 s | 143-146 |
+| staged GDN, no I/O wake buffer | 28.90 s | 29.00 s | 140-142 |
+
+So the pass is now 11-14% faster than DFlash off on this prompt (4.6 tokens a
+block), with the projections still row by row. What limits it is the expert
+reads: a pass of 5.6 rows reads a union of ~25 experts a layer, and nothing
+can start them before the layer's routers have run. The next layer's router
+on this layer's MLP input (decode's probe) could predict them.
+
+*Each row's routed MLP as soon as its experts are in.* Row r needs only the
+reads started for rows 0…r, so its routed buffer is committed when those
+land and runs under the later rows' reads (`TINYTITAN_DFLASH_PASS_ROW_ROUTED=0`
+restores one buffer after every read). Same protocol, every arm md5 8a7b3b46:
+
+| Arm | Round 1 | Round 2 |
+|---|---|---|
+| DFlash off | 27.00 s | 26.64 s |
+| pass, one routed buffer a layer | 23.68 s | 23.69 s |
+| pass, routed row by row (default) | 19.67 s | 19.63 s |
+| pass, staged GDN + routed row by row | 21.60 s | 21.19 s |
+
+The pass decodes this prompt 1.36x as fast as DFlash off (13.0 against 9.5-9.6
+tok/s), at 4.72 tokens a block. Staging the linear layers still loses, by
+less: its reads are still exposed.
+
+*Next-layer prediction, measured and dropped.* Each row's tail ran layer
+L+1's router on its layer-L MLP input; once layer L's own reads were queued,
+the pass planned, pinned and read the predicted experts not resident, and
+layer L+1 waited for them before planning. Same protocol, row-by-row arm,
+predictions ranked by how many rows agree, then by rank:
+
+| reads a layer (cap) | 0 | 1 | 2 | 4 | all (~4.4) |
+|---|---|---|---|---|---|
+| round 1 | 23.34 s | 23.80 s | 24.48 s | 25.27 s | 27.08 s (one run) |
+| round 2 | 24.10 s | 23.95 s | 24.22 s | 25.33 s | |
+| predicted reads used | | 42% | 41% | 39% | 36% |
+
+The probe is right about 40% of the time whatever the cap, and the reads
+are the bottleneck, so a wrong read costs what a right one saves (misses
+9,904 → 11,231 / 12,406 / 14,330 / 17,546). Removed; decode's own ring stays
+at depth 1 for, presumably, the same reason.
+
 **6. Sampling.** Drafts are one-hot, so no new probability code is needed:
 **sample each verify row with the existing sampler and accept while the
 sampled token equals the draft**; the first mismatch is emitted as the
