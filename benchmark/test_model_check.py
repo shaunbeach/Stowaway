@@ -169,6 +169,12 @@ class ClassifyTests(unittest.TestCase):
                 report = classify(config={"model_type": model_type})
                 self.assertEqual(report.verdict, "unsupported")
 
+    def test_qwen4_checkpoint_points_to_its_gguf(self) -> None:
+        # Qwen/Qwen4-35B-A3B's own checkpoint is not converted; its GGUFs are.
+        report = classify(config={"model_type": "qwen4_moe"})
+        self.assertEqual(report.verdict, "unsupported")
+        self.assertIn("unsloth/Qwen4-35B-A3B-GGUF", " ".join(report.reasons))
+
     def test_repo_problems_block_a_served_architecture(self) -> None:
         wm = index()["weight_map"]
         flat = {k.replace("model.language_model.", "model."): v for k, v in wm.items()}
