@@ -507,7 +507,8 @@ public enum AnthropicMapper {
         // The thinking block is the request's own reasoning level, on the same
         // per-request path the OpenAI surfaces use: `disabled` is off,
         // `enabled` maps its budget onto a rung, and `adaptive` (Claude Code's
-        // every-turn default) leaves the server's setting alone.
+        // every-turn default) leaves the server's setting alone. With no
+        // thinking block at all, `output_config.effort` names the level.
         let thinkingLevel = try requestedThinking(request.thinking, maxTokens: maxTokens)
         guard !request.messages.isEmpty else {
             throw invalid("at least one message is required", "messages")
@@ -574,9 +575,28 @@ public enum AnthropicMapper {
             logprobs: nil,
             presencePenalty: nil,
             frequencyPenalty: nil,
-            reasoningEffort: thinkingLevel?.rawValue,
+            reasoningEffort: try thinkingLevel?.rawValue ?? requestedOutputEffort(request),
             reasoningBudgetTokens: requestedThinkingBudget(request.thinking),
             responseFormat: responseFormat)
+    }
+
+    /// `output_config.effort` (`low`, `medium`, `high`, `xhigh`, `max`), passed
+    /// on as the chat request's `reasoning_effort`. That validator maps the
+    /// word onto the loaded model's ladder, choosing the nearest level a model
+    /// lacks and noting it, so `max` on a model without it runs at its top.
+    ///
+    /// Read only when the request has no thinking block (see `chatRequest`):
+    /// Claude Code sends `adaptive` thinking with an effort on every turn, and
+    /// adaptive is how it leaves the level to the server.
+    static func requestedOutputEffort(_ request: AnthropicMessagesRequest) throws -> String? {
+        guard request.thinking == nil,
+              case .object(let dict)? = request.outputConfig, let effort = dict["effort"] else {
+            return nil
+        }
+        guard case .string(let word) = effort else {
+            throw invalid("output_config.effort must be a string", "output_config.effort")
+        }
+        return word
     }
 
     /// An `enabled` thinking block's `budget_tokens`, which is a hard cap in

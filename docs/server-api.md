@@ -113,9 +113,14 @@ its `model` field rather than the alias that was asked for.
   `budget_tokens` onto the same ladder (under 4k is `low`, under 16k `medium`,
   else `xhigh`) and is refused only for the budget rules Anthropic itself
   sets — required, at least 1024, below `max_tokens` — while
-  `thinking: {type: adaptive}` and `output_config.effort` are accepted whatever
-  the server runs (Claude Code sends the former on every request, meaning "you
-  decide", so it must not force a level). A client may therefore turn thinking
+  `thinking: {type: adaptive}` is accepted whatever the server runs (Claude
+  Code sends it on every request, meaning "you decide", so it must not force a
+  level). `output_config.effort` (`low` … `max`) names the level only when the
+  request has **no** `thinking` block: beside adaptive (Claude Code sends both)
+  it is accepted and leaves the server's setting alone, and a `disabled` or
+  `enabled` block decides as above. The word goes through the same ladder as
+  `reasoning_effort`, so a level a model lacks runs at the nearest one it has,
+  with a note. A client may therefore turn thinking
   on, off or to another effort between turns of one session, whichever API it
   speaks. The model's thoughts come back as `reasoning_content` on the OpenAI
   surfaces and as a `thinking` block on the Messages API, carrying the empty

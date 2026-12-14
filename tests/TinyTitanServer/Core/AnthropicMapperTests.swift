@@ -240,6 +240,49 @@ import Testing
         """) == nil)
     }
 
+    /// With no thinking block, `output_config.effort` names the level; the
+    /// chat validator maps the word onto the model's ladder. A thinking block
+    /// still decides when there is one: `adaptive` is Claude Code's every-turn
+    /// "you decide", sent beside an effort, and must not force a level.
+    @Test func outputEffortSetsTheLevelOnlyWithoutAThinkingBlock() throws {
+        func effort(_ body: String) throws -> String? { try map(body).reasoningEffort }
+        for word in ["low", "medium", "high", "xhigh", "max"] {
+            #expect(try effort("""
+            {"model":"m","max_tokens":64,"output_config":{"effort":"\(word)"},
+             "messages":[{"role":"user","content":"hi"}]}
+            """) == word)
+        }
+        #expect(try effort("""
+        {"model":"m","max_tokens":64,"thinking":{"type":"adaptive"},
+         "output_config":{"effort":"low"},
+         "messages":[{"role":"user","content":"hi"}]}
+        """) == nil)
+        #expect(try effort("""
+        {"model":"m","max_tokens":64,"thinking":{"type":"disabled"},
+         "output_config":{"effort":"max"},
+         "messages":[{"role":"user","content":"hi"}]}
+        """) == "off")
+        #expect(try effort("""
+        {"model":"m","max_tokens":65536,"thinking":{"type":"enabled","budget_tokens":2048},
+         "output_config":{"effort":"max"},
+         "messages":[{"role":"user","content":"hi"}]}
+        """) == "low")
+        // Effort and structured output share the object; each is read.
+        let chat = try map("""
+        {"model":"m","max_tokens":64,
+         "output_config":{"effort":"medium","format":{"type":"json_object"}},
+         "messages":[{"role":"user","content":"hi"}]}
+        """)
+        #expect(chat.reasoningEffort == "medium")
+        #expect(chat.responseFormat == .object(["type": .string("json_object")]))
+        #expect(throws: ServerRequestError.self) {
+            try map("""
+            {"model":"m","max_tokens":64,"output_config":{"effort":3},
+             "messages":[{"role":"user","content":"hi"}]}
+            """)
+        }
+    }
+
     /// The budget rules stay Anthropic's own: required when enabled, at least
     /// 1024, and below max_tokens. A budget outside them is a malformed request,
     /// not a mapping choice — this server renders levels, not token counts.
