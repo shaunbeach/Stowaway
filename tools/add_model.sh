@@ -673,7 +673,7 @@ gguf_finish() {  # <name> <install dir>
 }
 
 gguf_route() {
-  local repo listing rows status f b p q w spec i n pick probe base name dest
+  local repo listing rows status f b p q w spec i n pick probe base name dest tok_dir
   local link_file
   link_file="$(hf_link_file "$SOURCE_ARG")"
   [[ -n "$link_file" && -z "$OPT_GGUF_FILE" ]] && OPT_GGUF_FILE="$link_file"
@@ -866,8 +866,16 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   fi
   [[ "$base" == */* ]] || fail ADD-GGUF-BASE "no original model given" \
     "pass --gguf-base <org>/<name>, the repository the GGUF was made from"
+  # Where the tokenizer files are: the top level, or tokenizer-compat/ when the
+  # top level holds another tokenizer (Qwen4 ships tiktoken there and the
+  # Hugging Face set, chat template included, under tokenizer-compat/).
+  tok_dir=""
+  if ! hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer.json" 2>/dev/null \
+     && hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer-compat/tokenizer.json" 2>/dev/null; then
+    tok_dir="tokenizer-compat/"
+  fi
   local needed
-  for needed in config.json tokenizer.json tokenizer_config.json; do
+  for needed in config.json "${tok_dir}tokenizer.json" "${tok_dir}tokenizer_config.json"; do
     hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/$needed" \
       || fail ADD-GGUF-BASE "$base has no $needed that this Mac can read" \
         "pass --gguf-base with the original (non-GGUF) model's repository; a gated one needs HF_TOKEN"
@@ -959,9 +967,11 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
 
   phase download start
   local cfg
+  local from
   for cfg in config.json tokenizer.json tokenizer_config.json chat_template.jinja \
              generation_config.json special_tokens_map.json; do
-    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$cfg"; then
+    case "$cfg" in config.json|generation_config.json) from="$cfg" ;; *) from="$tok_dir$cfg" ;; esac
+    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$from"; then
       rm -f "$staging/config/$cfg"
       case "$cfg" in
         config.json|tokenizer.json|tokenizer_config.json)

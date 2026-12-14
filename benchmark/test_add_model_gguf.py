@@ -322,6 +322,28 @@ class AddModelGGUFTests(unittest.TestCase):
         out = self.run_tool(REPO, "--check-only", extra={"FAKE_GGUF": json.dumps({"*": qwen4})}).stdout
         self.assertIn("Qwen4 35B-A3B (qwen4exp)", out)
 
+    def test_tokenizer_from_tokenizer_compat(self) -> None:
+        # Qwen/Qwen4-35B-A3B: tiktoken at the top level (its own
+        # tokenizer_config.json, no tokenizer.json), the Hugging Face set
+        # under tokenizer-compat/. Every tokenizer file comes from there.
+        compat = {"config.json": b'{"top": 1}', "tokenizer_config.json": b'{"tiktoken": 1}',
+                  "generation_config.json": b'{"gen": 1}',
+                  "tokenizer-compat/tokenizer.json": b'{"hf": 1}',
+                  "tokenizer-compat/tokenizer_config.json": b'{"compat": 1}',
+                  "tokenizer-compat/chat_template.jinja": b"{{ compat }}"}
+        saved = FakeHub.base_files
+        FakeHub.base_files = compat
+        self.addCleanup(setattr, FakeHub, "base_files", saved)
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                               "--to", "t7", "--keep-staging")
+        self.assertEqual(events[-1]["event"], "done", events[-1])
+        cfg = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl" / "config"
+        self.assertEqual((cfg / "config.json").read_bytes(), b'{"top": 1}')
+        self.assertEqual((cfg / "generation_config.json").read_bytes(), b'{"gen": 1}')
+        self.assertEqual((cfg / "tokenizer.json").read_bytes(), b'{"hf": 1}')
+        self.assertEqual((cfg / "tokenizer_config.json").read_bytes(), b'{"compat": 1}')
+        self.assertEqual((cfg / "chat_template.jinja").read_bytes(), b"{{ compat }}")
+
     def test_unsupported_architecture(self) -> None:
         llama = (1, "architecture=llama\nexpert_types=\nsupported=no\n"
                     "reason=architecture llama is not one Stowaway installs from a GGUF\n")
