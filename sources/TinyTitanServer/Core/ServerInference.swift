@@ -1835,6 +1835,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             FileHandle.standardError.write(Data((UnparsedToolCallLog.line(
                 call, index: index, dialect: "\(renderTokenizer.dialect)") + "\n").utf8))
         }
+        for (index, call) in state.decoder.unknownToolCalls.enumerated() {
+            FileHandle.standardError.write(Data((UnknownToolCallLog.line(
+                call, index: index, dialect: "\(renderTokenizer.dialect)") + "\n").utf8))
+        }
         if needsToolTemplate, result.reason == .toolCalls, state.output.calls.isEmpty,
            unparsedCalls.isEmpty {
             throw structuredFailure(kind: .orphanToolResponse, cause: .none)

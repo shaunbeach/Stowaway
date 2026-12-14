@@ -79,6 +79,15 @@ its `model` field rather than the alias that was asked for.
   verify anyway. The Responses object echoes what it was given; Chat
   Completions has no field to echo into. Anthropic's
   `disable_parallel_tool_use` is refused.
+- **A call to a tool the request did not offer** comes back as an ordinary
+  call, and the client refuses it under its own policy, as it would any call
+  it cannot run. The request's tool list says what the client can run, not
+  what the model may write; failing the whole turn for a made-up name cost an
+  agent its turn and left the model nothing to correct. The call's body is
+  still parsed as any call's is (a malformed one comes back as text), a name a
+  client could not send back in its history (outside `[A-Za-z0-9_-]{1,64}`)
+  comes back as text too, and the server logs `Stowaway tool_call unknown
+  index=… dialect=… cause=unknown_tool action=returned_to_client name="…"`.
 - **Reasoning levels.** The server's own `--thinking` / `--reasoning-effort`
   decide what a model renders by default. A request may ask for a different
   level and the nearest one the served model actually renders is applied — the

@@ -7,9 +7,14 @@ struct InklingDecoderTests {
     let tok: GFTokenizer?
 
     init() async throws {
-        let path = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models/inkling-2-mini_4Bit/tokenizer")
-        if FileManager.default.fileExists(atPath: path.path) {
+        // Either Inkling 2 Mini install carries the same tokenizer; whichever
+        // is on this machine is used, and the suite skips when neither is.
+        let models = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".tinytitan/models")
+        let path = ["inkling-2-mini_4Bit", "swift-inkling-2-mini_4Bit"]
+            .map { models.appendingPathComponent($0).appendingPathComponent("tokenizer") }
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+        if let path {
             self.tok = try? await GFTokenizer.load(from: path)
         } else {
             self.tok = nil
@@ -97,20 +102,46 @@ struct InklingDecoderTests {
         try d.finish()
     }
 
-    @Test("A tool the request did not offer still fails the generation")
-    func unknownToolStillFails() throws {
+    @Test("A tool the request did not offer comes back as a call for the client to refuse")
+    func unknownToolIsReturnedAsACall() throws {
         guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let toolCallStartID = try #require(tok.toolCallStartID)
         let endMessageID = try #require(tok.toolCallEndID)
         _ = try d.consume(tokenID: toolCallStartID, delta: "")
-        for id in tok.encode(#"{"name":"rm_rf","args":{}}"#, addBOS: false) {
+        for id in tok.encode(#"{"name":"rm_rf","args":{"path":"/tmp/x"}}"#, addBOS: false) {
             _ = try d.consume(tokenID: id, delta: "")
         }
-        #expect(throws: ToolCallParserError.unknownTool("rm_rf")) {
-            _ = try d.consume(tokenID: endMessageID, delta: "")
+        let events = try d.consume(tokenID: endMessageID, delta: "")
+        guard case .toolCall(let call)? = events.first, events.count == 1 else {
+            Issue.record("expected one tool call, got \(events)")
+            return
         }
+        #expect(call.name == "rm_rf")
+        #expect(call.arguments == .object(["path": .string("/tmp/x")]))
+        #expect(d.unknownToolCalls == [UnknownToolCall(name: "rm_rf")])
         #expect(d.unparsedToolCalls.isEmpty)
+        #expect(d.hasToolCalls)
+    }
+
+    @Test("An unknown name a client could not send back comes back as text")
+    func unknownToolWithUnsendableNameBecomesText() throws {
+        guard let tok else { return }
+        let d = try decoder(allowedTools: ["get_weather"])
+        let toolCallStartID = try #require(tok.toolCallStartID)
+        let endMessageID = try #require(tok.toolCallEndID)
+        // Inkling's parser accepts any Unicode letter; the chat validator
+        // accepts ASCII names only, so this call could not be replayed.
+        let payload = #"{"name":"wetter_für","args":{}}"#
+        _ = try d.consume(tokenID: toolCallStartID, delta: "")
+        for id in tok.encode(payload, addBOS: false) {
+            _ = try d.consume(tokenID: id, delta: "")
+        }
+        let events = try d.consume(tokenID: endMessageID, delta: "")
+        #expect(events == [.content(payload)])
+        #expect(d.unknownToolCalls.isEmpty)
+        #expect(d.unparsedToolCalls == [UnparsedToolCall(text: payload)])
+        #expect(!d.hasToolCalls)
     }
 
     @Test("Non-tool response with message_model streams cleanly")

@@ -88,14 +88,47 @@ struct ChatMLDecoderTests {
         try d.finish()
     }
 
-    @Test("Unknown tool inside a call fails closed")
-    func unknownToolFails() {
-        let d = decoder(allowedTools: [])
-        #expect(throws: ToolCallParserError.unknownTool("get_weather")) {
-            _ = try feed(
-                "<tool_call>\n<function=get_weather>\n</function>\n</tool_call>",
-                into: d)
-        }
+    @Test("A tool the request did not offer comes back as a call for the client to refuse")
+    func unknownToolIsReturnedAsACall() throws {
+        let d = decoder(allowedTools: ["read_file"])
+        let events = try feed(
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n"
+                + "</function>\n</tool_call>",
+            into: d)
+        #expect(events == [.toolCall(ParsedToolCall(
+            id: "call_fixed", name: "get_weather",
+            arguments: .object(["city": .string("Paris")]),
+            argumentsJSON: #"{"city":"Paris"}"#))])
+        #expect(d.unknownToolCalls == [UnknownToolCall(name: "get_weather")])
+        #expect(d.unparsedToolCalls.isEmpty)
+        #expect(d.hasToolCalls)
+        try d.finish()
+    }
+
+    @Test("An unknown tool's body is still checked: a malformed one comes back as text")
+    func unknownToolWithMalformedBodyBecomesText() throws {
+        let d = decoder(allowedTools: ["read_file"])
+        let events = try feed(
+            "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</tool_call>",
+            into: d)
+        #expect(visibleText(events) == "<function=get_weather>\n<parameter=city>\nParis")
+        #expect(d.unknownToolCalls.isEmpty)
+        #expect(d.unparsedToolCalls.count == 1)
+        #expect(!d.hasToolCalls)
+        try d.finish()
+    }
+
+    @Test("Offered and unknown tools in one turn both come back, offered ones unmarked")
+    func offeredAndUnknownTogether() throws {
+        let d = decoder()
+        let events = try feed(
+            "<tool_call>\n<function=get_weather>\n</function>\n</tool_call>"
+                + "<tool_call>\n<function=search_web>\n</function>\n</tool_call>",
+            into: d)
+        #expect(events.map { if case .toolCall(let c) = $0 { c.name } else { "" } }
+            == ["get_weather", "search_web"])
+        #expect(d.unknownToolCalls == [UnknownToolCall(name: "search_web")])
+        try d.finish()
     }
 
     @Test("A call whose body does not parse comes back as text, not an error")

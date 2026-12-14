@@ -156,4 +156,12 @@ struct StructuredOutputDiagnosticsTests {
         value.count == 64
             && value.allSatisfy { $0.isNumber || ("a"..."f").contains(String($0)) }
     }
+
+    @Test func unknownToolLogLineIsOneLineAndNamesTheTool() {
+        let line = UnknownToolCallLog.line(
+            UnknownToolCall(name: "search_web"), index: 1, dialect: "qwen")
+        #expect(line == "Stowaway tool_call unknown index=1 dialect=qwen "
+            + #"cause=unknown_tool action=returned_to_client name="search_web""#)
+        #expect(!line.contains("\n"))
+    }
 }

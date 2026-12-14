@@ -31,6 +31,20 @@ public struct UnparsedToolCall: Equatable, Sendable {
     public let text: String
 }
 
+/// A tool call that named a tool the request did not offer, returned to the
+/// client as an ordinary call.
+///
+/// The request's tool list says what the client can run, not what the model
+/// may write. A name outside it used to fail the whole generation, which cost
+/// an agent its turn (upstream TinyTitan saw Goose's turn end in a 500 this
+/// way). Returned as a call instead, the client sees the name and refuses it
+/// under its own policy, as it would refuse any call it cannot run, and the
+/// model can correct itself on the next turn. Nothing runs here either way.
+public struct UnknownToolCall: Equatable, Sendable {
+    /// The name the model wrote.
+    public let name: String
+}
+
 /// unchecked-invariant: one decoder per generation, driven only from that
 /// generation's task. Its channel/tool-token state is a running parse of a
 /// single token stream and would be meaningless shared, so exclusive
@@ -60,6 +74,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
     private var failed = false
     /// Calls whose body did not parse, in order; see `UnparsedToolCall`.
     public private(set) var unparsedToolCalls: [UnparsedToolCall] = []
+    /// Calls returned to the client that named a tool the request did not
+    /// offer, in order; see `UnknownToolCall`.
+    public private(set) var unknownToolCalls: [UnknownToolCall] = []
     private var inklingToolHeader = ""
     private var afterMessageModel = false
     private let inklingMessageModelID: Int32?
@@ -208,8 +225,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             toolTokens = nil
             let text = tokenizer.decode(tokens, skipSpecialTokens: false)
             do {
-                let call = try GemmaToolCallParser().parse(
-                    text, allowedTools: allowedTools, id: idGenerator())
+                let call = try parseNamingAnyTool { tools in
+                    try GemmaToolCallParser().parse(text, allowedTools: tools, id: idGenerator())
+                }
                 emittedCalls += 1
                 return events + [.toolCall(call)]
             } catch {
@@ -291,19 +309,22 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             do {
                 if tokenizer.dialect == .lfm {
                     // One LFM2 block can hold several calls: `[f(a=1), g()]`.
-                    let calls = try LFMToolCallParser().parse(
-                        text, allowedTools: allowedTools, makeID: idGenerator)
+                    let calls = try parseNamingAnyTool { tools in
+                        try LFMToolCallParser().parse(text, allowedTools: tools, makeID: idGenerator)
+                    }
                     emittedCalls += calls.count
                     return calls.map { .toolCall($0) }
                 }
                 if tokenizer.dialect == .flint {
-                    let call = try FlintToolCallParser().parse(
-                        text, allowedTools: allowedTools, id: idGenerator())
+                    let call = try parseNamingAnyTool { tools in
+                        try FlintToolCallParser().parse(text, allowedTools: tools, id: idGenerator())
+                    }
                     emittedCalls += 1
                     return [.toolCall(call)]
                 }
-                let call = try QwenToolCallParser().parse(
-                    text, allowedTools: allowedTools, id: idGenerator())
+                let call = try parseNamingAnyTool { tools in
+                    try QwenToolCallParser().parse(text, allowedTools: tools, id: idGenerator())
+                }
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
@@ -407,8 +428,9 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
             toolTokens = nil
             let text = tokenizer.decode(tokens, skipSpecialTokens: false)
             do {
-                let call = try InklingToolCallParser().parse(
-                    text, allowedTools: allowedTools, id: idGenerator())
+                let call = try parseNamingAnyTool { tools in
+                    try InklingToolCallParser().parse(text, allowedTools: tools, id: idGenerator())
+                }
                 emittedCalls += 1
                 return [.toolCall(call)]
             } catch {
@@ -441,12 +463,48 @@ public final class StructuredAssistantDecoder: @unchecked Sendable {
         return channelEvents(text)
     }
 
+    /// Runs one dialect's parser over a closed call, returning a call that
+    /// names a tool the request did not offer instead of failing on it (see
+    /// `UnknownToolCall`). The parser is run again with the name added, so the
+    /// body is checked exactly as an offered tool's would be. A name a client
+    /// could not send back in its history (`historyNamePattern`) is treated as
+    /// a malformed body, which comes back as text.
+    private func parseNamingAnyTool<Result>(
+        _ parse: (Set<String>) throws -> Result
+    ) throws -> Result {
+        var tools = allowedTools
+        var surfaced: [UnknownToolCall] = []
+        while true {
+            do {
+                let result = try parse(tools)
+                unknownToolCalls += surfaced
+                return result
+            } catch ToolCallParserError.unknownTool(let name) {
+                // One LFM block can name several unknown tools; each pass adds
+                // one, and a name already added cannot come back, so this ends.
+                guard !tools.contains(name),
+                      name.range(of: Self.historyNamePattern, options: .regularExpression) != nil
+                else {
+                    throw ToolCallParserError.malformed
+                }
+                tools.insert(name)
+                surfaced.append(UnknownToolCall(name: name))
+            }
+        }
+    }
+
+    /// The tool names a request may carry in an assistant turn's history: the
+    /// chat validator's rule. A call reported with any other name would make
+    /// the client's next request fail.
+    static let historyNamePattern = #"^[A-Za-z0-9_-]{1,64}$"#
+
     /// A closed tool call whose body failed to parse. A malformed body comes
-    /// back as visible text and is recorded (`UnparsedToolCall`); any other
-    /// parser error -- a tool the request did not offer, an oversized body --
-    /// still fails the generation, as do the structural errors (a nested
+    /// back as visible text and is recorded (`UnparsedToolCall`); an oversized
+    /// body still fails the generation, as do the structural errors (a nested
     /// start, an end with no start, an unterminated call), which say the
-    /// token stream itself is wrong rather than one call's text.
+    /// token stream itself is wrong rather than one call's text. A tool the
+    /// request did not offer never reaches here: `parseNamingAnyTool` returns
+    /// it as a call.
     private func unparsed(_ text: String, _ error: Error) throws -> [StructuredAssistantEvent] {
         guard let parserError = error as? ToolCallParserError,
               parserError == .malformed else {

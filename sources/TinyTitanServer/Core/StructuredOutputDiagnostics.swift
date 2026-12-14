@@ -273,7 +273,7 @@ enum UnparsedToolCallLog {
             + "action=returned_as_text text=\(jsonString(shown))"
     }
 
-    private static func jsonString(_ text: String) -> String {
+    static func jsonString(_ text: String) -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         guard let data = try? encoder.encode(text),
@@ -281,5 +281,16 @@ enum UnparsedToolCallLog {
             return "\"\""
         }
         return quoted
+    }
+}
+
+/// The log line for a call that named a tool the request did not offer
+/// (`UnknownToolCall`). The call went to the client, which refuses it, so the
+/// request succeeds and this line is where the server says it happened.
+enum UnknownToolCallLog {
+    static func line(_ call: UnknownToolCall, index: Int, dialect: String) -> String {
+        "Stowaway tool_call unknown index=\(index) dialect=\(dialect) "
+            + "cause=unknown_tool action=returned_to_client "
+            + "name=\(UnparsedToolCallLog.jsonString(call.name))"
     }
 }

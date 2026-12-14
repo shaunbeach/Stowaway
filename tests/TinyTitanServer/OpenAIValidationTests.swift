@@ -846,4 +846,49 @@ struct ServerArgumentTests {
         #expect(WorkspaceHeader.value(in: head(nil)) == nil)
         #expect(WorkspaceHeader.value(in: nil) == nil)
     }
+
+    /// The decoder returns a call to a tool the request did not offer
+    /// (`UnknownToolCall`), and the client answers it with a refusal. Its next
+    /// request then carries that call in history beside a tool list that
+    /// still lacks it, and must be accepted, on both surfaces.
+    @Test func aRefusedCallToAnUnofferedToolCanBeSentBack() throws {
+        let chat = Data(#"""
+        {
+          "model":"m",
+          "messages":[
+            {"role":"user","content":"look it up"},
+            {"role":"assistant","tool_calls":[{
+              "id":"call_0123456789abcdef01234570",
+              "type":"function",
+              "function":{"name":"search_web","arguments":"{\"q\":\"x\"}"}
+            }]},
+            {"role":"tool","tool_call_id":"call_0123456789abcdef01234570",
+             "content":"Error: no such tool: search_web"}
+          ],
+          "tools":[{"type":"function","function":{"name":"read_file",
+            "parameters":{"type":"object","properties":{}}}}]
+        }
+        """#.utf8)
+        let request = try JSONDecoder().decode(OpenAIChatRequest.self, from: chat)
+        let validated = try OpenAIRequestValidator.validate(request, modelID: "m")
+        #expect(validated.messages[1].toolCalls.map(\.name) == ["search_web"])
+
+        let messages = Data(#"""
+        {
+          "model":"m","max_tokens":64,
+          "tools":[{"name":"read_file","input_schema":{"type":"object","properties":{}}}],
+          "messages":[
+            {"role":"user","content":"look it up"},
+            {"role":"assistant","content":[{"type":"tool_use","id":"toolu_01",
+              "name":"search_web","input":{"q":"x"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01",
+              "is_error":true,"content":"No such tool available: search_web"}]}
+          ]
+        }
+        """#.utf8)
+        let anthropic = try AnthropicMapper.chatRequest(
+            try JSONDecoder().decode(AnthropicMessagesRequest.self, from: messages))
+        let mapped = try OpenAIRequestValidator.validate(anthropic, modelID: "m")
+        #expect(mapped.messages[1].toolCalls.map(\.name) == ["search_web"])
+    }
 }
