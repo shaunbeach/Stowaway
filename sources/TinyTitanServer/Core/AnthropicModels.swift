@@ -142,8 +142,16 @@ public enum AnthropicMapper {
         .invalid(message: message, param: param, code: "unsupported_value")
     }
 
-    /// The text of a `system` prompt: a string or text blocks.
-    static func systemText(_ system: JSONValue?) throws -> String? {
+    /// The text of a `system` prompt or of a system message: a string, or
+    /// blocks whose text joins.
+    ///
+    /// A `tool_addition` block is a tool that became available mid-session:
+    /// Claude Code announces MCP and connector tools this way, in a system
+    /// message, instead of listing them in `tools`. Its definition is collected
+    /// into `addedTools`, so the model is offered it like any other tool, and
+    /// contributes no text. `param` names the content in error messages.
+    static func systemText(_ system: JSONValue?, param: String = "system",
+                           addedTools: inout [JSONValue]) throws -> String? {
         guard let system else { return nil }
         switch system {
         case .string(let text):
@@ -151,17 +159,52 @@ public enum AnthropicMapper {
         case .array(let blocks):
             var out: [String] = []
             for (index, block) in blocks.enumerated() {
-                guard case .object(let dict) = block,
-                      case .string("text")? = dict["type"],
-                      case .string(let text)? = dict["text"] else {
-                    throw invalid("system blocks must be text blocks", "system.\(index)")
+                let blockParam = "\(param).\(index)"
+                guard case .object(let dict) = block else {
+                    throw invalid("system blocks must be text or tool_addition blocks", blockParam)
                 }
-                out.append(text)
+                switch dict["type"] {
+                case .string("text")?:
+                    guard case .string(let text)? = dict["text"] else {
+                        throw invalid("text block requires text", blockParam)
+                    }
+                    out.append(text)
+                case .string("tool_addition")?:
+                    guard case .object(let tool)? = dict["tool"],
+                          case .string("tool_definition")? = tool["type"],
+                          let definition = tool["definition"], case .object = definition else {
+                        throw unsupported("only tool_addition blocks carrying a tool_definition are supported",
+                                          "\(blockParam).tool")
+                    }
+                    addedTools.append(definition)
+                default:
+                    throw invalid("system blocks must be text or tool_addition blocks", blockParam)
+                }
             }
             return out.joined(separator: "\n\n")
         default:
-            throw invalid("system must be a string or an array of text blocks", "system")
+            throw invalid("system must be a string or an array of text blocks", param)
         }
+    }
+
+    /// The request's tools followed by the ones its system content added
+    /// (`tool_addition`), each name once: a tool the request already lists
+    /// keeps its own definition.
+    static func toolsWithAdditions(_ tools: [JSONValue]?, _ added: [JSONValue]) -> [JSONValue]? {
+        guard !added.isEmpty else { return tools }
+        var merged = tools ?? []
+        var names = Set(merged.compactMap { tool -> String? in
+            guard case .object(let dict) = tool, case .string(let name)? = dict["name"] else { return nil }
+            return name
+        })
+        for tool in added {
+            guard case .object(let dict) = tool, case .string(let name)? = dict["name"] else {
+                merged.append(tool)  // refused by `tools`, which names what is wrong
+                continue
+            }
+            if names.insert(name).inserted { merged.append(tool) }
+        }
+        return merged
     }
 
     /// A tool_result's content: a string, or text and image blocks (a
@@ -454,6 +497,47 @@ public enum AnthropicMapper {
         }
     }
 
+    /// The chat messages for a Messages request's `system` and `messages`,
+    /// and the tools its system content added (see `systemText`).
+    static func conversation(_ request: AnthropicMessagesRequest) throws
+        -> (messages: [OpenAIChatMessage], addedTools: [JSONValue]) {
+        var messages: [OpenAIChatMessage] = []
+        var systemParts: [String] = []
+        var addedTools: [JSONValue] = []
+        if let system = try systemText(request.system, addedTools: &addedTools), !system.isEmpty {
+            systemParts.append(system)
+        }
+        for (index, message) in request.messages.enumerated() {
+            // A system message inside the conversation (Claude Code's
+            // mid-conversation guidance) joins the leading system block: the
+            // chat template renders exactly one, ahead of the turns.
+            if message.role == "system" {
+                let text = try systemText(message.content, param: "messages.\(index).content",
+                                          addedTools: &addedTools) ?? ""
+                if !text.isEmpty { systemParts.append(text) }
+                continue
+            }
+            for chat in try chatMessages(for: message, index: index) {
+                // Consecutive user text turns combine into one, as the API
+                // itself documents; the template renders one turn per role.
+                if chat.role == "user", let previous = messages.last, previous.role == "user",
+                   case .text(let earlier)? = previous.content, case .text(let later)? = chat.content {
+                    messages[messages.count - 1] = OpenAIChatMessage(
+                        role: "user", content: .text(earlier + "\n\n" + later),
+                        toolCalls: nil, toolCallID: nil, name: nil)
+                } else {
+                    messages.append(chat)
+                }
+            }
+        }
+        if !systemParts.isEmpty {
+            messages.insert(OpenAIChatMessage(
+                role: "system", content: .text(systemParts.joined(separator: "\n\n")),
+                toolCalls: nil, toolCallID: nil, name: nil), at: 0)
+        }
+        return (messages, addedTools)
+    }
+
     /// Build the chat-completions request for a Messages request, so the one
     /// validator and the one generation path serve both APIs. No server profile
     /// is taken: everything the served model contributes is applied by the
@@ -517,38 +601,7 @@ public enum AnthropicMapper {
             throw unsupported("a trailing assistant message (prefill) is not supported", "messages")
         }
 
-        var messages: [OpenAIChatMessage] = []
-        var systemParts: [String] = []
-        if let system = try systemText(request.system), !system.isEmpty {
-            systemParts.append(system)
-        }
-        for (index, message) in request.messages.enumerated() {
-            // A system message inside the conversation (Claude Code's
-            // mid-conversation guidance) joins the leading system block: the
-            // chat template renders exactly one, ahead of the turns.
-            if message.role == "system" {
-                let text = try systemText(message.content) ?? ""
-                if !text.isEmpty { systemParts.append(text) }
-                continue
-            }
-            for chat in try chatMessages(for: message, index: index) {
-                // Consecutive user text turns combine into one, as the API
-                // itself documents; the template renders one turn per role.
-                if chat.role == "user", let previous = messages.last, previous.role == "user",
-                   case .text(let earlier)? = previous.content, case .text(let later)? = chat.content {
-                    messages[messages.count - 1] = OpenAIChatMessage(
-                        role: "user", content: .text(earlier + "\n\n" + later),
-                        toolCalls: nil, toolCallID: nil, name: nil)
-                } else {
-                    messages.append(chat)
-                }
-            }
-        }
-        if !systemParts.isEmpty {
-            messages.insert(OpenAIChatMessage(
-                role: "system", content: .text(systemParts.joined(separator: "\n\n")),
-                toolCalls: nil, toolCallID: nil, name: nil), at: 0)
-        }
+        let (messages, addedTools) = try conversation(request)
         guard messages.contains(where: { $0.role != "system" }) else {
             throw invalid("at least one user message is required", "messages")
         }
@@ -567,7 +620,7 @@ public enum AnthropicMapper {
             maxTokens: maxTokens,
             stop: stop,
             seed: nil,
-            tools: try tools(request.tools),
+            tools: try tools(toolsWithAdditions(request.tools, addedTools)),
             toolChoice: try toolChoice(request.toolChoice),
             topK: request.topK,
             repetitionPenalty: nil,
