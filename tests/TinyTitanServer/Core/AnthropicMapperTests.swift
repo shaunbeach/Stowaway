@@ -129,6 +129,79 @@ import Testing
         #expect(chat.messages[0].content == .text("lead\n\nlater"))
     }
 
+    /// Claude Code announces tools that became available mid-session (MCP and
+    /// connector tools) as `tool_addition` blocks in a system message, beside
+    /// its environment text, instead of listing them in `tools`. Refusing the
+    /// block failed every turn with "system.1: system blocks must be text
+    /// blocks"; the tool now joins the list the model is offered.
+    @Test func toolAdditionsInASystemMessageJoinTheTools() throws {
+        let chat = try map("""
+        {"model":"m","max_tokens":8,"system":[{"type":"text","text":"lead"}],
+         "tools":[{"name":"Bash","description":"run","input_schema":{"type":"object"}}],
+         "messages":[{"role":"user","content":"hello"},
+                     {"role":"system","content":[
+                       {"type":"text","text":"# Environment"},
+                       {"type":"tool_addition","tool":{"type":"tool_definition","definition":
+                         {"name":"mcp__docs__read","description":"Read a doc.",
+                          "input_schema":{"type":"object","properties":{"id":{"type":"string"}}}}}},
+                       {"type":"tool_addition","cache_control":{"type":"ephemeral"},
+                        "tool":{"type":"tool_definition","definition":
+                         {"name":"Bash","description":"a second Bash","input_schema":{"type":"object"}}}}]}]}
+        """)
+        #expect(chat.messages.map(\.role) == ["system", "user"])
+        #expect(chat.messages[0].content == .text("lead\n\n# Environment"))
+        let tools = try #require(chat.tools)
+        #expect(tools.map(\.function.name) == ["Bash", "mcp__docs__read"])
+        // A name the request already lists keeps its own definition.
+        #expect(tools[0].function.description == "run")
+        #expect(tools[1].function.description == "Read a doc.")
+        #expect(tools[1].function.parameters
+                == .object(["type": .string("object"),
+                            "properties": .object(["id": .object(["type": .string("string")])])]))
+    }
+
+    @Test func toolAdditionsWithoutOtherToolsBecomeTheTools() throws {
+        let chat = try map("""
+        {"model":"m","max_tokens":8,
+         "system":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":
+                     {"name":"f","input_schema":{"type":"object"}}}}],
+         "messages":[{"role":"user","content":"hi"}]}
+        """)
+        #expect(chat.tools?.map(\.function.name) == ["f"])
+        #expect(!chat.messages.contains { $0.role == "system" })
+    }
+
+    @Test func otherSystemBlocksAreRefusedByPath() throws {
+        func refusal(_ body: String) throws -> (param: String?, code: String) {
+            do {
+                _ = try map(body)
+            } catch let error as ServerRequestError {
+                if case .invalid(_, let param, let code) = error { return (param, code) }
+            }
+            Issue.record("expected a refusal")
+            return (nil, "")
+        }
+        let inMessage = try refusal("""
+        {"model":"m","max_tokens":8,
+         "messages":[{"role":"user","content":"hi"},
+                     {"role":"system","content":[{"type":"text","text":"a"},{"type":"image"}]}]}
+        """)
+        #expect(inMessage.param == "messages.1.content.1")
+        #expect(inMessage.code == "invalid_value")
+        let topLevel = try refusal("""
+        {"model":"m","max_tokens":8,"system":[{"type":"document"}],
+         "messages":[{"role":"user","content":"hi"}]}
+        """)
+        #expect(topLevel.param == "system.0")
+        let unknownTool = try refusal("""
+        {"model":"m","max_tokens":8,
+         "system":[{"type":"tool_addition","tool":{"type":"tool_reference","tool_name":"x"}}],
+         "messages":[{"role":"user","content":"hi"}]}
+        """)
+        #expect(unknownTool.param == "system.0.tool")
+        #expect(unknownTool.code == "unsupported_value")
+    }
+
     @Test func maxTokensIsClampedToTheContextWindow() throws {
         let request = try decode(#"{"model":"m","max_tokens":32000,"messages":[{"role":"user","content":"hi"}]}"#)
         let chat = try AnthropicMapper.chatRequest(request, maxContext: 8192)
