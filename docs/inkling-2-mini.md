@@ -284,6 +284,13 @@ verifier (2/4/8 tokens: 624 / 1,013 / 1,425 ms against 140 ms for a decode
 step), and a purpose-built multi-token decode path would gain 1.2-1.5x at best,
 greedy only. Parked.
 
+**Speculative decoding (incoai's DFlash2 drafter), 2026-12-14.** A
+purpose-built multi-row verify pass was built (branch `inkling-dflash2`):
+output byte-identical to decoding without it, 3.5 tokens per pass on code in
+the offline replay, but 9.1 against 11.7 tok/s at HotRod 1, because each
+checked row still runs decode's single-token expert kernels. Stopped; details
+and the remaining lever in [inkling-dflash2.md](inkling-dflash2.md).
+
 **Strata-HotRod's learned look-ahead and read-ahead policies** (interleaved
 A/B, two rounds, mixed + HotRod 1):
 

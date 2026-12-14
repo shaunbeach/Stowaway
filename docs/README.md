@@ -13,6 +13,7 @@ is supported.
 | [qwen4.md](qwen4.md) | Qwen4 35B-A3B: installs, KLD and speed for every setup, HotRod budgets, the speed and memory work, and how to go back |
 | [plan-dflash.md](plan-dflash.md) | DFlash2 speculative decoding for Qwen4: plan, phase results, the opt-in wrap-up |
 | [inkling-2-mini.md](inkling-2-mini.md) | Inkling 2 Mini: what runs, how it was built, what it measures |
+| [inkling-dflash2.md](inkling-dflash2.md) | DFlash2 speculative decoding for Inkling 2 Mini: acceptance, the verify pass, why it was stopped |
 | [hotrod-reference.md](hotrod-reference.md) | How HotRod (resident stand-ins for missing experts) works and how to tune it |
 | [gguf-import-plan.md](gguf-import-plan.md) | The GGUF install route: formats, status and results |
 | [add-model-errors.md](add-model-errors.md) | Every `add_model.sh` error code and its fix |
