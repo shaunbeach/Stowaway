@@ -56,7 +56,7 @@ Measured on a 16 GB MacBook Air (M4) with Ornith 1.5 35B-A3B at 4-bit:
   Hugging Face repo from its metadata alone, then downloads, converts,
   installs and verifies it on the drive you choose. See [Models](#models).
 - **GGUFs from Hugging Face.** `tools/add_gguf.sh` installs a llama.cpp GGUF
-  of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini or Gemma 4 26B-A4B, K-quant, legacy
+  of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini, Gemma 4 26B-A4B or Qwen4 35B-A3B, K-quant, legacy
   or IQ (Unsloth's UD files included), and keeps its experts' blocks as they
   are. See [GGUFs](#ggufs).
 - **Models across drives.** `tools/model_manager.sh` lists, moves, swaps and
@@ -266,7 +266,16 @@ a hashed n-gram embedding at layer 1) installs from Unsloth's GGUF. Its
 n-gram table ships as the second file of the split, an 11.5 GB IQ4_NL
 tensor, which the install keeps as `ngram_table.bin` and reads a few rows
 per token; the converter-built fp16 table would be 41 GB. The tokenizer,
-`config.json` and chat template come from Qwen's repository:
+`config.json` and chat template come from Qwen's repository. `add_model.sh`
+takes this route (the model card names `Qwen/Qwen4-35B-A3B`):
+
+```bash
+tools/add_model.sh unsloth/Qwen4-35B-A3B-GGUF                     # lists the quants, asks the rest
+tools/add_model.sh unsloth/Qwen4-35B-A3B-GGUF --to <location> --yes \
+  --gguf-file Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
+```
+
+It downloads both parts and installs with the same command as by hand:
 
 ```bash
 TinyTitanRepack --input-gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
@@ -274,8 +283,10 @@ TinyTitanRepack --input-gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
   --model-id qwen4-35b-a3b-ud-q4_k_m --output <models>/qwen4-35b-a3b-ud-q4_k_m
 ```
 
-`add_model.sh` does not take this route yet. The UD-Q4_K_M install is
-32.4 GB. Thinking levels are what its template defines: off, low, high (the
+The UD-Q4_K_M download is 35.2 GB, the install 32.4 GB, and about 110 GB
+must be free while it installs. Images need the mmproj linked by hand
+([Images](#images)); the route does not fetch it. Thinking levels are what
+its template defines: off, low, high (the
 default for "on") and xhigh. Its template writes a system line on every chat
 ("Reasoning effort is set to off."), compact `<think></think>`, and tool
 results as a `tool` turn, so every Qwen4 chat is rendered through the

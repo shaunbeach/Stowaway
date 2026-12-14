@@ -32,7 +32,8 @@
 # What it can install is what the runtime serves: a Qwen3.5-MoE checkpoint at
 # the 35B-A3B geometry (Qwen 3.6, Ornith 1.5, KAT-Coder, AgentWorld and their
 # fine-tunes), a Gemma 4 26B-A4B, or a GGUF of the Qwen 3.5/3.6 35B-A3B family,
-# of Inkling 2 Mini or of Gemma 4 26B-A4B. tools/model_check.py (safetensors) and
+# of Inkling 2 Mini, of Gemma 4 26B-A4B or of Qwen4 35B-A3B (whose n-gram table
+# is the second file of the split). tools/model_check.py (safetensors) and
 # tools/gguf_check.py (GGUF) decide that before a byte of weights is fetched,
 # and say why when the answer is no.
 #
@@ -504,7 +505,8 @@ gb1() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e9 }'; }
 # cannot be read ("-" when it can), and "path=bytes;..." for every part. A
 # split set (-00001-of-00003) is one line, named by its first part. Files
 # that ride beside the model are left out: vision projectors (mmproj-), MTP
-# heads (mtp-), speculative drafts (Unsloth's dspark-) and importance matrices.
+# heads (mtp-), speculative drafts (Unsloth's dspark- and dflash-) and
+# importance matrices.
 GGUF_LIST_PY='
 import json, re, sys
 rows = {}
@@ -514,7 +516,7 @@ for f in json.load(sys.stdin):
         continue
     low = p.lower()
     base = low.split("/")[-1]
-    if (base.startswith(("mmproj", "mtp-", "dspark", "draft-")) or "imatrix" in base
+    if (base.startswith(("mmproj", "mtp-", "dspark", "dflash", "draft-")) or "imatrix" in base
             or "/dspark" in "/" + low):
         continue
     m = re.match(r"(.*)-(\d{5})-of-(\d{5})\.gguf$", p, re.I)
@@ -586,13 +588,14 @@ gguf_header() {
 }
 # The GGUF architectures the importer maps (tools/gguf_check.py SUPPORTED_ARCHS).
 gguf_arch_supported() {
-  case "$1" in qwen35moe|inkling2_loop|gemma4) return 0 ;; *) return 1 ;; esac
+  case "$1" in qwen35moe|inkling2_loop|gemma4|qwen4exp) return 0 ;; *) return 1 ;; esac
 }
 gguf_arch_label() {
   case "$1" in
     qwen35moe)     echo "Qwen 3.5/3.6 35B-A3B family (qwen35moe)" ;;
     inkling2_loop) echo "Inkling 2 Mini (inkling2_loop)" ;;
     gemma4)        echo "Gemma 4 26B-A4B (gemma4)" ;;
+    qwen4exp)      echo "Qwen4 35B-A3B (qwen4exp)" ;;
     *)             echo "$1" ;;
   esac
 }
@@ -606,12 +609,12 @@ gguf_header_failed() {  # <status> <file>: stops with the right code
     esac
   fi
   case "$GH_ARCH" in
-    qwen35moe|inkling2_loop|gemma4)
+    qwen35moe|inkling2_loop|gemma4|qwen4exp)
       fail ADD-GGUF-FILE "$2 cannot be installed: $GH_REASON" \
         "choose another file from the same repository (tools/add_model.sh <repo> --check-only lists them)" ;;
     *)
       fail ADD-UNSUPPORTED "$GH_REASON" \
-        "a GGUF installs for the Qwen 3.5/3.6 35B-A3B family (Ornith included), Inkling 2 Mini and Gemma 4 26B-A4B" ;;
+        "a GGUF installs for the Qwen 3.5/3.6 35B-A3B family (Ornith included), Inkling 2 Mini, Gemma 4 26B-A4B and Qwen4 35B-A3B" ;;
   esac
 }
 
@@ -670,7 +673,7 @@ gguf_finish() {  # <name> <install dir>
 }
 
 gguf_route() {
-  local repo listing rows status f b p q w spec i n pick probe base name dest
+  local repo listing rows status f b p q w spec i n pick probe base name dest tok_dir
   local link_file
   link_file="$(hf_link_file "$SOURCE_ARG")"
   [[ -n "$link_file" && -z "$OPT_GGUF_FILE" ]] && OPT_GGUF_FILE="$link_file"
@@ -863,8 +866,16 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   fi
   [[ "$base" == */* ]] || fail ADD-GGUF-BASE "no original model given" \
     "pass --gguf-base <org>/<name>, the repository the GGUF was made from"
+  # Where the tokenizer files are: the top level, or tokenizer-compat/ when the
+  # top level holds another tokenizer (Qwen4 ships tiktoken there and the
+  # Hugging Face set, chat template included, under tokenizer-compat/).
+  tok_dir=""
+  if ! hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer.json" 2>/dev/null \
+     && hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer-compat/tokenizer.json" 2>/dev/null; then
+    tok_dir="tokenizer-compat/"
+  fi
   local needed
-  for needed in config.json tokenizer.json tokenizer_config.json; do
+  for needed in config.json "${tok_dir}tokenizer.json" "${tok_dir}tokenizer_config.json"; do
     hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/$needed" \
       || fail ADD-GGUF-BASE "$base has no $needed that this Mac can read" \
         "pass --gguf-base with the original (non-GGUF) model's repository; a gated one needs HF_TOKEN"
@@ -956,9 +967,11 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
 
   phase download start
   local cfg
+  local from
   for cfg in config.json tokenizer.json tokenizer_config.json chat_template.jinja \
              generation_config.json special_tokens_map.json; do
-    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$cfg"; then
+    case "$cfg" in config.json|generation_config.json) from="$cfg" ;; *) from="$tok_dir$cfg" ;; esac
+    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$from"; then
       rm -f "$staging/config/$cfg"
       case "$cfg" in
         config.json|tokenizer.json|tokenizer_config.json)
@@ -1115,7 +1128,7 @@ case "$verdict" in
       "look for another upload of the same model with complete BF16 safetensors and a tokenizer" ;;
   unsupported)
     fail ADD-UNSUPPORTED "$first_reason" \
-      "only Qwen3.5-MoE checkpoints at the 35B-A3B size and Gemma 4 26B-A4B install this way; so does a GGUF repository of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini or Gemma 4 26B-A4B (README, Models)" ;;
+      "only Qwen3.5-MoE checkpoints at the 35B-A3B size and Gemma 4 26B-A4B install this way; so does a GGUF repository of Qwen 3.5/3.6 35B-A3B, Inkling 2 Mini, Gemma 4 26B-A4B or Qwen4 35B-A3B (README, Models)" ;;
   error)
     case "$error_kind" in
       input)  fail ADD-BAD-URL "$first_reason" \

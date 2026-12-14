@@ -143,11 +143,13 @@ fine-tunes) is not implemented. When the size is the problem, the message lists
 the fields that differ.
 
 A GGUF stops here when its architecture (`general.architecture` in the file)
-is not `qwen35moe` (the Qwen 3.5/3.6 35B-A3B family, Ornith included) or
-`inkling2_loop` (Inkling 2 Mini).
+is not `qwen35moe` (the Qwen 3.5/3.6 35B-A3B family, Ornith included),
+`inkling2_loop` (Inkling 2 Mini), `gemma4` (Gemma 4 26B-A4B) or `qwen4exp`
+(Qwen4 35B-A3B). Qwen's own Qwen4 checkpoint (`qwen4_moe`) stops here too:
+Qwen4 installs from a GGUF such as `unsloth/Qwen4-35B-A3B-GGUF`.
 
 **Fix:** none from this script. Choose a model in the 35B-A3B family, or a
-GGUF of one of the two GGUF architectures. The README's *Models* section lists
+GGUF of one of the four GGUF architectures. The README's *Models* section lists
 the ones installed by other means, such as Qwen3.8-Flash-Next, MiniCPM-V 4.7
 and LFM2.5.
 

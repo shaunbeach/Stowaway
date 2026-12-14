@@ -40,6 +40,7 @@ FILES = {
     "Q8_0/Inkling-2-Mini-Q8_0-00001-of-00002.gguf": b"a" * 500,
     "Q8_0/Inkling-2-Mini-Q8_0-00002-of-00002.gguf": b"b" * 500,
     "mmproj-F16.gguf": b"m" * 50,
+    "MTP/dflash-Inkling-2-Mini-Q8_0.gguf": b"d" * 40,  # a drafter, not a model
 }
 
 # What the fake header check says, by file name: status and key=value lines.
@@ -234,6 +235,8 @@ class AddModelGGUFTests(unittest.TestCase):
         check = next(e for e in events if e["event"] == "check")
         files = {f["quant"]: f for f in check["files"]}
         self.assertEqual(set(files), {"UD-TQ1_0", "UD-Q4_K_XL", "Q3_K_M", "Q8_0"})  # no mmproj
+        self.assertEqual(len(check["files"]), 4)
+        self.assertFalse([f for f in check["files"] if "dflash" in f["file"]])  # a drafter
         self.assertFalse(files["UD-TQ1_0"]["supported"])
         self.assertEqual(files["UD-TQ1_0"]["reason"], "ternary experts (TQ)")
         self.assertTrue(files["UD-Q4_K_XL"]["supported"])
@@ -305,6 +308,41 @@ class AddModelGGUFTests(unittest.TestCase):
     def test_missing_file(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
                                        "nope.gguf", "--to", "t7", ok=False), "ADD-GGUF-FILE")
+
+    def test_qwen4_split_set_installs(self) -> None:
+        # Unsloth's Qwen4 quants are two parts: the model, then the n-gram table.
+        qwen4 = (0, "architecture=qwen4exp\nbase_model=\nlayers=40\n"
+                    "expert_types=IQ4_XS,Q4_K,Q5_K,Q6_K\nsupported=yes\n")
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-Q8_0-00001-of-00002.gguf",
+                               "--to", "t7", extra={"FAKE_GGUF": json.dumps({"*": qwen4})})
+        check = next(e for e in events if e["event"] == "check")
+        self.assertEqual(check["architecture"], "qwen4exp")
+        self.assertEqual(check["base"], BASE)  # from the model card: the header names none
+        self.assertEqual(events[-1]["event"], "done", events[-1])
+        out = self.run_tool(REPO, "--check-only", extra={"FAKE_GGUF": json.dumps({"*": qwen4})}).stdout
+        self.assertIn("Qwen4 35B-A3B (qwen4exp)", out)
+
+    def test_tokenizer_from_tokenizer_compat(self) -> None:
+        # Qwen/Qwen4-35B-A3B: tiktoken at the top level (its own
+        # tokenizer_config.json, no tokenizer.json), the Hugging Face set
+        # under tokenizer-compat/. Every tokenizer file comes from there.
+        compat = {"config.json": b'{"top": 1}', "tokenizer_config.json": b'{"tiktoken": 1}',
+                  "generation_config.json": b'{"gen": 1}',
+                  "tokenizer-compat/tokenizer.json": b'{"hf": 1}',
+                  "tokenizer-compat/tokenizer_config.json": b'{"compat": 1}',
+                  "tokenizer-compat/chat_template.jinja": b"{{ compat }}"}
+        saved = FakeHub.base_files
+        FakeHub.base_files = compat
+        self.addCleanup(setattr, FakeHub, "base_files", saved)
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                               "--to", "t7", "--keep-staging")
+        self.assertEqual(events[-1]["event"], "done", events[-1])
+        cfg = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl" / "config"
+        self.assertEqual((cfg / "config.json").read_bytes(), b'{"top": 1}')
+        self.assertEqual((cfg / "generation_config.json").read_bytes(), b'{"gen": 1}')
+        self.assertEqual((cfg / "tokenizer.json").read_bytes(), b'{"hf": 1}')
+        self.assertEqual((cfg / "tokenizer_config.json").read_bytes(), b'{"compat": 1}')
+        self.assertEqual((cfg / "chat_template.jinja").read_bytes(), b"{{ compat }}")
 
     def test_unsupported_architecture(self) -> None:
         llama = (1, "architecture=llama\nexpert_types=\nsupported=no\n"

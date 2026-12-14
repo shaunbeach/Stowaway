@@ -360,6 +360,8 @@ def classify(repo: str, api: dict, config: dict, index: dict | None,
                        "(tools/prepare_qwen35.py), not fine-tunes",
             "qwen3_5_text": "a dense Qwen 3.5 text export; not wired for fine-tunes",
             "qwen4_exp": "Qwen3.8-Flash-Next; install it with tools/install_models.sh qwen38flash",
+            "qwen4_moe": "Qwen4 35B-A3B installs from a GGUF, not from this checkpoint: "
+                         "paste a Qwen4 GGUF repository such as unsloth/Qwen4-35B-A3B-GGUF",
         }.get(model_type, "an architecture this runtime does not implement")
         blockers.append(f"model_type {model_type or '(none)'}: {hint}")
         return report
