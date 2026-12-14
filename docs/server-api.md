@@ -373,6 +373,13 @@ Beyond images, timings, metrics and the thinking budget, all described above:
   the markers.
 - `min_p` is honoured.
 - A busy `--port` is reported before the model loads.
+- When the launcher starts a terminal client (Codex, Claude Code, Qwen Code,
+  OpenCode), the server's log goes to `~/.tinytitan/logs/server-<port>.log`
+  (`TINYTITAN_SERVER_LOG` names another file; the run before is kept as
+  `.1`) instead of printing over the client. The startup lines are still
+  shown before the client starts. Claude Code is also given the server's
+  context window in `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, since it does not know
+  a local model's id and would assume 1M tokens.
 - `TinyTitanServer --chat-template <file>` renders prompts with another Jinja
   template without changing the install.
 - A prompt whose system part is at least 1,024 tokens, tools included, keeps a

@@ -136,6 +136,10 @@
 # TINYTITAN_PHYSICAL_RAM_BYTES (the RAM-ceiling test seam), TINYTITAN_MODELS_DIR (the
 # installs directory, models/ by default), TINYTITAN_LAUNCHER_DRY_RUN=1, and the
 # per-client ones below.
+# TINYTITAN_SERVER_LOG: where the server's log goes when a terminal client
+# (Codex, Claude Code, Qwen Code, OpenCode) is launched, so the log does not
+# draw over it. Default ~/.tinytitan/logs/server-<port>.log; the run before is
+# kept as <file>.1.
 # TINYTITAN_LAUNCHER_ASSUME_TTY=1 answers the interactive questions from a pipe
 # while still starting nothing (it is the test seam for this script's
 # questions, not something a person needs).
@@ -1268,6 +1272,23 @@ resolve_launch_model() {
 launch_model="$MODEL_ID"
 api_model_note=""
 
+# A terminal client (Codex, Claude Code, Qwen Code, OpenCode) draws a full-screen
+# interface in this terminal, and the server's log lines -- per-request timings,
+# warm-start reads -- would print straight over it. For those the server writes
+# to a file instead; a server-only run and Zed (its own window) keep the log in
+# the terminal. TINYTITAN_SERVER_LOG names another file.
+server_log=""
+case "$CLIENT" in
+  codex|claude|qwen|opencode)
+    server_log="${TINYTITAN_SERVER_LOG:-$HOME/.tinytitan/logs/server-${PORT}.log}" ;;
+esac
+
+# The context window to tell a client about: the server's, on the GPU engine.
+# The CPU engine clamps the model's own context in the backend, so it is not
+# known here, and nothing is claimed.
+client_context=""
+if [[ "$ENGINE" != "cpu" ]]; then client_context="${max_context:-262144}"; fi
+
 # ============================================================
 # 9) Printing
 # ============================================================
@@ -1314,6 +1335,9 @@ print_setup() {
   echo ""
   echo "Model: $MODEL_DIR"
   echo "Thinking: $think_word | RAM: $ram_note | At once: $concurrency | Port: $PORT | Ctrl-C to stop"
+  if [[ -n "$server_log" ]]; then
+    echo "Server log: $server_log (follow it with: tail -f \"$server_log\")"
+  fi
   if (( ram_over_rule )); then
     warn_red "WARNING: ${ram_gb} GB of RAM is over the ${ram_rule_gb} GB this launcher"
     warn_red "         recommends for this Mac (5/8). Expect swapping, a less stable"
@@ -1345,11 +1369,14 @@ if [[ "$DRY_RUN" == "1" ]]; then
   case "$CLIENT" in
     server)   echo "  Server only; nothing to configure." ;;
     codex)    echo "  ~/.codex-tinytitan/config.toml -> $launch_model via $API at port $PORT" ;;
-    claude)   echo "  ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT, model $launch_model" ;;
+    claude)   echo "  ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT, model $launch_model${client_context:+, CLAUDE_CODE_MAX_CONTEXT_TOKENS=${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-$client_context}}" ;;
     qwen)     echo "  ~/.qwen-tinytitan/settings.json -> $launch_model at port $PORT" ;;
     opencode) echo "  ~/.config/opencode/opencode.jsonc provider 'tinytitan' (model $launch_model)" ;;
     zed)      echo "  ~/.config/zed/settings.json openai_compatible 'tinytitan' (model $launch_model)" ;;
   esac
+  if [[ -n "$server_log" ]]; then
+    echo "Server log: $server_log (the terminal stays the client's)"
+  fi
   echo ""
   print_setup
   exit 0
@@ -1402,7 +1429,16 @@ fi
 
 echo "Starting Stowaway ($MODEL_NAME ${MODEL_QUANT}-bit, $model_word, $mode_word, thinking $think_word) on port $PORT..."
 
-"${server_cmd[@]+"${server_cmd[@]}"}" &
+if [[ -n "$server_log" ]]; then
+  # One previous run is kept beside it, so a restart after a crash does not
+  # wipe the log that shows the crash.
+  mkdir -p "$(dirname "$server_log")"
+  if [[ -f "$server_log" ]]; then mv -f "$server_log" "${server_log}.1"; fi
+  echo "Server log: $server_log"
+  "${server_cmd[@]+"${server_cmd[@]}"}" >"$server_log" 2>&1 &
+else
+  "${server_cmd[@]+"${server_cmd[@]}"}" &
+fi
 server_pid=$!
 
 # The trap belongs here, with the server, not only on the client path below.
@@ -1432,8 +1468,18 @@ for _ in $(seq 1 240); do
 done
 if ! models_json="$(curl -s --max-time 5 "http://127.0.0.1:${PORT}/v1/models" 2>/dev/null)" || [[ -z "$models_json" ]]; then
   echo "ERROR: TinyTitanServer did not come up on port $PORT" >&2
+  if [[ -n "$server_log" && -f "$server_log" ]]; then
+    echo "       The end of its log ($server_log):" >&2
+    tail -n 40 "$server_log" | sed 's/^/  /' >&2
+  fi
   kill "$server_pid" 2>/dev/null || true
   exit 1
+fi
+# The startup lines (RAM plan, catalog, ready banner) went to the log; show them
+# here as a server-only run would, before the client takes the terminal. Lines
+# from here on stay in the file.
+if [[ -n "$server_log" && -f "$server_log" ]]; then
+  cat "$server_log"
 fi
 # The id the server actually advertises for this install. The catalog knows
 # it when it is available; otherwise ask the running server.
@@ -1493,7 +1539,13 @@ configure_claude() {
   export ANTHROPIC_MODEL="$launch_model"
   export ANTHROPIC_DEFAULT_HAIKU_MODEL="$launch_model"
   export ANTHROPIC_SMALL_FAST_MODEL="$launch_model"
-  echo "  Claude Code configured: ANTHROPIC_BASE_URL=http://127.0.0.1:${PORT}"
+  # Claude Code does not know this model id, so it assumes a 1M-token window,
+  # warns at startup, and would not compact before the server's context runs
+  # out. Tell it the server's real window. A value already set is kept.
+  if [[ -n "$client_context" ]]; then
+    export CLAUDE_CODE_MAX_CONTEXT_TOKENS="${CLAUDE_CODE_MAX_CONTEXT_TOKENS:-$client_context}"
+  fi
+  echo "  Claude Code configured: ANTHROPIC_BASE_URL=http://127.0.0.1:${PORT}${CLAUDE_CODE_MAX_CONTEXT_TOKENS:+, context ${CLAUDE_CODE_MAX_CONTEXT_TOKENS} tokens}"
 }
 
 configure_qwen() {
@@ -1765,10 +1817,15 @@ echo ""
 # above, so the server-only path is covered too; this keeps the two lifetimes
 # matched when the person Ctrl-Cs the client instead.
 
+client_status=0
 case "$CLIENT" in
-  codex)    "$BIN" ;;
-  claude)   "$BIN" ;;
-  qwen)     "$BIN" -i ;;
-  opencode) "$BIN" ;;
-  zed)      "$BIN" "${ZED_PROJECT:-$PWD}" ;;
+  codex)    "$BIN" || client_status=$? ;;
+  claude)   "$BIN" || client_status=$? ;;
+  qwen)     "$BIN" -i || client_status=$? ;;
+  opencode) "$BIN" || client_status=$? ;;
+  zed)      "$BIN" "${ZED_PROJECT:-$PWD}" || client_status=$? ;;
 esac
+if [[ -n "$server_log" ]]; then
+  echo "Stopping the server. Its log: $server_log"
+fi
+exit "$client_status"
