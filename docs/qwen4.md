@@ -35,7 +35,13 @@ turns it off; see "The GPU's clock state" below). Slots are what each entry's
 
 The default, UD-Q4_K_M with HotRod 0.05 at 80 slots, is the Vision entry.
 `--prompt-cache-ram 0` drops only the prompt cache's RAM tier; the next turn
-of the same conversation still continues from the engine's own K/V.
+of the same conversation still continues from the engine's own K/V. Since
+2026-12-14 a Qwen4 snapshot also carries the sparse indexer's keys and the
+n-gram block's state, so a conversation resumes from
+`~/.tinytitan/prompt-cache` after an idle unload instead of being read again
+(~64 MB plus ~14 KB a token on the SSD, written once the session has been
+quiet for 20 s or as the model unloads). With the opt-in DFlash drafter it
+still resumes only from the live K/V: the drafter's context is not saved.
 `--ram 11.2` is above the launcher's 10 GB recommendation (it says so at
 start); the Vision setup peaked at 11.0-11.2 GB.
 

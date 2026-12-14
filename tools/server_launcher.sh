@@ -85,8 +85,9 @@
 #   --prompt-cache-ram <MiB>  RAM for prompt-cache snapshots, 0-4096 (default:
 #              the server's, 512 MiB under --ram, which counts it). 0 keeps live
 #              continuation and gives the RAM to the expert cache; snapshots then
-#              go to ~/.tinytitan/prompt-cache only. Qwen4 cannot restore
-#              snapshots yet, so for it the RAM tier buys nothing.
+#              go to ~/.tinytitan/prompt-cache only. Qwen4's (~64 MB + ~14 KB a
+#              token) are saved there once the session is quiet, as Inkling's
+#              are, and resume a conversation after an idle unload.
 #   --mtp-model <dir>   attach a native speculative draft head. GPU only (the
 #              draft shares the target's embedding and head), and not a catalog
 #              entry, because a sidecar has no weights for the catalog to
@@ -262,8 +263,8 @@ while [[ $# -gt 0 ]]; do
     # the 1 GiB cache (TinyTitan's published numbers used 256 MiB).
     --prompt-cache) CACHE_ARG="${2:?--prompt-cache needs multi-prefix or off}"; shift 2 ;;
     # The cache's RAM tier alone. 0 keeps live continuation (the next turn of
-    # the conversation in the engine) and drops only the RAM snapshots, which a
-    # model that cannot restore them (Qwen4) fills without ever using.
+    # the conversation in the engine) and sends snapshots straight to the
+    # SSD tier, which is where Qwen4's and Inkling's large ones go anyway.
     --prompt-cache-ram) CACHE_RAM_ARG="${2:?--prompt-cache-ram needs MiB (0-4096)}"; shift 2 ;;
     # The native speculative draft head. It is not a catalog entry (a sidecar
     # has no weights of its own for the catalog to describe), and it is the

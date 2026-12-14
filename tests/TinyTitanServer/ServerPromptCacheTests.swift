@@ -580,7 +580,7 @@ struct ServerPromptCacheTests {
         #expect(second == short?.entry.id)
     }
 
-    /// A runner that cannot restore a snapshot (Qwen4's sparse indexer) is
+    /// A runner that cannot restore a snapshot (Qwen4 with the DFlash drafter) is
     /// offered only its live entry. Before, a longer, older entry with a
     /// snapshot on disk outranked the live one, its restore was refused, and
     /// the request re-read the whole prompt.
