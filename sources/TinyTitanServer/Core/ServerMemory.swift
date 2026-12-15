@@ -154,7 +154,8 @@ enum ServerMemory {
                 of: #"\}\s*\{"#, with: "},{", options: .regularExpression) + "]")
         }
         for candidate in candidates {
-            guard let data = candidate.data(using: .utf8),
+            // Model output: nesting the parser would recurse through is refused.
+            guard let data = candidate.data(using: .utf8), !JSONValue.nestsTooDeeply(data),
                   let parsed = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
             else { continue }
             var records: [MemoryRecord] = []

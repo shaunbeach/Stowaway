@@ -232,6 +232,9 @@ import ContinuityCore
 
         #expect(ServerMemory.consolidationRecords(from: "[]").isEmpty)
         #expect(ServerMemory.consolidationRecords(from: "no json here").isEmpty)
+        // Nesting the JSON reader would run a small stack out on.
+        let deep = String(repeating: #"{"a":"#, count: 500) + "1" + String(repeating: "}", count: 500)
+        #expect(ServerMemory.consolidationRecords(from: #"[{"key":"a.b","value":\#(deep)}]"#).isEmpty)
         #expect(ServerMemory.consolidationRecords(from: "[{\"value\": \"no key\"}]").isEmpty)
     }
 

@@ -80,8 +80,7 @@ extension ServerHTTPHandler {
                        error.envelope)
         } catch {
             writeError(context, status: .badRequest,
-                       OpenAIErrorEnvelope(message: "malformed JSON request",
-                                           code: "invalid_json"))
+                       ServerRequestError.unreadableBody(error).envelope)
         }
     }
 

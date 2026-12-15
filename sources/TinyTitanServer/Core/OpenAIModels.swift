@@ -522,6 +522,16 @@ public enum ServerRequestError: Error, Equatable, Sendable {
         }
     }
 
+    /// The refusal for a body that did not decode. Nesting past
+    /// `JSONValue.maximumDepth` is named: the JSON itself is well formed, so
+    /// "malformed" would send the caller looking for the wrong fault.
+    static func unreadableBody(_ error: any Error) -> ServerRequestError {
+        error is JSONNestingTooDeep
+            ? .invalid(message: "JSON is nested deeper than \(JSONValue.maximumDepth) levels",
+                       param: nil, code: "json_too_deep")
+            : .invalid(message: "malformed JSON request", param: nil, code: "invalid_json")
+    }
+
     /// The HTTP status each error maps to, shared by every API surface.
     public var httpStatus: Int {
         switch self {

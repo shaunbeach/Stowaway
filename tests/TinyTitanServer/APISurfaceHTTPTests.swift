@@ -130,6 +130,73 @@ private func withServer<T>(_ backend: any ServerInferenceBackend,
     }
 }
 
+/// A request nested far enough used to kill the process on its event loop's
+/// stack, from a body of about 2 KB.
+@Suite("Deeply nested requests", .serialized)
+struct NestedRequestHTTPTests {
+    private static let arrays = String(repeating: "[", count: 480) + String(repeating: "]", count: 480)
+    private static let objects = String(repeating: #"{"a":"#, count: 300) + "1"
+        + String(repeating: "}", count: 300)
+
+    private static func bodies(_ value: String) -> [(path: String, body: String)] {
+        let chat = #"{"model":"test-model","messages":[{"role":"user","content":"hi"}]"#
+        let arguments = #"{"a":\#(value)}"#.replacingOccurrences(of: "\"", with: "\\\"")
+        return [
+            ("/v1/chat/completions",
+             chat + #","tools":[{"type":"function","function":{"name":"t","parameters":{"x":\#(value)}}}]}"#),
+            ("/v1/chat/completions",
+             chat + #","response_format":{"type":"json_schema","json_schema":{"name":"s","schema":{"x":\#(value)}}}}"#),
+            ("/v1/chat/completions", """
+             {"model":"test-model","messages":[{"role":"user","content":"hi"},
+              {"role":"assistant","content":"","tool_calls":[{"id":"c","type":"function",
+               "function":{"name":"t","arguments":"\(arguments)"}}]}]}
+             """),
+            ("/v1/messages", """
+             {"model":"test-model","max_tokens":5,"messages":[{"role":"user","content":"hi"}],
+              "tools":[{"name":"t","input_schema":{"type":"object","x":\(value)}}]}
+             """),
+            ("/v1/messages/count_tokens", """
+             {"model":"test-model","messages":[{"role":"user","content":"hi"}],
+              "tools":[{"name":"t","input_schema":{"type":"object","x":\(value)}}]}
+             """),
+            ("/v1/responses", """
+             {"model":"test-model","input":"hi",
+              "tools":[{"type":"function","name":"t","parameters":{"type":"object","x":\(value)}}]}
+             """),
+        ]
+    }
+
+    @Test func areRefusedByNameAndTheServerKeepsServing() async throws {
+        let backend = TextBackend()
+        try await withServer(backend) { port in
+            for value in [Self.arrays, Self.objects] {
+                for (path, body) in Self.bodies(value) {
+                    let (data, response) = try await post(port, path, body)
+                    #expect(response.statusCode == 400, "\(path)")
+                    let text = String(decoding: data, as: UTF8.self)
+                    #expect(text.contains("nested deeper than 64 levels"), "\(path): \(text)")
+                }
+            }
+            #expect(backend.log.requests.isEmpty)
+            let (_, response) = try await call(port, "GET", "/health")
+            #expect(response.statusCode == 200)
+        }
+    }
+
+    @Test func anOrdinaryNestedSchemaIsAccepted() async throws {
+        let levels = 20
+        let schema = String(repeating: #"{"type":"object","properties":{"p":"#, count: levels)
+            + #"{"type":"string"}"# + String(repeating: "}}", count: levels)
+        try await withServer(TextBackend()) { port in
+            let (data, response) = try await post(port, "/v1/chat/completions", """
+            {"model":"test-model","messages":[{"role":"user","content":"hi"}],
+             "tools":[{"type":"function","function":{"name":"t","parameters":\(schema)}}]}
+            """)
+            #expect(response.statusCode == 200, "\(String(decoding: data, as: UTF8.self))")
+        }
+    }
+}
+
 @Suite("Responses API over HTTP", .serialized)
 struct ResponsesAPIHTTPTests {
     @Test func stringInputNonStreamingResponseObject() async throws {

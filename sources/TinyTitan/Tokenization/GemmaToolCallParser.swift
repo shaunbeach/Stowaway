@@ -38,6 +38,10 @@ public struct GemmaToolCallParser: Sendable {
 private struct GemmaCallScanner {
     private let characters: [Character]
     private var index = 0
+    /// Objects and arrays open around the value being read. `object` and
+    /// `array` recurse through `value`, so a hostile body could otherwise run
+    /// the thread out of stack (`JSONValue.maximumDepth`).
+    private var depth = 0
 
     init(_ text: String) {
         characters = Array(text)
@@ -88,6 +92,9 @@ private struct GemmaCallScanner {
     }
 
     mutating func value() throws -> JSONValue {
+        guard depth < JSONValue.maximumDepth else { throw ToolCallParserError.malformed }
+        depth += 1
+        defer { depth -= 1 }
         skipWhitespace()
         if starts(with: "<|\"|>") { return .string(try gemmaString()) }
         if starts(with: "\"") { return .string(try jsonString()) }

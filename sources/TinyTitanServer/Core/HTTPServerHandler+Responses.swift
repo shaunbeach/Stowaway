@@ -167,8 +167,7 @@ extension ServerHTTPHandler {
                               status: HTTPResponseStatus(statusCode: error.httpStatus),
                               surface: .responses)
         } catch {
-            writeRequestError(context, .invalid(message: "malformed JSON request",
-                                                param: nil, code: "invalid_json"),
+            writeRequestError(context, .unreadableBody(error),
                               status: .badRequest, surface: .responses)
         }
     }
