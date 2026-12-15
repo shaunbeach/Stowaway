@@ -261,9 +261,9 @@ public enum MiniCPMImagePreprocessor {
     }
 
     public static func preprocess(data: Data, config: MiniCPMVisionConfig) throws -> PreprocessedImage {
-        let image = try VisionImagePreprocessor.decode(data)
-        let size = try targetSize(width: image.width, height: image.height, config: config)
-        let rgba = try VisionImagePreprocessor.draw(image, width: size.width, height: size.height)
+        let decoded = try VisionImagePreprocessor.decode(data)
+        let size = try targetSize(width: decoded.width, height: decoded.height, config: config)
+        let rgba = try VisionImagePreprocessor.draw(decoded.image, width: size.width, height: size.height)
         return patchify(rgba: rgba, width: size.width, height: size.height, config: config)
     }
 

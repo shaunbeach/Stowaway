@@ -284,9 +284,9 @@ public enum InklingImagePreprocessor {
 
     public static func preprocess(data: Data, config: InklingVisionConfig,
                                   maxTokens: Int) throws -> PreprocessedImage {
-        let image = try VisionImagePreprocessor.decode(data)
-        let plan = try plan(width: image.width, height: image.height, config: config, maxTokens: maxTokens)
-        return patchify(rgba: try draw(image, plan: plan), plan: plan, config: config)
+        let decoded = try VisionImagePreprocessor.decode(data)
+        let plan = try plan(width: decoded.width, height: decoded.height, config: config, maxTokens: maxTokens)
+        return patchify(rgba: try draw(decoded.image, plan: plan), plan: plan, config: config)
     }
 
     /// Premultiplied RGBA8 in sRGB, nothing behind transparent pixels.

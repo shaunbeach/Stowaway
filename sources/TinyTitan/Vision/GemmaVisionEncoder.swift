@@ -51,10 +51,10 @@ public enum GemmaImagePreprocessor {
 
     public static func preprocess(data: Data, config: GemmaVisionConfig,
                                   softTokens: Int) throws -> GemmaPreprocessedImage {
-        let image = try VisionImagePreprocessor.decode(data)
-        let size = try targetSize(height: image.height, width: image.width,
+        let decoded = try VisionImagePreprocessor.decode(data)
+        let size = try targetSize(height: decoded.height, width: decoded.width,
                                   config: config, softTokens: softTokens)
-        let rgba = try VisionImagePreprocessor.draw(image, width: size.width, height: size.height)
+        let rgba = try VisionImagePreprocessor.draw(decoded.image, width: size.width, height: size.height)
         return patchify(rgba: rgba, width: size.width, height: size.height, config: config)
     }
 

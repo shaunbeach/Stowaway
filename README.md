@@ -541,7 +541,8 @@ Inkling 2 Mini reads images through its own mmproj, named
   `--image-max-tokens` prompt tokens (both default 1024, about a megapixel).
   Don't lower the minimum to save time: at 300 tokens the model misread 64 px
   bold text ("HIRE" for "HELLO 42"), and read it exactly at 1024. llama.cpp
-  warns about the same threshold.
+  warns about the same threshold. An image over 25 megapixels is decoded at a
+  reduced size first, and one over 120 megapixels is refused.
 - **Cost.** On the M4 Air, encoding a 1024-token image takes about 3.4 s, and
   its tokens are then prefilled like text. The tower's weights stay in the
   mapped file, so they cost memory only while an image is being encoded.

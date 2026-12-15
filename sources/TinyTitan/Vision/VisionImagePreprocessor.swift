@@ -31,6 +31,7 @@ public enum VisionImagePreprocessor {
         case undecodable
         case aspectRatio(Double)
         case tooSmall(width: Int, height: Int)
+        case tooLarge(width: Int, height: Int)
         case context
 
         public var description: String {
@@ -38,6 +39,8 @@ public enum VisionImagePreprocessor {
             case .undecodable: "the image could not be decoded (PNG, JPEG, GIF, WebP, HEIC and TIFF are supported)"
             case .aspectRatio(let r): "the image's aspect ratio \(String(format: "%.0f", r)):1 exceeds 200:1"
             case .tooSmall(let w, let h): "the image is \(w)x\(h); both sides must be at least 1 pixel"
+            case .tooLarge(let w, let h):
+                "the image is \(w)x\(h); at most \(maximumPixels / 1_000_000) megapixels are supported, so resize it"
             case .context: "could not allocate an image buffer"
             }
         }
@@ -88,38 +91,71 @@ public enum VisionImagePreprocessor {
 
     public static func preprocess(data: Data, config: VisionTowerConfig,
                                   limits: Limits) throws -> PreprocessedImage {
-        try preprocess(image: decode(data), config: config, limits: limits)
+        let decoded = try decode(data)
+        let size = try smartResize(height: decoded.height, width: decoded.width,
+                                   factor: config.sideFactor, limits: limits)
+        let rgba = try draw(decoded.image, width: size.width, height: size.height)
+        return patchify(rgba: rgba, width: size.width, height: size.height, config: config)
+    }
+
+    /// Up to this many pixels an image is decoded whole, which costs about
+    /// 12 bytes a pixel at its peak. It takes in 24-megapixel phone photos and
+    /// 6K screenshots.
+    static let wholeDecodePixels = 25_000_000
+    /// What a larger one is decoded at: the most pixels an encoder can be told
+    /// to take (`--image-max-tokens` 16384 at 32x32 each), so it is never
+    /// scaled back up.
+    static let reducedDecodePixels = 1 << 24
+    /// Past this an image is refused. ImageIO has to decode WebP, GIF and
+    /// interlaced PNG whole however small a result is asked for, so a reduced
+    /// decode bounds nothing there, and a file of a few hundred KB can hold
+    /// gigabytes of pixels.
+    static let maximumPixels = 120_000_000
+
+    /// A decoded image and the size of the original, upright. The two differ
+    /// only for an image decoded at a reduced size. An encoder's grid comes
+    /// from the original, which is what the prompt was planned from.
+    public struct DecodedImage {
+        public let image: CGImage
+        public let width: Int
+        public let height: Int
     }
 
     /// Decode an image file, applying its EXIF orientation.
-    public static func decode(_ data: Data) throws -> CGImage {
+    public static func decode(_ data: Data) throws -> DecodedImage {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0 else {
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var width = properties[kCGImagePropertyPixelWidth] as? Int,
+              var height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0 else {
             throw PreprocessError.undecodable
         }
-        // A thumbnail as large as the image applies the EXIF orientation, so a
-        // phone photo arrives the way it is viewed.
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-        let pixelWidth = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
-        let pixelHeight = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let pixels = Double(width) * Double(height)
+        guard pixels <= Double(maximumPixels) else {
+            throw PreprocessError.tooLarge(width: width, height: height)
+        }
+        let reduced = pixels > Double(wholeDecodePixels)
+        let scale = reduced ? (Double(reducedDecodePixels) / pixels).squareRoot() : 1
+        // A thumbnail, even one as large as the image, applies the EXIF
+        // orientation, so a phone photo arrives the way it is viewed.
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(pixelWidth, pixelHeight, 1),
+            kCGImageSourceThumbnailMaxPixelSize: Int((Double(max(width, height)) * scale).rounded(.up)),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
                 ?? CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw PreprocessError.undecodable
         }
-        return image
-    }
-
-    public static func preprocess(image: CGImage, config: VisionTowerConfig,
-                                  limits: Limits) throws -> PreprocessedImage {
-        let size = try smartResize(height: image.height, width: image.width,
-                                   factor: config.sideFactor, limits: limits)
-        let rgba = try draw(image, width: size.width, height: size.height)
-        return patchify(rgba: rgba, width: size.width, height: size.height, config: config)
+        guard reduced else {
+            return DecodedImage(image: image, width: image.width, height: image.height)
+        }
+        // Orientations 5-8 are the rotated ones.
+        if let orientation = properties[kCGImagePropertyOrientation] as? Int, orientation >= 5 {
+            swap(&width, &height)
+        }
+        return DecodedImage(image: image, width: width, height: height)
     }
 
     /// Resample `image` to `width` x `height` RGBA8 in sRGB.
