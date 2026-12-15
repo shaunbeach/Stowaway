@@ -26,7 +26,9 @@ xcuserdata/
 *.npz
 *.pdf
 weights/
-models/
+# The repository root's only: on a case-insensitive disk an unanchored name also
+# hides a source folder such as sources/ContinuityCore/Memory.
+/models/
 # Repacked .gturbo directories (manifest.json/layout.json inside aren't caught by *.bin)
 *.gturbo/
 
@@ -56,7 +58,7 @@ Binary/
 # 72-combo harness mock (test scaffolding)
 benchmark/mock/
 # Persistent agent memory: one journal per project, user data, never committed.
-memory/
+/memory/
 models/gguf/
 
 # Agent scratch (worktrees, caches); keep git status clean
