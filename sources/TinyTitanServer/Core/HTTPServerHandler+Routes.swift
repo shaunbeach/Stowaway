@@ -168,9 +168,16 @@ extension ServerHTTPHandler {
     /// `POST /v1/models/unload` reads no body, but a browser form or text post
     /// must not reach a route that unloads the model; a bare `curl -X POST`
     /// (no content-type) still works (upstream AUD-167).
+    ///
+    /// A browser also sends a POST with no body and no content-type, from any
+    /// page and without a preflight. It marks every one with `Origin`, so a
+    /// request carrying that has to send the JSON content-type, as on every
+    /// other POST route: a page on another site cannot.
     func routeUnload(head: HTTPRequestHead, anthropic: Bool, context: ChannelHandlerContext) {
-        if let type = head.headers.first(name: "content-type")?.lowercased(), !type.isEmpty,
-           !type.hasPrefix("application/json") {
+        let type = head.headers.first(name: "content-type")?.lowercased() ?? ""
+        let fromBrowser = head.headers.contains(name: "origin")
+            || head.headers.contains(name: "sec-fetch-site")
+        if type.isEmpty ? fromBrowser : !type.hasPrefix("application/json") {
             writeUnsupportedMediaType(context, surface: anthropic ? .anthropic : .chat)
             return
         }

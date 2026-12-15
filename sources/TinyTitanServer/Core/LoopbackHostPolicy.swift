@@ -10,8 +10,9 @@ import NIOHTTP1
 /// treats this server as same-origin, and a JSON `fetch` needs no preflight --
 /// but the `Host` header still carries the page's name, so refusing any host
 /// that is not loopback closes that path. Cross-site pages that are *not*
-/// rebinding are already kept out by the JSON content-type gate and the absence
-/// of CORS, so upstream's Origin/Referer checks are not taken: they would add
+/// rebinding are already kept out by the JSON content-type gate (which the one
+/// POST route that takes no body applies to browsers, `routeUnload`) and the
+/// absence of CORS, so upstream's Origin/Referer checks are not taken: they would add
 /// little here and could refuse an app-based client that sends an Origin.
 enum LoopbackHostPolicy {
     private static let loopbackHosts: Set<String> = [

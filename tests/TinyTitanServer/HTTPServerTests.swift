@@ -747,6 +747,35 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
+    /// A page can send a POST with no body and no content-type to any address
+    /// without a preflight; the browser marks it, and that is all there is to
+    /// tell it from a bare `curl -X POST`.
+    @Test func unloadEndpointRefusesAWebPage() async throws {
+        let server = TinyTitanHTTPServer(
+            modelID: "test-model",
+            queueLimit: 1,
+            backend: ScriptedServerBackend())
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+        func status(_ headers: String) async throws -> String {
+            let descriptor = try connectedSocket(port: port)
+            defer { close(descriptor) }
+            try writeAll(socket: descriptor, text: "POST /v1/models/unload HTTP/1.1\r\n"
+                + "Host: 127.0.0.1:\(port)\r\nContent-Length: 0\r\nConnection: close\r\n\(headers)\r\n")
+            return String(try readUntil(socket: descriptor, timeoutMilliseconds: 5_000) {
+                $0.contains("\r\n\r\n")
+            }.prefix(12))
+        }
+        #expect(try await status("Origin: https://example.com\r\n") == "HTTP/1.1 415")
+        #expect(try await status("Origin: null\r\n") == "HTTP/1.1 415")
+        #expect(try await status("Sec-Fetch-Site: cross-site\r\n") == "HTTP/1.1 415")
+        #expect(try await status("Origin: https://example.com\r\nContent-Type: text/plain\r\n") == "HTTP/1.1 415")
+        // An app's web view sends the JSON content-type every other route needs.
+        #expect(try await status("Origin: tauri://localhost\r\nContent-Type: application/json\r\n") == "HTTP/1.1 200")
+        #expect(try await status("") == "HTTP/1.1 200")
+        try await server.shutdown()
+    }
+
     @Test func unloadEndpointRejectsNonPostMethods() async throws {
         let server = TinyTitanHTTPServer(
             modelID: "test-model",
