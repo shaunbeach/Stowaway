@@ -1450,7 +1450,8 @@ resolve_launch_model "$MODEL"
 
 BASE_URL="http://127.0.0.1:${PORT}/v1"
 
-# Timestamped backup, once per file per run, before anything is rewritten.
+# Keep the file as it was before this launcher first rewrote it. Later runs leave
+# that copy alone: it is the one without our changes.
 backup_once() {
   local file="$1"
   [[ -f "$file" ]] || return 0
@@ -1538,7 +1539,7 @@ EOF
 # Merge the TinyTitan provider into a JSONC settings file, keeping everything
 # else. Comments and trailing commas are tolerated on read; the file is
 # rewritten as plain JSON (Zed and OpenCode both accept that) with a backup
-# kept beside it. Each client has its own schema, so the shape is passed in:
+# kept beside it, and only when the provider's entry changes. Each client has its own schema, so the shape is passed in:
 #   zed       language_models.openai_compatible.<id> = {api_url, available_models}
 #   opencode  provider.<id> = {npm, name, options.baseURL, models}
 merge_client_config() {
@@ -1548,7 +1549,7 @@ merge_client_config() {
   TINYTITAN_MERGE_FILE="$file" TINYTITAN_MERGE_SCHEMA="$schema" TINYTITAN_MERGE_PROVIDER="$provider" \
   TINYTITAN_MERGE_MODEL="$model" TINYTITAN_MERGE_URL="$BASE_URL" TINYTITAN_MERGE_CONTEXT="$context" \
   python3 - <<'PY'
-import json, os, re, sys
+import json, os, sys, tempfile
 
 path = os.environ["TINYTITAN_MERGE_FILE"]
 schema = os.environ["TINYTITAN_MERGE_SCHEMA"]
@@ -1558,9 +1559,10 @@ base_url = os.environ["TINYTITAN_MERGE_URL"]
 context = int(os.environ["TINYTITAN_MERGE_CONTEXT"])
 
 
-def strip_comments(text):
-    """JSONC -> JSON: drop // and /* */ comments outside strings."""
+def plain_json(text):
+    """JSONC -> JSON: drop comments and trailing commas, outside strings only."""
     out, i, n, in_str, esc = [], 0, len(text), False, False
+    comma = None  # where in `out` a comma waits for the value it promises
     while i < n:
         c = text[i]
         if in_str:
@@ -1573,11 +1575,6 @@ def strip_comments(text):
                 in_str = False
             i += 1
             continue
-        if c == '"':
-            in_str = True
-            out.append(c)
-            i += 1
-            continue
         if text.startswith("//", i):
             j = text.find("\n", i)
             i = n if j == -1 else j
@@ -1586,6 +1583,13 @@ def strip_comments(text):
             j = text.find("*/", i)
             i = n if j == -1 else j + 2
             continue
+        if c in "}]" and comma is not None:
+            out[comma] = ""
+        if c == ",":
+            comma = len(out)
+        elif not c.isspace():
+            comma = None
+        in_str = c == '"'
         out.append(c)
         i += 1
     return "".join(out)
@@ -1595,7 +1599,7 @@ try:
     raw = open(path, encoding="utf-8").read()
 except FileNotFoundError:
     raw = "{}"
-text = re.sub(r",(\s*[}\]])", r"\1", strip_comments(raw))
+text = plain_json(raw)
 try:
     data = json.loads(text) if text.strip() else {}
 except json.JSONDecodeError as error:
@@ -1604,6 +1608,7 @@ except json.JSONDecodeError as error:
 if not isinstance(data, dict):
     print(f"  WARNING: {path} is not a JSON object; left untouched.", file=sys.stderr)
     sys.exit(0)
+before = json.dumps(data)
 
 
 def table(parent, key):
@@ -1649,9 +1654,21 @@ else:  # zed
     }
     table(table(data, "language_models"), "openai_compatible")[provider] = block
 
-with open(path, "w", encoding="utf-8") as handle:
-    json.dump(data, handle, indent=2)
-    handle.write("\n")
+if json.dumps(data) == before:
+    sys.exit(0)  # already set up: keep the file, comments and layout included
+# Written beside the file and moved into place, so a run stopped here leaves the
+# old settings rather than half of the new. A linked settings file stays a link.
+target = os.path.realpath(path)
+handle, temporary = tempfile.mkstemp(dir=os.path.dirname(target), prefix=".tinytitan-")
+try:
+    with os.fdopen(handle, "w", encoding="utf-8") as out:
+        json.dump(data, out, indent=2, ensure_ascii=False)
+        out.write("\n")
+    os.chmod(temporary, os.stat(target).st_mode & 0o777 if os.path.exists(target) else 0o644)
+    os.replace(temporary, target)
+except BaseException:
+    os.unlink(temporary)
+    raise
 PY
 }
 

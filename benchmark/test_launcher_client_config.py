@@ -1,0 +1,108 @@
+"""The launcher's merge into a Zed or OpenCode settings file.
+
+It rewrites a file the user owns, so what matters is what it leaves alone: the
+text inside strings, every other setting, a link, and a file that is already set
+up or that it cannot read. The shell functions are taken out of the launcher and
+run on their own; nothing is started.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import re
+import stat
+import subprocess
+import tempfile
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+LAUNCHER = (ROOT / "tools/server_launcher.sh").read_text()
+
+
+def function(name: str) -> str:
+    return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", LAUNCHER, re.S | re.M).group(0)
+
+
+class MergeClientConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(prefix="client-config-")
+        self.addCleanup(folder.cleanup)
+        self.file = pathlib.Path(folder.name) / "settings.json"
+
+    def merge(self, schema: str = "zed", model: str = "m") -> subprocess.CompletedProcess:
+        script = function("backup_once") + function("merge_client_config") + \
+            f'BASE_URL=http://127.0.0.1:8081/v1\nmerge_client_config "$1" {schema} tinytitan {model} 4096\n'
+        result = subprocess.run(["/bin/bash", "-c", script, "merge", str(self.file)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_text_inside_strings_is_untouched(self) -> None:
+        strings = {"glob": "**/{a,b,}/**", "regex": "foo[a-z,]+", "spaced": "x, ] , }",
+                   "url": "https://example.com/*not a comment*/", "quote": 'a \\" , ] // b',
+                   "accent": "é — 日本"}
+        self.file.write_text(json.dumps(strings, ensure_ascii=False))
+        for schema in ("zed", "opencode"):
+            with self.subTest(schema=schema):
+                self.merge(schema)
+                merged = json.loads(self.file.read_text())
+                self.assertEqual({key: merged[key] for key in strings}, strings)
+                self.assertIn("é — 日本", self.file.read_text())
+
+    def test_comments_and_trailing_commas_are_read(self) -> None:
+        self.file.write_text('{\n  // a note, ]\n  "list": [1, 2, /* three, */ ],\n'
+                             '  "nested": {"a": [[],], }, // end\n  "last": "x,]", \n}\n')
+        self.merge()
+        merged = json.loads(self.file.read_text())
+        self.assertEqual((merged["list"], merged["nested"], merged["last"]), ([1, 2], {"a": [[]]}, "x,]"))
+
+    def test_other_providers_stay(self) -> None:
+        self.file.write_text('{"provider": {"mine": {"name": "Mine"}}, "theme": "dark"}')
+        self.merge("opencode")
+        merged = json.loads(self.file.read_text())
+        self.assertEqual(merged["provider"]["mine"], {"name": "Mine"})
+        self.assertEqual(merged["theme"], "dark")
+        self.assertIn("m", merged["provider"]["tinytitan"]["models"])
+
+    def test_a_file_already_set_up_is_not_rewritten(self) -> None:
+        self.merge()
+        commented = "// my note\n" + self.file.read_text()
+        self.file.write_text(commented)
+        self.merge()
+        self.assertEqual(self.file.read_text(), commented)
+        self.merge(model="other")
+        self.assertIn("other", self.file.read_text())
+
+    def test_the_backup_is_the_file_before_the_first_merge(self) -> None:
+        original = '{"a": 1} // mine\n'
+        self.file.write_text(original)
+        self.merge()
+        self.merge(model="other")
+        self.assertEqual(pathlib.Path(f"{self.file}.tinytitan-backup").read_text(), original)
+
+    def test_a_file_it_cannot_read_is_left_alone(self) -> None:
+        for text in ('{"a": ', '{"a": 1,, }', "[1]"):
+            with self.subTest(text=text):
+                self.file.write_text(text)
+                self.assertIn("left untouched", self.merge().stderr)
+                self.assertEqual(self.file.read_text(), text)
+
+    def test_a_link_and_its_permissions_survive(self) -> None:
+        real = self.file.with_name("dotfiles.json")
+        real.write_text("{}")
+        real.chmod(0o600)
+        self.file.symlink_to(real)
+        self.merge()
+        self.assertTrue(self.file.is_symlink())
+        self.assertIn("tinytitan", real.read_text())
+        self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o600)
+        self.assertEqual([p.name for p in self.file.parent.glob(".tinytitan-*")], [])
+
+    def test_a_missing_file_is_made(self) -> None:
+        self.merge("opencode")
+        self.assertIn("tinytitan", json.loads(self.file.read_text())["provider"])
+
+
+if __name__ == "__main__":
+    unittest.main()
