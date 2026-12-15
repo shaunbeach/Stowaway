@@ -70,10 +70,11 @@ struct ServerTerminationSignalTests {
     }
 
     /// One Ctrl-C arrives from the terminal and again from the launcher: within
-    /// the grace the repeats are the same request, after it they force the exit.
+    /// the grace the repeats are the same request. The grace is far longer than
+    /// the test, so a slow machine cannot carry a repeat past it.
     @Test func repeatsWithinTheGraceDoNotForceExit() async {
         let exits = Mutex(0)
-        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .milliseconds(400), forceExit: {
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .seconds(3600), forceExit: {
             exits.withLock { $0 += 1 }
         })
         let waiter = Task { await signals.wait() }
@@ -84,9 +85,22 @@ struct ServerTerminationSignalTests {
             try? await Task.sleep(for: .milliseconds(20))
         }
         #expect(exits.withLock { $0 } == 0)
-        try? await Task.sleep(for: .milliseconds(500))
+        await signals.cancel()
+    }
+
+    /// Once the grace is over, a repeat is an impatient second request. The wait
+    /// is longer than the grace, and a slow machine only makes it longer.
+    @Test func aRepeatAfterTheGraceForcesExit() async {
+        let exits = Mutex(0)
+        let signals = ServerTerminationSignals([SIGUSR1], repeatGrace: .milliseconds(50), forceExit: {
+            exits.withLock { $0 += 1 }
+        })
+        let waiter = Task { await signals.wait() }
         kill(getpid(), SIGUSR1)
-        #expect(await waitForExitCount(exits, toReach: 1) == 1)
+        #expect(await waiter.value == SIGUSR1)
+        try? await Task.sleep(for: .milliseconds(100))
+        kill(getpid(), SIGUSR1)
+        #expect(await waitForExitCount(exits, toReach: 1, timeout: .seconds(30)) == 1)
         await signals.cancel()
     }
 

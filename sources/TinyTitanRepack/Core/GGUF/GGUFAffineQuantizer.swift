@@ -57,7 +57,12 @@ enum GGUFAffineQuantizer {
         codes.withUnsafeMutableBufferPointer { out in
             scales.withUnsafeMutableBufferPointer { sOut in
                 biases.withUnsafeMutableBufferPointer { bOut in
-                    let outBase = out.baseAddress!, sBase = sOut.baseAddress!, bBase = bOut.baseAddress!
+                    // Every chunk writes its own groups and only reads `values`, and
+                    // `concurrentPerform` returns before these pointers expire.
+                    nonisolated(unsafe) let values = values
+                    nonisolated(unsafe) let outBase = out.baseAddress!
+                    nonisolated(unsafe) let sBase = sOut.baseAddress!
+                    nonisolated(unsafe) let bBase = bOut.baseAddress!
                     DispatchQueue.concurrentPerform(iterations: max(1, groups / 256 + (groups % 256 == 0 ? 0 : 1))) { chunk in
                         let start = chunk * 256, end = min(groups, start + 256)
                         guard start < end else { return }

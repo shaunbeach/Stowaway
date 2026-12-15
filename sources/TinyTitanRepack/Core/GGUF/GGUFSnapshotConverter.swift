@@ -504,7 +504,10 @@ final class GGUFTensorReader {
         let failure = Mutex<(any Error)?>(nil)
         try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             try out.withUnsafeMutableBufferPointer { dst in
-                let dstBase = dst.baseAddress!
+                // Every piece reads and writes its own rows, and
+                // `concurrentPerform` returns before these pointers expire.
+                nonisolated(unsafe) let raw = raw
+                nonisolated(unsafe) let dstBase = dst.baseAddress!
                 DispatchQueue.concurrentPerform(iterations: pieces) { piece in
                     let first = piece * rowsPerPiece
                     let last = min(rows.count, first + rowsPerPiece)
