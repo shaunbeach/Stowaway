@@ -569,10 +569,32 @@ public enum ResponsesAPIMapper {
 
 // MARK: - Stored responses
 
+extension ResponsesAPIRequest.Item {
+    /// The item's text, plus a fixed charge for the item itself.
+    var approximateBytes: Int {
+        let text = [type, id, status, role, callID, name, arguments, encryptedContent, namespace]
+        return [content, output, summary].reduce(
+            text.reduce(256) { $0 + ($1?.utf8.count ?? 0) }) { $0 + ($1?.approximateBytes ?? 0) }
+    }
+}
+
+extension JSONValue {
+    /// Text and keys, plus a fixed charge per value.
+    var approximateBytes: Int {
+        switch self {
+        case .string(let text): 32 + text.utf8.count
+        case .array(let values): values.reduce(32) { $0 + $1.approximateBytes }
+        case .object(let members): members.reduce(32) { $0 + 32 + $1.key.utf8.count + $1.value.approximateBytes }
+        default: 32
+        }
+    }
+}
+
 /// Finished responses kept for `previous_response_id`, `GET`, `DELETE` and
 /// `input_items`. Bounded and in memory: this is the API's storage contract
-/// for a single-user local server, not a database. The oldest entry goes
-/// when the cap is reached.
+/// for a single-user local server, not a database. The oldest entries go when
+/// there are too many or they hold too much: a conversation with screenshots is
+/// megabytes, and every response keeps the whole of its own.
 /// unchecked-invariant: every field is guarded by `lock`.
 public final class ResponseStore: @unchecked Sendable {
     public struct Entry: Sendable {
@@ -584,6 +606,17 @@ public final class ResponseStore: @unchecked Sendable {
         /// The response's output, as the input items a follow-up carries.
         public let outputItems: [ResponsesAPIRequest.Item]
         public let created: Date
+        /// About how much memory the entry holds.
+        let bytes: Int
+
+        public init(responseJSON: Data, inputItems: [ResponsesAPIRequest.Item],
+                    outputItems: [ResponsesAPIRequest.Item], created: Date) {
+            self.responseJSON = responseJSON
+            self.inputItems = inputItems
+            self.outputItems = outputItems
+            self.created = created
+            bytes = (inputItems + outputItems).reduce(responseJSON.count) { $0 + $1.approximateBytes }
+        }
 
         /// What a request naming this response as `previous_response_id`
         /// continues from.
@@ -593,10 +626,15 @@ public final class ResponseStore: @unchecked Sendable {
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
+    private var bytes = 0
     public let capacity: Int
+    public let maximumBytes: Int
 
-    public init(capacity: Int = 256) {
+    /// 64 MiB is a few hundred long text conversations, or the last several
+    /// with images.
+    public init(capacity: Int = 256, maximumBytes: Int = 64 << 20) {
         self.capacity = capacity
+        self.maximumBytes = maximumBytes
     }
 
     public func put(id: String, entry: Entry) {
@@ -608,10 +646,13 @@ public final class ResponseStore: @unchecked Sendable {
             // opposite of "the oldest entry goes".
             if let existing = order.firstIndex(of: id) { order.remove(at: existing) }
             order.append(id)
-            entries[id] = entry
-            while order.count > capacity, let oldest = order.first {
+            bytes += entry.bytes - (entries.updateValue(entry, forKey: id)?.bytes ?? 0)
+            // The newest stays even when it is over the limit by itself: it is
+            // what the next turn's `previous_response_id` names.
+            while order.count > capacity || (bytes > maximumBytes && order.count > 1),
+                  let oldest = order.first {
                 order.removeFirst()
-                entries.removeValue(forKey: oldest)
+                bytes -= entries.removeValue(forKey: oldest)?.bytes ?? 0
             }
         }
     }
@@ -623,13 +664,15 @@ public final class ResponseStore: @unchecked Sendable {
     @discardableResult
     public func delete(_ id: String) -> Bool {
         lock.withLock {
-            guard entries.removeValue(forKey: id) != nil else { return false }
+            guard let removed = entries.removeValue(forKey: id) else { return false }
+            bytes -= removed.bytes
             order.removeAll { $0 == id }
             return true
         }
     }
 
     public var count: Int { lock.withLock { entries.count } }
+    var storedBytes: Int { lock.withLock { bytes } }
 
     /// An item of any stored conversation by its id, for `item_reference`.
     public func item(withID id: String) -> ResponsesAPIRequest.Item? {

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TinyTitan
 @testable import TinyTitanServerCore
 
 /// The stored-response store behind `previous_response_id`, `GET` and `DELETE`.
@@ -40,6 +41,42 @@ import Testing
         #expect(store.get("b") == nil,
                 "the cap dropped the re-stored entry instead of the oldest one")
         #expect(store.count == 2)
+    }
+
+    private func image(_ bytes: Int) -> ResponseStore.Entry {
+        let url = JSONValue.string(String(repeating: "A", count: bytes))
+        let part = JSONValue.object(["type": .string("input_image"), "image_url": url])
+        return ResponseStore.Entry(
+            responseJSON: Data(), inputItems: [.init(type: "message", role: "user", content: .array([part]))],
+            outputItems: [], created: Date())
+    }
+
+    @Test func theOldestGoWhenTheStoreHoldsTooMuch() {
+        let store = ResponseStore(maximumBytes: 10_000)
+        for id in ["a", "b", "c"] { store.put(id: id, entry: image(4_000)) }
+        #expect(store.get("a") == nil)
+        #expect(store.get("b") != nil && store.get("c") != nil)
+        #expect(store.storedBytes > 8_000 && store.storedBytes <= 10_000)
+    }
+
+    /// The next turn names the newest response, so it is kept whatever it holds.
+    @Test func theNewestStaysEvenWhenItIsTooLargeAlone() {
+        let store = ResponseStore(maximumBytes: 10_000)
+        store.put(id: "a", entry: image(100))
+        store.put(id: "b", entry: image(50_000))
+        #expect(store.count == 1 && store.get("b") != nil)
+        store.put(id: "c", entry: image(100))
+        #expect(store.count == 1 && store.get("c") != nil)
+        #expect(store.storedBytes < 1_000)
+    }
+
+    @Test func replacingAndDeletingGiveTheirMemoryBack() {
+        let store = ResponseStore(maximumBytes: 10_000)
+        store.put(id: "a", entry: image(5_000))
+        store.put(id: "a", entry: image(100))
+        #expect(store.storedBytes < 1_000)
+        store.delete("a")
+        #expect(store.storedBytes == 0 && store.count == 0)
     }
 
     @Test func deleteRemovesTheEntryAndItsOrderSlot() {
