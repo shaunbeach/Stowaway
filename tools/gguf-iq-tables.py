@@ -74,7 +74,7 @@ for name, (values, kind, _) in grids.items():
         lines.append("    " + ", ".join(fmt % v for v in values[i:i + 4]) + ",")
     lines.append("};")
     lines.append("")
-lines.append("constant char gguf_kvalues_iq4nl[16] = {%s};" % ", ".join(str(v) for v in kvalues))
+lines.append("constant float gguf_kvalues_iq4nl[16] = {%s};" % ", ".join(str(v) for v in kvalues))
 (ROOT / "sources/TinyTitan/Metal/Quant/gguf_iq_tables.metal").write_text("\n".join(lines) + "\n")
 
 iq3s = grids["iq3s_grid"][0]
