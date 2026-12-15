@@ -144,7 +144,7 @@ bold() {
 fail() {
   local code="$1" message="$2" fix="${3:-}" anchor resumable=false
   anchor="$(printf '%s' "$code" | tr '[:upper:]' '[:lower:]')"
-  case "$code" in ADD-NETWORK|ADD-CONVERT|ADD-CANCELLED) resumable=true ;; esac
+  case "$code" in ADD-NETWORK|ADD-CHECKSUM|ADD-CONVERT|ADD-CANCELLED) resumable=true ;; esac
   MLOG_REASON="$code: $message"
   [[ "$code" == ADD-CANCELLED ]] && MLOG_STOP_RESULT=cancelled
   if [[ -n "$LOG" && -d "$(dirname "$LOG")" ]]; then
@@ -498,11 +498,22 @@ hf_download() {  # <url> <destination> [<expected bytes> <part> <parts>]
   return $status
 }
 file_bytes() { stat -f %z "$1" 2>/dev/null || echo 0; }
+file_sha256() {
+  "$CHECK_PY" -c '
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as f:
+    for block in iter(lambda: f.read(1 << 23), b""):
+        digest.update(block)
+print(digest.hexdigest())
+' "$1"
+}
 gb1() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e9 }'; }
 
 # One line per installable file in a repository listing (JSON on stdin), the
 # smallest first: first file, total bytes, part count, quant label, why it
-# cannot be read ("-" when it can), and "path=bytes;..." for every part. A
+# cannot be read ("-" when it can), and "path=bytes=sha256;..." for every part
+# ("-" for a file the Hub gives no SHA-256 for). A
 # split set (-00001-of-00003) is one line, named by its first part. Files
 # that ride beside the model are left out: vision projectors (mmproj-), MTP
 # heads (mtp-), speculative drafts (Unsloth's dspark- and dflash-) and
@@ -524,7 +535,8 @@ for f in json.load(sys.stdin):
     size = f.get("size") or (f.get("lfs") or {}).get("size") or 0
     row = rows.setdefault(key, {"first": None, "size": 0, "parts": []})
     row["size"] += size
-    row["parts"].append("%s=%d" % (p, size))
+    sha = str((f.get("lfs") or {}).get("oid") or "").lower()
+    row["parts"].append("%s=%d=%s" % (p, size, sha if re.match(r"[0-9a-f]{64}$", sha) else "-"))
     if m is None or m.group(2) == "00001":
         row["first"] = p
 quant = re.compile(r"((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?|NVFP4|TQ\d_\d))$", re.I)
@@ -672,9 +684,28 @@ gguf_finish() {  # <name> <install dir>
   exit 0
 }
 
+# Compare a finished part with the SHA-256 the Hub lists for it. A part that
+# differs is deleted: its size is right, so a rerun would otherwise take it for
+# a finished download.
+gguf_checksum() {  # <file> <sha256 or ->
+  local actual
+  if [[ "$2" == - ]]; then
+    say "Hugging Face lists no checksum for $(basename "$1"); only its size was checked."
+    return 0
+  fi
+  say "Checking $(basename "$1") ..."
+  actual="$(file_sha256 "$1")" || fail ADD-CHECKSUM "could not read $1 to check it" \
+    "check the drive is connected, then run the same command again"
+  [[ "$actual" == "$2" ]] && return 0
+  printf 'checksum %s: expected %s, got %s\n' "$(basename "$1")" "$2" "$actual" >> "$LOG"
+  rm -f "$1" "$1.sha256"
+  fail ADD-CHECKSUM "$(basename "$1") did not match its checksum on Hugging Face and was deleted" \
+    "run the same command again; that file is downloaded from the start"
+}
+
 gguf_route() {
   local repo listing rows status f b p q w spec i n pick probe base name dest tok_dir
-  local link_file
+  local link_file commit
   link_file="$(hf_link_file "$SOURCE_ARG")"
   [[ -n "$link_file" && -z "$OPT_GGUF_FILE" ]] && OPT_GGUF_FILE="$link_file"
   repo="$(hf_repo "$SOURCE_ARG")"
@@ -691,8 +722,17 @@ gguf_route() {
 
   # --- 1. the files
   say "Listing the GGUF files in $repo ..."
-  listing="$(hf_api --max-time 60 "$HF_BASE/api/models/$repo/tree/main?recursive=true")"
+  # Everything is then read at the commit `main` is on now. Parts fetched from a
+  # moving `main` could come from two uploads.
+  listing="$(hf_api --max-time 60 "$HF_BASE/api/models/$repo")"
   status=$?
+  if (( status == 0 )); then
+    commit="$(printf '%s' "$listing" | "$CHECK_PY" -c 'import json, sys; print(json.load(sys.stdin).get("sha") or "")' 2>/dev/null)"
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail ADD-CHECK-FAILED "Hugging Face gave no commit for $repo" \
+      "run the same command again; if it keeps failing, report it with the repository name"
+    listing="$(hf_api --max-time 60 "$HF_BASE/api/models/$repo/tree/$commit?recursive=true")"
+    status=$?
+  fi
   if (( status == 22 )); then
     fail ADD-ACCESS "Hugging Face has no repository $repo that this Mac can read" \
       "check the spelling; if the page opens in a browser, the repository is gated or private (set HF_TOKEN)"
@@ -728,7 +768,7 @@ gguf_route() {
       "choose a Q2-Q8 file from the same repository"
     probe=$pick
     say "Reading the header of $(basename "${g_file[$probe]}") (a few MB, not the weights) ..."
-    gguf_header "$HF_BASE/$repo/resolve/main/${g_file[$probe]}"
+    gguf_header "$HF_BASE/$repo/resolve/$commit/${g_file[$probe]}"
     status=$?
   else
     # The smallest readable file stands in for the repository. A file of
@@ -739,7 +779,7 @@ gguf_route() {
       [[ "${g_why[$i]}" == - ]] || continue
       probe=$i tried=$((tried + 1))
       say "Reading the header of $(basename "${g_file[$i]}") (a few MB, not the weights) ..."
-      gguf_header "$HF_BASE/$repo/resolve/main/${g_file[$i]}"
+      gguf_header "$HF_BASE/$repo/resolve/$commit/${g_file[$i]}"
       status=$?
       (( status == 1 )) && ! gguf_arch_supported "$GH_ARCH" || break
       g_why[$i]="a $GH_ARCH model, not one Stowaway serves"
@@ -800,7 +840,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     # read from its header.
     local checked="" checked_experts=""
     (( pick >= 0 )) && { checked="${g_file[$pick]}"; checked_experts="$experts"; }
-    emit check "$(jstr verdict ready)$(jstr route gguf)$(jstr repo "$repo")$(jstr architecture "$arch")$(jstr base "$base")$(jstr base_note "${base_note# }")$(jstr checked_file "$checked")$(jstr experts "$checked_experts")$(jraw files "[$files]")"
+    emit check "$(jstr verdict ready)$(jstr route gguf)$(jstr repo "$repo")$(jstr revision "$commit")$(jstr architecture "$arch")$(jstr base "$base")$(jstr base_note "${base_note# }")$(jstr checked_file "$checked")$(jstr experts "$checked_experts")$(jraw files "[$files]")"
   else
     echo
     bold "GGUF repository: $repo"
@@ -848,7 +888,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   local file="${g_file[$pick]}" bytes="${g_bytes[$pick]}" parts="${g_parts[$pick]}"
   if (( pick != probe )) || [[ -z "$experts" ]]; then
     say "Reading the header of $(basename "$file") ..."
-    gguf_header "$HF_BASE/$repo/resolve/main/$file" || gguf_header_failed "$?" "$(basename "$file")"
+    gguf_header "$HF_BASE/$repo/resolve/$commit/$file" || gguf_header_failed "$?" "$(basename "$file")"
     experts="$GH_EXPERTS"
   fi
   (( JSON )) || say "  experts    ${experts//,/, }"
@@ -913,11 +953,12 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   # --- 5. confirm
   local first_local="$staging/$(basename "$file")"
   if (( JSON )); then
-    emit plan "$(jstr route gguf)$(jstr name "$name")$(jstr repo "$repo")$(jstr file "$file")$(jstr base "$base")$(jstr experts "$experts")$(jstr models_dir "$models_dir")$(jstr staging "$staging")$(jraw need_gb "$need")$(jraw free_gb "${gb:-null}")$(jraw download_gb "$(gb1 "$bytes")")$(jraw parts "$parts")$(jraw build_repack "$( (( need_build )) && echo true || echo false)")$(jraw already_installed "$( (( already )) && echo true || echo false)")"
+    emit plan "$(jstr route gguf)$(jstr name "$name")$(jstr repo "$repo")$(jstr revision "$commit")$(jstr file "$file")$(jstr base "$base")$(jstr experts "$experts")$(jstr models_dir "$models_dir")$(jstr staging "$staging")$(jraw need_gb "$need")$(jraw free_gb "${gb:-null}")$(jraw download_gb "$(gb1 "$bytes")")$(jraw parts "$parts")$(jraw build_repack "$( (( need_build )) && echo true || echo false)")$(jraw already_installed "$( (( already )) && echo true || echo false)")"
   else
     echo
     bold "Ready to add $(basename "$file")"
     say "  from        $repo"
+    say "  commit      $commit"
     say "  model       $(gguf_arch_label "$arch"), experts ${experts//,/, }"
     say "  tokenizer   $base"
     say "  name        $name"
@@ -929,7 +970,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     echo
   fi
   if (( DRY_RUN )); then
-    local commands=("curl -fL -C - -o $first_local $HF_BASE/$repo/resolve/main/$file"
+    local commands=("curl -fL -C - -o $first_local $HF_BASE/$repo/resolve/$commit/$file"
                     "$REPACK --input-gguf $first_local --config-dir $staging/config --model-id $name --output $dest")
     if (( JSON )); then
       emit dry_run "$(jraw commands "$(json_arr ${commands[@]+"${commands[@]}"})")"
@@ -953,7 +994,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   LOG="$staging/add-model.log"
   say "Logging to $LOG"
   caffeinate -i -w $$ >/dev/null 2>&1 &
-  mlog_begin add "route=gguf" "repo=$repo" "gguf_file=$file" "base=$base" "name=$name" \
+  mlog_begin add "route=gguf" "repo=$repo" "revision=$commit" "gguf_file=$file" "base=$base" "name=$name" \
     "to=$models_dir" ${disk_label:+"location=$disk_label"} "staging=$staging"
 
   if (( need_build )); then
@@ -979,29 +1020,41 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
       esac
     fi
   done
-  local part_spec part_path part_bytes k=0 local_path
+  local part_spec part_path part_bytes part_sha k=0 local_path
   local IFS_SAVE="$IFS"
   IFS=';'
   local part_list=(${g_spec[$pick]})
   IFS="$IFS_SAVE"
   for part_spec in ${part_list[@]+"${part_list[@]}"}; do
     k=$((k + 1))
+    part_sha="${part_spec##*=}"; part_spec="${part_spec%=*}"
     part_path="${part_spec%=*}"
     part_bytes="${part_spec##*=}"
     local_path="$staging/$(basename "$part_path")"
+    # What an earlier run left is only worth resuming if it was a download of
+    # this same file: the repository may have replaced it since. A partial from
+    # before this note was kept has none, and the check below decides.
+    if [[ -f "$local_path.sha256" && "$(cat "$local_path.sha256")" != "$part_sha" ]] \
+       || [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" -gt "$part_bytes" ]]; then
+      say "$(basename "$part_path") has changed on Hugging Face since the last run; starting it again."
+      rm -f "$local_path"
+    fi
+    printf '%s\n' "$part_sha" > "$local_path.sha256"
     if [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" == "$part_bytes" ]]; then
       say "Already downloaded: $(basename "$part_path")"
+      gguf_checksum "$local_path" "$part_sha"
       continue
     fi
     bold "Downloading $(basename "$part_path")$( (( parts > 1 )) && echo " ($k of $parts)") -- $(gb1 "$part_bytes") GB"
     printf 'download %s\n' "$part_path" >> "$LOG"
-    hf_download "$HF_BASE/$repo/resolve/main/$part_path" "$local_path" "$part_bytes" "$k" "$parts" \
+    hf_download "$HF_BASE/$repo/resolve/$commit/$part_path" "$local_path" "$part_bytes" "$k" "$parts" \
       || fail ADD-NETWORK "the download of $(basename "$part_path") stopped" \
         "run the same command again; the download resumes where it stopped"
     if [[ "$part_bytes" -gt 0 && "$(file_bytes "$local_path")" != "$part_bytes" ]]; then
       fail ADD-NETWORK "$(basename "$part_path") is $(file_bytes "$local_path") bytes, not $part_bytes" \
         "run the same command again; the download resumes where it stopped"
     fi
+    gguf_checksum "$local_path" "$part_sha"
   done
   phase download done
 

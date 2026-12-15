@@ -313,6 +313,20 @@ unreliable connection, run it when the connection is steady. The
 
 Resumable: yes, from the first shard.
 
+### ADD-CHECKSUM
+
+**What happened:** (GGUF route) a downloaded part has the right size but not the
+SHA-256 Hugging Face lists for it. The part has been deleted.
+
+**Why:** the download was damaged, or a partial file left by an older run came
+from an earlier upload of the same file.
+
+**Fix:** run the same command again. Parts that passed are kept, and the deleted
+one is downloaded from the start. If the message says the file could not be
+read, check that the drive is connected first.
+
+Resumable.
+
 ### ADD-INSTALL
 
 **What happened:** `TinyTitanRepack` could not turn the converted snapshot
@@ -326,7 +340,7 @@ a rerun retries only the install, without downloading again. If the log says
 the snapshot itself is inconsistent, delete `add-model-staging/<name>` and run
 again. That downloads everything again, because the source shards were
 deleted as they were converted. On the GGUF route the download is kept too,
-and a rerun checks each part's size and goes straight to the install.
+and a rerun checks each part's size and checksum and goes straight to the install.
 
 ### ADD-VERIFY
 
@@ -362,9 +376,9 @@ nothing else. Every object has an `"event"` field:
 | `message` | `text` | progress text that would otherwise go to the terminal |
 | `location` | `label`, `path`, `free_gb`, `start`, `named` | `--list-locations`, one per drive (`named: false` is a volume that would get a new folder; pass its `path` to `--to`) |
 | `check` | `verdict`, `repo`, `revision`, `model_id`, `download_gb`, `template`, `reasons[]`, `notes[]` | after the compatibility check |
-| `check` (GGUF) | `verdict`, `route` (`gguf`), `repo`, `architecture`, `base`, `base_note`, `checked_file` and `experts` (with `--gguf-file`), `files[]` (`file`, `quant`, `size_gb`, `parts`, `supported`, `reason`, `installed`, `name`, `need_gb`) | after listing a GGUF repository and reading a header |
+| `check` (GGUF) | `verdict`, `route` (`gguf`), `repo`, `revision`, `architecture`, `base`, `base_note`, `checked_file` and `experts` (with `--gguf-file`), `files[]` (`file`, `quant`, `size_gb`, `parts`, `supported`, `reason`, `installed`, `name`, `need_gb`) | after listing a GGUF repository and reading a header |
 | `plan` | `name`, `repo`, `revision`, `bits[]`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `create_venv`, `build_repack` | before anything is written |
-| `plan` (GGUF) | `route` (`gguf`), `name`, `repo`, `file`, `base`, `experts`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `parts`, `build_repack`, `already_installed` | before anything is written |
+| `plan` (GGUF) | `route` (`gguf`), `name`, `repo`, `revision`, `file`, `base`, `experts`, `models_dir`, `staging`, `need_gb`, `free_gb`, `download_gb`, `parts`, `build_repack`, `already_installed` | before anything is written |
 | `dry_run` | `commands[]` | `--dry-run`, last event |
 | `phase` | `phase` (`venv`, `build`, `download`, `install`, `cleanup`), `state` (`start`, `done`, `skip`), `bits` for `install` | each step |
 | `shard` | `done`, `total`, `name` | each source shard the converter finishes |

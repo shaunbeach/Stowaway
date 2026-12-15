@@ -12,6 +12,7 @@ download, and the switch from a repository with no checkpoint to its GGUFs.
 """
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import os
@@ -31,6 +32,7 @@ BASH = "/bin/bash"
 
 REPO = "unsloth/Inkling-2-Mini-GGUF"
 BASE = "example/Inkling-2-Mini"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"   # what `main` is on
 
 # file name -> bytes served; sizes in the listing come from these.
 FILES = {
@@ -70,6 +72,10 @@ echo "installed $out"
 class FakeHub(http.server.BaseHTTPRequestHandler):
     card: dict = {"cardData": {"base_model": BASE}}
     files: dict = FILES
+    commit: str | None = COMMIT
+    checksums = True
+    damaged: set = set()      # names served with the right size and wrong bytes
+    requested: list = []
     base_files = {"config.json": b"{}", "tokenizer.json": b"{}", "tokenizer_config.json": b"{}"}
 
     def log_message(self, *args) -> None:  # quiet
@@ -77,15 +83,24 @@ class FakeHub(http.server.BaseHTTPRequestHandler):
 
     def body(self) -> bytes | None:
         path = urllib.parse.urlparse(self.path).path
-        if path == f"/api/models/{REPO}/tree/main" or path == "/api/models/example/Ckpt/tree/main":
+        self.requested.append(path)
+        if path in (f"/api/models/{REPO}/tree/main", "/api/models/example/Ckpt/tree/main",
+                    f"/api/models/{REPO}/tree/{COMMIT}", f"/api/models/example/Ckpt/tree/{COMMIT}"):
             listing = [{"type": "file", "path": p, "size": len(b)} for p, b in self.files.items()]
+            for entry in listing if self.checksums else ():
+                digest = hashlib.sha256(self.files[entry["path"]]).hexdigest()
+                entry["lfs"] = {"oid": digest, "size": entry["size"]}
             listing.append({"type": "file", "path": "README.md", "size": 10})
             return json.dumps(listing).encode()
         if path == f"/api/models/{REPO}":
-            return json.dumps(self.card).encode()
-        prefix = f"/{REPO}/resolve/main/"
+            return json.dumps({"sha": self.commit, **self.card}).encode()
+        if path == "/api/models/example/Ckpt":
+            return json.dumps({"sha": self.commit}).encode()
+        # Only the pinned commit: a file asked for at `main` is not found.
+        prefix = f"/{REPO}/resolve/{COMMIT}/"
         if path.startswith(prefix):
-            return self.files.get(path[len(prefix):])
+            data = self.files.get(path[len(prefix):])
+            return data and (b"?" * len(data) if path[len(prefix):] in self.damaged else data)
         prefix = f"/{BASE}/resolve/main/"
         if path.startswith(prefix):
             return self.base_files.get(path[len(prefix):])
@@ -135,6 +150,8 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def setUp(self) -> None:
         FakeHub.card = {"cardData": {"base_model": BASE}}
+        FakeHub.commit, FakeHub.checksums, FakeHub.damaged = COMMIT, True, set()
+        FakeHub.requested = []
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="add-gguf-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.internal = self.tmp / "internal" / "models"
@@ -377,6 +394,71 @@ class AddModelGGUFTests(unittest.TestCase):
         start, end = self.entries()
         self.assertEqual((end["op"], end["result"]), (start["op"], "failed"))
         self.assertTrue(end["reason"].startswith("ADD-INSTALL: "), end)
+
+    # --- one commit, and the right bytes --------------------------------------
+
+    UNSLOTH = "Inkling-2-Mini-UD-Q4_K_XL.gguf"
+
+    def staged(self, name: str = UNSLOTH) -> pathlib.Path:
+        folder = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl"
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / name
+
+    def test_everything_is_read_at_one_commit(self) -> None:
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-Q8_0-00001-of-00002.gguf", "--to", "t7")
+        for kind in ("check", "plan"):
+            self.assertEqual(next(e for e in events if e["event"] == kind)["revision"], COMMIT)
+        self.assertEqual(self.entries()[0]["revision"], COMMIT)
+        fetched = [p for p in FakeHub.requested if REPO in p and p != f"/api/models/{REPO}"]
+        self.assertGreaterEqual(len(fetched), 3)
+        self.assertEqual([p for p in fetched if COMMIT not in p], [])
+
+    def test_no_commit_is_an_error(self) -> None:
+        FakeHub.commit = None
+        self.assert_code(self.run_tool(REPO, "--progress", "json", "--check-only", ok=False),
+                         "ADD-CHECK-FAILED")
+
+    def test_wrong_bytes_of_the_right_size_are_refused_and_fetched_again(self) -> None:
+        FakeHub.damaged = {self.UNSLOTH}
+        arguments = ("--yes", "--gguf-file", self.UNSLOTH, "--to", "t7")
+        result = self.run_tool(REPO, "--progress", "json", *arguments, ok=False)
+        self.assert_code(result, "ADD-CHECKSUM")
+        self.assertTrue(next(e for e in self.events(result) if e["event"] == "error")["resumable"])
+        self.assertFalse(self.repack_log.exists(), "a damaged download was installed")
+        self.assertFalse(self.staged().exists())
+        FakeHub.damaged = set()
+        self.assertEqual(self.json_run(*arguments)[-1]["event"], "done")
+
+    def test_a_finished_file_from_an_earlier_run_is_checked_too(self) -> None:
+        self.staged().write_bytes(b"x" * 400)
+        self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file", self.UNSLOTH,
+                                       "--to", "t7", ok=False), "ADD-CHECKSUM")
+
+    def test_a_partial_of_the_same_file_resumes(self) -> None:
+        self.staged().write_bytes(b"g" * 150)
+        self.staged(self.UNSLOTH + ".sha256").write_text(
+            hashlib.sha256(FILES[self.UNSLOTH]).hexdigest() + "\n")
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging").stdout
+        self.assertNotIn("has changed", out)
+        self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
+
+    def test_a_partial_of_a_replaced_file_starts_again(self) -> None:
+        # Resumed, it would be half of one upload and half of another.
+        self.staged().write_bytes(b"x" * 150)
+        self.staged(self.UNSLOTH + ".sha256").write_text("0" * 64 + "\n")
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging").stdout
+        self.assertIn("has changed on Hugging Face", out)
+        self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
+
+    def test_a_longer_leftover_starts_again(self) -> None:
+        self.staged().write_bytes(b"x" * 900)
+        self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging")
+        self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
+
+    def test_a_file_without_a_checksum_still_installs(self) -> None:
+        FakeHub.checksums = False
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7").stdout
+        self.assertIn("lists no checksum", out)
 
     # --- the model history ----------------------------------------------------
 
