@@ -199,9 +199,9 @@ install_one() {
         # --resume is refused when there is nothing to resume; pass it only
         # when a previous attempt left its state behind.
         if [[ -f "$MODELS/$dir.resume.json" ]]; then
-          "$BIN" --model "$name" --output "$MODELS/$dir" --resume
+          "$BIN" --model "$name" --output "$MODELS/$dir" --resume || return 1
         else
-          "$BIN" --model "$name" --output "$MODELS/$dir"
+          "$BIN" --model "$name" --output "$MODELS/$dir" || return 1
         fi
         ;;
       convert)
@@ -237,7 +237,7 @@ install_one() {
         fi
         echo "installing $name -> models/$dir"
         "$BIN" --input-snapshot ".build/qwen38-affine-${width}bit" \
-            --model-id qwen3.8-flash-next ${share_arg:+"$share_arg"} --output "$MODELS/$dir"
+            --model-id qwen3.8-flash-next ${share_arg:+"$share_arg"} --output "$MODELS/$dir" || return 1
         ;;
       convert_groot65)
         [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
@@ -276,7 +276,7 @@ install_one() {
         fi
         echo "installing $name -> $MODELS/$dir"
         "$BIN" --input-snapshot "$staging_dir/groot65-affine-${width}bit" \
-            --model-id groot-65b-a6b ${share_arg:+"$share_arg"} --output "$MODELS/$dir"
+            --model-id groot-65b-a6b ${share_arg:+"$share_arg"} --output "$MODELS/$dir" || return 1
         ;;
       convert_qwen38_mtp)
         # The draft head's 31 tensors, range-fetched from Qwen's original by
@@ -289,7 +289,7 @@ install_one() {
         fi
         echo "installing $name -> models/$dir"
         "$BIN" --input-snapshot .build/qwen38-mtp-affine --draft-head \
-            --model-id qwen3.8-flash-next-4bit --output "$MODELS/$dir"
+            --model-id qwen3.8-flash-next-4bit --output "$MODELS/$dir" || return 1
         ;;
       convert_qwen36_mtp)
         # Qwen3.6's draft head: 19 tensors of the `mtp.*` namespace in two
@@ -302,7 +302,7 @@ install_one() {
         fi
         echo "installing $name -> models/$dir"
         "$BIN" --input-snapshot .build/qwen36-mtp-affine \
-            --model-id qwen3.6-35b-a3b-mtp-4bit --output "$MODELS/$dir"
+            --model-id qwen3.6-35b-a3b-mtp-4bit --output "$MODELS/$dir" || return 1
         ;;
       convert_qwen35moe)
         # Qwen's own bf16 release, quantized one shard at a time by
@@ -338,7 +338,7 @@ install_one() {
         fi
         echo "installing $name -> models/$dir"
         "$BIN" --input-snapshot "$snap" \
-            --model-id "$model_id" --output "$MODELS/$dir"
+            --model-id "$model_id" --output "$MODELS/$dir" || return 1
         ;;
       prepare_ornith_mtp)
         # Ornith's draft head lives in shard 16 of its original checkpoint;
@@ -367,7 +367,7 @@ install_one() {
         fi
         echo "installing $name -> models/$dir"
         "$BIN" --input-snapshot .build/ornith-mtp-affine \
-            --model-id ornith-1.5-35b-a3b-mtp-4bit --output "$MODELS/$dir"
+            --model-id ornith-1.5-35b-a3b-mtp-4bit --output "$MODELS/$dir" || return 1
         ;;
       convert_qwen35)
         # The dense Qwen 3.5 models, from Qwen's own bf16 release. One
@@ -479,6 +479,21 @@ install_both() {
   return 2
 }
 
+# Every model at one width. A failure does not stop the rest, but it is named at
+# the end and it is the exit status.
+install_all() {
+  local want_width="$1" row model bits failed=""
+  for row in "${CATALOGUE[@]+"${CATALOGUE[@]}"}"; do
+    IFS='|' read -r model _ bits _ <<<"$row"
+    [[ "$bits" == "$want_width" ]] || continue
+    install_one "$model" || failed="$failed $model"
+  done
+  if [[ -n "$failed" ]]; then
+    echo "not installed:$failed" >&2
+    return 1
+  fi
+}
+
 # The one question an install has to ask.
 #
 # The model is the only real choice a person makes — everything else about
@@ -528,10 +543,8 @@ case "${1:-}" in
                    exit 2
                  fi
                  choose_model ;;
-  --all-4bit)    for row in "${CATALOGUE[@]+"${CATALOGUE[@]}"}"; do IFS='|' read -r n _ w _ <<<"$row"
-                   [[ "$w" == 4 ]] && install_one "$n"; done ;;
-  --all-8bit)    for row in "${CATALOGUE[@]+"${CATALOGUE[@]}"}"; do IFS='|' read -r n _ w _ <<<"$row"
-                   [[ "$w" == 8 ]] && install_one "$n"; done ;;
+  --all-4bit)    install_all 4 ;;
+  --all-8bit)    install_all 8 ;;
   # `both` installs a model's 4-bit and 8-bit builds from ONE download. The
   # MoE checkpoints convert both widths in a single pass, so asking for them
   # one at a time would fetch the same ~70 GB twice; this is the cheap way and
