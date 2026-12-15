@@ -3,9 +3,18 @@ import Foundation
 import Metal
 @testable import TinyTitan
 
+/// Whether Metal itself makes a residency set here; the virtual GPU of GitHub's
+/// runners does not, and the engine then runs without one. Asked of Metal and
+/// not of `ExpertSlotResidencySet`, so a fault in ours still fails the suite.
+private let residencySetsAvailable: Bool = {
+    guard let device = MTLCreateSystemDefaultDevice() else { return false }
+    return (try? device.makeResidencySet(descriptor: MTLResidencySetDescriptor())) != nil
+}()
+
 /// The slot residency set belongs to one model: runners attach and detach it,
 /// the last detach takes it off the queue, and dropping it frees the slots.
-@Suite("Expert slot residency set")
+@Suite("Expert slot residency set",
+       .enabled(if: residencySetsAvailable, "Requires a GPU that makes residency sets"))
 struct ExpertSlotResidencySetTests {
     /// unchecked-invariant: written once by a Metal deallocator, read after.
     final class Flag: @unchecked Sendable { var freed = false }
