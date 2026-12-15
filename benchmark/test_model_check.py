@@ -17,11 +17,13 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import model_check as mc  # noqa: E402
+import shard_names  # noqa: E402
 
 try:
     import prepare_agentworld as converter
@@ -104,6 +106,47 @@ class ParseSourceTests(unittest.TestCase):
         self.assertEqual(mc.suggest_model_id("someone/Model_Name-8bit"), "model-name")
         # A fine-tune republished under a shipped name must not shadow the install.
         self.assertEqual(mc.suggest_model_id("mirror/Qwen3.6-35B-A3B"), "mirror-qwen3.6-35b-a3b")
+
+
+# Names a repository could list to reach outside the converter's work folder.
+HOSTILE_SHARDS = ("../../victim.txt", "../model.safetensors", "/tmp/model.safetensors",
+                  "sub/model.safetensors", "..", "", ".hidden.safetensors",
+                  "-o.safetensors", "model.safetensors\n", "model.bin", None, 7, ["a"])
+
+
+class ShardNameTests(unittest.TestCase):
+    def test_published_names_pass(self) -> None:
+        for name in ("model.safetensors", "model-00001-of-00131.safetensors",
+                     "model-mtp.safetensors", "outside.safetensors",
+                     "model.safetensors-00001-of-00014.safetensors"):
+            with self.subTest(name=name):
+                good = {"weight_map": {"a": name}}
+                self.assertIs(shard_names.checked_index(good), good)
+
+    def test_anything_but_a_plain_file_name_is_refused(self) -> None:
+        for name in HOSTILE_SHARDS:
+            with self.subTest(name=name), self.assertRaises(SystemExit) as caught:
+                shard_names.checked_index({"weight_map": {"ok": "model.safetensors", "a": name}})
+            self.assertIn(repr(name), str(caught.exception))
+
+    def test_the_checker_blocks_such_a_repo(self) -> None:
+        for name in HOSTILE_SHARDS:
+            with self.subTest(name=name):
+                hostile = index()
+                hostile["weight_map"]["lm_head.weight"] = name
+                report = classify(index=hostile)
+                self.assertEqual(report.verdict, "blocked")
+                self.assertIn("not plain .safetensors", report.reasons[0])
+
+    @staticmethod
+    def converters() -> list[str]:
+        return ["agentworld", "qwen35", "qwen38", "gemma", "maxwell"]
+
+    def test_no_converter_reads_an_index_unchecked(self) -> None:
+        for name in self.converters():
+            with self.subTest(name=name):
+                source = (ROOT / "tools" / f"prepare_{name}.py").read_text()
+                self.assertIn("checked_index(", source.split("import checked_index", 1)[1])
 
 
 class ClassifyTests(unittest.TestCase):
@@ -239,6 +282,28 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(kind_for(RuntimeError("HTTP 500")), "error_kind=network")
         self.assertEqual(kind_for(TimeoutError("timed out")), "error_kind=network")
         self.assertEqual(kind_for(json_module.JSONDecodeError("x", "", 0)), "error_kind=network")
+
+
+@unittest.skipIf(converter is None, f"prepare_agentworld unavailable: {IMPORT_ERROR}")
+class HostileIndexTests(unittest.TestCase):
+    def test_a_shard_outside_the_work_folder_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            victim = root / "victim.txt"
+            victim.write_bytes(b"x" * 5000)
+            hostile = index()
+            hostile["weight_map"]["lm_head.weight"] = "../../victim.txt"
+            fetched = {"config.json": config(), "model.safetensors.index.json": hostile}
+            argv = ["prepare_agentworld.py", "--output", str(root / "out"),
+                    "--work", str(root / "a" / "work")]
+            with mock.patch.object(sys, "argv", argv), \
+                 mock.patch.object(converter, "fetch_json", side_effect=fetched.__getitem__), \
+                 mock.patch.object(converter, "download") as download, \
+                 self.assertRaises(SystemExit) as caught:
+                converter.main()
+            self.assertIn("../../victim.txt", str(caught.exception))
+            download.assert_not_called()
+            self.assertEqual(victim.read_bytes(), b"x" * 5000)
 
 
 @unittest.skipIf(converter is None, f"prepare_agentworld unavailable: {IMPORT_ERROR}")

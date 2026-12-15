@@ -84,6 +84,10 @@ from pathlib import Path
 from queue import Queue
 from typing import NamedTuple
 
+# Beside this file. Other tools load converters by path, without `tools` on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_names import checked_index  # noqa: E402
+
 try:
     import ml_dtypes
     import numpy as np
@@ -732,7 +736,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(
             f"unexpected geometry for {args.size}: "
             f"{text.get('num_hidden_layers')} layers of {text.get('hidden_size')}")
-    index = fetch_json("model.safetensors.index.json")
+    index = checked_index(fetch_json("model.safetensors.index.json"))
     shards = sorted({s for n, s in index["weight_map"].items() if not skipped(n)})
     headers = {shard: remote_header(shard) for shard in shards}
     order = {shard: [n for n in in_file_order(headers[shard][0]) if not skipped(n)]

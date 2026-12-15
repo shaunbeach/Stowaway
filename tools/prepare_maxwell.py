@@ -41,6 +41,10 @@ import time
 from pathlib import Path
 from typing import Any
 
+# Beside this file. Other tools load converters by path, without `tools` on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_names import checked_index  # noqa: E402
+
 try:
     import ml_dtypes
     import numpy as np
@@ -297,7 +301,7 @@ def prepare_maxwell(
         print(f"Fetching index from {index_url}...")
         download_file(index_url, index_dest)
 
-    index_data = json.loads(index_dest.read_text())
+    index_data = checked_index(json.loads(index_dest.read_text()))
     weight_map: dict[str, str] = index_data["weight_map"]
     all_shards = sorted(set(weight_map.values()))
     print(f"Total source tensors in index: {len(weight_map)}")

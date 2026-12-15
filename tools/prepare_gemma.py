@@ -32,6 +32,10 @@ import sys
 import time
 from pathlib import Path
 
+# Beside this file. Other tools load converters by path, without `tools` on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_names import checked_index  # noqa: E402
+
 try:
     import torch
     from huggingface_hub import hf_hub_download
@@ -152,7 +156,7 @@ def download_repo(repo_id: str, staging_dir: Path, revision: str | None = None) 
     if target_index.exists():
         try:
             idx = json.loads(target_index.read_text())
-            wm = idx.get("weight_map", {})
+            wm = checked_index(idx).get("weight_map", {})
             shard_files = sorted(set(wm.values()))
         except Exception:
             pass
@@ -262,7 +266,8 @@ def convert_model(staging_dir: Path, output_dir: Path, model_id: str = REPO_ID) 
     tokenizer_dir = output_dir / "tokenizer"
     tokenizer_dir.mkdir(parents=True, exist_ok=True)
 
-    index_data = json.loads((staging_dir / "model.safetensors.index.json").read_text())
+    index_data = checked_index(json.loads(
+        (staging_dir / "model.safetensors.index.json").read_text()))
     weight_map = index_data["weight_map"]
     reader = ShardReader(staging_dir, weight_map)
 

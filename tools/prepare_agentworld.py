@@ -46,6 +46,10 @@ from functools import lru_cache
 from pathlib import Path
 from queue import Queue
 
+# Beside this file. Other tools load converters by path, without `tools` on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_names import checked_index  # noqa: E402
+
 try:
     import ml_dtypes
     import numpy as np
@@ -979,7 +983,7 @@ def main() -> int:
     HEAD_BITS = args.head_bits
 
     config = text_model_config(fetch_json("config.json"))
-    index = fetch_json("model.safetensors.index.json")
+    index = checked_index(fetch_json("model.safetensors.index.json"))
     widths = sorted(set(args.bits))
     if args.plan:
         for width in widths:

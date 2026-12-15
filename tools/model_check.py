@@ -36,6 +36,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
+from shard_names import bad_shard_names
+
 HF = "https://huggingface.co"
 
 # The Qwen 3.6 base every `ready` checkpoint shares geometry with; its template
@@ -249,6 +251,13 @@ def classify(repo: str, api: dict, config: dict, index: dict | None,
     blockers = report.reasons
 
     model_type = str(config.get("model_type") or "")
+    bad = bad_shard_names(index)
+    if bad:
+        report.model_type = model_type
+        report.verdict = "blocked"
+        blockers.append(f"the index names {len(bad)} shard(s) that are not plain .safetensors "
+                        f"file names, e.g. {bad[0]}")
+        return report
     archs = config.get("architectures") or []
     is_gemma4 = (
         model_type in ("gemma4", "gemma4_text")

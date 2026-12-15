@@ -54,6 +54,10 @@ import time
 from pathlib import Path
 from queue import Queue
 
+# Beside this file. Other tools load converters by path, without `tools` on sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_names import checked_index  # noqa: E402
+
 try:
     import ml_dtypes
     import numpy as np
@@ -1141,7 +1145,7 @@ def main() -> int:
             ["curl", "-sfL", "--max-time", "60", raw_url(remote)],
             capture_output=True, check=True).stdout)
 
-    index = fetch_json(args.index, "model.safetensors.index.json")
+    index = checked_index(fetch_json(args.index, "model.safetensors.index.json"))
     if args.rewrite_config:
         snap = args.rewrite_config
         names = json.loads((snap / "model.safetensors.index.json").read_text())["weight_map"]
