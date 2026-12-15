@@ -556,6 +556,50 @@ document, output identical; under HotRod 0.05 they gain nothing, and code was
 (65 MiB each), but the rungs above 96 are 112 (needs 1.02 GiB) and nothing in
 between; a 104 rung would be needed, and was not tried.
 
+## Expert decode: four values at a time (2026-12-15)
+
+The GGUF expert kernels read their blocks at 55-68 GB/s where a kernel that
+only reads the same bytes gets about 100. The time went into unpacking: one
+shift, mask and integer-to-float conversion per weight. `gguf_scale_bytes16`
+(`gguf_blocks.metal`) masks four packed values in one word and reinterprets
+two bytes of it at a time as a `half2`: an integer n below 1024 read as fp16
+bits is exactly n * 2^-24, and the 2^24 goes into the block's scale. It serves
+Q4_K, Q5_K and Q6_K, in decode and prefill; IQ4_XS instead reads its value
+table as floats.
+
+Output is unchanged: against the old shaders on real UD-Q4_K_M experts, all
+1.0e9 decoded weights are equal (some Q6_K zeros change sign) and 0 of 737,280
+kernel outputs differ; the qwen4-4, ornith-4 and qwen36-4 goldens are
+byte-identical.
+
+Expert GPU time a token: 10.20 -> 6.80 ms in a saturated kernel benchmark, and
+13.2 -> 9.8 ms in the engine (warm document, `TINYTITAN_KERNEL_STATS=1
+TINYTITAN_KERNEL_SPLIT=1`, one run each). Decode, old and new shaders under the
+same binary, `--ram-budget 11.2G --no-mmproj`, no prompt-cache RAM, 88 slots,
+75 s cool-down, medians:
+
+| HotRod | request | old tok/s | new tok/s | |
+|---|---|---|---|---|
+| 0.04, elastic slots (4 rounds) | cold | 15.09 | 15.53 | +2.9% |
+| | warm | 16.96 | 18.20 | +7.3% |
+| | code | 13.01 | 13.76 | +5.8% |
+| off (2 rounds) | cold | 10.52 | 10.54 | +0.1% |
+| | warm | 13.08 | 13.61 | +4.0% |
+| | code | 6.20 | 6.34 | +2.1% |
+
+Prefill is 0.5-2.3% faster. With HotRod off the texts are identical across all
+runs. In the single kernel-stats pair the new build's code prompt was 7.7%
+slower: kernels this change does not touch ran 14-35% slower in that run, so
+the GPU was clocked lower.
+
+**The 8-bit kernels have no such gap.** The same unpacking in
+`dequant_int8_gemv_vec` at Qwen4's shapes is bit-identical and saves nothing
+(23.26 -> 23.18 ms summed over a token's calls): they already run at 88-96 GB/s
+against 92-98 for reading alone. Also tried on the expert kernels without
+gain: 4-32 rows per simdgroup, and factoring the scales out of the sum (which
+changes rounding too). Benchmarks and logs:
+`stowaway-bench/gguf-fast-decode-2026-12-15`.
+
 ## HotRod: protecting rank 1, and the stand-in's weight (2026-12-06)
 
 The reviewer's worst-1% examples (a near-certain digit or identifier replaced)
