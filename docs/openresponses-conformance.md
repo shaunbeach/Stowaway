@@ -96,7 +96,7 @@ object — resolved from the same `GenerationConfig` the sampler is handed, whil
 the request-side fields stay nil so the served model's profile still supplies
 them (audit C11). The remaining 10 are the two absent optional surfaces —
 `/v1/responses/compact`, which is being built
-([below](#the-two-missing-features-judged-on-merit)), and the WebSocket transport,
+([below](#what-was-missing-and-where-it-stands)), and the WebSocket transport,
 out of scope by decision — plus the deliberate text-only limit; none is a schema
 or object-shape defect.
 

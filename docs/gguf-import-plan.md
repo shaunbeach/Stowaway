@@ -21,7 +21,7 @@ one contiguous read per expert, and removes the staging copy. Running GGUFs
 as-is (upstream's route) would need three reads per expert and a separate
 decoder of about 37,000 lines.
 
-## Status (2026-11-28)
+## Status (2026-12-15)
 
 | Phase | State |
 |---|---|
@@ -31,9 +31,10 @@ decoder of about 37,000 lines.
 | D. Importer (`qwen35moe`), `tools/add_gguf.sh`, `tools/gguf_check.py` | Done |
 | E. First install (bartowski Qwen 3.6 Q3_K_M), KLD against Q8 | Done |
 | F. IQ and legacy formats, per-layer stride (Unsloth UD files) | Done |
-| G. Qwen3.8 (`qwen4exp`) | Name map verified; install not started (see Open) |
+| G. Qwen4 35B-A3B (`qwen4exp`), its n-gram table kept as shipped | Done (2026-12-03); in `add_model.sh` since 2026-12-14. Results in [qwen4.md](qwen4.md) |
 | H. Inkling 2 Mini (`inkling2_loop`), GGUF NVFP4 | Done (2026-11-29) |
 | I. Gemma 4 26B-A4B (`gemma4`) | Done (2026-11-30) |
+| J. Qwen3.8-Flash-Next 125B (`qwen4exp`) | Name map verified; not installed or tested from a GGUF (see Open) |
 
 ### What each part is
 
@@ -53,7 +54,8 @@ decoder of about 37,000 lines.
   `moe.metal`, function constant 122 in `prefill.metal`): every scale in
   these formats covers a multiple of sixteen values, so both the decode GEMV
   (one sixteen-value chunk per lane per step) and the prefill tile loader (one
-  chunk per thread) decode chunks. Seventeen formats: Q3_K, Q4_K, Q5_K, Q6_K,
+  chunk per thread) decode chunks. Seventeen formats at first (IQ1_S, IQ1_M
+  and NVFP4 followed): Q3_K, Q4_K, Q5_K, Q6_K,
   Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q2_0, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S,
   IQ4_NL, IQ4_XS. The IQ grids are constant tables generated from gguf-py
   (`tools/gguf-iq-tables.py`, which also checks the CPU decoders' copies).
@@ -217,7 +219,8 @@ Files: `<external drive>/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's dr
 
 ## Open
 
-- **Qwen3.8 (`qwen4exp`).** Every tensor of Unsloth's files maps to the
+- **Qwen3.8-Flash-Next (`qwen4exp`).** Written before Qwen4's import, which
+  has since added IQ4_NL n-gram tables. Every tensor of Unsloth's files maps to the
   install's by name, checked by range-reading one layer of each kind against
   the 4-bit install (vectors exact after the same untiling with 48 value
   heads; norms as stored; `per_layer_token_embd` is the n-gram table). What a
@@ -226,13 +229,11 @@ Files: `<external drive>/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's dr
   and widen six layers' gate/up to IQ4_XS, so UD-Q3_K_XL's experts are
   56.2 GB against the 4-bit install's 68 GB (UD-IQ3_XXS about 50 GB); four
   layers' gate/up are IQ2_S (2.5 bits). The large saving is the n-gram table:
-  28.8 GB as IQ4_NL against the install's 102 GB of fp16, which needs the PLE
-  gather to read IQ4_NL rows. The install's attention and shared experts are
+  28.8 GB as IQ4_NL against the install's 102 GB of fp16. The install's attention and shared experts are
   4-bit (10% off the model); a GGUF's are Q6_K/Q8_0, requantized to 8-bit
   here, which is more precise but about 2.5 GB more resident memory.
 - **Native resident blocks.** The resident matrices are requantized to 8-bit
   (near-lossless, ~0.6% added error) because the dense GEMVs read affine only.
 - **Other architectures.** Ornith GGUFs are `qwen35moe` too (they need the
-  Ornith config as `--base`); Qwen3.8's `qwen4exp` needs its own name map
-  (including the n-gram/PLE table) and a 3-bit file whose experts are K-quants.
+  Ornith config as `--base`).
 - **MTP head.** `blk.40.nextn.*` could become a draft head.

@@ -1,0 +1,216 @@
+# Installing models
+
+Every way to install a model, what each route supports, and what was measured.
+The [README](../README.md#supported-models) has the short list of supported
+models.
+
+Commands that start with `stowaway` use `~/.tinytitan/models`. The scripts under
+`tools/` use the checkout's own `models/` folder unless `TINYTITAN_MODELS_DIR`
+says otherwise, so set it once in a shell where you call them directly:
+
+```bash
+export TINYTITAN_MODELS_DIR=~/.tinytitan/models
+```
+
+Unless a line says otherwise, measurements are from a 16 GB MacBook Air M4.
+"KLD" is mean KL divergence from the named reference; lower is closer.
+
+## From a Hugging Face URL
+
+```bash
+stowaway add-model https://huggingface.co/<org>/<name>            # asks the rest
+stowaway add-model https://huggingface.co/<org>/<name> --dry-run  # stops before downloading
+python3 tools/model_check.py https://huggingface.co/<org>/<name>  # the compatibility check alone
+```
+
+This downloads the original checkpoint, quantizes it, installs it and verifies
+the result. It accepts:
+
+- **Qwen3.5-MoE at the exact shape of Qwen 3.6 35B-A3B**: Ornith 1.5, and Qwen
+  3.5 and 3.6 35B-A3B. 4-bit or 8-bit.
+- **Gemma 4 26B-A4B**, 4-bit.
+
+The check reads only the repository's config, tensor index and chat template. It
+answers `ready`, `blocked` (a supported architecture, but the repository is
+gated or incomplete) or `unsupported`, with the reason. Other sizes of the same
+family, such as Qwen3.5-122B-A10B, and other architectures, such as Llama, are
+not supported.
+
+A 35B-A3B at 4-bit downloads about 70 GB, needs about 50 GB free while it
+converts (one source file is on disk at a time) and keeps 20 GB. For Ornith 1.5,
+type `ornith-1.5-35b-a3b` as the name, so that it gets its measured speed
+profile; a name Stowaway does not know runs on the family's defaults.
+
+For scripts, every question is a flag: `--bits 4 --to internal --yes`, and
+`--progress json` prints one JSON event per line. Each failure has a stable code,
+explained in [add-model-errors.md](add-model-errors.md).
+
+## From a GGUF
+
+```bash
+stowaway add-model <org>/<name>-GGUF                 # lists the files, asks the rest
+stowaway add-model <org>/<name>-GGUF --check-only    # the file list alone
+stowaway add-model <org>/<name>-GGUF --gguf-file <file>.gguf --to <location> --yes
+```
+
+A llama.cpp GGUF installs with its own quantization: the experts keep the file's
+blocks unchanged, and the rest of the model is converted to 8-bit. The tokenizer
+and chat template come from the original model's repository.
+
+| | Supported |
+|---|---|
+| Architectures | Qwen 3.5/3.6 35B-A3B, Qwen4 35B-A3B, Inkling 2 Mini, Gemma 4 26B-A4B |
+| K-quants | Q3_K, Q4_K, Q5_K, Q6_K, Q8_0 |
+| IQ formats | IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_NL, IQ4_XS |
+| Others | Q4_0, Q4_1, Q5_0, Q5_1, Q2_0, NVFP4 |
+| Not supported | TQ, MXFP4 and BF16 experts |
+
+That includes Unsloth's "UD" files, which mix formats between layers. Each layer
+keeps its own expert size, so a file that widens a few layers costs nothing on
+the others.
+
+The wizard lists the files smallest first with the disk space each needs, leaves
+out projectors and draft heads, and reads the chosen file's header before
+downloading. The original model is found from the file, the model card or the
+repository's name; `--gguf-base` overrides it. Allow about three times the file's
+size in free space during the install. An interrupted download resumes.
+
+The import was checked against llama.cpp on the same files
+([parity.md](parity.md)), and [gguf-import-plan.md](gguf-import-plan.md) has the
+design and the per-model results.
+
+## From the catalogue
+
+`tools/install_models.sh` installs a fixed list of models from pinned releases:
+
+```bash
+export TINYTITAN_MODELS_DIR=~/.tinytitan/models
+tools/install_models.sh              # what is available, and what is installed
+tools/install_models.sh qwen36       # install one (4-bit)
+tools/install_models.sh --help       # sources and disk sizes
+```
+
+It includes Ornith 1.5 and Qwen 3.6 35B-A3B, Qwen3.8-Flash-Next 125B-A6B, and the
+dense Qwen 3.5 2B, 4B and 9B, each at 4-bit and 8-bit. Run it without arguments
+for the full list. The dense models also run on the CPU engine. Qwen3.8-Flash-Next is a
+360 GB download.
+
+## Notes by model
+
+### Qwen4 35B-A3B
+
+```bash
+stowaway add-model unsloth/Qwen4-35B-A3B-GGUF \
+  --gguf-file Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --to <location> --yes
+```
+
+The download is 35.2 GB in two parts, the install is 32.4 GB, and about 110 GB
+must be free while it installs. The second part is an 11.5 GB n-gram embedding
+table, which stays on disk and is read a few rows per token. Reasoning levels
+are off, low, high (the default for "on") and xhigh.
+
+Measured on 13 December 2026 with UD-Q4_K_M at
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj` (88 expert slots a layer), 8-bit
+K/V, 256 tokens at temperature 0. KLD is against Unsloth's Q8_0 over 4 × 4,096
+tokens each of code and WikiText. Speed is for a 1,800-token document read with a
+cold and then a warm expert cache, and for a short code prompt:
+
+| HotRod | KLD, code | KLD, WikiText | tok/s cold / warm / code |
+|---|---:|---:|---|
+| off (80 slots, 5–8 December) | 0.0069 | 0.037 | 9.8–10.1 / 12.0–12.2 / 5.7–5.9 |
+| `--hotrod-budget 0.03` | 0.0122 | 0.063 | 14.7 / 17.2 / 13.8 |
+| `--hotrod-budget 0.04` | 0.0133 | 0.071 | 15.3 / 17.5 / 15.2 |
+| `--hotrod-budget 0.05` (default with `--hotrod`) | 0.0146 | 0.075 | 15.7 / 17.5 / 15.8 |
+
+On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
+0.0335 against the Q8_0 and llama.cpp 0.0345: the engine adds no measurable loss
+of its own. [qwen4.md](qwen4.md) has every build and measurement.
+
+**DFlash speculative decoding (experimental, off by default).** With the DFlash2
+drafter installed beside the model, `TINYTITAN_DFLASH=1` drafts several tokens
+at a time and checks them in one pass. With HotRod off, the output is
+byte-identical to decoding without it. Code was written 24% faster with HotRod
+off and 8% faster at budget 0.05; a 9,200-token document was no faster with
+HotRod off and 4–15% slower at 0.05. The drafter's memory is not counted in
+`--ram`. See [plan-dflash.md](plan-dflash.md).
+
+### Inkling 2 Mini
+
+A 24-layer model whose middle 12 layers run three times per token. It installs
+from a GGUF, or from the vendor's checkpoint with its NVFP4 experts kept as
+shipped:
+
+```bash
+python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <snapshot>
+TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
+```
+
+It wrote about 11 tokens a second with `--hotrod`, averaged over a code prompt
+and a 3,700-token prompt (23 November 2026). It cannot turn reasoning off; "off"
+selects its lowest level. [inkling-2-mini.md](inkling-2-mini.md) covers builds,
+quality and what was tried.
+
+### Gemma 4 26B-A4B
+
+Gemma 4 installs from its URL, from a GGUF such as
+`unsloth/gemma-4-26B-A4B-it-GGUF`, or not at all: Stowaway loads a
+turbo-fieldfare install (`gemma4.gturbo`) as it is.
+
+Loss measured inside a chat turn, against the Q8_0 GGUF, and warm decode speed
+after a 3,700-token prompt on the internal SSD (30 November 2026):
+
+| Build | KLD | tok/s |
+|---|---:|---:|
+| GGUF UD-Q4_K_S | 0.056 | 12.0–12.4 |
+| GGUF UD-IQ4_XS | 0.130 | 16.4 |
+| MLX 4-bit | 0.657 | 19.6–20.0 |
+
+### Qwen 3.6 35B-A3B
+
+Against the Q8_0 over 4 × 4,096 tokens, all at about 4-bit size or less:
+
+| Build | KLD |
+|---|---:|
+| Calibrated 4-bit, made here | 0.018 |
+| GGUF UD-Q3_K_XL | 0.039 |
+| GGUF Q3_K_M (bartowski) | 0.053 |
+| MLX 4-bit | 0.073 |
+
+`benchmark/calibrated_expert_quant.py` makes the calibrated build. The
+[quality study](qwen36-4bit-quality-study.md) explains how and why.
+
+### MiniCPM-V 4.7 35B-A3B
+
+A Qwen3.5-MoE 35B-A3B in openbmb's own wrapper, converted by hand:
+
+```bash
+python3 tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <snapshot> --work <dir>
+TinyTitanRepack --input-snapshot <snapshot> --model-id minicpm-v-4.7-35b-a3b-4bit --output <install>
+```
+
+KLD is 0.110 against openbmb's Q8_0 GGUF on WikiText, and it writes 18.7–20.3
+tokens a second (October 2026).
+
+### LFM2.5 24B-A2B
+
+LiquidAI's hybrid of short convolutions and attention, converted by hand (needs
+`mlx`). Text only:
+
+```bash
+python3 tools/prepare_lfm2.py --source <LFM2.5-24B-A2B-MLX-bf16> --out <snapshot> \
+  --experts-bits 4 --rest-bits 8
+TinyTitanRepack --input-snapshot <snapshot> --model-id lfm2.5-24b-a2b --output <install>
+```
+
+It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
+8B-A1B.
+
+## In the tree, not supported
+
+Flint 40B-A2.5B and Maxwell-V1-Flash have converters and engine code, but no
+regression baseline and no published measurements. Treat them as experiments. [plan-flint.md](plan-flint.md) is Flint's design document.
+
+## Adding a new family
+
+[adding-a-model.md](adding-a-model.md) is the runbook for making a checkpoint a
+fully supported model: wiring, conversion, verification and documentation.

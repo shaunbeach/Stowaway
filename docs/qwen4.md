@@ -1,7 +1,10 @@
 # Qwen4 35B-A3B on Stowaway
 
-What was done to make Qwen4 fast on the 16 GB M4 Air, what each step measured,
-and how to go back. Measurements follow AGENTS.md's protocol unless a line
+The lab notebook for Qwen4: what was done to make it fast on the 16 GB M4 Air,
+what each step measured, and how to go back. Sections are dated and kept as
+written, so a later one can supersede an earlier one; the current setup comes
+first. To install the model, see [models.md](models.md#qwen4-35b-a3b).
+Measurements follow AGENTS.md's protocol unless a line
 says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
 `--ram 10`, KV 8-bit, prompt cache off, temperature 0.
 
@@ -11,14 +14,13 @@ The daily entry is now **`Qwen4-35B-A3B-hotrod-04`**: UD-Q4_K_M, `--ram 11.2
 --prompt-cache-ram 0 --hotrod-budget 0.04 --no-mmproj`, thinking high, 88
 slots, `TINYTITAN_ELASTIC_SLOTS=1`. Alongside it the client offers the same
 setup with HotRod off and at 0.02, Vision (now at budget 0.02) and Precise.
-The hybrid moved to the external drive on 2026-12-13, where `stowaway-dev`
-(the internal drive's models) does not serve it. Why 0.04: "HotRod budget
+The hybrid build was retired the same day (see [Installs](#installs)). Why 0.04: "HotRod budget
 and the Q8_0 n-gram table at 88 slots (2026-12-13)" below.
 
 ### As of 2026-12-06
 
-What the client (Arc) starts, each through `stowaway-dev` (this checkout's
-launcher and build, port 8081) with `--client server --answers default
+What the client starts, each through this checkout's launcher and build (port
+8081) with `--client server --answers default
 --concurrency 1`, KV 8-bit. Every entry has the expert slots resident through
 the model's residency set, on by default since 75838661
 (`TINYTITAN_RESIDENCY_SET=0` turns it off), and queues an awake buffer behind
@@ -188,8 +190,7 @@ convention for a calibrated build. `qwen4-35b-a3b-ud-q4_k_m_r4` and
 ## Images
 
 Qwen4 reads images through Unsloth's `mmproj-F16.gguf` (revision 85a51187,
-SHA-256 `3805de49…7ac6`, 0.9 GB), kept in `~/Documents/GGUFs/qwen4-35b-a3b/`
-and linked as `~/.tinytitan/mmproj/<model ID>.gguf` for both installs. Its
+SHA-256 `3805de49…7ac6`, 0.9 GB), linked as `~/.tinytitan/mmproj/<model ID>.gguf` for both installs. Its
 tower is a `qwen3vl_merger` with Qwen 3.6's geometry (27 blocks of 1152, patch
 16, merge 2, 2048 out, no deepstack), so the existing encoder loads it; the
 weights are Qwen4's own.
@@ -408,9 +409,8 @@ columns are the ones to compare. Hit rates (cold / warm / code): 0.01
 ## Smaller Unsloth quants: UD-Q3_K_XL and UD-Q2_K_XL (2026-12-05/06)
 
 Do smaller experts beat the Q4 setups on quality against speed? Builds from
-the dev checkout at `5bc831e6` (branch `qwen4-loop`); scripts, logs and raw
-results in `~/Documents/stowaway-bench/qwen4-quants-2026-12-05/` on the
-maintainer's Mac.
+commit `5bc831e6` (branch `qwen4-loop`). The scripts and raw logs are not in the
+repository.
 
 | Install | Experts (gate/up; down) | Expert stride | Slots at `--ram 11 --no-mmproj` |
 |---|---|---|---|
@@ -608,12 +608,11 @@ KLD scores the next token on a fixed text; this checks free generation. The
 six C and Python tasks of the 2026-12-05 code test (ring buffer, CSV parser,
 string map; interval set, TTL cache, expression evaluator), graded against
 their hidden tests (C under ASan and UBSan, each test in its own process; the
-references pass all 88). Server as the Arc entries run (`--ram-budget 11G
+references pass all 88). Server as the client entries run (`--ram-budget 11G
 --no-mmproj`, RAM prompt cache), reasoning off, greedy, up to 8,192 tokens;
 an answer that fails gets one fix turn with the grader's output. One answer
-per task and setting, so one task either way is noise. Prompts, references
-and tests: `~/Documents/stowaway-bench/code-test-2026-12-05/tasks/`; answers,
-grades and server logs: `~/Documents/stowaway-bench/qwen4-codegen-2026-12-06/`.
+per task and setting, so one task either way is noise. The tasks, answers and
+logs are not in the repository.
 
 | Setting | ringbuf | intervals | csv | ttlcache | strmap | eval | solved first try | solved after fix | tests passed |
 |---|---|---|---|---|---|---|---|---|---|
@@ -655,8 +654,7 @@ the 2026-12-06 cleanup, d43a7e95, so build 1d00714d to repeat this) times
 every layer of every decode token from the router's command buffer to the
 first routed one, from the buffers' GPU timestamps and CPU marks on the same
 clock, and prints a `Stowaway routergap` line per request. Q4 at 80 slots, the
-document cold and warm and the code prompt, 2 rounds, 120 s cool-down
-(`~/Documents/stowaway-bench/qwen4-router-gap-2026-12-06/`).
+document cold and warm and the code prompt, 2 rounds, 120 s cool-down.
 
 Per token, HotRod 0.05 (HotRod off in brackets), warm document:
 
@@ -761,8 +759,7 @@ another and saved 5-49 µs of a 160-460 µs gap. Not built here.
 
 Splash keeps the GPU awake through a CPU round trip with one GPU thread that
 spins until the CPU releases it (a private Metal memory scope). A standalone
-probe of the decode loop's pattern on this Mac
-(`stowaway-bench/gpu-spin-phase0-2026-12-07`) found the spin works (it saw
+probe of the decode loop's pattern on this Mac found the spin works (it saw
 the CPU's release in 90,520 of 90,520 handoffs) but is not what helps: with
 one buffer in flight while the CPU plans, the GPU stays in its lowest
 performance state (P1) and the same reads run at half speed. A queued buffer
@@ -1058,8 +1055,7 @@ arm.
   hybrid's snapshot is its backup. The model log (`tools/model_manager.sh
   log`) records each build, copy and deletion.
 - HotRod: plain `--hotrod` is budget 0.05 on Qwen4 since 4c3752fe;
-  `--hotrod-budget 1e30` gives the old unbounded behaviour (Arc's Max entries
-  pass it). Every decode change of 2026-12-04 has a switch:
+  `--hotrod-budget 1e30` gives the old unbounded behaviour. Every decode change of 2026-12-04 has a switch:
   `TINYTITAN_DECODE_WAIT=block`, `TINYTITAN_GDN_AB_FUSED=0`,
   `TINYTITAN_PLE_GATHER=inline`, `TINYTITAN_DECODE_STAGES=all`.
 - Tier 2: tag `qwen4-pre-tier2` (13ded259) is the tree before it. Switches:
