@@ -17,6 +17,14 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
     public let ropePositionOffset: Int?
     /// True when the KV holds image rows. Nil for false.
     public let holdsImages: Bool?
+    /// The sparse indexer's layers (Qwen4), in payload order, and per layer
+    /// its raw-key then pooled-block bytes. Nil for a model without one, so
+    /// every other family's snapshot and its metadata are as they were.
+    public let indexerLayers: [Int]?
+    public let indexerSegmentLengths: [Int]?
+    /// The n-gram block's convolution window, then its token context (Int32,
+    /// nearest first). Nil for a model without the block.
+    public let pleSegmentLengths: [Int]?
 
     public init(version: Int = currentVersion,
                 position: Int,
@@ -24,7 +32,10 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
                 gdnSegmentLengths: [Int],
                 payloadBytes: Int,
                 ropePositionOffset: Int? = nil,
-                holdsImages: Bool? = nil) {
+                holdsImages: Bool? = nil,
+                indexerLayers: [Int]? = nil,
+                indexerSegmentLengths: [Int]? = nil,
+                pleSegmentLengths: [Int]? = nil) {
         self.version = version
         self.position = position
         self.kvSegmentLengths = kvSegmentLengths
@@ -32,11 +43,22 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
         self.payloadBytes = payloadBytes
         self.ropePositionOffset = ropePositionOffset == 0 ? nil : ropePositionOffset
         self.holdsImages = holdsImages == true ? true : nil
+        self.indexerLayers = indexerLayers?.isEmpty == false ? indexerLayers : nil
+        self.indexerSegmentLengths = indexerSegmentLengths?.isEmpty == false
+            ? indexerSegmentLengths : nil
+        self.pleSegmentLengths = pleSegmentLengths?.isEmpty == false ? pleSegmentLengths : nil
+    }
+
+    /// Every segment, in payload order: K/V, recurrent state, indexer, n-gram.
+    public var allSegmentLengths: [Int] {
+        kvSegmentLengths + gdnSegmentLengths
+            + (indexerSegmentLengths ?? []) + (pleSegmentLengths ?? [])
     }
 }
 
 /// In-memory inference-state checkpoint. The payload is a concatenation of the
-/// K/V segments followed by Qwen gated-DeltaNet recurrent-state segments.
+/// K/V segments, the recurrent-state segments, and, for Qwen4, the sparse
+/// indexer's key caches and the n-gram block's state.
 public struct InferenceStateSnapshot: Equatable, Sendable {
     public let descriptor: InferenceStateSnapshotDescriptor
     public let payload: Data
@@ -81,8 +103,12 @@ public enum InferenceStateSnapshotError: Error, Equatable, CustomStringConvertib
 
 extension InferenceStateSnapshotDescriptor {
     public func validatedPayloadBytes() throws -> Int {
+        // Two lengths, raw and pooled, per indexer layer; both or neither.
+        guard (indexerLayers?.count ?? 0) * 2 == (indexerSegmentLengths?.count ?? 0) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
         var total = 0
-        for length in kvSegmentLengths + gdnSegmentLengths {
+        for length in allSegmentLengths {
             guard length >= 0 else { throw InferenceStateSnapshotError.invalidLayout }
             let (next, overflow) = total.addingReportingOverflow(length)
             guard !overflow else { throw InferenceStateSnapshotError.integerOverflow }

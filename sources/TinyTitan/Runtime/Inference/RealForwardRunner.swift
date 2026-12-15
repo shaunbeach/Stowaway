@@ -1569,13 +1569,17 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         let stateBytes = gdnState?.snapshotSegmentLengths().reduce(0, +)
             ?? shortConvState?.snapshotSegmentLengths().reduce(0, +)
             ?? inklingSConvState?.length ?? 0
-        return kvBytes + stateBytes
+        let sparseBytes = (try? sparseSnapshotLayout(position: kv.position).allLengths
+            .reduce(0, +)) ?? 0
+        return kvBytes + stateBytes + sparseBytes
     }
 
-    /// Whether snapshots are large enough (Inkling 2's 48 layer visits) that a
-    /// session keeps only the newest of a conversation and never writes one per
-    /// reply to disk.
-    public var snapshotsAreLarge: Bool { cfg.family == .inkling2 }
+    /// Whether snapshots are large enough that a session keeps only the newest
+    /// of a conversation and saves it once the session is quiet (or released),
+    /// never once per reply: Inkling 2's 48 layer visits, and Qwen4's ~64 MB
+    /// of recurrent state plus ~14 KB a token, which an agent loop would
+    /// otherwise write to the SSD at every tool call.
+    public var snapshotsAreLarge: Bool { cfg.family == .inkling2 || qsaIndexer != nil }
 
     /// Bytes the K/V cache holds now (it grows with the conversation).
     /// Bytes the K/V cache and the sparse indexer's key caches hold now:
@@ -1609,8 +1613,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             // wait; drain the queue so the buffer holds this prefix's taps.
             try drainQueueForInklingState(inklingSConvState)
         }
+        // Qwen4's indexer keys and n-gram window (`+SparseSnapshot`).
+        if snapshotNeedsDrain { try drainQueueForSnapshot() }
+        let sparse = try sparseSnapshotLayout(position: kv.position)
         var payloadBytes = 0
-        for length in kvLengths + gdnLengths {
+        for length in kvLengths + gdnLengths + sparse.allLengths {
             let (next, overflow) = payloadBytes.addingReportingOverflow(length)
             guard !overflow else { throw InferenceStateSnapshotError.integerOverflow }
             payloadBytes = next
@@ -1639,6 +1646,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 memcpy(base + used, inklingSConvState.contents(), inklingSConvState.length)
                 used += inklingSConvState.length
             }
+            used += try writeSparseSnapshot(to: base + used, position: kv.position,
+                                            layout: sparse)
             guard used == payloadBytes else {
                 throw InferenceStateSnapshotError.invalidPayloadSize(
                     expected: payloadBytes, actual: used)
@@ -1656,7 +1665,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 gdnSegmentLengths: gdnLengths,
                 payloadBytes: payloadBytes,
                 ropePositionOffset: ropePositionOffset(slot: 0),
-                holdsImages: visionKVSlots.contains(0)),
+                holdsImages: visionKVSlots.contains(0),
+                indexerLayers: sparse.indexerLayers,
+                indexerSegmentLengths: sparse.indexerLengths,
+                pleSegmentLengths: sparse.pleLengths),
             payload: payload)
     }
 
@@ -1669,12 +1681,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
 
     /// Whether a captured snapshot can ever be put back. A runner with a
-    /// sparse indexer or a PLE block (Qwen4, Qwen3.8-Flash-Next) cannot:
-    /// neither is in the snapshot, so `restoreInferenceState` refuses it.
-    /// For such a runner only the live KV resumes a conversation, and a
-    /// saved snapshot is SSD writes that no request can use. Fixed for the
-    /// runner's lifetime: both are set at load.
-    public var canRestoreInferenceState: Bool { qsaIndexer == nil && pleBlock == nil }
+    /// sparse indexer or an n-gram block (Qwen4, Qwen3.8-Flash-Next) carries
+    /// both in its snapshots (`+SparseSnapshot`) and restores them, except
+    /// with the opt-in DFlash drafter attached: its context is not in the
+    /// snapshot, so such a runner resumes only from its live KV, and saving
+    /// would be SSD writes no request can use. Fixed for the runner's
+    /// lifetime: all three are set at load.
+    public var canRestoreInferenceState: Bool {
+        (qsaIndexer == nil && pleBlock == nil) || dflashShadow == nil
+    }
 
     public func restoreInferenceState(_ snapshot: InferenceStateSnapshot) throws {
         // Whatever image state the live KV had goes; the snapshot's own is
@@ -1695,29 +1710,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     actual: snapshot.payload.count)
             }
             guard let kv else { throw InferenceStateSnapshotError.invalidLayout }
-            // Refuse when a subsystem this snapshot does not carry is live.
-            //
-            // `reset()` clears the sparse indexer and the PLE block;
-            // `restoreInferenceState` only calls `resetTransientState()`, which
-            // does not. Restoring would therefore leave the indexer ranking
-            // blocks from pooled keys that were never rebuilt for this prefix,
-            // and the n-gram hashing starting from the previous conversation's
-            // predecessors. The model attends to a wrong subset of keys and
-            // answers fluently and wrongly, with no error anywhere -- the
-            // failure this project refuses. Throwing here costs the caller a
-            // re-prefill, not a wrong answer.
-            //
-            // Both are non-nil only for a family that enables them (Qwen4,
-            // Qwen3.8-Flash-Next), so the other MoE families keep restoring.
-            // The server never asks such a runner to restore
-            // (`canRestoreInferenceState`); this refusal is the backstop.
-            // Carrying these buffers in the snapshot, or replaying the prefix
-            // to rebuild them, is the real fix.
-            if qsaIndexer != nil {
-                throw InferenceStateSnapshotError.stateNotInSnapshot("sparse-indexer")
-            }
-            if pleBlock != nil {
-                throw InferenceStateSnapshotError.stateNotInSnapshot("PLE")
+            // A drafter's context is not in a snapshot (`canRestoreInferenceState`).
+            guard canRestoreInferenceState else {
+                throw InferenceStateSnapshotError.stateNotInSnapshot("DFlash drafter")
             }
             try snapshot.payload.withUnsafeBytes { bytes in
                 var offset = 0
@@ -1749,6 +1744,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 } else if !descriptor.gdnSegmentLengths.isEmpty {
                     throw InferenceStateSnapshotError.invalidLayout
                 }
+                // Qwen4's indexer keys and n-gram state, or a refusal when
+                // this model has them and the snapshot does not.
+                try restoreSparseSnapshot(descriptor, bytes: bytes, offset: &offset)
                 guard offset == bytes.count else {
                     throw InferenceStateSnapshotError.invalidLayout
                 }

@@ -947,3 +947,86 @@ extension QSAIndexer {
         Int(Double(cfg.fullHeadDim) * cfg.partialRotaryFactor)
     }
 }
+
+// MARK: - Prompt-cache snapshots
+
+extension QSAIndexer {
+    /// Pooled blocks holding positions `0..<position`: the last one may be
+    /// partial, pooled over the members it has so far.
+    func snapshotBlocks(at position: Int) -> Int {
+        (position + compressRatio - 1) / compressRatio
+    }
+
+    /// The layers whose key caches a snapshot carries, in payload order. Every
+    /// sparse-attention layer appends a key for every token, so after the
+    /// first token each one has its caches.
+    var snapshotLayers: [Int] { rawKeys.keys.sorted() }
+
+    /// Per layer of `layers`, the raw-key bytes then the pooled-block bytes
+    /// that hold positions `0..<position`.
+    func snapshotSegmentLengths(at position: Int, layers: [Int]) throws -> [Int] {
+        guard position > 0, position <= capacity else {
+            throw InferenceStateSnapshotError.invalidPosition(position)
+        }
+        let rowBytes = headDim * MemoryLayout<Float16>.stride
+        let raw = position * rowBytes
+        let pooledBytes = snapshotBlocks(at: position) * rowBytes
+        return layers.flatMap { _ in [raw, pooledBytes] }
+    }
+
+    /// Copies the key caches of `layers` for positions `0..<position` to
+    /// `base`, as `snapshotSegmentLengths` lays them out. Returns the bytes
+    /// written. The caller has drained the queue, so no command buffer still
+    /// writes these rows; the pooled blocks are copied as they stand, the
+    /// partial last one included, so a restore leaves exactly what a live
+    /// continuation would read.
+    func writeSnapshotPayload(to base: UnsafeMutableRawPointer, position: Int,
+                              layers: [Int], segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == (try snapshotSegmentLengths(at: position, layers: layers)),
+              position <= reservedTokens else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var offset = 0
+        for (index, layer) in layers.enumerated() {
+            guard let raw = rawKeys[layer], let pool = pooled[layer] else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            let rawBytes = segmentLengths[2 * index]
+            let pooledBytes = segmentLengths[2 * index + 1]
+            guard rawBytes <= raw.length, pooledBytes <= pool.length else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            memcpy(base + offset, raw.contents(), rawBytes)
+            offset += rawBytes
+            memcpy(base + offset, pool.contents(), pooledBytes)
+            offset += pooledBytes
+        }
+        return offset
+    }
+
+    /// Replaces every layer's key caches with a snapshot's: drops what the
+    /// previous sequence left, reserves room for `position`, and makes each
+    /// of `layers` and fills its first `position` raw rows and their blocks.
+    func restoreSnapshot(position: Int, layers: [Int], segmentLengths: [Int],
+                         bytes: UnsafeRawBufferPointer, offset: inout Int) throws {
+        guard !layers.isEmpty, Set(layers).count == layers.count,
+              segmentLengths == (try snapshotSegmentLengths(at: position, layers: layers)) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        reset()
+        try reserve(tokens: position)
+        for (index, layer) in layers.enumerated() {
+            let (raw, pool) = try layerBuffers(layer)
+            for (destination, length) in [(raw, segmentLengths[2 * index]),
+                                          (pool, segmentLengths[2 * index + 1])] {
+                guard length <= destination.length, offset >= 0,
+                      offset <= bytes.count - length,
+                      let source = bytes.baseAddress?.advanced(by: offset) else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                memcpy(destination.contents(), source, length)
+                offset += length
+            }
+        }
+    }
+}

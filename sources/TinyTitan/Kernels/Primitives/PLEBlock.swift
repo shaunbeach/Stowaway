@@ -328,3 +328,25 @@ final class PLEBlock {
         xpadIndex = 1 - xpadIndex
     }
 }
+
+// MARK: - Prompt-cache snapshots
+
+extension PLEBlock {
+    /// Bytes of the carried convolution window: the `history` rows the next
+    /// token's row is convolved with.
+    var snapshotWindowBytes: Int { history * hcDim * MemoryLayout<Float16>.stride }
+
+    /// Copies the window as it stands to `base`. The caller has drained the
+    /// queue, so the blit that advanced it has landed.
+    func writeSnapshotWindow(to base: UnsafeMutableRawPointer) -> Int {
+        memcpy(base, xpad[xpadIndex].contents(), snapshotWindowBytes)
+        return snapshotWindowBytes
+    }
+
+    /// Clears the state and puts a snapshot's window back as the one the next
+    /// token reads.
+    func restoreSnapshotWindow(from source: UnsafeRawPointer) {
+        resetState()
+        memcpy(xpad[xpadIndex].contents(), source, snapshotWindowBytes)
+    }
+}
