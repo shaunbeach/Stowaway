@@ -233,9 +233,12 @@ struct ManagedModelBackendTests {
         let managed = backend(idleTimeout: .seconds(30), recorder: recorder)
         _ = try await managed.generate(request()) { _ in }
 
-        await managed.backdateActivity(by: .seconds(120))
-        // Idle long enough by the clock, but a request is in flight.
+        // Idle long enough by the clock, but a request is in flight. The clock
+        // is moved only once the request is: the load started a real reaper,
+        // and on a stalled machine its first look could otherwise fall between
+        // the two and rightly unload the model.
         await managed.withInFlight {
+            await managed.backdateActivity(by: .seconds(120))
             #expect(await managed.reaperStep() == .sleep(.seconds(30)))
         }
         // Once it drains, the same clock reading means unload.
