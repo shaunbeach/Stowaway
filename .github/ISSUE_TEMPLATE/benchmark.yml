@@ -6,7 +6,7 @@ labels:
 body:
   - type: markdown
     attributes:
-      value: Follow docs/COMMUNITY_BENCHMARKS.md and remove personal paths or unrelated process details.
+      value: Interleave the runs you compare, with a cool-down between them, and remove personal paths or unrelated process details.
   - type: input
     id: commit
     attributes:
@@ -18,7 +18,7 @@ body:
     id: hardware
     attributes:
       label: Mac hardware and memory
-      placeholder: M2 MacBook Air, 8 GB
+      placeholder: M4 MacBook Air, 16 GB
     validations:
       required: true
   - type: input

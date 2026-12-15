@@ -23,8 +23,9 @@ Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
 mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
 Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 / Qwen4 35B-A3B, Inkling 2 Mini,
-Qwen3.8-Flash-Next, Gemma 4 26B-A4B and the dense Qwen 3.5, with images. **The README is the authority on what is
-supported.**
+Qwen3.8-Flash-Next, Gemma 4 26B-A4B, LFM2.5 and the dense Qwen 3.5, with images.
+**The README is the authority on what is supported**; `docs/models.md` has the
+details.
 
 **This is the only source tree.** There is no second copy to keep in step: the
 programs in `~/.tinytitan/bin` are built from this checkout by

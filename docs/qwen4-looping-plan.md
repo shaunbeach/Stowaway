@@ -280,8 +280,7 @@ sidecar is downloaded, `mlx/default_t2/`).
 - **Noise damping (Gemini's claim):** against the looped Q8_0 reference, does HotRod raise KLD less
   at T=3 than at T=1? Try pass-aware HotRod only if it does.
 - **Tasks:**
-  - Suites: the shelved 9-task C/Python/Rust suite (hidden tests,
-    ~/Documents/stowaway-bench/code-test-2026-12-05) plus the Dec 3 hard set.
+  - Suites: the shelved 9-task C/Python/Rust suite (hidden tests) plus the Dec 3 hard set.
   - Arms: looped Q4 at 0.05 vs stock Precise (off) vs stock Coder (0.02).
   - Recorded: pass rate, thinking tokens, time per answer.
   - Use thinking medium or a capped budget: thinking high ran over 35 min a task in the pilot.

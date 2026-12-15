@@ -11,14 +11,14 @@ body:
     id: commit
     attributes:
       label: Commit
-      description: Commit SHA or release where the problem occurs.
+      description: Commit SHA where the problem occurs.
     validations:
       required: true
   - type: input
     id: hardware
     attributes:
       label: Mac hardware and memory
-      placeholder: M2 MacBook Air, 8 GB
+      placeholder: M4 MacBook Air, 16 GB
     validations:
       required: true
   - type: input

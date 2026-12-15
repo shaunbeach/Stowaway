@@ -82,7 +82,7 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   row checked; the n-gram hash constants and the EOS cut match llama.cpp's;
   the sparse indexer keeps every key block at these lengths. The difference
   grows gradually through the 40 layers instead of entering at one stage.
-- Not yet tried: keeping `ple_value` (BF16 in the GGUF) at bf16 rather than
+- Not tried, and no longer needed (next item): keeping `ple_value` (BF16 in the GGUF) at bf16 rather than
   8-bit; the router in F32 (bf16 here); the hyper-connection mixing and its
   four residual streams in f32.
 - **After the indexer rope fix (f7131b5f) the gap is gone where it counts.**

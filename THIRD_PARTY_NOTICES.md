@@ -1,27 +1,21 @@
 # Third-party software and model terms
 
-TinyTitan repository source is licensed under the
-[Apache License 2.0](LICENSE). That license applies to TinyTitan's own source
-and documentation. It does not relicense model weights or third-party
-packages.
+Stowaway's source, and the TinyTitan and turbo-fieldfare source it is based on
+(see [NOTICE](NOTICE)), are licensed under the [Apache License 2.0](LICENSE).
+That license covers the source and documentation in this repository. It does not
+relicense model weights or third-party packages.
 
-This file records the dependency review performed on 2026-07-15. It is an
-attribution aid, not legal advice. Anyone distributing a compiled product must
+This file records TinyTitan's dependency review of 2026-07-15; the versions were
+checked against `Package.resolved` again on 2026-12-15. It is an attribution aid, not legal advice. Anyone distributing a compiled product must
 also preserve the license and NOTICE material required by the exact dependency
 versions included in that product.
 
 ## Model weights
 
-Model weights are not included in this repository. The installer downloads
-the pinned revision
-`38740b847e4cb78f352aba30aa41c76e08e6eb46` of
-[`mlx-community/Qwen3.6-35B-A3B-4bit`](https://huggingface.co/mlx-community/Qwen3.6-35B-A3B-4bit)
-and repacks it locally. Its model card describes it as an Apache-2.0
-quantization of the Qwen3.6-35B-A3B instruction checkpoint, which is
-released under the Apache License 2.0.
-
-Downloaded weights remain a separate work governed by their source terms. Do
-not redistribute weights as part of TinyTitan releases.
+Model weights are not included in this repository. The install tools download the
+model you choose from its publisher on Hugging Face and convert it on your Mac.
+Each model remains a separate work under its publisher's license, which is on its
+model card; check it before using or sharing the weights.
 
 ## Swift package graph
 

@@ -63,6 +63,11 @@
 #   --no-mmproj     text only: skip the vision projector a model would load from
 #              ~/.tinytitan/mmproj. Under a --ram target its memory (0.84 GB for
 #              Qwen4) goes to the expert cache instead
+#   --hotrod        faster, approximate writing: an expert that is not in memory
+#              may be replaced by the closest one that is (off by default;
+#              docs/hotrod-reference.md). `--hotrod-budget <x>` caps how far a
+#              stand-in may stray and `--hotrod-min-rank <n>` (default 1) keeps
+#              the top picks exact; either one implies --hotrod
 #   --yarn          enable YaRN context scaling
 #   --port <n>      default 8080 (TINYTITAN_PORT overrides)
 #   --concurrency <n>  generations served at once through one model (default 1:

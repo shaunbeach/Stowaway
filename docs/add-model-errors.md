@@ -107,8 +107,7 @@ it answers a private one.
 **Fix:**
 1. Check the spelling: open `https://huggingface.co/<org>/<name>` in a browser.
 2. If the page asks you to accept terms, or says the repo is private, look for
-   another upload of the same weights that is public and ungated. Fine-tunes
-   are often mirrored by others.
+   another upload of the same weights that is public and ungated.
 
 ### ADD-BLOCKED
 
@@ -138,8 +137,8 @@ here: the script notices them and takes the GGUF route instead.
 **Why:** the converter takes only a Qwen3.5-MoE checkpoint (`model_type`
 `qwen3_5_moe`) at exactly Qwen 3.6 35B-A3B's size (256 experts, 8 active, 40
 layers, hidden size 2048, …). A different size of the same family, such as
-Qwen3.5-122B-A10B, or any other architecture (Llama, Qwen3 MoE, dense Qwen 3.5
-fine-tunes) is not implemented. When the size is the problem, the message lists
+Qwen3.5-122B-A10B, or any other architecture (Llama, Qwen3 MoE, dense Qwen
+3.5) is not implemented. When the size is the problem, the message lists
 the fields that differ.
 
 A GGUF stops here when its architecture (`general.architecture` in the file)
@@ -149,8 +148,8 @@ is not `qwen35moe` (the Qwen 3.5/3.6 35B-A3B family, Ornith included),
 Qwen4 installs from a GGUF such as `unsloth/Qwen4-35B-A3B-GGUF`.
 
 **Fix:** none from this script. Choose a model in the 35B-A3B family, or a
-GGUF of one of the four GGUF architectures. The README's *Models* section lists
-the ones installed by other means, such as Qwen3.8-Flash-Next, MiniCPM-V 4.7
+GGUF of one of the four GGUF architectures. [models.md](models.md) lists the
+ones installed by other means, such as Qwen3.8-Flash-Next, MiniCPM-V 4.7
 and LFM2.5.
 
 ### ADD-CHECK-FAILED
