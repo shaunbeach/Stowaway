@@ -1,13 +1,12 @@
 # Stowaway: quickstart
 
-Stowaway runs big mixture-of-experts models (Qwen4 35B, Ornith 1.5 35B,
-Qwen3.8 Flash 125B, Gemma 4 26B…) on a 16 GB Mac by streaming their experts from the SSD. It
-began as [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10: it reads
-prompts several times faster, and keeps writing at full speed in long
-conversations (see [What's changed](#whats-changed)).
+This guide takes you from nothing to a running local model. The
+[README](README.md) explains what Stowaway is and lists the supported models.
+
+You need an Apple Silicon Mac with macOS 26 and about 50 GB of free disk space.
 
 **Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
-steps below set everything up from nothing, for example on a new Mac.
+steps below are for a new Mac.
 
 ---
 
@@ -18,10 +17,8 @@ You need Apple's developer tools. If `swift --version` doesn't work, run
 
 ```bash
 cd ~/Documents
-gh repo clone shaunbeach/Stowaway
+git clone https://github.com/shaunbeach/Stowaway.git
 ```
-
-(`gh` is GitHub's tool: `brew install gh`, then `gh auth login`.)
 
 ## 2. Install it
 
@@ -30,18 +27,19 @@ cd ~/Documents/Stowaway
 tools/install_optimized.sh
 ```
 
-This builds Stowaway (a few minutes the first time) and installs all of its
-programs -- the server, `TinyTitanCLI`, `TinyTitanRepack` and `TinyTitanBench`
--- into `~/.tinytitan/bin` with their GPU code. It ends with
+This builds Stowaway (a few minutes the first time) and installs its
+programs (the server, `TinyTitanCLI`, `TinyTitanRepack` and `TinyTitanBench`)
+into `~/.tinytitan/bin` with their GPU code. It ends with
 `Installed Stowaway (<commit>)` and creates the `stowaway` command in
 `~/.local/bin` (it tells you if that folder needs adding to your `PATH`). No
 backup copies are kept: to go back to an older version, check out that commit
 and run it again.
 
-The `~/.tinytitan` folder name is inherited from TinyTitan and kept on
-purpose. You don't need upstream TinyTitan's own installer; if you have run it,
-don't run it again, because it puts its stock server back (if that happens, run
-`tools/install_optimized.sh` again).
+The `~/.tinytitan` folder name comes from
+[TinyTitan](https://github.com/Pummelchen/TinyTitan), the project Stowaway is
+based on. If you also use TinyTitan, its installer writes to the same folder and
+replaces Stowaway's server; run `tools/install_optimized.sh` again to put it
+back.
 
 ## 3. Add a model
 
@@ -52,15 +50,18 @@ stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
 It checks that Stowaway can run the model and asks three things:
 
 - **Name:** type `ornith-1.5-35b-a3b`. The suggested name has the publisher in
-  front (`ornith-ai-…`), which keeps a fine-tune from taking a catalogue
-  model's name, but then the install misses Ornith's measured speed settings.
+  front (`ornith-ai-…`), and an install under that name misses Ornith's measured
+  speed settings.
 - **Width:** **4-bit**, about 20 GB.
 - **Drive:** the internal one (`~/.tinytitan/models`) unless it is short of space.
 
-It then downloads (about 70 GB, one piece
-at a time), converts, installs and verifies it in `~/.tinytitan/models`. The
-first run also sets up the Python packages the converter needs, in
-`~/.tinytitan/converter-venv`. Converting needs about 50 GB free while it runs.
+It then downloads (about 70 GB, one piece at a time), converts, installs and
+verifies the model in `~/.tinytitan/models`. The first run also sets up the
+Python packages the converter needs, in `~/.tinytitan/converter-venv`.
+Converting needs about 50 GB free while it runs.
+
+Other models, including ready-made GGUF files that skip the conversion, are in
+[docs/models.md](docs/models.md).
 
 ## 4. Start the server
 
@@ -105,8 +106,9 @@ curl -s localhost:8081/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"<id from /v1/models>","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-The launcher can also start a supported coding client against the server: run
-it without `--client` and it asks which.
+The launcher can also start a coding client against the server: add
+`--client claude` (or `codex`, `qwen`, `opencode`, `zed`), or leave it out and
+it asks.
 
 **Example: Arc.** Arc setup:
 <https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then add this
@@ -141,8 +143,8 @@ match it still works, but Stowaway re-reads the whole
 conversation on every message, which is very slow. To switch, stop the
 server (Ctrl+C) and start it again with the other setting.
 
-**One big model at a time.** Don't run Stowaway alongside Gemma or a large
-llama.cpp model: together they don't fit in 16 GB, and everything crawls.
+**One big model at a time.** Don't run Stowaway alongside another large local
+model: together they don't fit in 16 GB, and everything slows to a crawl.
 
 ---
 
@@ -157,23 +159,16 @@ llama.cpp model: together they don't fit in 16 GB, and everything crawls.
 | Stop | Ctrl+C in the server's window |
 | Keep the Mac awake on a long job | `caffeinate -ims stowaway …` |
 
-A small wrapper script of your own can fix those flags: for example one that
-runs `stowaway --ram 10` and stops other model servers first, and another that
-points `TINYTITAN_MODELS_DIR` at models kept on an external drive and uses
-another port. Put it at `~/.local/bin/stowaway` and `install_optimized.sh`
-leaves it alone.
+To keep your usual flags, write a small script of your own. If you put it at
+`~/.local/bin/stowaway`, `install_optimized.sh` leaves it alone.
 
-## Speeds (16 GB MacBook Air M4, Ornith 35B 4-bit)
+The first message of a long conversation takes the longest (a 10,000-token
+prompt takes about a minute with Ornith on an M4 Air). Later messages are much
+faster, because the server reuses what it has already read.
 
-| | Stock 5.10 | Stowaway |
-|---|---|---|
-| Read a fresh 20k-token prompt | ~25 min | ~2¾ min |
-| Read a fresh 10k-token prompt | | ~65 s |
-| Write, short conversation | ~12 tok/s | ~12 tok/s |
-| Write, 48k-token conversation | ~2.6 tok/s | ~11 tok/s |
-
-Later messages in a conversation are much faster: the server reuses what it
-has already read.
+More: [memory targets](docs/memory.md), [images](docs/images.md),
+[models on an external drive](docs/managing-models.md),
+[the faster approximate mode](docs/hotrod-reference.md).
 
 ## Updating after a change
 
@@ -209,31 +204,3 @@ Every speed-up can be turned off on its own, without rebuilding: put
 
 If turning one off fixes the problem, that switch has a bug. If nothing
 helps, check out an earlier commit and run `tools/install_optimized.sh` again.
-
----
-
-## What's changed
-
-Compared with TinyTitan 5.10, Stowaway adds:
-
-- Prompt reading on the GPU's matrix units: a flash-attention kernel, and
-  simdgroup-matrix kernels for the routed experts, the router, and the
-  shared expert (batched, with its gate in one dispatch).
-- Long-context writing: full attention spreads each step across many GPU
-  threadgroups (one per KV head and chunk) instead of walking the keys one by
-  one, so writing speed no longer collapses as the conversation grows.
-- The prompt cache resumes after tool calls for ChatML models (fewer re-reads
-  in agent use).
-- Adding any compatible model from its Hugging Face URL
-  (`tools/add_model.sh`), and listing, moving, swapping and deleting models
-  across drives (`tools/model_manager.sh`); see the [README](README.md).
-- `tools/install_optimized.sh`, the `stowaway` command, and this guide.
-
-Tests for the new kernels are under `tests/` (for example
-`SimdPartialAttentionTests`, `PrefillAttentionTests`). The original
-documentation is upstream's
-[README](https://github.com/Pummelchen/TinyTitan#readme) and
-[wiki](https://github.com/Pummelchen/TinyTitan/wiki).
-
-TinyTitan is by André Borchert, Apache License 2.0 (see [NOTICE](NOTICE) and
-[LICENSE](LICENSE)). Stowaway is private and not affiliated with the original project.

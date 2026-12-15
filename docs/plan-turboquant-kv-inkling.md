@@ -26,8 +26,7 @@ bits a value), about 28% of fp16.
 - Inkling 2 stores 16-bit K/V by default (8-bit is opt-in,
   `TINYTITAN_INKLING_KV8=1` with `--kv-bits 8`) and has no 4-bit path. At
   ~80k tokens its K/V is about 2.5 GB at 16-bit and ~1.25 GB at 8-bit;
-  turbo4 would be ~0.7 GB, saving ~0.5-0.6 GB over 8-bit on a 16 GB Mac
-  (the maintainer's Arc setup runs Inkling at a 122,880-token window).
+  turbo4 would be ~0.7 GB, saving ~0.5-0.6 GB over 8-bit on a 16 GB Mac.
 - It is memory only: the 2026-11-30 K/V study measured no decode speed gain
   from 8-bit K/V, so K/V bandwidth does not limit decode here.
 

@@ -1,8 +1,15 @@
-# Implementation Plan: Adding RecursiveSI/flint Support to Stowaway
+# Plan: RecursiveSI Flint 40B-A2.5B
+
+**Status: implemented in November 2026, not supported.** The kernels, the
+runtime family (`FlintFamily.swift`), the tool-call parser and the converter
+(`tools/prepare_flint.py`) are in the tree. The model has no golden baseline and
+no published quality or speed measurements, so it is not in the README's list of
+supported models. The text below is the plan as it was written; the checklist at
+the end was not kept up to date.
 
 This document details the step-by-step engineering plan to add **RecursiveSI/flint** (`model_type: "flint"`, `FlintForCausalLM`, ~39.8B total / ~2.5B active parameters) as a first-class supported model family in Stowaway.
 
-This document extracts, structures, and expands upon all architectural requirements, kernel modifications, Swift runtime updates, tokenization protocols, and conversion pipelines established during the architectural analysis in `Argon_New_Model.md`.
+It covers the architecture's requirements, the kernel and runtime changes, the tokenizer, and the conversion pipeline.
 
 ---
 

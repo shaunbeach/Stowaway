@@ -9,16 +9,18 @@ all three; what differs is the wire format.
 | Protocol | Routes | Spoken by |
 | --- | --- | --- |
 | OpenAI Chat Completions | `POST /v1/chat/completions` | most clients, Aider, Continue, OpenCode |
-| OpenAI Responses | `POST /v1/responses`, `GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items` | Codex CLI, the OpenAI SDKs' `responses` namespace |
+| OpenAI Responses | `POST /v1/responses`, `GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`, `POST /v1/responses/compact` | Codex CLI, the OpenAI SDKs' `responses` namespace |
 | Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude Code, the Anthropic SDKs |
 
-Shared: `GET /health`, `GET /v1/models`, `GET /v1/models/{id}` (in the
+Shared: `GET /health`, `GET /metrics`, `GET /v1/models`, `GET /v1/models/{id}` (in the
 Anthropic list shape when the request carries `anthropic-version`),
 `POST /v1/models/unload`.
 
 There is no authentication: `Authorization` and `x-api-key` are accepted and
 ignored, because the server binds to 127.0.0.1 and the machine is the trust
-boundary. Every response carries `openai-version: 2020-10-01`; Anthropic
+boundary. A request whose `Host` is not this Mac is refused (403), which closes
+DNS rebinding; `127.0.0.1`, `localhost` and SSH tunnels are unaffected. Every
+response carries `openai-version: 2020-10-01`; Anthropic
 responses also carry `request-id`.
 
 ## The model name
@@ -54,9 +56,16 @@ its `model` field rather than the alias that was asked for.
 
 ## What every protocol shares
 
-- **Text only.** Image, file, audio and document inputs are refused with the
-  protocol's error envelope naming the offending part
-  (`unsupported_content` / `invalid_request_error`), never silently dropped.
+- **Text, and images where the model has a vision encoder.** See
+  [images.md](images.md). File, audio and document inputs are refused with the
+  protocol's error envelope naming the offending part, never silently dropped,
+  and so are images sent to a text-only model.
+- **Control tokens in content stay text.** A message that spells a marker such
+  as `<|im_end|>` cannot close its turn and open another, so a fetched page or
+  a tool result cannot inject a system message.
+- **Size limits.** JSON nested past 64 levels is refused (400
+  `json_too_deep`). A request body may be 1 MiB, or 32 MiB when the model takes
+  images.
 - **Function tools.** Tools are the client's to run; the server returns the
   call. The server runs exactly one kind of tool itself: its own `memory_*`
   functions, when memory tools are on (see `agent-memory.md`). Hosted tool
@@ -106,12 +115,12 @@ its `model` field rather than the alias that was asked for.
   the switch, which is the case that matters: a client forcing thinking off for
   its summarization calls, so the model's own thinking cannot eat the output cap
   and truncate the summary, had the fix silently lost. llama.cpp's
-  `reasoning_budget_tokens` is **accepted and not enforced** — this runtime
-  bounds thinking by the level a template renders, not by a token count — and
-  the log says so. The Messages API asks for the level per request too, through
+  `reasoning_budget_tokens` caps the thinking tokens of one request, and
+  overrides the server's `--reasoning-budget`
+  ([reasoning-budget.md](reasoning-budget.md)). The Messages API asks for the level per request too, through
   `thinking`: `disabled` is a real off, `enabled` maps its Anthropic
   `budget_tokens` onto the same ladder (under 4k is `low`, under 16k `medium`,
-  else `xhigh`) and is refused only for the budget rules Anthropic itself
+  else `xhigh`), enforces it as a cap, and is refused only for the budget rules Anthropic itself
   sets — required, at least 1024, below `max_tokens` — while
   `thinking: {type: adaptive}` is accepted whatever the server runs (Claude
   Code sends it on every request, meaning "you decide", so it must not force a
@@ -164,7 +173,8 @@ its `model` field rather than the alias that was asked for.
 
 `messages` with `system`/`developer`/`user`/`assistant`/`tool` roles, `tools`,
 `stream` with `stream_options.include_usage`, `stop` (up to four strings),
-`seed`, `temperature`, `top_p`, `top_k`, `repetition_penalty`. Streams end with
+`seed`, `temperature`, `top_p`, `top_k`, `min_p`, `repetition_penalty`,
+`presence_penalty`, `frequency_penalty`. Streams end with
 `data: [DONE]`; a failure mid-stream sends an error object first.
 
 A `developer` message is the OpenAI role that replaced `system`, and it is
@@ -189,7 +199,7 @@ client replaying an earlier turn returns what it was given) and
 chat template accepts.
 
 **Storage.** `store` defaults to true, as in the API. A finished response is
-kept in memory (the newest 256) so that `previous_response_id` continues it —
+kept in memory (the newest 256, up to 64 MiB in all) so that `previous_response_id` continues it —
 the stored conversation and its output are prepended to the new input — and
 `GET /v1/responses/{id}`, `GET .../input_items` and `DELETE` work on it.
 `POST .../cancel` answers 400: nothing this server produces is a background
@@ -315,6 +325,66 @@ when the queue is full, `api_error` 5xx.
 `POST /v1/messages/count_tokens` returns `{"input_tokens": N}` for the prompt
 as the chat template renders it, from the model's own tokenizer. A backend
 without a tokenizer (a test double) answers 501.
+
+## Timings and metrics
+
+**`timings` on every Chat Completions response.** It sits at the top level of a
+normal response, and on the chunk that carries `finish_reason` in a stream. The
+fields llama.cpp also has keep its names and meanings, so tools that read its
+speeds read these too:
+
+| Fields | Meaning |
+| --- | --- |
+| `prompt_n`, `prompt_ms`, `prompt_per_second` | prompt tokens actually read, and how fast |
+| `cache_n` | prompt tokens served from the prompt cache |
+| `predicted_n`, `predicted_ms`, `predicted_per_second` | tokens written, and how fast |
+| `draft_n`, `draft_n_accepted` | speculative drafts, when an MTP draft head ran |
+| `ttft_ms`, `first_content_ms` | from arrival to the first token, and to the first answer token after any thinking |
+| `queue_ms`, `load_ms`, `setup_ms`, `total_ms` | waiting, model load or switch, preparation, and the whole request |
+| `prepare_ms`, `cache_lookup_ms`, `vision_ms` | the parts of `setup_ms` |
+| `cache_tier` | `live`, `ram`, `disk` or `none` |
+| `expert_hits`, `expert_misses`, `expert_hit_rate`, `ssd_read_mib` | routed-expert streaming |
+| `expert_stand_ins` | [HotRod](hotrod-reference.md) substitutions, which also count as hits |
+
+The Responses and Messages bodies stay as their clients expect them; their
+timings are in `/metrics`.
+
+**`GET /metrics`** is a JSON document for monitoring: server version and uptime,
+the model, requests (completed, failed, cancelled, running, queued, per
+endpoint), token totals, average speeds and time to first token, prompt-cache
+hits by tier, expert hit rate and SSD reads, the process's memory, the
+generations in progress (`in_flight`), and the last 32 requests with their
+timings (`recent_requests`, newest last; `last_request` is the newest). The ids
+match the response ids.
+
+```bash
+curl -s 127.0.0.1:8081/metrics | jq '.averages, .last_request.timings'
+```
+
+The log's `request … completed` line ends with the same figures:
+`queue= ttft= prefill=N@tok/s decode=N@tok/s cache= ssd=`.
+
+## Differences from TinyTitan's server
+
+Beyond images, timings, metrics and the thinking budget, all described above:
+
+- Text that spells a control token is kept as text. TinyTitan refuses such a
+  request, which would also refuse an agent reading source files that mention
+  the markers.
+- `min_p` is honoured.
+- A busy `--port` is reported before the model loads.
+- `TinyTitanServer --chat-template <file>` renders prompts with another Jinja
+  template without changing the install.
+- A prompt whose system part is at least 1,024 tokens, tools included, keeps a
+  save point at the end of that part, so a new conversation with the same
+  system prompt and tools reads only its own messages. On Inkling 2 Mini, a
+  4,353-token prompt went from 37.8 s to 1.4 s. Inkling also keeps a save point
+  before the newest turn, for an edited or regenerated message.
+  `TINYTITAN_SYSTEM_CHECKPOINT=0` and `TINYTITAN_EDIT_CHECKPOINT=0` turn these
+  off.
+
+[upstream-audit-sweep.md](upstream-audit-sweep.md) records which of TinyTitan's
+later server fixes were taken, and why.
 
 ## Testing
 

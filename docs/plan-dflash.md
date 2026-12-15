@@ -1,10 +1,16 @@
 # Plan: DFlash2 speculative decoding for Qwen4 35B-A3B
 
-**Status: proposed 2026-12-10, revised 2026-12-12 after a code review against
-coastline-mlx and the RadixArk and Unsloth pages. Nothing is built.** Branch
-`dflash`, worktree `~/Documents/Stowaway_dflash`. This is the plan for review;
-every number marked *estimate* is arithmetic from measurements elsewhere, not a
-measurement of this feature.
+**Status (2026-12-13): built, experimental and off by default.**
+`TINYTITAN_DFLASH=1` turns it on. With HotRod off, output is byte-identical to
+decoding without it. Code decodes 24% faster with HotRod off and 8% faster at
+budget 0.05; a 9,200-token document is even with HotRod off and 4-15% slower at
+0.05. The results are under [Phases](#phases). Part of phase 7 is open: the
+drafter's memory is not in the `--ram` plan, and its context is not saved in
+prompt-cache snapshots.
+
+The rest of this document is the plan as written on 2026-12-10 and revised on
+2026-12-12, with each phase's results added below it. Numbers marked *estimate*
+are arithmetic from measurements elsewhere, not measurements of this feature.
 
 ## Why try speculation again
 
@@ -63,8 +69,7 @@ nothing installed. It matters only if the MTP path is ever revisited.
 
 ## The files
 
-Downloaded 2026-12-10 to `~/Documents/GGUFs/qwen4-35b-a3b/dflash/` and noted
-in the model history (not installed):
+Downloaded 2026-12-10:
 
 | File | Size | SHA-256 |
 |---|---|---|

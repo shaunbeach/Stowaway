@@ -1,14 +1,14 @@
 # Adding a model to the family
 
 This is the checklist for turning a Hugging Face checkpoint into a first-class
-TinyTitan member at 4-bit and 8-bit. It exists because the work is spread over
-eight places in the tree and the order matters: the research decides whether it
+member of the supported family at 4-bit and 8-bit. It exists because the work is
+spread over eight places in the tree and the order matters: the research decides whether it
 is a wiring job or a runtime job, and nothing is called *supported* until a real
 model has been run.
 
-`KAT-Coder-V2.5-Dev` is the worked example throughout — a Qwen3.6-35B-A3B
-fine-tune, which is the cheap case. A checkpoint whose architecture is not
-already implemented is a different project; see the tracker's "planned work".
+It covers the cheap case, a checkpoint that shares an architecture and shape the
+runtime already serves. One whose architecture is not implemented is a different
+project.
 
 ## The quick way: a local install from a URL
 
@@ -44,10 +44,10 @@ Installs then live wherever you put them, and `tools/model_manager.sh` keeps a
 small internal drive workable: `list` shows every model on every location with
 its size, free space and whether its receipt matches its folder; `move`, `swap`
 and `delete` do the rest, and `log` shows the history both tools keep of what
-they did (README, *The model history*). A move copies, re-verifies and re-issues the receipt
+they did ([managing-models.md](managing-models.md#the-model-history)). A move copies, re-verifies and re-issues the receipt
 at the new place, and only then removes the original (§6 is why that step
 exists). Locations are named folders in `TINYTITAN_MODEL_LOCATIONS`
-(`internal=…;t7=…`; see `tools/lib/model_locations.sh`), and the wizard offers
+(`internal=…;external=…`; see `tools/lib/model_locations.sh`), and the wizard offers
 the same ones.
 
 What it does not do is what makes a model *supported*: no golden baseline, no
@@ -115,7 +115,7 @@ PY
 ```
 
 A `vision_config` in `config.json` does **not** mean the checkpoint carries a
-vision tower: KAT declares one and ships language weights only. Check the index.
+vision tower: some declare one and ship language weights only. Check the index.
 
 ### The checks that cost nothing and catch the expensive mistakes
 
@@ -126,18 +126,15 @@ has a failure mode that would otherwise appear at the end of it.
 **1. Diff the chat template against a sibling the runtime already serves.** The
 renderer uses the model's own `chat_template.jinja` (its absence is a hard
 error), so the template *is* the prompt, the tool-call dialect and the
-reasoning markers. KAT's differs from AgentWorld's in two places — AgentWorld
-has an extra `audio` content branch, and a mid-conversation system message
-raises on AgentWorld where KAT renders it inline — and nowhere else: the ChatML
-markers, the `<tool_call>` block, the thinking block and the generation prompt
-are byte-identical. That answers "will the parser accept its tool calls?" by
+reasoning markers. If the ChatML markers, the `<tool_call>` block, the thinking
+block and the generation prompt are byte-identical, that answers "will the parser accept its tool calls?" by
 construction rather than by hoping.
 
 **2. Resolve every key the repacker's arch reader requires.** Read the
 `loadQwen35MoE` branch of `sources/TinyTitanRepack/Core/Format/ArchInfo.swift`,
 extract its `try i("…")` keys, and check each against the checkpoint's
 `text_config`. A missing one is a `configJsonInvalid` at the end of the
-conversion; KAT has all seventeen, plus `layer_types` and both rope keys.
+conversion. There are seventeen, plus `layer_types` and both rope keys.
 
 **3. Check the production cross-check.** The same file carries
 `crossCheckProductionQwen35MoE`, which refuses a 2048/40 model whose geometry
@@ -263,12 +260,9 @@ The project's bar, in this order:
 
 ## 5. Document it where a user will look
 
-- `README.md` — the supported list, with the status stated honestly.
-- The wiki: `Getting-Started` (the install table), `Features` (the model row),
-  `Runtime-Controls` (thinking levels, and the temperature line if this
-  checkpoint differs from its base's), `Project-Tracker` (what was checked,
-  what landed, what is pending, and any deviation from the model's own
-  recommendations).
+- `README.md` — the supported-models table, with the status stated honestly.
+- `docs/models.md` — how to install it and what was measured; `docs/images.md`
+  if it takes images.
 - Deviations are stated, not hidden: presence penalty, extra template kwargs,
   an unverified tool-call dialect, an inherited profile value.
 
@@ -301,5 +295,5 @@ moved or swapped directory.
 - [ ] All eight wiring points above
 - [ ] Conversion and install, one width at a time, snapshots deleted after
 - [ ] Continuations, golden target, receipt, catalog, launcher keys
-- [ ] README, wiki pages, tracker, roadmap — with deviations and status
+- [ ] README and `docs/models.md` — with deviations and status
 - [ ] Committed, pushed, and the receipts re-issued if the checkout moved
