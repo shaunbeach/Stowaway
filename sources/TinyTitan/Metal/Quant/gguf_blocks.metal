@@ -65,7 +65,24 @@ static inline void gguf_load16_u16(device const uchar* p, thread uint* q) {
     for (uint k = 0u; k < 4u; ++k) q[k] = uint(h[2u * k]) | (uint(h[2u * k + 1u]) << 16);
 }
 
-static inline uint gguf_byte(thread const uint* q, uint l) { return (q[l >> 2] >> (8u * (l & 3u))) & 0xFFu; }
+/// w[l] = scale * v[l] - minimum for sixteen small integers packed as the
+/// bytes of `v`, four to a word. Two bytes of a word at a time become a half2
+/// by reinterpretation: an integer n below 1024 read as fp16 bits is the
+/// subnormal n * 2^-24, exactly, and the 2^24 goes into the scale. This
+/// replaces an extract and an integer-to-float conversion per value, which
+/// held the expert kernels to about 60 GB/s where the same bytes can be read
+/// at 100. Each weight is still one fused multiply-add of the same numbers.
+static inline void gguf_scale_bytes16(thread const uint* v, float scale, float minimum, thread float* w) {
+    const float s = scale * 16777216.0f;
+    for (uint k = 0u; k < 4u; ++k) {
+        const half2 even = as_type<half2>(v[k] & 0x00FF00FFu);
+        const half2 odd = as_type<half2>((v[k] >> 8) & 0x00FF00FFu);
+        w[4u * k] = fma(s, float(even.x), -minimum);
+        w[4u * k + 1u] = fma(s, float(odd.x), -minimum);
+        w[4u * k + 2u] = fma(s, float(even.y), -minimum);
+        w[4u * k + 3u] = fma(s, float(odd.y), -minimum);
+    }
+}
 
 /// Bytes in one row of `columns` values.
 static inline uint gguf_row_bytes(uint format, uint columns) {
@@ -148,11 +165,8 @@ inline void gguf_chunk16<kGGUFFormatQ4K>(device const uchar* row, uint col, thre
     const float m1 = gguf_fp16(b + 2u) * m;
     uint q[4];
     gguf_load16_u32(b + 16u + j * 32u + l0, q);
-    for (uint l = 0u; l < 16u; ++l) {
-        const uint byte = gguf_byte(q, l);
-        const uint v = high != 0u ? (byte >> 4) : (byte & 0x0Fu);
-        w[l] = d1 * float(v) - m1;
-    }
+    for (uint k = 0u; k < 4u; ++k) q[k] = (q[k] >> (4u * high)) & 0x0F0F0F0Fu;
+    gguf_scale_bytes16(q, d1, m1, w);
 }
 
 // Q5_K (176 / 256): Q4_K's layout plus qh[32] after the scales; bit `is` of
@@ -170,11 +184,10 @@ inline void gguf_chunk16<kGGUFFormatQ5K>(device const uchar* row, uint col, thre
     uint qh[4], q[4];
     gguf_load16_u32(b + 16u + l0, qh);
     gguf_load16_u32(b + 48u + j * 32u + l0, q);
-    for (uint l = 0u; l < 16u; ++l) {
-        const uint byte = gguf_byte(q, l);
-        const uint v = (high != 0u ? (byte >> 4) : (byte & 0x0Fu)) + (((gguf_byte(qh, l) >> is) & 1u) << 4);
-        w[l] = d1 * float(v) - m1;
+    for (uint k = 0u; k < 4u; ++k) {
+        q[k] = ((q[k] >> (4u * high)) & 0x0F0F0F0Fu) | (((qh[k] >> is) & 0x01010101u) << 4);
     }
+    gguf_scale_bytes16(q, d1, m1, w);
 }
 
 // Q6_K (210 / 256): ql[128], qh[64], int8 scales[16], d. Chunk c is half
@@ -191,11 +204,12 @@ inline void gguf_chunk16<kGGUFFormatQ6K>(device const uchar* row, uint col, thre
     gguf_load16_u16(b + 128u + n * 32u + l0, qh);
     const uint lowShift = qd >= 2u ? 4u : 0u;
     const uint highShift = 2u * qd;
-    for (uint l = 0u; l < 16u; ++l) {
-        const int v = int(((gguf_byte(ql, l) >> lowShift) & 0x0Fu)
-                          | (((gguf_byte(qh, l) >> highShift) & 3u) << 4)) - 32;
-        w[l] = dl * float(v);
+    for (uint k = 0u; k < 4u; ++k) {
+        ql[k] = ((ql[k] >> lowShift) & 0x0F0F0F0Fu) | (((qh[k] >> highShift) & 0x03030303u) << 4);
     }
+    // dl * (v - 32): 32 dl is exact, so the fused form rounds once, as the
+    // product did.
+    gguf_scale_bytes16(ql, dl, 32.0f * dl, w);
 }
 
 // Q8_0 (34 / 32): d, int8 qs[32].
@@ -377,7 +391,7 @@ inline void gguf_chunk16<kGGUFFormatIQ4_NL>(device const uchar* row, uint col, t
     device const uchar* b = row + (col / 32u) * 18u;
     const float d = gguf_fp16(b);
     const uint shift = (col % 32u) >= 16u ? 4u : 0u;
-    for (uint l = 0u; l < 16u; ++l) w[l] = d * float(gguf_kvalues_iq4nl[(b[2u + l] >> shift) & 0x0Fu]);
+    for (uint l = 0u; l < 16u; ++l) w[l] = d * gguf_kvalues_iq4nl[(b[2u + l] >> shift) & 0x0Fu];
 }
 
 // IQ4_XS (136 / 256): d, high scale bits (uint16), 4 bytes of low scale
@@ -392,8 +406,8 @@ inline void gguf_chunk16<kGGUFFormatIQ4_XS>(device const uchar* row, uint col, t
     const float dl = gguf_fp16(b) * float(int(low | (high << 4)) - 32);
     uint qs[4];
     gguf_load16_u32(b + 8u + ib * 16u, qs);
-    const uint shift = (c % 2u) == 1u ? 4u : 0u;
-    for (uint l = 0u; l < 16u; ++l) w[l] = dl * float(gguf_kvalues_iq4nl[(gguf_byte(qs, l) >> shift) & 0x0Fu]);
+    const uint shift = 4u * (c % 2u);
+    for (uint l = 0u; l < 16u; ++l) w[l] = dl * gguf_kvalues_iq4nl[(qs[l / 4u] >> (8u * (l % 4u) + shift)) & 0x0Fu];
 }
 
 // The legacy 32-value formats (values 0-15 low nibbles, 16-31 high).
