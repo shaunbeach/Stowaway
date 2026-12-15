@@ -216,7 +216,7 @@ extension RealForwardRunner {
                 if Self.prefillYieldsPerChunk { await Task.yield() }
                 // After the suspension, so the trace shows what the next chunk starts with.
                 if Self.prefillMemoryTrace {
-                    FileHandle.standardError.write(Data(String(
+                    StandardError.write(Data(String(
                         format: "[prefill-mem] end=%d device_allocated_mib=%.1f qsa_scratch_mib=%.1f kv_mib=%.1f footprint_mib=%.1f\n",
                         span.startPosition + span.tokenCount,
                         Double(ctx.device.currentAllocatedSize) / 1_048_576,
@@ -1863,6 +1863,6 @@ func tracePrefillProjection(_ path: String, family: PrefillProjectionFamily,
     let isNew = prefillProjectionTraceSeen.insert(key).inserted
     prefillProjectionTraceLock.unlock()
     if isNew {
-        FileHandle.standardError.write(Data("Stowaway proj-trace \(key) tokens=\(tokens)\n".utf8))
+        StandardError.write(Data("Stowaway proj-trace \(key) tokens=\(tokens)\n".utf8))
     }
 }

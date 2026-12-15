@@ -465,10 +465,10 @@ extension RealForwardRunner {
             let cpuMask = indexer.keepMaskBytes(count: position + 1)
             if gpuMask != cpuMask {
                 let diff = zip(gpuMask, cpuMask).enumerated().filter { $0.element.0 != $0.element.1 }
-                FileHandle.standardError.write(
+                StandardError.write(
                     "Stowaway qsa_select_verify MISMATCH layer=\(layer) position=\(position) cells=\(diff.count) first=\(diff.prefix(4).map { $0.offset })\n".data(using: .utf8)!)
             } else if position % 64 == 0 {
-                FileHandle.standardError.write(
+                StandardError.write(
                     "Stowaway qsa_select_verify ok layer=\(layer) position=\(position)\n".data(using: .utf8)!)
             }
             return mask
@@ -716,7 +716,7 @@ extension RealForwardRunner {
         _ = indexer.selectKeysPrefill(startPosition: startPosition, tokens: tokens, layer: layer)
         let host = indexer.compactedSelection(rows: tokens)
         let bad = (0..<tokens).first { gpu[$0] != host[$0] }
-        FileHandle.standardError.write(Data((bad.map {
+        StandardError.write(Data((bad.map {
             "Stowaway qsa_prefill_select_verify MISMATCH layer=\(layer) start=\(startPosition) "
                 + "row=\($0) gpu_count=\(gpu[$0].count) host_count=\(host[$0].count)\n"
         } ?? "Stowaway qsa_prefill_select_verify ok layer=\(layer) start=\(startPosition) rows=\(tokens)\n").utf8))

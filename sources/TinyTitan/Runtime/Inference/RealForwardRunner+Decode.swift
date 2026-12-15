@@ -83,7 +83,7 @@ extension RealForwardRunner {
             let ms = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                             - handoverStart) / 1e6
             if ms > 1 {
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     "[wire] releaseModels \(String(format: "%.1f", ms)) ms\n".utf8))
             }
         }

@@ -153,7 +153,7 @@ enum ServerLog {
     private static func write(_ message: String) {
         let line = "[\(Date().formatted(.iso8601))] \(message)\n"
         writeLock.withLock {
-            FileHandle.standardError.write(Data(line.utf8))
+            StandardError.write(Data(line.utf8))
         }
     }
 }

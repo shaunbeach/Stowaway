@@ -34,6 +34,12 @@ func visionPossible(_ arguments: ServerArguments) -> Bool {
 // the timing changes, never the bytes a launcher parses.
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// Whoever reads the log may go away first (a client that piped it and quit).
+// The default action for writing to it then ends the process on the spot, with
+// the prompt cache and the warm-start list unsaved. `print` and `StandardError`
+// drop the line instead.
+signal(SIGPIPE, SIG_IGN)
+
 let arguments: ServerArguments
 do {
     arguments = try ServerArguments.parse(Array(CommandLine.arguments.dropFirst()))
@@ -41,7 +47,7 @@ do {
     print(ServerArguments.usage)
     exit(0)
 } catch {
-    FileHandle.standardError.write(Data("error: \(error)\n\n\(ServerArguments.usage)\n".utf8))
+    StandardError.write(Data("error: \(error)\n\n\(ServerArguments.usage)\n".utf8))
     exit(2)
 }
 
@@ -51,10 +57,10 @@ if arguments.catalogOnly, let directory = arguments.modelsDirectory {
     let catalog = ModelCatalog.scan(directory: URL(fileURLWithPath: directory))
     catalog.reportSkipped()
     do {
-        FileHandle.standardOutput.write(try catalog.jsonData() + Data("\n".utf8))
+        try FileHandle.standardOutput.write(contentsOf: catalog.jsonData() + Data("\n".utf8))
         exit(0)
     } catch {
-        FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+        StandardError.write(Data("error: \(error)\n".utf8))
         exit(1)
     }
 }
@@ -65,7 +71,7 @@ do {
     // bind below stays authoritative; this only moves the common refusal ahead
     // of the load.
     if !ServerPortCheck.isAvailable(port: arguments.port) {
-        FileHandle.standardError.write(
+        StandardError.write(
             Data("error: --port \(arguments.port) is already in use on 127.0.0.1\n".utf8))
         exit(2)
     }
@@ -98,14 +104,14 @@ do {
         guard FileManager.default.isReadableFile(atPath: path) else {
             throw ServerArgumentError.invalid("--mmproj: cannot read \(path)")
         }
-        FileHandle.standardError.write(Data(
+        StandardError.write(Data(
             "vision: \(path) (images \(arguments.imageMinTokens)...\(arguments.imageMaxTokens) tokens)\n".utf8))
     }
     if let path = arguments.chatTemplatePath {
         // stderr, which is unbuffered: stdout reaches a log file only when its
         // buffer fills or the process exits cleanly, so a stopped server's log
         // would otherwise not say which template it rendered with.
-        FileHandle.standardError.write(Data(
+        StandardError.write(Data(
             "chat template: \(path) (rendered instead of the install's own)\n".utf8))
     }
     let makePlan = { ModelSessionPlan.from(
@@ -278,7 +284,7 @@ do {
     }
     WatchdogConfiguration.shared.announce()
     if arguments.unloadDiscardsWarmCache {
-        FileHandle.standardError.write(Data(
+        StandardError.write(Data(
             ("warning: --idle-unload-seconds drops the in-memory prompt cache with "
                 + "the model; add --prompt-cache-disk <dir> so entries survive an "
                 + "unload, or the first request after each unload pays a full "
@@ -286,8 +292,8 @@ do {
     }
 
     if await signals.wait() == SIGHUP {
-        // The terminal is gone: a log line written to it now fails, and a
-        // failed FileHandle write ends the process before anything is saved.
+        // The terminal is gone, so nothing written to it is seen; send the
+        // shutdown's output somewhere that accepts it.
         let null = open("/dev/null", O_WRONLY)
         if null >= 0 {
             dup2(null, STDOUT_FILENO)
@@ -308,6 +314,6 @@ do {
     await PromptCacheWrites.shared.waitUntilIdle()
     await signals.cancel()
 } catch {
-    FileHandle.standardError.write(Data("error: \(error)\n".utf8))
+    StandardError.write(Data("error: \(error)\n".utf8))
     exit(1)
 }

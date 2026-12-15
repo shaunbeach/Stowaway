@@ -142,7 +142,7 @@ extension RealForwardRunner {
             // Reported rather than skipped in silence: a dump that quietly
             // writes nothing looks exactly like a stage computing zeros, which
             // is the confusion this facility exists to remove.
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 ("TINYTITAN_ACT_DUMP: \(name) needs \(offset + bytes) bytes but the buffer "
                  + "holds \(buffer.length); nothing written\n").utf8))
             return

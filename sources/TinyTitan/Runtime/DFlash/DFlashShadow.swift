@@ -114,7 +114,7 @@ final class DFlashShadow {
         let request = verifying ? env["TINYTITAN_DFLASH"] ?? "1" : shadowRequest
         let tag = verifying ? "[dflash]" : "[dflash-shadow]"
         if verifying, shadowing {
-            FileHandle.standardError.write(Data("[dflash] TINYTITAN_DFLASH_SHADOW ignored: verify mode is on\n".utf8))
+            StandardError.write(Data("[dflash] TINYTITAN_DFLASH_SHADOW ignored: verify mode is on\n".utf8))
         }
         do {
             let directory = try locate(request: request, model: model)
@@ -135,12 +135,12 @@ final class DFlashShadow {
             let cutFirst = Float(env["TINYTITAN_DFLASH_CUT0"] ?? "") ?? 0.5
             let kMax = min(max(Int(env["TINYTITAN_DFLASH_KMAX"] ?? "") ?? 7, 1), drafter.blockSize - 1)
             let mode = verifying ? String(format: ", verify cut %.2f (first %.2f) k<=%d", cut, cutFirst, kMax) : ""
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 "\(tag) drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\(mode)\n".utf8))
             return DFlashShadow(drafter: drafter, queue: context.queue, log: log,
                                 verifying: verifying, cut: cut, cutFirst: cutFirst, kMax: kMax)
         } catch {
-            FileHandle.standardError.write(Data("\(tag) off: \(error)\n".utf8))
+            StandardError.write(Data("\(tag) off: \(error)\n".utf8))
             return nil
         }
     }

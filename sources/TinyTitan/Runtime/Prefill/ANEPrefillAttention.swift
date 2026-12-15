@@ -358,7 +358,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
         } else {
             // stderr for the same reason as the fallback notice below:
             // stdout is the generated text.
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 ("Stowaway ane-prefill: sidecar/weights binding unverified "
                  + "(no receipt digest available); a stale sidecar would not "
                  + "be detected\n").utf8))
@@ -424,7 +424,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
                 // output. Harmless while ANE prefill was opt-in and this
                 // never fired; corrupting once it became the default, which
                 // is how the golden baselines caught it.
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     ("Stowaway ane-prefill fallback: chunk at \(startPosition) "
                      + "(+\(tokenCount)) outside sidecar coverage "
                      + "(chunk \(chunkTokens), max prompt \(maxPromptTokens)); "
@@ -478,7 +478,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
     /// GPU-prefilled run — the arena's size is that difference.
     private func traceResident(layer: Int, history: Int) {
         guard ProcessInfo.processInfo.environment["TINYTITAN_ANE_MEMORY_TRACE"] == "1" else { return }
-        FileHandle.standardError.write(Data(String(format:
+        StandardError.write(Data(String(format:
             "[ane-mem] resident layer=%d history=%d footprint=%.1f MiB\n",
             layer, history, ProcessMemory.physFootprintMiB()).utf8))
     }
@@ -563,7 +563,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
         shadowV.removeAll()
         shadowTokens = 0
         if trace {
-            FileHandle.standardError.write(Data(String(format:
+            StandardError.write(Data(String(format:
                 "[ane-mem] release before=%.1f afterModelDrop=%.1f afterScratchFree=%.1f MiB "
                 + "(model held %.1f, scratch %.1f)\n",
                 before, afterModel, ProcessMemory.physFootprintMiB(),
@@ -740,7 +740,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
                 loggedCausalMask = true
                 // stderr for the same reason as the fallback notice: stdout is
                 // the generated text.
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     ("Stowaway ane-prefill: TINYTITAN_ANE_MASK=causal feeds the "
                      + "causal-only mask, which is WRONG for this sparse-indexed "
                      + "model past \(exact) visible keys; verification control "

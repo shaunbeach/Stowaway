@@ -114,7 +114,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 : munlock(pointer, poolSlotStride)
             if rc == 0 { achieved += 1; bytes += poolSlotStride }
             else if Self.wireTraceEnabled {
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     "[wire] \(wanted ? "mlock" : "munlock") failed errno=\(errno) bytes=\(poolSlotStride)\n".utf8))
             }
         }
@@ -124,7 +124,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         if Self.wireTraceEnabled {
             let ms = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6
             let verb = wanted ? "mlock" : "munlock"
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 "[wire] \(verb) \(achieved)/\(regions.count) regions, "
                     .appending("\(bytes / (1024 * 1024)) MiB in ")
                     .appending(String(format: "%.1f", ms))

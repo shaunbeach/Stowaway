@@ -643,11 +643,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             environment: ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"],
             hotrod: hotrodMode)
         if hotrodMode {
-            FileHandle.standardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
+            StandardError.write(Data("[hotrod] active: min_rank=\(hotrodMinRank) budget=\(hotrodBudget)\n".utf8))
         }
         if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
             || ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
-            FileHandle.standardError.write(Data(("Stowaway \(profile.summary)\n").utf8))
+            StandardError.write(Data(("Stowaway \(profile.summary)\n").utf8))
         }
         // A model with no routed experts has nothing to prefetch -- the ring
         // reads expert blobs, and `topKExperts`/`prefetchDepth` both describe a
@@ -809,7 +809,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                                   weightBits: model.ffnWeightBits,
                                                   siluActivation: silu)
         if ProcessInfo.processInfo.environment["TINYTITAN_DEBUG_PROMOTION"] != nil {
-            FileHandle.standardError.write(Data((
+            StandardError.write(Data((
                 "promotion: routerBits=\(model.effectiveRouterWeightBits) "
                 + "slotRouterBits=\(model.routerWeightBits) "
                 + "gdnAB_bf16=\(model.gdnABIsBF16)\n").utf8))
@@ -910,7 +910,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             try CoreLoopKernels(context: context, adapter: $0)
         }
         if let coreLoopAdapter {
-            FileHandle.standardError.write(Data(coreLoopAdapter.summary.utf8))
+            StandardError.write(Data(coreLoopAdapter.summary.utf8))
         }
         self.qsaIndexer = cfg.sparseIndexer.enabled
             ? try QSAIndexer(context: context,

@@ -744,7 +744,7 @@ public final class QSAIndexer {
         defer {
             if traceStart != 0 {
                 let hostMillis = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) &- traceStart) / 1e6
-                FileHandle.standardError.write(Data(String(format:
+                StandardError.write(Data(String(format:
                     "[qsa-select] layer=%d start=%d tokens=%d host_ms=%.3f\n",
                     layer, startPosition, tokens, hostMillis).utf8))
             }

@@ -298,7 +298,7 @@ public func runRawCompletion(producer: any LogitProducer,
         // The other end of the TT-004 question: whatever the ANE's E5RT arena
         // was, is it still resident once decode begins? Compare this line
         // between an ANE-prefilled run and a GPU-prefilled one.
-        FileHandle.standardError.write(Data(String(format:
+        StandardError.write(Data(String(format:
             "[ane-mem] decode-start footprint=%.1f MiB prompt=%d tok\n",
             ProcessMemory.physFootprintMiB(), promptIds.count).utf8))
     }
@@ -540,7 +540,7 @@ private func runStreamingMTPCompletion(
         // The other end of the TT-004 question: whatever the ANE's E5RT arena
         // was, is it still resident once decode begins? Compare this line
         // between an ANE-prefilled run and a GPU-prefilled one.
-        FileHandle.standardError.write(Data(String(format:
+        StandardError.write(Data(String(format:
             "[ane-mem] decode-start footprint=%.1f MiB prompt=%d tok\n",
             ProcessMemory.physFootprintMiB(), promptIds.count).utf8))
     }
@@ -679,7 +679,7 @@ private func sampleOnce(scratch: RawCompletionScratch, context: MetalContext,
             }
         }
         let chosen = Int(scratch.outToken.contents().load(as: UInt32.self))
-        FileHandle.standardError.write(Data(String(
+        StandardError.write(Data(String(
             format: "[logit] pos=%d chosen=%d top1=%d:%.4f top2=%d:%.4f margin=%.4f\n",
             position, chosen, firstID, first, secondID, second, first - second).utf8))
     }

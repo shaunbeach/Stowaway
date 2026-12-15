@@ -793,7 +793,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             perSlotBytes: perSlotBytes,
             budgetBytes: slotBudget)
         if effectiveSlots < requestedSlots {
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 ("Stowaway batch width \(requestedSlots) exceeds the memory budget "
                     + "(per-slot \(perSlotBytes / 1_048_576) MiB, budget "
                     + "\(slotBudget / 1_048_576) MiB); serving \(effectiveSlots) at once, "
@@ -1324,7 +1324,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             }
         }
         let input = spans.isEmpty ? nil : try vision.encode(request.images[first...], spans: spans)
-        FileHandle.standardError.write(Data(String(
+        StandardError.write(Data(String(
             format: "Stowaway vision images=%d cached=%d encoded=%d image_tokens=%d encode_s=%.2f prompt_tokens=%d\n",
             request.images.count, first, spans.count, spans.reduce(0) { $0 + $1.tokenCount },
             Date().timeIntervalSince(started), resolved.effectivePromptIDs.count).utf8))
@@ -1460,7 +1460,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     } catch {
                         // Drop the stale entry and prefill from scratch rather
                         // than trust it.
-                        FileHandle.standardError.write(Data(
+                        StandardError.write(Data(
                             ("Stowaway prompt_cache restore_failed "
                                 + "entry=\(entryID.uuidString.lowercased()) error=\(error)\n").utf8))
                         promptStateStore?.remove(entryIDs: [entryID])
@@ -1832,11 +1832,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // call list is explained rather than an orphan.
         let unparsedCalls = state.decoder.unparsedToolCalls
         for (index, call) in unparsedCalls.enumerated() {
-            FileHandle.standardError.write(Data((UnparsedToolCallLog.line(
+            StandardError.write(Data((UnparsedToolCallLog.line(
                 call, index: index, dialect: "\(renderTokenizer.dialect)") + "\n").utf8))
         }
         for (index, call) in state.decoder.unknownToolCalls.enumerated() {
-            FileHandle.standardError.write(Data((UnknownToolCallLog.line(
+            StandardError.write(Data((UnknownToolCallLog.line(
                 call, index: index, dialect: "\(renderTokenizer.dialect)") + "\n").utf8))
         }
         if needsToolTemplate, result.reason == .toolCalls, state.output.calls.isEmpty,
@@ -2005,7 +2005,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             entry: entry,
                             snapshot: snapshot)
                         if let diskError = saved.diskError {
-                            FileHandle.standardError.write(Data(
+                            StandardError.write(Data(
                                 ("Stowaway prompt_cache disk_write_failed error=\(diskError)\n").utf8))
                         }
                         print(
@@ -2020,7 +2020,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     // S24: a snapshot that cannot be captured or verified is
                     // never left published without backing; drop the entry so
                     // the next hit re-prefills instead of a doomed restore.
-                    FileHandle.standardError.write(Data(
+                    StandardError.write(Data(
                         ("Stowaway prompt_cache snapshot_failed error=\(error)\n").utf8))
                     promptCache.remove(entryIDs: [publication.entry.id])
                     activePromptCacheEntryID = nil
@@ -2259,7 +2259,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                       + "disk_bytes=\(saved.diskBytes) entry=\(entry.id.uuidString.lowercased())")
             }
         } catch {
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 ("Stowaway prompt_cache system_checkpoint_failed error=\(error)\n").utf8))
             promptCache.remove(entryIDs: [entry.id])
         }

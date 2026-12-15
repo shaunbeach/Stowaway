@@ -127,7 +127,7 @@ public struct CPUSampler: Sendable {
                 second = value; secondID = index
             }
         }
-        FileHandle.standardError.write(Data(String(
+        StandardError.write(Data(String(
             format: "[logit] chosen=%d top1=%d:%.4f top2=%d:%.4f margin=%.4f\n",
             chosen, firstID, first, secondID, second, first - second).utf8))
     }

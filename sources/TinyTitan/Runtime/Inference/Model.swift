@@ -1181,7 +1181,7 @@ public struct Model {
         }
         let total = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tEnter
         if PreadExpertStreamer.wireTraceEnabled, total > 2_000_000 {
-            FileHandle.standardError.write(Data(
+            StandardError.write(Data(
                 "[wire] setExpertCachePinned(\(pinned)) \(Double(total) / 1e6) ms early=\(earlyReturn) walked=\(walked) walk_ms=\(Double(walkNanos) / 1e6) unpinned_after=\(unpinnedAfter)\n".utf8))
         }
         return streamersQueue.sync { streamersBox.pinnedComplete } == pinned

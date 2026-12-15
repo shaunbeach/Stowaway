@@ -425,7 +425,7 @@ public final class StreamingMTPDecoder: LogitProducer, ContextWindowReporting,
                 + " afterFirst=\(verification.predictionAfterFirst)"
                 + " afterSecond=\(verification.predictionAfterSecond)"
                 + " accepted=\(accepted)\n"
-            FileHandle.standardError.write(Data(line.utf8))
+            StandardError.write(Data(line.utf8))
         }
         if accepted {
             let tCommit = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)

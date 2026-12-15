@@ -410,7 +410,7 @@ public struct ModelCatalog: Sendable {
         for item in skipped {
             lines.append("  \(item.path.lastPathComponent): \(item.reason)")
         }
-        handle.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+        StandardError.write(Data((lines.joined(separator: "\n") + "\n").utf8), to: handle)
     }
 
     /// `TinyTitanServer --catalog` output, which a launcher script parses.

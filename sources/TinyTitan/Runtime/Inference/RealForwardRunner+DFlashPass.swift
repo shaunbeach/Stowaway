@@ -943,7 +943,7 @@ extension RealForwardRunner {
                                     (cb.gpuStartTime - lastEnd) * 1e3, label))
                 lastEnd = max(lastEnd, cb.gpuEndTime)
             }
-            FileHandle.standardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
+            StandardError.write(Data((lines.joined(separator: "\n") + "\n").utf8))
             rows.trace.removeAll()
         }
         let n = kept ?? N - 1

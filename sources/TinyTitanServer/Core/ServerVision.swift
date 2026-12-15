@@ -205,11 +205,11 @@ final class ServerVision: @unchecked Sendable {
                 let vision = try load(url: url, options: options, tokenizerFolder: tokenizerFolder,
                                       tokenizer: tokenizer, runner: runner, hiddenSize: hiddenSize,
                                       context: context)
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     "vision: \(url.path) (found for \(modelID); \(vision.limitsDescription(options)))\n".utf8))
                 return vision
             } catch {
-                FileHandle.standardError.write(Data(
+                StandardError.write(Data(
                     "vision: ignoring \(url.path): \(error); serving \(modelID) text-only\n".utf8))
                 return nil
             }
