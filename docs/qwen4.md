@@ -658,6 +658,24 @@ What is left above 2,048 tokens is mostly the GDN layers (15.3 s of 38.0 at
 reading the next layer's experts earlier has nothing to gain there on a warm
 cache.
 
+## 6-bit residents: too much quality lost (2026-12-16)
+
+Would 6-bit always-loaded weights be good enough to be worth a faster kernel?
+Every 8-bit resident tensor of UD-Q4_K_M (415, 2.77 GB) was rounded to 6-bit
+affine, groups of 64, and stored in the existing 8-bit slots, so the current
+kernels read exactly what a 6-bit install would hold. HotRod off, 80 slots, KV
+8-bit, 4 x 4,096 tokens against Q8_0. The 8-bit rows are earlier runs.
+
+| Residents | KLD code | same top | KLD WikiText | same top |
+|---|---|---|---|---|
+| 8-bit | 0.0069 +/- 0.0003 | 98.4% | 0.0367 +/- 0.0011 | 92.5% |
+| 6-bit | 0.0107 +/- 0.0006 | 98.1% | 0.0488 +/- 0.0015 | 91.0% |
+
+That is +54% on code and +33% on WikiText, for a speedup estimated (not
+measured) at 10%. Code lands where Q3 with HotRod off does (0.0108). No kernel
+was built. Not tried: rounding only some tensors, or a fit weighted by an
+importance matrix instead of plain minimum/maximum rounding.
+
 ## Loading experts early starts at 512 new tokens (2026-12-16)
 
 Prefill staging reads every expert of a layer that is not in memory while the
