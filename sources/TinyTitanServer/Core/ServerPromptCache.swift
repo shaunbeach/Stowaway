@@ -15,6 +15,19 @@ struct ServerPromptCacheDomain: Codable, Sendable, Equatable {
     let kvStorage: String
     let fp16RingEnabled: Bool
     let templateSHA256: String
+    /// The reasoning level the turns were rendered at, when a request named
+    /// another than the session's; nil at the session's own. A continuation
+    /// renders only its tail, so a turn may not continue one of another level,
+    /// but a conversation held at its own level resumes like any other.
+    var reasoning: String? = nil
+
+    func at(_ reasoning: RequestReasoning?) -> ServerPromptCacheDomain {
+        var domain = self
+        domain.reasoning = reasoning.map {
+            "\($0.thinkingMode.isEnabled ? "on" : "off"):\($0.effort?.rawValue ?? "default")"
+        }
+        return domain
+    }
 }
 
 struct CachedAssistantTurn: Codable, Sendable, Equatable {
@@ -381,15 +394,25 @@ struct ServerPromptCache: Sendable {
     ) -> (effective: [Int32], cached: Int)? {
         guard let last = continuation.last,
               last.role == .user,
-              entry.assistantTurn.rawStopReason == .endOfTurn,
+              let boundary = entry.uncommittedBoundaryTokenIDs.first,
               let bridge = try? tokenizer.encodeTemplateContinuation(
                 cachedMessages: entry.inputMessages,
                 incomingMessages: request.messages,
-                tools: request.tools),
-              bridge.first == entry.uncommittedBoundaryTokenIDs.first else {
+                tools: request.tools) else {
             return nil
         }
-        return (entry.kvBackedTokenIDs + bridge, entry.kvPosition)
+        if bridge.first == boundary { return (entry.kvBackedTokenIDs + bridge, entry.kvPosition) }
+        // A reply cut at its token limit: its last token never reached the KV,
+        // so it is replayed before the turn is closed. Cut inside its thinking
+        // there is no reply to continue, and the KV holds a block the render
+        // does not.
+        guard entry.assistantTurn.rawStopReason == .maxTokens else { return nil }
+        let generated = entry.kvBackedTokenIDs + [boundary]
+        if let open = tokenizer.thinkStartID, let close = tokenizer.thinkEndID,
+           let lastMark = generated.last(where: { $0 == open || $0 == close }), lastMark == open {
+            return nil
+        }
+        return (generated + bridge, entry.kvPosition)
     }
 
     private func matchToolContinuation(
