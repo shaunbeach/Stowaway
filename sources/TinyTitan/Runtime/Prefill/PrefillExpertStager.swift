@@ -48,10 +48,23 @@ final class PrefillExpertStager {
     /// 641 6.7 / 6.2 s, 924 6.9 / 7.8 s. More slots leave fewer to guess, so
     /// the break-even falls; 768 loses to staging at no size measured.
     static let inklingMinimumChunkTokens = 768
+    /// Qwen4, measured 2026-12-16 at 88 slots in a live chat, two rounds,
+    /// staged / not: 323 tokens 7.1 / 5.8 s, 394 7.1 / 5.8, 474 7.1 / 6.7,
+    /// 652 7.2 / 7.9, 1035 7.9 / 9.8, 1424 8.7 / 11.6. Qwen3.8 shares the
+    /// family and was not measured.
+    static let qwen38FlashMinimumChunkTokens = 512
 
     static func minimumChunkTokens(for family: ModelFamily) -> Int {
-        family == .inkling2 ? inklingMinimumChunkTokens : minimumChunkTokens
+        if let configuredMinimumChunkTokens { return configuredMinimumChunkTokens }
+        switch family {
+        case .inkling2: return inklingMinimumChunkTokens
+        case .qwen38flash: return qwen38FlashMinimumChunkTokens
+        default: return minimumChunkTokens
+        }
     }
+    /// TINYTITAN_PREFILL_STAGING_MIN=<tokens> overrides it for every family.
+    private static let configuredMinimumChunkTokens =
+        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_STAGING_MIN"].flatMap { Int($0) }
     /// Reads per storage operation: a tile waits only for the batch holding
     /// its experts, not for the whole pool.
     static let batchSize = 8
