@@ -17,6 +17,15 @@ setup with HotRod off and at 0.02, Vision (now at budget 0.02) and Precise.
 The hybrid build was retired the same day (see [Installs](#installs)). Why 0.04: "HotRod budget
 and the Q8_0 n-gram table at 88 slots (2026-12-13)" below.
 
+Since 2026-12-16 the embedding table (515 MiB) stays on disk and a step reads
+only its token's row, so the same `--ram 11.2` plans **96 slots** instead of 88
+(11.02 GB planned against 10.93), and Vision plans 88 at `--ram 11.3` (80 at
+11.2, 70 MB short). Two interleaved rounds of the same chats: replies 17.00 to
+17.21 tok/s (+1.2%), a 37,629-token prompt unchanged (204.6 s and 204.8 s),
+output byte-identical. Any model with a separate output head does the same;
+`TINYTITAN_EMBED_IN_RAM=1` keeps the table resident, and an MTP adapter or a
+DFlash drafter does too, since both read the whole table.
+
 ### As of 2026-12-06
 
 What the client starts, each through this checkout's launcher and build (port
