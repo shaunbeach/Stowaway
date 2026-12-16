@@ -625,8 +625,28 @@ takes the old kernel, as does `TINYTITAN_QSA_SHARED_KV=0`.
 | Attention + router GPU time at 8,075 | 54.2 / 53.9 s | 9.6 / 9.5 s |
 
 Prefill seconds, two rounds (off, on, on, off), `--ram-budget 11.2G`, 88 slots,
-HotRod off, prompt cache off, warm experts, 40 s between sizes. Not measured:
-prompts past 8k tokens, and short turns late in a long chat.
+HotRod off, prompt cache off, warm experts, 40 s between sizes.
+
+One long chat at the daily settings (HotRod 0.04, elastic slots, 88 slots,
+`--prompt-cache-memory-mib 0`), time to first token in two rounds (off, on,
+on, off), 90 s between chats:
+
+| Turn | New tokens | Old | New |
+|---|---|---|---|
+| 1 (nothing cached) | 37,631 | 431.4 / 430.4 s | 199.4 / 200.3 s |
+| 2 | 86 | 4.35 / 4.37 s | 4.13 / 4.26 s |
+| 3 | 295 | 8.48 / 8.52 s | 7.35 / 7.26 s |
+| 4 | 1,047 | 15.21 / 15.30 s | 8.57 / 8.60 s |
+| 5 | ~101 | 4.79 / 4.57 s | 4.34 / 4.53 s |
+| 6 | 509 | 10.35 / 10.40 s | 7.32 / 7.54 s |
+| 7 | 1,283 | 17.45 / 19.70 s | 9.38 / 9.38 s |
+
+Short turns are no longer held up by the GPU: with the new kernel it is busy
+1.8-2.0 of ~4.2 s at 86-101 tokens and 2.6-2.7 of ~7.2 s at 295. What fills the
+rest has not been broken down; expert reads are the likely part (staging starts
+at 256 tokens). Reply speed was the same in both arms except one: the second
+old-kernel run decoded turn 1 at 5.5 tok/s against 10.4-11.3 in the other
+three, unexplained.
 
 Same output: 0 differing bits against the old kernel over random 8-bit K/V
 (empty, partial, full and partly hidden selections, three score scales) and
@@ -635,7 +655,8 @@ the timing case; goldens qwen4-4, ornith-4 and qwen36-4 12 of 12 identical
 
 What is left above 2,048 tokens is mostly the GDN layers (15.3 s of 38.0 at
 8,075) and the experts (11.0 s). The GPU is busy ~99.9% of the time there, so
-reading the next layer's experts earlier has nothing to gain on a warm cache.
+reading the next layer's experts earlier has nothing to gain there on a warm
+cache.
 
 ## HotRod: protecting rank 1, and the stand-in's weight (2026-12-06)
 
