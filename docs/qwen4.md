@@ -658,6 +658,28 @@ What is left above 2,048 tokens is mostly the GDN layers (15.3 s of 38.0 at
 reading the next layer's experts earlier has nothing to gain there on a warm
 cache.
 
+## Loading experts early starts at 512 new tokens (2026-12-16)
+
+Prefill staging reads every expert of a layer that is not in memory while the
+layer's attention runs, before the route is known. On a short turn many of
+those reads are wasted (61% used at 323 tokens, 82% at 1,470), and they hold up
+the next layer. Time to first token in a live chat, daily settings, two rounds
+(staged, not, not, staged), 75 s between:
+
+| New tokens | Staged | Not staged | Staging |
+|---|---|---|---|
+| 323 | 7.21 / 7.05 s | 5.86 / 5.82 s | loses 1.3 s |
+| 394 | 7.29 / 6.94 s | 5.87 / 5.70 s | loses 1.3 s |
+| 474 | 7.17 / 7.07 s | 6.76 / 6.71 s | loses 0.4 s |
+| 652 | 7.24 / 7.21 s | 7.89 / 7.92 s | saves 0.7 s |
+| 1,035 | 7.87 / 7.85 s | 9.87 / 9.81 s | saves 2.0 s |
+| 1,430 | 8.65 / 8.62 s | 11.26 / 11.20 s | saves 2.6 s |
+
+The cutoff for the Qwen3.8/Qwen4 family went from 256 to 512
+(`TINYTITAN_PREFILL_STAGING_MIN` overrides it). It changes when bytes are read,
+not what is computed. Not built: dropping the queued reads a layer turns out
+not to need once its route is known.
+
 ## Replies past 2,048 tokens: four heads share each load (2026-12-16)
 
 The same waste in decode. Past the indexer's budget every query head walked
