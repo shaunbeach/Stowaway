@@ -126,6 +126,10 @@ On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
 0.0335 against the Q8_0 and llama.cpp 0.0345: the engine adds no measurable loss
 of its own. [qwen4.md](qwen4.md) has every build and measurement.
 
+Since 16 December 2026 the same arguments give 96 slots: the token-embedding
+table is read from disk a row at a time instead of being held in memory. Replies
+gained about 1%; the table above was measured before that.
+
 **DFlash speculative decoding (experimental, off by default).** With the DFlash2
 drafter installed beside the model, `TINYTITAN_DFLASH=1` drafts several tokens
 at a time and checks them in one pass. With HotRod off, the output is
