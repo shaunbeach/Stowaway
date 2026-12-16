@@ -615,13 +615,18 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let cachePerSlotBytes = loadedManifest.map {
             Double($0.cacheExpertStride) * Double(routedLayers($0))
         } ?? 0
+        // The embedding table stays on disk where the model allows it, so its
+        // bytes go to the expert cache. An MTP adapter reads the whole table.
+        let offRAMEmbedding = mtpModelDirectory == nil
+            ? OffRAMEmbedding.plannedBytes(modelDirectory: modelDirectory, config: expectedArch) : 0
+        let residentWeightBytes = (loadedManifest?.files["model_weights.bin"]
+            .map { Int($0.size) } ?? 0) - offRAMEmbedding
         let residentFloor = RuntimeConfiguration.residentFloorBytes(
-            residentWeightBytes: loadedManifest?.files["model_weights.bin"]
-                .map { Int($0.size) } ?? 0)
+            residentWeightBytes: residentWeightBytes)
         let gib = { (bytes: Double) in bytes / 1_073_741_824 }
         let slotsGib = { (slots: Int) in gib(Double(slots) * cachePerSlotBytes) }
         var ledger = ServerMemoryLedger()
-        ledger.residentWeightBytes = loadedManifest?.files["model_weights.bin"].map { Int($0.size) } ?? 0
+        ledger.residentWeightBytes = max(0, residentWeightBytes)
         ledger.runtimeReserveBytes = RuntimeConfiguration.residentRuntimeReserveBytes
         // MTP owns the target's runner and is single-sequence, so it cannot
         // batch. The prompt cache is decided from the width asked for, before

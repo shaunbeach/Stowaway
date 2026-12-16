@@ -156,26 +156,27 @@ extension RealForwardRunner {
         totalPreambleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPreamble
         let tEmbed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         // Embed lookup + sqrt(H) fused.
-        let emb = try model.embedding()
+        let rows = try model.embeddingRows(for: [token])
+        let emb = rows.view
         let embedCB = try runSync { cb in
             if let affineEmbed {
                 try affineEmbed.encode(commandBuffer: cb,
                              table: emb.buffer, tableOffset: Int(emb.offset),
                              scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                              biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                             out: hidden, tokenId: UInt32(bitPattern: token),
+                             out: hidden, tokenId: rows.ids[0],
                              d: D, outScale: embedOutScale,
-                             vocab: UInt32(cfg.vocabSize))
+                             vocab: rows.rowCount)
             } else {
                 try embedInt4.encode(commandBuffer: cb,
                              table:  emb.buffer, tableOffset:  Int(emb.offset),
                              scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                              biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
                              out: hidden,
-                             tokenId: UInt32(bitPattern: token),
+                             tokenId: rows.ids[0],
                              d: D,
                              outScale: embedOutScale,
-                             vocab: UInt32(cfg.vocabSize))
+                             vocab: rows.rowCount)
             }
             // Entry to a hyper-connection stack: every stream starts from the
             // token embedding. The embed kernel wrote stream 0; replicate it

@@ -491,24 +491,25 @@ extension RealForwardRunner {
         }
 
         // Embed every row, and copy the GDN state aside for a replay.
-        let emb = try model.embedding()
+        let embRows = try model.embeddingRows(for: tokens)
+        let emb = embRows.view
         guard let embedCB = ctx.queue.makeCommandBuffer() else { throw ModelError.residentBufferWrapFailed }
         embedCB.label = "dflash.pass.embed"
-        for (r, token) in tokens.enumerated() {
+        for r in tokens.indices {
             if let affineEmbed {
                 try affineEmbed.encode(commandBuffer: embedCB,
                                        table: emb.buffer, tableOffset: Int(emb.offset),
                                        scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                                        biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                                       out: rows.hidden[r], tokenId: UInt32(bitPattern: token),
-                                       d: D, outScale: embedOutScale, vocab: UInt32(cfg.vocabSize))
+                                       out: rows.hidden[r], tokenId: embRows.ids[r],
+                                       d: D, outScale: embedOutScale, vocab: embRows.rowCount)
             } else {
                 try embedInt4.encode(commandBuffer: embedCB,
                                      table: emb.buffer, tableOffset: Int(emb.offset),
                                      scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                                      biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                                     out: rows.hidden[r], tokenId: UInt32(bitPattern: token),
-                                     d: D, outScale: embedOutScale, vocab: UInt32(cfg.vocabSize))
+                                     out: rows.hidden[r], tokenId: embRows.ids[r],
+                                     d: D, outScale: embedOutScale, vocab: embRows.rowCount)
             }
             try elementwise!.encodeHCBroadcast(commandBuffer: embedCB, streams: rows.hidden[r],
                                                dim: cfg.hiddenSize,

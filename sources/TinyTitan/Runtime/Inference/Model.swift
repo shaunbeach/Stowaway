@@ -215,10 +215,10 @@ public struct Model {
     public var weightsDigestFromManifest: String? {
         manifest.files["model_weights.bin"]?.sha256
     }
-    var mtpResidentTensorBytes: Int { residentBuffer.buffer.length }
+    var mtpResidentTensorBytes: Int { residentWeights.residentBytes }
     var mtpExpertStrideBytes: Int { Int(packedExpertsLayout.expertStride) }
 
-    let residentBuffer: ResidentBuffer
+    let residentWeights: ResidentWeights
     let residentIndex: ResidentIndex
     let packedExpertsLayout: PackedExpertsLayout
     let manifest: Manifest
@@ -278,7 +278,7 @@ public struct Model {
          streamingMode: ExpertStreamingMode,
          expertCachePolicy: ExpertCachePolicy,
          integrityPolicy: ModelIntegrityPolicy,
-         residentBuffer: ResidentBuffer,
+         residentWeights: ResidentWeights,
          residentIndex: ResidentIndex,
          packedExpertsLayout: PackedExpertsLayout,
          manifest: Manifest,
@@ -301,7 +301,7 @@ public struct Model {
         }
         self.expertCachePolicy = expertCachePolicy
         self.integrityPolicy = integrityPolicy
-        self.residentBuffer = residentBuffer
+        self.residentWeights = residentWeights
         self.residentIndex = residentIndex
         self.packedExpertsLayout = packedExpertsLayout
         self.manifest = manifest
@@ -335,6 +335,19 @@ public struct Model {
     public func embedding() throws -> TensorView {
         if let sharedTargetWeights { return sharedTargetWeights.embedding }
         return try resident(name: schema.embedding)
+    }
+
+    /// The embedding rows of `tokens`, for a lookup. The view is the whole
+    /// table when it is resident, and only these rows when it stays on disk
+    /// (`OffRAMEmbedding`), so look up `ids`, never the tokens themselves.
+    func embeddingRows(for tokens: [Int32]) throws -> EmbeddingRows {
+        guard sharedTargetWeights == nil,
+              let entry = residentIndex.entries[schema.embedding] else {
+            return EmbeddingRows(view: try embedding(), ids: tokens.map { UInt32(bitPattern: $0) },
+                                 rowCount: UInt32(config.vocabSize))
+        }
+        return try residentWeights.embeddingRows(for: tokens, entry: entry,
+                                                 vocab: config.vocabSize)
     }
 
     /// Qwen 3.6 carries a separate `lm_head` tensor. The transpose for the
@@ -712,7 +725,7 @@ public struct Model {
                      streamingMode: streamingMode,
                      expertCachePolicy: expertCachePolicy,
                      integrityPolicy: integrityPolicy,
-                     residentBuffer: residentBuffer,
+                     residentWeights: residentWeights,
                      residentIndex: residentIndex,
                      packedExpertsLayout: packedExpertsLayout,
                      manifest: manifest,
@@ -829,9 +842,7 @@ public struct Model {
         guard let entry = residentIndex.entries[name] else {
             throw ModelError.tensorNotFound(name: name)
         }
-        return Self.residentView(entry: entry,
-                                 indexSize: residentIndex.header.indexSize,
-                                 buffer: residentBuffer.buffer)
+        return try residentWeights.view(entry)
     }
 
     /// The `TensorView` a resident index entry describes. Shared with the
@@ -869,7 +880,7 @@ public struct Model {
         schema: TensorSchema,
         config: ArchConfig,
         residentIndex: ResidentIndex,
-        residentBuffer: MTLBuffer
+        residentWeights: ResidentWeights
     ) throws -> [String: TensorView] {
         var promoted: [String: TensorView] = [:]
         for layer in 0..<config.numLayers where config.layerIsLinear(layer) {
@@ -877,9 +888,7 @@ public struct Model {
                          schema.gdnConv(layer), schema.gdnNorm(layer)]
             for name in names {
                 guard let entry = residentIndex.entries[name], entry.dtype == 3 else { continue }
-                let source = residentView(entry: entry,
-                                          indexSize: residentIndex.header.indexSize,
-                                          buffer: residentBuffer)
+                let source = try residentWeights.view(entry)
                 let elements = Int(entry.sizeBytes) / MemoryLayout<Float>.size
                 guard let converted = device.makeBuffer(
                     length: max(elements * MemoryLayout<UInt16>.size, 4),
