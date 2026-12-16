@@ -600,6 +600,43 @@ gain: 4-32 rows per simdgroup, and factoring the scales out of the sum (which
 changes rounding too). Benchmarks and logs:
 `stowaway-bench/gguf-fast-decode-2026-12-15`.
 
+## Reading prompts past 2,048 tokens: one load per key for eight heads (2026-12-15)
+
+Prefill speed halved once a conversation passed the indexer's 2,048-key
+budget: ~190-210 tok/s below it, 97-122 above. Above it the ten attention
+layers switch from the dense flash kernel to the sparse one
+(`attention_prefill_causal_qsa_tiled`), which ran one threadgroup per query
+row and query head. Eight query heads share a KV head here, so each selected
+key and value was loaded and dequantized eight times, and all 256 threads
+computed every key's softmax weight.
+
+`attention_prefill_causal_qsa_shared_kv` runs one threadgroup per query row
+and KV head: one load for the eight heads, each weight computed once, key
+bytes turned into floats two at a time. It covers head dim 256, 8-bit K/V and
+eight query heads a KV head (Qwen4 and Qwen3.8 at `--kv-bits 8`); anything else
+takes the old kernel, as does `TINYTITAN_QSA_SHARED_KV=0`.
+
+| | Old | New |
+|---|---|---|
+| Kernel alone, 1,024 rows x 2,048 keys | 694 ms | 56.5 ms |
+| 1,803-token prompt (dense, not affected) | 9.39 / 9.43 s | 9.39 / 9.31 s |
+| 3,185-token prompt | 28.32 / 28.07 s | 14.63 / 14.60 s |
+| 8,075-token prompt | 83.03 / 82.39 s | 38.01 / 37.90 s |
+| Attention + router GPU time at 8,075 | 54.2 / 53.9 s | 9.6 / 9.5 s |
+
+Prefill seconds, two rounds (off, on, on, off), `--ram-budget 11.2G`, 88 slots,
+HotRod off, prompt cache off, warm experts, 40 s between sizes. Not measured:
+prompts past 8k tokens, and short turns late in a long chat.
+
+Same output: 0 differing bits against the old kernel over random 8-bit K/V
+(empty, partial, full and partly hidden selections, three score scales) and
+the timing case; goldens qwen4-4, ornith-4 and qwen36-4 12 of 12 identical
+(the Qwen4 long document takes this path).
+
+What is left above 2,048 tokens is mostly the GDN layers (15.3 s of 38.0 at
+8,075) and the experts (11.0 s). The GPU is busy ~99.9% of the time there, so
+reading the next layer's experts earlier has nothing to gain on a warm cache.
+
 ## HotRod: protecting rank 1, and the stand-in's weight (2026-12-06)
 
 The reviewer's worst-1% examples (a near-certain digit or identifier replaced)
