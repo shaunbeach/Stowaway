@@ -1355,11 +1355,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     ///
     /// Mutates the cache and `activePromptCacheEntryID`, so it must run on the
     /// actor and before any generation begins.
-    /// Whether a reasoning-level change forbids reusing any cached prefix.
+    /// The cache domain of a request: the session's, or one of its own for a
+    /// request rendered at another reasoning level.
     ///
-    /// A request rendered at a different level than the session loaded at must
-    /// not splice onto a cached KV range, and this is what makes the claim on
-    /// `ValidatedChatRequest.reasoning` true.
+    /// A request must not splice onto a KV range rendered at a different level,
+    /// and this is what makes the claim on `ValidatedChatRequest.reasoning`
+    /// true.
     ///
     /// Comparing rendered token IDs is enough for the direct-prefix path, which
     /// is what that claim was written against: a level change renders different
@@ -1372,10 +1373,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// as reasoning with `content` empty.
     ///
     /// Re-prefilling is the correct cost of a switch: the cached KV belongs to a
-    /// different render, and the honest outcome is a miss.
-    private func reasoningForbidsCacheReuse(_ requested: RequestReasoning?) -> Bool {
-        guard let requested else { return false }
-        return !rendersAsLoaded(requested)
+    /// different render, and the honest outcome is a miss. It is the cost of the
+    /// switch only. The next turn at that level finds this one in its domain;
+    /// refusing every request at another level re-read a whole conversation on
+    /// each of its turns (2026-12-14: four in a row in one Arc chat).
+    private func cacheDomain(for requested: RequestReasoning?) -> ServerPromptCacheDomain {
+        guard let requested, !rendersAsLoaded(requested) else { return promptCacheDomain }
+        return promptCacheDomain.at(requested.rendered(by: tokenizer.dialect))
     }
 
     /// Whether a request's reasoning renders exactly as the loaded one does.
@@ -1389,23 +1393,19 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func resolveCacheStart(
         cacheRequest: ValidatedChatRequest,
         promptIDs: [Int32],
-        requestedReasoning: RequestReasoning?,
+        renderTokenizer: GFTokenizer,
         imageDigests: [String] = [],
         tier: inout String?
     ) async throws -> (effectivePromptIDs: [Int32], start: RawCompletionStart) {
-        if reasoningForbidsCacheReuse(requestedReasoning) {
-            promptCache.invalidate()
-            activePromptCacheEntryID = nil
-            return (promptIDs, .reset)
-        }
+        let domain = cacheDomain(for: cacheRequest.reasoning)
         let effectivePromptIDs: [Int32]
         var completionStart: RawCompletionStart
         if promptCacheMode == .singlePrefix {
             switch promptCache.match(
-                domain: promptCacheDomain,
+                domain: domain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
-                tokenizer: tokenizer,
+                tokenizer: renderTokenizer,
                 imageDigests: imageDigests) {
             case .miss:
                 promptCache.invalidate()
@@ -1427,10 +1427,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             }
         } else if promptCacheMode == .multiPrefix {
             switch promptCache.match(
-                domain: promptCacheDomain,
+                domain: domain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
-                tokenizer: tokenizer,
+                tokenizer: renderTokenizer,
                 imageDigests: imageDigests,
                 isUsable: resumableEntryFilter()) {
             case .miss:
@@ -1621,7 +1621,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         var resolved = try await resolveCacheStart(
             cacheRequest: cacheRequest,
             promptIDs: promptIDs,
-            requestedReasoning: request.reasoning,
+            renderTokenizer: renderTokenizer,
             imageDigests: imageDigests,
             tier: &cacheTier)
         let cacheLookupSeconds = RequestTimings.seconds(lookupStart.duration(to: .now))
@@ -1939,7 +1939,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             activePromptCacheEntryID = nil
         } else if promptCacheMode == .singlePrefix {
             let publication = !publishable ? nil : promptCache.publish(
-                domain: promptCacheDomain,
+                domain: cacheDomain(for: cacheRequest.reasoning),
                 request: cacheRequest,
                 content: content,
                 calls: calls,
@@ -1950,7 +1950,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         } else if promptCacheMode == .multiPrefix {
             let previousActive = activePromptCacheEntryID
             if publishable, let publication = promptCache.publish(
-                domain: promptCacheDomain,
+                domain: cacheDomain(for: cacheRequest.reasoning),
                 request: cacheRequest,
                 content: content,
                 calls: calls,
@@ -2221,13 +2221,14 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                               promptIDs: promptIDs) else { return nil }
         let tokens = Array(promptIDs.prefix(length))
         let tools = cacheRequest.tools
-        guard !promptCache.hasSystemPrefix(domain: promptCacheDomain, tools: tools,
+        let domain = cacheDomain(for: cacheRequest.reasoning)
+        guard !promptCache.hasSystemPrefix(domain: domain, tools: tools,
                                            tokenIDs: tokens) else { return nil }
         let leading = Array(cacheRequest.messages.prefix {
             $0.role == .system || $0.role == .developer
         })
         return RawCompletionCheckpoint(position: length) { [weak self] in
-            await self?.storeSystemPrefixCheckpoint(tokenIDs: tokens,
+            await self?.storeSystemPrefixCheckpoint(domain: domain, tokenIDs: tokens,
                                                     leadingMessages: leading,
                                                     tools: tools)
         }
@@ -2236,6 +2237,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// Captures the runner's state, which holds exactly `tokenIDs` (the system
     /// part of the prompt being read), as a system-prefix save point.
     private func storeSystemPrefixCheckpoint(
+        domain: ServerPromptCacheDomain,
         tokenIDs: [Int32],
         leadingMessages: [GFTokenizer.Message],
         tools: [GFTokenizer.FunctionDefinition]
@@ -2243,7 +2245,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         guard let promptStateStore,
               runner.continuationPosition == tokenIDs.count,
               let publication = promptCache.publishSystemPrefix(
-                domain: promptCacheDomain,
+                domain: domain,
                 leadingMessages: leadingMessages,
                 tools: tools,
                 tokenIDs: tokenIDs) else { return }
