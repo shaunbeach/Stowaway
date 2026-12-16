@@ -398,6 +398,98 @@ import TinyTitanValidationSupport
         }
     }
 
+    /// One sparse prefill chunk over 8-bit K/V through both kernels; returns
+    /// the outputs' bit patterns and each kernel's best GPU time.
+    private static func runSelected(start: Int, chunk: Int, window: Int = 0, kvHeads: Int = 2,
+                                    scale: Float, rows: [[UInt32]], stride: Int, reps: Int = 1)
+        throws -> (old: [UInt16], new: [UInt16], oldMS: Double, newMS: Double) {
+        let ctx = try MetalContext()
+        let length = start + chunk, kvRow = kvHeads * 256, qRow = kvHeads * 8 * 256
+        let kvBytes = kvRow + kvRow / 64 * 4
+        let device = ctx.device
+        let q = try #require(device.makeBuffer(length: chunk * qRow * 2, options: .storageModeShared))
+        let k = try #require(device.makeBuffer(length: length * kvBytes, options: .storageModeShared))
+        let v = try #require(device.makeBuffer(length: length * kvBytes, options: .storageModeShared))
+        var rng = SystemRandomNumberGenerator()
+        let qp = q.contents().bindMemory(to: Float16.self, capacity: chunk * qRow)
+        for i in 0..<(chunk * qRow) { qp[i] = Float16(Float(Int(rng.next() & 0xFFFF) - 32768) / 16384) }
+        for buffer in [k, v] {
+            for row in 0..<length {
+                let base = buffer.contents() + row * kvBytes
+                let words = base.bindMemory(to: UInt64.self, capacity: kvRow / 8)
+                for i in 0..<(kvRow / 8) { words[i] = rng.next() }
+                let affine = (base + kvRow).bindMemory(to: Float16.self, capacity: kvRow / 32)
+                for g in 0..<(kvRow / 64) {
+                    affine[g] = Float16(Float(1 + rng.next() % 1000) / 60000)
+                    affine[kvRow / 64 + g] = Float16(-Float(rng.next() % 1000) / 500)
+                }
+            }
+        }
+        let indices = try #require(device.makeBuffer(length: max(4, chunk * stride * 4), options: .storageModeShared))
+        let counts = try #require(device.makeBuffer(length: chunk * 4, options: .storageModeShared))
+        let ip = indices.contents().bindMemory(to: UInt32.self, capacity: chunk * stride)
+        let cp = counts.contents().bindMemory(to: UInt32.self, capacity: chunk)
+        for t in 0..<chunk {
+            let row = rows[t % rows.count]
+            cp[t] = UInt32(row.count)
+            for (i, key) in row.enumerated() { ip[t * stride + i] = key }
+        }
+        let params = PrefillAttentionParams(
+            startPosition: UInt32(start), queryCount: UInt32(chunk), headDim: 256,
+            numQHeads: UInt32(kvHeads * 8), numKVHeads: UInt32(kvHeads), kvValidCount: UInt32(length),
+            slidingWindow: UInt32(window), kvTokenStrideElements: UInt32(kvRow),
+            qTokenStrideElements: UInt32(qRow), oTokenStrideElements: UInt32(qRow), scale: scale,
+            kvBits: 8, kvTokenStrideBytes: UInt32(kvBytes), kvValueBytes: UInt32(kvRow), kvGroupSize: 64)
+        func run(shared: Bool) throws -> ([UInt16], Double) {
+            let attention = try PrefillAttention(context: ctx)
+            attention.qsaSharedKVEnabled = shared
+            let out = try #require(device.makeBuffer(length: chunk * qRow * 2, options: .storageModeShared))
+            var best = Double.infinity
+            for _ in 0..<reps {
+                let cb = try #require(ctx.queue.makeCommandBuffer())
+                try attention.encodeCausal(commandBuffer: cb, q: q, k: k, v: v, out: out, params: params,
+                                           keepIndices: indices, keepIndexStride: stride, keepCounts: counts)
+                cb.commit(); cb.waitUntilCompleted()
+                #expect(cb.error == nil)
+                best = min(best, (cb.gpuEndTime - cb.gpuStartTime) * 1000)
+            }
+            #expect(attention.qsaSharedKVDispatchCount == (shared ? reps : 0))
+            let p = out.contents().bindMemory(to: UInt16.self, capacity: chunk * qRow)
+            return (Array(UnsafeBufferPointer(start: p, count: chunk * qRow)), best)
+        }
+        let old = try run(shared: false), new = try run(shared: true)
+        return (old.0, new.0, old.1, new.1)
+    }
+
+    @Test(arguments: [Float(0.0625), 1.0, 0.002])
+    func sharedKVSelectionIsBitIdentical(scale: Float) throws {
+        let start = 700, visible = UInt32(start + 1)
+        let rows: [[UInt32]] = [
+            [], [0], Array(0..<127), Array(0..<128), Array(0..<129),
+            Array(stride(from: 0, to: visible, by: 2)), Array(0..<visible),
+            [5, 6, 700, 704, 705],                            // keys past the early queries
+            Array(702..<705) + Array(0..<300),                // a run that is hidden at first
+        ]
+        for (window, kvHeads) in [(0, 2), (256, 2), (0, 1)] {
+            let r = try Self.runSelected(start: start, chunk: 27, window: window, kvHeads: kvHeads,
+                                         scale: scale, rows: rows, stride: 768)
+            let differing = zip(r.old, r.new).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+            #expect(differing == 0, "window=\(window) kvHeads=\(kvHeads): \(differing) of \(r.old.count) differ")
+            #expect(r.old.contains { $0 & 0x7FFF != 0 })
+            #expect(r.old.allSatisfy { $0 & 0x7C00 != 0x7C00 })
+        }
+    }
+
+    /// Timing only; runs when TINYTITAN_FLASH_BENCH=1.
+    @Test func sharedKVSelectionBenchmark() throws {
+        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        let keys = (0..<128).flatMap { block in (0..<16).map { UInt32(block * 24 + $0) } }
+        let r = try Self.runSelected(start: 3072, chunk: 1024, scale: 0.0625, rows: [keys], stride: 2048, reps: 4)
+        let differing = zip(r.old, r.new).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+        print(String(format: "SHAREDKV 1024 rows x 2048 keys: old %.1f ms, new %.1f ms, differing %d",
+                     r.oldMS, r.newMS, differing))
+    }
+
     private static func makeFixture(start: Int,
                                     chunk: Int,
                                     window: Int,
