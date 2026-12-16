@@ -147,6 +147,74 @@ import TinyTitanValidationSupport
         #expect(crossRel < 0.01, "gqa vs serial rel=\(crossRel)")
     }
 
+    /// The shared-K/V pass 1 against the one-head kernel it replaces: the same
+    /// bits, on Qwen4's 16/2 and Qwen3.8's 24/2 geometry, with few, some and
+    /// all keys kept and with chunks that keep none.
+    @Test(arguments: [(1, 37, 0.5), (1, 2500, 0.8), (1, 4096, 0.02), (1, 40000, 0.05),
+                      (1, 700, 1.0), (2, 2500, 0.8), (2, 20000, 0.1)])
+    func sharedKVIsBitIdentical(_ c: (model: Int, seqLen: Int, keep: Double)) throws {
+        let config: ArchConfig = c.model == 1 ? .qwen36_35B_A3B : .qwen38FlashNext
+        let context = try MetalContext()
+        let seqLen = c.seqLen, headDim = config.fullHeadDim
+        let heads = config.numHeads, kvHeads = config.numFullKVHeads
+        #expect(headDim == 256)
+        let row = kvHeads * headDim, stride = row + row / 64 * 4
+        var rng = SystemRandomNumberGenerator()
+        let q = try #require(Fp16Buffer.make(context.device, halves: (0..<(heads * headDim)).map { _ in
+            Float16(Float(Int(rng.next() & 0xFFFF) - 32768) / 16384)
+        }))
+        let k = try #require(context.device.makeBuffer(length: seqLen * stride, options: .storageModeShared))
+        let v = try #require(context.device.makeBuffer(length: seqLen * stride, options: .storageModeShared))
+        for buffer in [k, v] {
+            for p in 0..<seqLen {
+                let base = buffer.contents() + p * stride
+                let words = base.bindMemory(to: UInt64.self, capacity: row / 8)
+                for i in 0..<(row / 8) { words[i] = rng.next() }
+                let affine = (base + row).bindMemory(to: Float16.self, capacity: row / 32)
+                for g in 0..<(row / 64) {
+                    affine[g] = Float16(Float(1 + rng.next() % 1000) / 60000)
+                    affine[row / 64 + g] = Float16(-Float(rng.next() % 1000) / 500)
+                }
+            }
+        }
+        // Kept in runs of 16 like the indexer's blocks, the own position always.
+        var kept = [UInt8](repeating: 0, count: seqLen)
+        for block in Swift.stride(from: 0, to: seqLen, by: 16) where Double(rng.next() % 1000) < c.keep * 1000 {
+            for p in block..<min(block + 16, seqLen) { kept[p] = 1 }
+        }
+        kept[seqLen - 1] = 1
+        let keep = try #require(context.device.makeBuffer(bytes: kept, length: seqLen, options: .storageModeShared))
+        let view = KVView(buffer: k, offset: 0, stride: stride, validTokenCount: seqLen,
+                          precision: .int8, valueBytes: row, groupSize: 64)
+        func run(_ shared: Bool) throws -> [UInt16] {
+            let attention = try Attention(context: context)
+            attention.simdPartialOverride = true
+            attention.sharedKVDecode = shared
+            let out = try #require(context.device.makeBuffer(length: heads * headDim * 2, options: .storageModeShared))
+            var best = Double.infinity
+            for _ in 0..<4 {
+                let cb = try #require(context.queue.makeCommandBuffer())
+                for _ in 0..<10 {
+                    try attention.encodeFull(commandBuffer: cb, q: q, k: k, v: v, out: out,
+                                             headDim: UInt32(headDim), numQHeads: UInt32(heads),
+                                             numKVHeads: UInt32(kvHeads), seqLen: UInt32(seqLen),
+                                             kvFormat: view, keepMask: keep)
+                }
+                cb.commit(); cb.waitUntilCompleted()
+                #expect(cb.error == nil)
+                best = min(best, (cb.gpuEndTime - cb.gpuStartTime) * 100_000)
+            }
+            #expect((attention.sharedKVDispatchCount > 0) == shared)
+            print("shared_kv_timing heads=\(heads)/\(kvHeads) seqLen=\(seqLen) kept=\(kept.reduce(0) { $0 + Int($1) }) shared=\(shared) per_call_us=\(Int(best))")
+            let bits = out.contents().bindMemory(to: UInt16.self, capacity: heads * headDim)
+            return Array(UnsafeBufferPointer(start: bits, count: heads * headDim))
+        }
+        let one = try run(false)
+        #expect(one.contains { $0 & 0x7FFF != 0 } && one.allSatisfy { $0 & 0x7C00 != 0x7C00 })
+        let differing = zip(one, try run(true)).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }
+        #expect(differing == 0, "\(differing) of \(one.count) differ")
+    }
+
     @Test func sparseSelectionMatchesSerialAndReference() throws {
         let r = try Self.run(seqLen: 4096, keepFraction: 0.55, seed: 0x51AD)
         let simdRel = RelError.compute(actual: r.simd, reference: r.reference)
