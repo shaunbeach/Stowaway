@@ -1605,6 +1605,150 @@ kernel void attention_prefill_causal_qsa_tiled(
     }
 }
 
+/// `attention_prefill_causal_qsa_tiled` for eight query heads a KV head (256
+/// wide, 8-bit K/V in groups of 64, compacted selection: Qwen3.8 and Qwen4),
+/// one threadgroup per query row and KV head instead of one per query head.
+///
+/// The eight heads attend to the same keys, so each key and value is loaded
+/// and dequantized once for all of them; a key's softmax weight is computed by
+/// the one thread that scored it instead of by all 256; and key bytes become
+/// floats two at a time (see `gguf_scale_bytes16`). Every head's own sums are
+/// the same operations in the same order, so the output is bit-identical.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+kernel void attention_prefill_causal_qsa_shared_kv(
+    device const half* Q [[buffer(0)]],
+    device const uchar* K [[buffer(1)]],
+    device const uchar* V [[buffer(2)]],
+    device half* O [[buffer(3)]],
+    constant PrefillAttentionParams& p [[buffer(4)]],
+    device const uint* keepIdx [[buffer(8)]],
+    device const uint* keepCount [[buffer(9)]],
+    constant uint& keepIdxStride [[buffer(10)]],
+    uint3 tg [[threadgroup_position_in_grid]],
+    uint d [[thread_index_in_threadgroup]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint sgs [[simdgroups_per_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    constexpr uint HD = 256u, H = 8u, TILE = kPrefillQSATile;
+    const uint t = tg.x;
+    const uint kvh = tg.y;
+    if (t >= p.queryCount || kvh >= p.numKVHeads) return;
+
+    // Heads are packed in the two float4s of a pair, so [2 * i + h / 4][h % 4].
+    threadgroup half4 q_smem[HD * 2u];
+    threadgroup float4 q_gsum[4u * 2u];
+    threadgroup float4 s_weight[TILE * 2u];
+    threadgroup float4 s_max[8u * 2u];
+    threadgroup uint s_key[TILE];
+    threadgroup float s_sum[H];
+
+    device const half* q_rows = Q + t * p.qTokenStrideElements + kvh * H * HD;
+    q_smem[2u * d] = half4(q_rows[d], q_rows[HD + d], q_rows[2u * HD + d], q_rows[3u * HD + d]);
+    q_smem[2u * d + 1u] = half4(q_rows[4u * HD + d], q_rows[5u * HD + d],
+                                q_rows[6u * HD + d], q_rows[7u * HD + d]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (d < 8u) {
+        float4 sum = 0.0f;
+        for (uint e = 0u; e < 64u; ++e) { sum += float4(q_smem[2u * ((d / 2u) * 64u + e) + (d & 1u)]); }
+        q_gsum[d] = sum;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint abs_q = p.startPosition + t;
+    const uint first = (p.slidingWindow != 0u && abs_q + 1u > p.slidingWindow)
+        ? abs_q + 1u - p.slidingWindow : 0u;
+    const uint last_exclusive = min(p.kvValidCount, prefill_causal_end(p, abs_q));
+    const uint iterations = keepCount[t];
+    const uint groups = (p.numKVHeads * HD) / 64u;
+    const uint base_element = kvh * HD;
+    const uint own_group = (base_element + d) / 64u;
+
+    float4 max0 = -INFINITY, max1 = -INFINITY;   // running maximum per head
+    float4 acc0 = 0.0f, acc1 = 0.0f;             // this thread's output element per head
+    float row_sum = 0.0f;                        // head d's weight sum, threads 0...7 only
+
+    for (uint base = 0u; base < iterations; base += TILE) {
+        const uint n = min(TILE, iterations - base);
+
+        // One key per thread: eight whole dot products.
+        float4 score0 = -INFINITY, score1 = -INFINITY;
+        if (d < n) {
+            const uint key = keepIdx[t * keepIdxStride + base + d];
+            const bool valid = key >= first && key < last_exclusive;
+            s_key[d] = valid ? key : first;
+            if (valid) {
+                device const uchar* row = K + key * p.kvTokenStrideBytes;
+                device const half* scales = reinterpret_cast<device const half*>(row + p.kvValueBytes) + base_element / 64u;
+                device const half* biases = scales + groups;
+                device const uint* words = reinterpret_cast<device const uint*>(row + base_element);
+                float4 dot0 = 0.0f, dot1 = 0.0f;
+                for (uint g = 0u; g < 4u; ++g) {
+                    float4 sq0 = 0.0f, sq1 = 0.0f;
+                    for (uint w = 0u; w < 16u; ++w) {
+                        const uint bytes = words[g * 16u + w];
+                        const half2 even = as_type<half2>(bytes & 0x00FF00FFu);
+                        const half2 odd = as_type<half2>((bytes >> 8) & 0x00FF00FFu);
+                        const float4 k = float4(float(even.x), float(odd.x), float(even.y), float(odd.y));
+                        threadgroup const half4* q = q_smem + 2u * (g * 64u + w * 4u);
+                        for (uint j = 0u; j < 4u; ++j) {
+                            sq0 = fma(float4(q[2u * j]), float4(k[j]), sq0);
+                            sq1 = fma(float4(q[2u * j + 1u]), float4(k[j]), sq1);
+                        }
+                    }
+                    const float4 s = float(scales[g]) * 16777216.0f;
+                    const float4 b = float(biases[g]);
+                    dot0 = fma(s, sq0, fma(b, q_gsum[2u * g], dot0));
+                    dot1 = fma(s, sq1, fma(b, q_gsum[2u * g + 1u], dot1));
+                }
+                score0 = dot0 * p.scale;
+                score1 = dot1 * p.scale;
+            }
+        }
+        const float4 sg0 = simd_max(score0), sg1 = simd_max(score1);
+        if (lane == 0u) { s_max[2u * sg] = sg0; s_max[2u * sg + 1u] = sg1; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float4 new0 = max0, new1 = max1;
+        for (uint i = 0u; i < sgs; ++i) { new0 = max(new0, s_max[2u * i]); new1 = max(new1, s_max[2u * i + 1u]); }
+        // A head with no key yet keeps nothing; one whose maximum is set has a
+        // positive weight sum, because its best key weighs exp(0).
+        const float4 old0 = select(float4(0.0f), fast::exp(max0 - new0), max0 > -INFINITY);
+        const float4 old1 = select(float4(0.0f), fast::exp(max1 - new1), max1 > -INFINITY);
+        if (d < n) {
+            s_weight[2u * d] = select(float4(0.0f), fast::exp(score0 - new0), score0 > -INFINITY);
+            s_weight[2u * d + 1u] = select(float4(0.0f), fast::exp(score1 - new1), score1 > -INFINITY);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        float4 a0 = acc0 * old0, a1 = acc1 * old1;
+        float tile_sum = 0.0f;
+        for (uint i = 0u; i < n; ++i) {
+            const float4 w0 = s_weight[2u * i], w1 = s_weight[2u * i + 1u];
+            device const uchar* row = V + s_key[i] * p.kvTokenStrideBytes;
+            device const half* scales = reinterpret_cast<device const half*>(row + p.kvValueBytes) + own_group;
+            const float v = float(uint(row[base_element + d])) * float(scales[0]) + float(scales[groups]);
+            a0 = fma(w0, float4(v), a0);
+            a1 = fma(w1, float4(v), a1);
+            if (d < H) { tile_sum += d < 4u ? w0[d] : w1[d - 4u]; }
+        }
+        acc0 = a0;
+        acc1 = a1;
+        if (d < H) { row_sum = row_sum * (d < 4u ? old0[d] : old1[d - 4u]) + tile_sum; }
+        max0 = new0;
+        max1 = new1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (d < H) { s_sum[d] = row_sum; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device half* out_rows = O + t * p.oTokenStrideElements + kvh * H * HD;
+    for (uint h = 0u; h < H; ++h) {
+        const float acc = h < 4u ? acc0[h] : acc1[h - 4u];
+        out_rows[h * HD + d] = s_sum[h] > 0.0f ? half(acc / s_sum[h]) : half(0.0f);
+    }
+}
+
 [[kernel, max_total_threads_per_threadgroup(512)]]
 kernel void attention_prefill_causal_tiled(
     device const half* Q [[buffer(0)]],

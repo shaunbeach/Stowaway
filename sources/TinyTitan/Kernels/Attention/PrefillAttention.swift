@@ -78,6 +78,13 @@ final class PrefillAttention {
     private let context: MetalContext
     private let psoCausalTiled: MTLComputePipelineState
     private let psoCausalQSATiled: MTLComputePipelineState?
+    /// The same attention with one load of each key and value for the eight
+    /// query heads that share it; bit-identical. `TINYTITAN_QSA_SHARED_KV=0`
+    /// falls back for A/B on one build. Tests set it directly.
+    private let psoQSASharedKV: MTLComputePipelineState?
+    var qsaSharedKVEnabled = ProcessInfo.processInfo.environment["TINYTITAN_QSA_SHARED_KV"] != "0"
+    /// Dispatches that took it; tests use it to prove the path ran.
+    private(set) var qsaSharedKVDispatchCount = 0
     /// One byte, bound whenever no selection is in play; `useKeep` is what
     /// actually turns the mask off.
     private let emptyKeepMask: MTLBuffer
@@ -100,6 +107,7 @@ final class PrefillAttention {
         // one per key. TINYTITAN_QSA_TILED=0 falls back for A/B on one build.
         self.psoCausalQSATiled = (try? context.pipeline(
             "attention_prefill_causal_qsa_tiled"))
+        self.psoQSASharedKV = try? context.pipeline("attention_prefill_causal_qsa_shared_kv")
         // Four bytes, not one: the kernels declare `keepIdx`/`keepIndices` as
         // `device const uint*`, and Metal's own validation aborts a binding
         // whose length is shorter than the argument it is bound to ("space for
@@ -168,6 +176,7 @@ final class PrefillAttention {
         let tensorOpsPipeline = tensorOpsShape ? psoFullTensorOps2DValidityV2 : nil
         let useTensorOps = tensorOpsPipeline != nil
         let pipeline: MTLComputePipelineState
+        var sharesKV = false
         if let tensorOpsPipeline {
             pipeline = tensorOpsPipeline
         } else if tensorOpsShape && path == .fullTensorOps2DValidityV2 {
@@ -186,7 +195,12 @@ final class PrefillAttention {
             // and its per-tile bookkeeping buys nothing.
             let wantQSATiled = hasSelection
                 && ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0"
-            if wantQSATiled, let qsa = psoCausalQSATiled, kvRingCapacity == 0 {
+            if wantQSATiled, Self.compactionAllowed, keepIndices != nil, keepCounts != nil,
+               kvRingCapacity == 0, let shared = qsaSharedKVPipeline(params: params) {
+                pipeline = shared
+                sharesKV = true
+                qsaSharedKVDispatchCount += 1
+            } else if wantQSATiled, let qsa = psoCausalQSATiled, kvRingCapacity == 0 {
                 pipeline = qsa
             } else if !hasSelection,
                       let flash = flashPipeline(params: params, kvRingCapacity: kvRingCapacity) {
@@ -247,7 +261,7 @@ final class PrefillAttention {
                       height: Int(params.numQHeads) / 8,
                       depth: 1)
             : MTLSize(width: Int(params.queryCount),
-                      height: Int(params.numQHeads),
+                      height: Int(sharesKV ? params.numKVHeads : params.numQHeads),
                       depth: 1)
         enc.dispatchThreadgroups(
             groups,
@@ -255,6 +269,16 @@ final class PrefillAttention {
         enc.endEncoding()
     }
 
+
+    /// Nil when the shared-K/V kernel is off or does not cover this shape.
+    private func qsaSharedKVPipeline(params: PrefillAttentionParams) -> MTLComputePipelineState? {
+        guard qsaSharedKVEnabled, params.kvBits == 8, params.kvGroupSize == 64,
+              params.headDim == 256, params.numQHeads == params.numKVHeads * 8,
+              params.kvTokenStrideBytes % 4 == 0,
+              let pso = psoQSASharedKV, pso.threadExecutionWidth == 32,
+              pso.maxTotalThreadsPerThreadgroup >= 256 else { return nil }
+        return pso
+    }
 
     private func validate(_ params: PrefillAttentionParams) {
         precondition(params.headDim > 0, "headDim must be positive")
