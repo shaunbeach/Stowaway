@@ -367,18 +367,12 @@ extension RealForwardRunner {
             prefillTokenBuffer = made
             tokenBuffer = made
         }
-        let tokenPtr = tokenBuffer.contents().assumingMemoryBound(to: UInt32.self)
-        for (i, token) in tokens.enumerated() {
-            tokenPtr[i] = UInt32(bitPattern: token)
-        }
         let D = cfg.hiddenSize
         let eps = Float(cfg.rmsNormEps)
         let embedOutScale = cfg.embeddingScaledBySqrtHidden
             ? Float(D).squareRoot()
             : 1.0
         let t = tokens.count
-        let emb = try model.embedding()
-
 
         if runPrologue {
             prefillChunkState.markDirty(startPosition: startPosition,
@@ -426,6 +420,9 @@ extension RealForwardRunner {
                 // and is widened from there. `normed` is free until the first
                 // layer's read gate writes it.
                 let embedTarget = !cfg.hyperConnections.enabled ? scratch.hidden : scratch.normed
+                let rows = try model.embeddingRows(for: Array(tokens))
+                let emb = rows.view
+                tokenBuffer.contents().copyMemory(from: rows.ids, byteCount: tokenBytes)
                 try prefillEmbed.encode(commandBuffer: cb,
                                     table: emb.buffer,
                                     tableOffset: Int(emb.offset),
@@ -438,7 +435,7 @@ extension RealForwardRunner {
                                     t: UInt32(t),
                                     d: UInt32(D),
                                     outScale: embedOutScale,
-                                    vocab: UInt32(cfg.vocabSize))
+                                    vocab: rows.rowCount)
                 try encodeVisionEmbeddings(commandBuffer: cb,
                                            target: embedTarget,
                                            startPosition: startPosition,

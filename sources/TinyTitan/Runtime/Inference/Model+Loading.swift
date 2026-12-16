@@ -192,11 +192,11 @@ extension Model {
                 """)
         }
 
-        // -- create resident buffer, reusing the opened FD
-        let residentBuffer = try ResidentBuffer(
+        // -- map the resident tensors, reusing the opened FD
+        let residentWeights = try ResidentWeights(
             fileURL: weightsURL,
-            fileOffset: residentIndex.header.indexSize,
-            residentSize: residentIndex.header.residentSize,
+            header: residentIndex.header,
+            offRAMEmbedding: OffRAMEmbedding.plan(config: expecting, index: residentIndex),
             device: device,
             fileDescriptor: weightsFD)
 
@@ -208,7 +208,7 @@ extension Model {
             schema: TensorSchema.schema(for: expecting.family),
             config: expecting,
             residentIndex: residentIndex,
-            residentBuffer: residentBuffer.buffer)
+            residentWeights: residentWeights)
 
         return Model(
             device: device,
@@ -216,7 +216,7 @@ extension Model {
             streamingMode: streamingMode,
             expertCachePolicy: expertCachePolicy,
             integrityPolicy: resolvedIntegrityPolicy,
-            residentBuffer: residentBuffer,
+            residentWeights: residentWeights,
             residentIndex: residentIndex,
             packedExpertsLayout: layout,
             manifest: manifest,

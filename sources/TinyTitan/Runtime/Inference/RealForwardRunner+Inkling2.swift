@@ -587,7 +587,8 @@ extension RealForwardRunner {
         predictivePrefetch?.beginToken()
 
         // 1. Embedding lookup + embedNorm (asynchronous)
-        let emb = try model.embedding()
+        let rows = try model.embeddingRows(for: [token])
+        let emb = rows.view
         let embNorm = try model.embedNorm()
         guard let embedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
@@ -599,15 +600,15 @@ extension RealForwardRunner {
                                    table: emb.buffer, tableOffset: Int(emb.offset),
                                    scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                                    biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                                   out: self.hidden, tokenId: UInt32(bitPattern: token),
-                                   d: D, outScale: 1.0, vocab: UInt32(self.cfg.vocabSize))
+                                   out: self.hidden, tokenId: rows.ids[0],
+                                   d: D, outScale: 1.0, vocab: rows.rowCount)
         } else {
             try self.embedInt4.encode(commandBuffer: embedCB,
                                       table: emb.buffer, tableOffset: Int(emb.offset),
                                       scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                                       biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
-                                      out: self.hidden, tokenId: UInt32(bitPattern: token),
-                                      d: D, outScale: 1.0, vocab: UInt32(self.cfg.vocabSize))
+                                      out: self.hidden, tokenId: rows.ids[0],
+                                      d: D, outScale: 1.0, vocab: rows.rowCount)
         }
         try self.rms.encodeBF16W(commandBuffer: embedCB, x: self.hidden,
                                  weight: embNorm.buffer, weightOffset: Int(embNorm.offset),
@@ -1239,12 +1240,9 @@ extension RealForwardRunner {
             prefillTokenBuffer = made
             tokenBuffer = made
         }
-        let tokenPtr = tokenBuffer.contents().assumingMemoryBound(to: UInt32.self)
-        for (i, token) in tokens.enumerated() {
-            tokenPtr[i] = UInt32(bitPattern: token)
-        }
-
-        let emb = try model.embedding()
+        let rows = try model.embeddingRows(for: Array(tokens))
+        let emb = rows.view
+        tokenBuffer.contents().copyMemory(from: rows.ids, byteCount: tokenBytes)
         let embNorm = try model.embedNorm()
 
         guard var cb = ctx.queue.makeCommandBuffer() else {
@@ -1256,7 +1254,7 @@ extension RealForwardRunner {
                                 scales: emb.buffer, scalesOffset: Int(emb.scaleOffset),
                                 biases: emb.buffer, biasesOffset: Int(emb.biasOffset),
                                 tokens: tokenBuffer, out: scratch.hidden,
-                                t: UInt32(t), d: D, outScale: 1.0, vocab: UInt32(cfg.vocabSize))
+                                t: UInt32(t), d: D, outScale: 1.0, vocab: rows.rowCount)
         try prefillRMS.encodeBF16W(commandBuffer: cb, x: scratch.hidden,
                                    weight: embNorm.buffer, weightOffset: Int(embNorm.offset),
                                    out: scratch.hidden, t: UInt32(t), d: D, eps: eps)
