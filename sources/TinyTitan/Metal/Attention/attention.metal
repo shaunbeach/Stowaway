@@ -757,6 +757,128 @@ void attention_decode_partial_simd(
 }
 
 // ============================================================================
+// Split-KV pass 1 under a sparse selection, K/V loads shared between query
+// heads (attention_decode_partial_shared).
+//
+// attention_decode_partial_simd gives each query head its own threadgroups, so
+// the 8 (Qwen4) or 12 (Qwen3.8) heads of a KV head each walk the whole keep
+// mask and load and dequantize the same rows. Here one threadgroup carries
+// four of those heads through a chunk: one walk, one load, and per head
+// exactly the operations of the kernel above in the same order (same key
+// interleave, same lane layout, same merge), so the output is bit-identical.
+// The fma forms and the separately rounded product in the merge are what the
+// compiler makes of the kernel above; other spellings differ in the last bit. Eight heads a threadgroup
+// was slower than four (191 against 138 us a call at 40,000 keys).
+// 8-bit K/V with a lane's 8 dims inside one quant group, head_dim 256.
+// ============================================================================
+/// `a * b` rounded on its own, never fused into the addition that uses it.
+static inline float attn_rounded_product(float a, float b) {
+    #pragma METAL fp contract(off)
+    return a * b;
+}
+
+[[kernel, max_total_threads_per_threadgroup(kAttnThreads)]]
+void attention_decode_partial_shared(
+    device const half*  Q             [[buffer(0)]],
+    device const uchar* K             [[buffer(1)]],
+    device const uchar* V             [[buffer(2)]],
+    device       float* m_out         [[buffer(3)]],
+    device       float* d_out         [[buffer(4)]],
+    device       float* o_out         [[buffer(5)]],
+    constant     uint&  num_q_heads   [[buffer(7)]],
+    constant     uint&  num_kv_heads  [[buffer(8)]],
+    constant     uint&  seq_len       [[buffer(9)]],
+    constant     uint&  kv_start      [[buffer(10)]],
+    constant     uint&  chunk_len     [[buffer(11)]],
+    constant     uint&  num_chunks    [[buffer(12)]],
+    constant     float& scale         [[buffer(13)]],
+    constant     uint&  kv_stride     [[buffer(15)]],
+    constant     uint&  kv_value_bytes [[buffer(16)]],
+    constant     uint&  kv_group_size [[buffer(17)]],
+    device const uchar* keep          [[buffer(18)]],
+    uint tg_id      [[threadgroup_position_in_grid]],
+    uint lid        [[thread_position_in_threadgroup]],
+    uint lane       [[thread_index_in_simdgroup]],
+    uint sg         [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    constexpr uint HD = kAttnSimdMaxHeadDim, DPL = kAttnSimdMaxDimsPerLane, HEADS = 4u;
+    threadgroup float4 m_sg[kAttnMaxSimdGroups];
+    threadgroup float4 d_sg[kAttnMaxSimdGroups];
+    threadgroup float o_sg[kAttnMaxSimdGroups * kAttnSimdMaxHeadDim];
+    const uint first_head = (tg_id / num_chunks) * HEADS;
+    const uint chunk = tg_id % num_chunks;
+    const uint p_start = kv_start + chunk * chunk_len;
+    const uint p_end = min(p_start + chunk_len, seq_len);
+    const uint kv_head = first_head / (num_q_heads / num_kv_heads);
+    const uint d0 = lane * DPL;
+    const float sc = attn_fc_scale(scale);
+
+    // One vector component per query head.
+    half4 q_reg[DPL];
+    float4 o_reg[DPL];
+    device const half* q_row = Q + first_head * HD + d0;
+    for (uint j = 0; j < DPL; ++j) {
+        q_reg[j] = half4(q_row[j], q_row[HD + j], q_row[2u * HD + j], q_row[3u * HD + j]);
+        o_reg[j] = 0.0f;
+    }
+    float4 m_run = -INFINITY;
+    float4 d_run = 0.0f;
+
+    const uint flat0 = kv_head * HD + d0;
+    const uint groups = (num_kv_heads * HD + kv_group_size - 1u) / kv_group_size;
+    const uint grp = flat0 / kv_group_size;
+    for (uint p = p_start + sg; p < p_end; p += simdgroups) {
+        if (keep[p] == 0u) { continue; }
+        device const uchar* krow = K + p * kv_stride;
+        device const half* ks = reinterpret_cast<device const half*>(krow + kv_value_bytes);
+        const float kscale = float(ks[grp]);
+        const float kbias = float(ks[groups + grp]);
+        float4 partial = 0.0f;
+        for (uint j = 0; j < DPL; ++j) {
+            const float kval = float(krow[flat0 + j]) * kscale + kbias;
+            partial = fma(float4(q_reg[j]), float4(kval), partial);
+        }
+        const float4 s = simd_sum(partial) * sc;
+        const float4 m_new = max(m_run, s);
+        const float4 alpha = fast::exp(m_run - m_new);
+        const float4 p_exp = fast::exp(s - m_new);
+        d_run = fma(d_run, alpha, p_exp);
+        m_run = m_new;
+        device const uchar* vrow = V + p * kv_stride;
+        device const half* vs = reinterpret_cast<device const half*>(vrow + kv_value_bytes);
+        const float vscale = float(vs[grp]);
+        const float vbias = float(vs[groups + grp]);
+        for (uint j = 0; j < DPL; ++j) {
+            const float vval = float(vrow[flat0 + j]) * vscale + vbias;
+            o_reg[j] = fma(p_exp, float4(vval), o_reg[j] * alpha);
+        }
+    }
+    if (lane == 0u) { m_sg[sg] = m_run; d_sg[sg] = d_run; }
+
+    // Merge the simdgroup states head by head: the scratch holds one head.
+    for (uint h = 0; h < HEADS; ++h) {
+        for (uint j = 0; j < DPL; ++j) { o_sg[sg * HD + d0 + j] = o_reg[j][h]; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float m_g = -INFINITY;
+        for (uint c = 0; c < simdgroups; ++c) { m_g = max(m_g, m_sg[c][h]); }
+        float d_g = 0.0f;
+        float acc = 0.0f;
+        if (m_g != -INFINITY) {
+            for (uint c = 0; c < simdgroups; ++c) {
+                const float w = m_sg[c][h] != -INFINITY ? attn_softmax_exp(m_sg[c][h] - m_g) : 0.0f;
+                d_g = attn_rounded_product(d_sg[c][h], w) + d_g;
+                acc += o_sg[c * HD + lid] * w;
+            }
+        }
+        const uint base = (first_head + h) * num_chunks + chunk;
+        o_out[base * HD + lid] = acc;
+        if (lid == 0u) { m_out[base] = m_g; d_out[base] = d_g; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// ============================================================================
 // Split-KV pass 1, one threadgroup per (KV head, chunk) (attention_decode_partial_gqa).
 //
 // The per-query-head kernels above give each query head its own threadgroup,

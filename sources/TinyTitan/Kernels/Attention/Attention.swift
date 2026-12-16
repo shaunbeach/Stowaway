@@ -175,6 +175,23 @@ final class Attention {
     var gqaDecode: Bool =
         ProcessInfo.processInfo.environment["TINYTITAN_DECODE_GQA"] != "0"
     private(set) var gqaDispatchCount = 0
+    /// Under a selection, one threadgroup carries four of the query heads that
+    /// share a KV head through a chunk (attention_decode_partial_shared);
+    /// bit-identical. TINYTITAN_DECODE_SHARED_KV=0 turns it off; tests set it.
+    var sharedKVDecode: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SHARED_KV"] != "0"
+    private(set) var sharedKVDispatchCount = 0
+    private lazy var sharedKVPSO = try? ctx.pipeline("attention_decode_partial_shared")
+    private static let sharedKVHeads = 4
+    /// The shared pass 1, or nil where it does not cover the shape.
+    private func sharedKVPipeline(headDim: UInt32, qPerKV: Int,
+                                  kvFormat: KVView?) -> MTLComputePipelineState? {
+        guard sharedKVDecode, simdPartialEnabled, headDim == 256, qPerKV % Self.sharedKVHeads == 0,
+              let kvFormat, kvFormat.precision == .int8, kvFormat.groupSize % 8 == 0,
+              let pso = sharedKVPSO, pso.threadExecutionWidth == 32,
+              pso.maxTotalThreadsPerThreadgroup >= Self.threadsPerGroup else { return nil }
+        return pso
+    }
     private var gqaPartialCache: [String: MTLComputePipelineState] = [:]
     private func gqaPartialPipeline(headDim: UInt32, numQHeads: UInt32,
                                     numKVHeads: UInt32) -> MTLComputePipelineState? {
@@ -401,6 +418,12 @@ final class Attention {
             partialPSO = gqaPSO
             tgWidth = qPerKV * 32
             gqaDispatchCount += 1
+        } else if keepMask != nil, ringCapacity == 0,
+                  let shared = sharedKVPipeline(headDim: headDim, qPerKV: qPerKV, kvFormat: kvFormat) {
+            partialPSO = shared
+            tgWidth = Self.threadsPerGroup
+            partialGroups = Int(numQHeads) / Self.sharedKVHeads * nChunks
+            sharedKVDispatchCount += 1
         }
 
         guard let p1 = commandBuffer.makeComputeCommandEncoder() else {
