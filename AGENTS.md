@@ -168,7 +168,7 @@ never delete or reinstall a model. Run one model process at a time.
 Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
 (`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), the user's daily model, run
 as the client runs it: `--ram 11.2 --prompt-cache-ram 0 --no-mmproj
---hotrod-budget 0.04` (88 expert slots). Swift Inkling 2 Mini is the other
+--hotrod-budget 0.04` (96 expert slots). Swift Inkling 2 Mini is the other
 install on the internal drive; Ornith 1.5, Qwen 3.6 and the rest are on the
 external drive (`AGENTS.local.md` lists which). The dense Qwen 3.5 models are
 not installed.

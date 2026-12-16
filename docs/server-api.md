@@ -160,6 +160,9 @@ its `model` field rather than the alias that was asked for.
   real one does, and clamps it to the server's context window: Claude Code
   sends 32,000 on every request, and a server started with a smaller window
   serves what it has rather than refusing every turn.
+- **Switching reasoning level** in a conversation reads it again once, because
+  the cached state was rendered at the old level. The turns after it resume as
+  usual at the new level.
 - **Usage** is exact: prompt and generated tokens, with the prompt-cache hit
   reported as `cached_tokens` (OpenAI) or `cache_read_input_tokens`
   (Anthropic, where `input_tokens` excludes it), and the generated tokens the
