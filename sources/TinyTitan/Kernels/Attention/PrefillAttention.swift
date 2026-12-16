@@ -190,18 +190,9 @@ final class PrefillAttention {
         } else {
             // Explicit mode also falls back for incompatible shapes. Benchmark
             // fixtures must use 512/16/2 to prove that TensorOps ran.
-            // The tiled QSA kernel is only better when there is a selection
-            // to iterate: with none, `iterations` is the whole visible range
-            // and its per-tile bookkeeping buys nothing.
-            let wantQSATiled = hasSelection
-                && ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0"
-            if wantQSATiled, Self.compactionAllowed, keepIndices != nil, keepCounts != nil,
-               kvRingCapacity == 0, let shared = qsaSharedKVPipeline(params: params) {
-                pipeline = shared
-                sharesKV = true
-                qsaSharedKVDispatchCount += 1
-            } else if wantQSATiled, let qsa = psoCausalQSATiled, kvRingCapacity == 0 {
-                pipeline = qsa
+            if hasSelection, kvRingCapacity == 0,
+               let qsa = qsaPipeline(params: params, hasIndices: keepIndices != nil && keepCounts != nil) {
+                (pipeline, sharesKV) = qsa
             } else if !hasSelection,
                       let flash = flashPipeline(params: params, kvRingCapacity: kvRingCapacity) {
                 try encodeFlash(commandBuffer: commandBuffer, pipeline: flash,
@@ -269,6 +260,20 @@ final class PrefillAttention {
         enc.endEncoding()
     }
 
+
+    /// The kernel for a sparse selection, and whether it takes one threadgroup
+    /// per KV head instead of one per query head. Only better when there is a
+    /// selection to iterate: with none the loop is the whole visible range and
+    /// the per-tile bookkeeping buys nothing. Nil falls back to the per-key one.
+    private func qsaPipeline(params: PrefillAttentionParams,
+                             hasIndices: Bool) -> (MTLComputePipelineState, Bool)? {
+        guard ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0" else { return nil }
+        if hasIndices, Self.compactionAllowed, let shared = qsaSharedKVPipeline(params: params) {
+            qsaSharedKVDispatchCount += 1
+            return (shared, true)
+        }
+        return psoCausalQSATiled.map { ($0, false) }
+    }
 
     /// Nil when the shared-K/V kernel is off or does not cover this shape.
     private func qsaSharedKVPipeline(params: PrefillAttentionParams) -> MTLComputePipelineState? {
