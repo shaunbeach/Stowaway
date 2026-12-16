@@ -852,6 +852,29 @@ thermal state nominal and no macOS thermal or performance warning in either.
 Back-to-back requests keep the clocks up by themselves, which is why the off
 arm ran faster there than in the A/B.
 
+### An awake buffer across the expert reads: no gain (2026-12-15)
+
+The awake buffer covers the router's round trip, not the waits for SSD reads,
+and with HotRod off the GPU sits near its lowest state on the code prompt (mean
+P1.9 of 15; the warm document 14.3). A second awake buffer, held by a
+CPU-signalled event until a layer's reads land, was built on branch
+`awake-through-ssd` (58fe8617, `TINYTITAN_DECODE_AWAKE_IO`, unmerged) and
+measured on the decode queue ("same") and on a queue of its own ("own"): 2
+rounds each, 88 slots, 75 s cool-down, change in mean decode tok/s:
+
+| HotRod | arm | cold | warm | code | mean P-state, code | SoC energy a token |
+|---|---|---|---|---|---|---|
+| 0.04 | same | -1.0% | -1.3% | -1.3% | 8.6 -> 8.6 | -1 to +8% |
+| | own | -8.0% | -6.3% | -0.2% | 8.6 -> 11.2 | +25 to +29% |
+| off | same | +3.0% | +0.8% | +3.3% | 1.9 -> 1.9 | -6 to -11% |
+| | own | +3.1% | +2.2% | +3.7% | 1.9 -> 1.9 | -7 to -17% |
+
+With HotRod off, where the reads are longest, the waiting buffer does not lift
+the clock at all, so the small gains there are not explained by it. Under
+HotRod its own queue lifts the clock on code, but decode is no faster and the
+documents are slower. Outputs with HotRod off are identical in all arms. Not
+merged. Logs: `stowaway-bench/awake-io-2026-12-15`.
+
 ## Memory on long prompts (2026-12-07)
 
 Reading a 33k-token prompt on the Vision entry (`--ram 11.2`, 80 slots,
