@@ -658,6 +658,29 @@ What is left above 2,048 tokens is mostly the GDN layers (15.3 s of 38.0 at
 reading the next layer's experts earlier has nothing to gain there on a warm
 cache.
 
+## Replies past 2,048 tokens: four heads share each load (2026-12-16)
+
+The same waste in decode. Past the indexer's budget every query head walked
+the whole keep mask and loaded the same selected keys and values
+(`attention_decode_partial_simd`); the shared `_gqa` kernel is dense only.
+`attention_decode_partial_shared` carries four of the eight heads through a
+chunk with one walk and one load. `TINYTITAN_DECODE_SHARED_KV=0` falls back.
+
+Kernel alone at 40,000 keys, 1,937 kept: 472 -> 138 us a layer (eight heads a
+threadgroup: 191). In the engine, daily settings (HotRod 0.04, elastic slots,
+88 slots), 384-token replies, two rounds (off, on, on, off), 75 s between:
+
+| Prompt | Old | New | | Attention GPU a token |
+|---|---|---|---|---|
+| 4,100 | 16.02 / 16.11 tok/s | 16.33 / 16.28 | +1.5% | 4.29 / 4.27 -> 3.71 ms |
+| 37,025 | 16.18 / 16.19 tok/s | 16.71 / 16.66 | +3.1% | 7.38 -> 4.40 / 4.37 ms |
+
+The GPU time is the `qsa.attention` command buffer, which also holds the
+Q/K/V projection (~3 ms). Output is identical: 0 of 13.1 million partial values
+differ over 200 random cases, and goldens qwen4-4, ornith-4 and qwen36-4 match
+12 of 12. The last-bit match depends on the rounding forms noted beside the
+kernel.
+
 ## HotRod: protecting rank 1, and the stand-in's weight (2026-12-06)
 
 The reviewer's worst-1% examples (a near-certain digit or identifier replaced)
