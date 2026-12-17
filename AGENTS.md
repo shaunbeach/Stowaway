@@ -223,8 +223,10 @@ The protocol that gives repeatable numbers on this fanless Air:
 - Quote counters (expert hit/miss, bytes read, I/O wait, per-role GPU time
   from `TINYTITAN_KERNEL_STATS=1`, prefill phases from `TURBO_FIELDFARE_PHASES=1`)
   next to wall clock, and an output hash per arm to show numerics did not move.
-- Remember the server samples at temperature 0.6 by default; a temperature-0
-  benchmark measures the fused greedy head, not the sampler path users get.
+- Remember the server samples at temperature 0.6 by default. A temperature-0
+  run of the CLI measures the fused greedy head, which the server never uses:
+  it computes full logits at every temperature, so a temperature-0 request
+  there leaves out only the sampler's own cost.
 
 Report the commit, the exact command, exit code, the counters, and every
 deviation from this protocol.
