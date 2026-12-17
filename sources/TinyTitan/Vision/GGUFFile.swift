@@ -75,7 +75,23 @@ public struct GGUFFile: Sendable {
         public let offset: Int
 
         public var type: TensorType? { TensorType(rawValue: rawType) }
+        /// Cannot overflow in a tensor of a parsed file: `GGUFFile.init`
+        /// refuses one whose dimensions multiply past `Int`.
         public var elementCount: Int { dimensions.reduce(1, *) }
+
+        /// Where the data ends in the file, counting no bytes for a type this
+        /// reader does not load. Nil if that does not fit an `Int`.
+        fileprivate func end(dataOffset: Int) -> Int? {
+            var bytes = type?.bytesPerElement ?? 0
+            for dimension in dimensions {
+                let (product, overflow) = bytes.multipliedReportingOverflow(by: dimension)
+                guard !overflow else { return nil }
+                bytes = product
+            }
+            let start = dataOffset.addingReportingOverflow(offset)
+            let end = start.partialValue.addingReportingOverflow(bytes)
+            return start.overflow || end.overflow ? nil : end.partialValue
+        }
     }
 
     public enum ReadError: Error, Equatable, CustomStringConvertible {
@@ -138,6 +154,14 @@ public struct GGUFFile: Sendable {
                 }
                 dimensions.append(d)
             }
+            var elements = 1
+            for dimension in dimensions {
+                let (product, overflow) = elements.multipliedReportingOverflow(by: dimension)
+                guard !overflow else {
+                    throw ReadError.invalid("tensor \(name) has more elements than fit an integer")
+                }
+                elements = product
+            }
             let type = try reader.u32("tensor type")
             guard let offset = Int(exactly: try reader.u64("tensor offset")) else {
                 throw ReadError.invalid("tensor \(name) offset")
@@ -151,9 +175,9 @@ public struct GGUFFile: Sendable {
         }
         let dataOffset = (reader.position + alignment - 1) / alignment * alignment
         for info in tensors.values {
-            if let type = info.type {
-                let end = dataOffset + info.offset + info.elementCount * type.bytesPerElement
-                guard end <= data.count else { throw ReadError.truncated("tensor \(info.name)") }
+            guard info.type != nil else { continue }
+            guard let end = info.end(dataOffset: dataOffset), end <= data.count else {
+                throw ReadError.truncated("tensor \(info.name)")
             }
         }
         self.metadata = metadata
@@ -163,6 +187,10 @@ public struct GGUFFile: Sendable {
     }
 
     private struct Reader {
+        /// Arrays may hold arrays, and each level is one more stack frame.
+        /// The same limit as the installer's reader (`GGUFParser`).
+        static let maximumArrayDepth = 8
+
         let data: Data
         var position = 0
 
@@ -193,7 +221,7 @@ public struct GGUFFile: Sendable {
             return s
         }
 
-        mutating func value(type: UInt32) throws -> Value {
+        mutating func value(type: UInt32, depth: Int = 0) throws -> Value {
             switch type {
             case 0: return .unsigned(UInt64(try scalar(UInt8.self, "u8")))
             case 1: return .signed(Int64(try scalar(Int8.self, "i8")))
@@ -205,12 +233,16 @@ public struct GGUFFile: Sendable {
             case 7: return .bool(try scalar(UInt8.self, "bool") != 0)
             case 8: return .string(try string("string value"))
             case 9:
+                guard depth < Self.maximumArrayDepth else {
+                    throw ReadError.invalid("metadata arrays nested more than \(Self.maximumArrayDepth) deep")
+                }
                 let elementType = try u32("array type")
                 let count = try u64("array count")
                 guard count < 1 << 24 else { throw ReadError.invalid("array count \(count)") }
                 var values: [Value] = []
-                values.reserveCapacity(Int(count))
-                for _ in 0..<count { values.append(try value(type: elementType)) }
+                // The count is the file's claim: do not allocate for it up front.
+                values.reserveCapacity(min(Int(count), 4096))
+                for _ in 0..<count { values.append(try value(type: elementType, depth: depth + 1)) }
                 return .array(values)
             case 10: return .unsigned(try scalar(UInt64.self, "u64"))
             case 11: return .signed(try scalar(Int64.self, "i64"))
