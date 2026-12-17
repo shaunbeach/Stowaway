@@ -115,6 +115,68 @@ import Metal
         try Self.expectClose(Case(position: 2600, window: 2601, ringCap: 0), seed: 0x74)
     }
 
+    /// On an 8-bit cache the pass that loads each key and value once for three
+    /// heads must leave the same bits in every fp32 partial, and so in the
+    /// output, as the per-head pass.
+    @Test(arguments: [
+        (0, 1, 0), (2, 1024, 1088), (255, 1024, 1088), (2999, 1024, 1088), (4095, 1024, 5120),
+        (256, 257, 0), (700, 701, 0), (2600, 2601, 0), (9001, 9002, 0),
+    ])
+    func sharedKVIsBitIdentical(position: Int, window: Int, ringCap: Int) throws {
+        let ctx = try MetalContext()
+        let attn = try Inkling2AttentionDecode(context: ctx, kvBits: 8)
+        var rng = Rng(state: 0x90 &+ UInt64(position))
+        let rows = ringCap != 0 ? ringCap : position + 1
+        func buf<T>(_ values: [T]) throws -> MTLBuffer {
+            try #require(ctx.device.makeBuffer(bytes: values, length: values.count * MemoryLayout<T>.stride,
+                                               options: .storageModeShared))
+        }
+        func halves(_ count: Int, _ scale: Float) -> [Float16] {
+            (0..<count).map { _ in Float16(rng.next() * scale) }
+        }
+        // 1,024 values, then 16 half scales and 16 half biases a row.
+        func cache() throws -> MTLBuffer {
+            let buffer = try #require(ctx.device.makeBuffer(length: rows * 1088, options: .storageModeShared))
+            for row in 0..<rows {
+                let base = buffer.contents() + row * 1088
+                let bytes = base.assumingMemoryBound(to: UInt8.self)
+                for i in 0..<1024 { bytes[i] = UInt8((rng.next() + 1) * 127.5) }
+                let affine = (base + 1024).assumingMemoryBound(to: Float16.self)
+                for g in 0..<16 {
+                    affine[g] = Float16(0.010 + 0.004 * rng.next())
+                    affine[16 + g] = Float16(-1.3 + 0.2 * rng.next())
+                }
+            }
+            return buffer
+        }
+        let q = try buf(halves(24 * 128, 1.5)), k = try cache(), v = try cache()
+        let r = try buf(halves(24 * 16, 1))
+        let rel = try buf((0..<(16 * 1024)).map { _ in UInt16(truncatingIfNeeded: rng.next().bitPattern >> 16) })
+        let sinks = try buf(halves(24, 2)), gate = try buf(halves(24 * 128, 3))
+        func run(shared: Bool) throws -> (partials: [UInt32], out: [UInt16]) {
+            let partials = try #require(ctx.device.makeBuffer(
+                length: Inkling2AttentionDecode.splitPartialsBytes, options: .storageModeShared))
+            let out = try #require(ctx.device.makeBuffer(length: 24 * 128 * 2, options: .storageModeShared))
+            let cb = try #require(ctx.queue.makeCommandBuffer())
+            try attn.encodeAttnSplit(commandBuffer: cb, q: q, kCache: k, vCache: v, r: r, relProj: rel,
+                                     sinks: sinks, gate: gate, out: out, partials: partials,
+                                     position: UInt32(position), window: UInt32(window),
+                                     ringCap: UInt32(ringCap), sharedKV: shared)
+            cb.commit()
+            cb.waitUntilCompleted()
+            #expect(cb.status == .completed)
+            let splits = (min(position + 1, window) + 255) / 256
+            let p = partials.contents().assumingMemoryBound(to: UInt32.self)
+            let o = out.contents().assumingMemoryBound(to: UInt16.self)
+            return ((0..<24).flatMap { h in (0..<(splits * 130)).map { p[h * 1024 * 130 + $0] } },
+                    (0..<(24 * 128)).map { o[$0] })
+        }
+        let perHead = try run(shared: false), shared = try run(shared: true)
+        #expect(zip(perHead.partials, shared.partials).filter { $0 != $1 }.count == 0)
+        #expect(perHead.out == shared.out)
+        #expect(Set(shared.out).count > 100)
+    }
+
     /// `INKLING_SPLIT_BENCH=1` prints both kernels' GPU time per call.
     @Test func benchmark() throws {
         guard ProcessInfo.processInfo.environment["INKLING_SPLIT_BENCH"] == "1" else { return }
