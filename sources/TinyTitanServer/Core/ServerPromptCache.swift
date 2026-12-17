@@ -50,8 +50,8 @@ struct ServerPromptCacheEntry: Codable, Sendable, Equatable {
     /// images. Nil for a text-only entry.
     var imageDigests: [String]? = nil
     /// Nil for a finished turn. `.systemPrefix` is a save point taken while a
-    /// prompt was read, at the end of its system/developer messages and
-    /// tools: its KV holds `kvBackedTokenIDs` exactly, with nothing left
+    /// prompt was read, at (or, on Inkling 2, just before) the end of its
+    /// system/developer messages and tools: its KV holds `kvBackedTokenIDs` exactly, with nothing left
     /// uncommitted, and it matches any later prompt that starts with those
     /// tokens -- a new conversation with the same system prompt and tools.
     var kind: ServerPromptCacheEntryKind? = nil
@@ -104,9 +104,10 @@ struct ServerPromptCache: Sendable {
         }
     }
 
-    /// Records a system-prefix save point for a prompt whose first
-    /// `tokenIDs.count` tokens are `leadingMessages` (its system/developer
-    /// messages) rendered with `tools`. Nil when one is already held.
+    /// Records a system-prefix save point for a prompt that starts with
+    /// `tokenIDs`: `leadingMessages` (its system/developer messages) rendered
+    /// with `tools`, whole or (Inkling 2) less its last few tokens. Nil when
+    /// one is already held.
     @discardableResult
     mutating func publishSystemPrefix(
         domain: ServerPromptCacheDomain,

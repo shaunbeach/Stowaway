@@ -559,6 +559,17 @@ extension RealForwardRunner {
         let linNorm: TensorView?
     }
 
+    /// Chunks of at least this many tokens take the matrix projection kernel;
+    /// shorter ones go row by row, which rounds differently.
+    public static let prefillMatrixProjectionMinimumTokens = 32
+
+    /// Inkling 2's tiled prefill attention takes queries in groups of this
+    /// many from the start of the chunk, and its sliding-window layers start
+    /// their key tiles at each group's first window. A chunk that starts at a
+    /// multiple of it therefore sums in the same order as a one-piece read.
+    /// `kInklingFlashQ` in inkling2.metal.
+    public static let inklingPrefillQueryTile = 8
+
     /// `weightBits` is the *role's* width, not the attention slot's: the dense
     /// Qwen 3.5 installs keep k/v at 8 bits with q/o at 4, and the int4-only
     /// batched paths below would read an 8-bit tensor as packed nibbles.
@@ -627,7 +638,7 @@ extension RealForwardRunner {
         let mppCandidate: MPPPrefillInt4QMM? = weightBits == model.attentionWeightBits
             ? prefillMPPAffineInt4
             : (weightBits == model.qoProjectionWeightBits ? prefillMPPAffineRoleWidth : nil)
-        if tokenCount >= 32,
+        if tokenCount >= Self.prefillMatrixProjectionMinimumTokens,
            family == .q || family == .kv || family == .o,
            let candidate = mppCandidate {
             let path = try candidate.encode(

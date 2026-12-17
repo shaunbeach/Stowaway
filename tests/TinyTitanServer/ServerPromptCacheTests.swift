@@ -555,6 +555,40 @@ struct ServerPromptCacheTests {
                             tokenizer: tokenizer) == .miss)
     }
 
+    /// Inkling 2's save point lands on a query-tile boundary with enough
+    /// tokens after it for the matrix projection, whatever prompt follows the
+    /// system part. Other families save at the end of it.
+    @Test func inklingSystemSavePointsKeepTheOutputOfAOnePieceRead() {
+        for shared in ServerModelSession.systemCheckpointMinimumTokens...2_100 {
+            let position = ServerModelSession.systemCheckpointPosition(
+                sharedTokens: shared, family: .inkling2)
+            #expect(position % 8 == 0)
+            // The shortest prompt that can resume there is one token longer
+            // than the system part.
+            #expect(shared + 1 - position >= 32)
+            #expect(shared - position <= 39, "no more is read again than the rule needs")
+            #expect(ServerModelSession.systemCheckpointIsExact(
+                position: position, promptTokens: shared + 1, family: .inkling2))
+            #expect(ServerModelSession.systemCheckpointPosition(
+                sharedTokens: shared, family: .qwen38flash) == shared)
+        }
+        #expect(ServerModelSession.systemCheckpointPosition(sharedTokens: 1_502, family: .inkling2) == 1_464)
+        #expect(ServerModelSession.systemCheckpointPosition(sharedTokens: 1_504, family: .inkling2) == 1_472)
+    }
+
+    /// A save point an older build left on disk is used only where it keeps
+    /// the output: on a tile boundary, with 32 tokens or more to read.
+    @Test func inklingPassesOverSavePointsThatWouldChangeTheOutput() {
+        func exact(_ position: Int, _ prompt: Int, _ family: ModelFamily = .inkling2) -> Bool {
+            ServerModelSession.systemCheckpointIsExact(
+                position: position, promptTokens: prompt, family: family)
+        }
+        #expect(exact(1_504, 1_536))
+        #expect(!exact(1_504, 1_535))
+        #expect(!exact(1_502, 1_806))
+        #expect(exact(1_502, 1_503, .qwen38flash))
+    }
+
     /// An entry the caller cannot resume (no snapshot, not live) is passed
     /// over for the next best one instead of being chosen and failing.
     @Test func anUnusableEntryFallsThroughToTheNextBest() async throws {

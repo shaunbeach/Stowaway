@@ -446,6 +446,31 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// A system prefix shorter than this costs little to read again, so no
     /// save point is taken for it.
     static let systemCheckpointMinimumTokens = 1_024
+
+    /// Where to take the save point for a system part of `sharedTokens`
+    /// tokens: at its end, except on Inkling 2, whose prefill gives the same
+    /// output as a one-piece read only when the split is a multiple of its
+    /// attention's query tile and the tokens after it are enough for the
+    /// matrix projection. There it goes up to 39 tokens earlier. The distance
+    /// is taken from the end of the system part, not of this prompt, so it
+    /// also holds for every later, shorter prompt that resumes there.
+    static func systemCheckpointPosition(sharedTokens: Int, family: ModelFamily) -> Int {
+        guard family == .inkling2 else { return sharedTokens }
+        let tile = RealForwardRunner.inklingPrefillQueryTile
+        let latest = max(0, sharedTokens - RealForwardRunner.prefillMatrixProjectionMinimumTokens)
+        return latest / tile * tile
+    }
+
+    /// Whether a prompt of `promptTokens` may resume from a system-prefix save
+    /// point at `position`: always, except on Inkling 2 when the split would
+    /// break the rule of `systemCheckpointPosition`. Save points written to
+    /// disk before that rule are passed over and replaced.
+    static func systemCheckpointIsExact(position: Int, promptTokens: Int,
+                                        family: ModelFamily) -> Bool {
+        guard family == .inkling2 else { return true }
+        return position.isMultiple(of: RealForwardRunner.inklingPrefillQueryTile)
+            && promptTokens - position >= RealForwardRunner.prefillMatrixProjectionMinimumTokens
+    }
     private static let deferredSnapshotDelay: Duration = .seconds(20)
     /// Concise-mode system prompt injected into every completion, or nil when
     /// concise mode is off. Selected per quantization (see ConcisePrompt).
@@ -1432,7 +1457,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 renderedPromptIDs: promptIDs,
                 tokenizer: renderTokenizer,
                 imageDigests: imageDigests,
-                isUsable: resumableEntryFilter()) {
+                isUsable: resumableEntryFilter(promptTokens: promptIDs.count)) {
             case .miss:
                 activePromptCacheEntryID = nil
                 effectivePromptIDs = promptIDs
@@ -2046,14 +2071,20 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// whose snapshot the store still holds. An entry whose snapshot was
     /// dropped (the edit save point pushed out of RAM, or any snapshot a
     /// RAM-only store evicted) would fail its restore and cost a full read,
-    /// when a shorter usable entry was there.
-    private func resumableEntryFilter() -> (ServerPromptCacheEntry) -> Bool {
+    /// when a shorter usable entry was there. Nor a system-prefix save point
+    /// that would change this prompt's output (`systemCheckpointIsExact`).
+    private func resumableEntryFilter(promptTokens: Int) -> (ServerPromptCacheEntry) -> Bool {
         let liveEntryID = activePromptCacheEntryID
         let livePosition = runner.continuationPosition
         let restoresSnapshots = runner.canRestoreInferenceState
         let store = promptStateStore
+        let family = modelFamily
         return { entry in
-            Self.isResumable(entry, liveEntryID: liveEntryID, livePosition: livePosition,
+            guard !entry.isSystemPrefix
+                    || Self.systemCheckpointIsExact(position: entry.kvPosition,
+                                                    promptTokens: promptTokens,
+                                                    family: family) else { return false }
+            return Self.isResumable(entry, liveEntryID: liveEntryID, livePosition: livePosition,
                              restoresSnapshots: restoresSnapshots,
                              hasSnapshot: { store?.contains($0) == true })
         }
@@ -2166,7 +2197,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// different stand-in user messages and taking the tokens they share, so
     /// it holds for any chat template; then checked against `promptIDs`. Nil
     /// when the prompt has no message after its system part or the shared
-    /// part is shorter than `systemCheckpointMinimumTokens`.
+    /// part is shorter than `systemCheckpointMinimumTokens`. On Inkling 2 the
+    /// save point goes a little before that end (`systemCheckpointPosition`).
     private func systemPrefixLength(
         renderTokenizer: GFTokenizer,
         messages: [GFTokenizer.Message],
@@ -2189,7 +2221,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             shared += 1
         }
         guard shared >= Self.systemCheckpointMinimumTokens, shared < promptIDs.count else { return nil }
-        return shared
+        return Self.systemCheckpointPosition(sharedTokens: shared, family: modelFamily)
     }
 
     /// The system-prefix save point a request should take while its prompt is
