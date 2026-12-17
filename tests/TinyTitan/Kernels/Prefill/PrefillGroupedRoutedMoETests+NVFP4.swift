@@ -8,11 +8,11 @@ extension PrefillGroupedRoutedMoETests {
   /// NVFP4 experts on the simdgroup-matrix prefill kernels (function constant
   /// 121), against a CPU reference decoding the same bytes as
   /// tools/prepare_inkling2.py's dequant_nvfp4. Same skewed routing as the
-  /// affine test, so runs exceed 32 rows and split.
+  /// affine test, so runs exceed 64 rows and split.
   @Test func sgmmNVFP4MatchesReference() throws {
     let d = 256
     let f = 128
-    let rows = 75
+    let rows = 150
     let topK = 4
     let numExperts = 16
     var rng = SeedTree(0x5C3B).key("routed-sgmm-nvfp4")

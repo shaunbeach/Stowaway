@@ -406,7 +406,7 @@ final class PrefillGroupedRoutedMoE {
     private let sgmmContext: MetalContext
     private var sgmmActScratch: MTLBuffer?
     private let sgmmDevice: MTLDevice
-    static let sgmmRows = 32
+    static let sgmmRows = 64
     static let sgmmCols = 32
 
     struct SgmmEntry {
@@ -541,7 +541,7 @@ final class PrefillGroupedRoutedMoE {
             enc.dispatchThreadgroups(
                 MTLSize(width: (columns + Self.sgmmCols - 1) / Self.sgmmCols,
                         height: entries.count, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
             enc.endEncoding()
         }
         return true

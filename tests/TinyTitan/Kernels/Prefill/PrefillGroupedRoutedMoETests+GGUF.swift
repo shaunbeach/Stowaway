@@ -21,7 +21,7 @@ extension PrefillGroupedRoutedMoETests {
   func sgmmGGUFMatchesReference(formats: GGUFExpertFormats) throws {
     let d = 512
     let f = 256
-    let rows = 75
+    let rows = 150
     let topK = 4
     let numExperts = 16
     var rng = SeedTree(0x6A11).key("routed-sgmm-gguf-\(formats.gateUp.rawValue)")
