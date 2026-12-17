@@ -142,6 +142,36 @@ Measured on the internal drive with a 3,682-token prompt.
   and +3.5%. 16-bit K/V keeps the per-head kernel, which is as fast there.
   `TINYTITAN_INKLING_SHARED_KV=0` restores it for 8-bit too.
 
+- **Prefill experts, 64 rows a tile** (2026-12-16): the batched expert kernels
+  unpacked an expert's weights once for every 32 prompt rows, now once for
+  every 64; a simdgroup whose rows lie past the end of an entry skips its
+  products, and NVFP4 weights are unpacked four at a time. On real layer 5
+  weights the kernel pair runs 1.12x (256 rows an expert) to 1.25x (a
+  500-token turn) faster with every output bit equal. Swift Inkling in the
+  server, same settings as above, means of three interleaved rounds, before /
+  after:
+
+  | Prompt | Experts, GPU s | Time to first token |
+  |---|---|---|
+  | 485 | 2.58 / 2.16 | 7.22 / 7.04 s (-2.5%) |
+  | 1,729 | 7.34 / 6.36 | 19.43 / 18.51 s (-4.7%) |
+  | 4,297 | 16.37 / 14.44 | 29.08 / 27.25 s (-6.3%) |
+  | 8,478 | 31.40 / 27.55 | 55.46 / 51.69 s (-6.8%) |
+
+  Every family with batched experts uses these kernels: Qwen4 UD-Q4_K_M took
+  14.62 / 14.04 s at 3,187 tokens and 43.83 / 42.28 s at 8,521 (two rounds).
+  The goldens of Qwen4, Inkling NVFP4, Ornith, Qwen 3.6 and Gemma 4 are
+  identical.
+
+Tried on 2026-12-16 and not kept:
+
+- **Prefill experts on Apple's MPP `matmul2d`**: 1.08-1.13x the old kernel on
+  a 4k chunk, no faster than the 64-row tiles above, and ~3% of the outputs
+  differ.
+- **The decode awake buffer in Inkling's loop** (Qwen4's gain of 7-13% on
+  code): no gain at any of five prompt lengths, three rounds each (13.52 off,
+  13.28 on at 4,297 tokens; 13.28 and 13.20 at 8,478).
+
 Where a decode token goes now (mixed, HotRod 1, 3.7k), timed stage by stage
 (`TINYTITAN_KERNEL_SPLIT=1 TINYTITAN_KERNEL_STATS=1`), GPU ms a token:
 
