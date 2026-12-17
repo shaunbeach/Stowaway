@@ -390,7 +390,9 @@ Beyond images, timings, metrics and the thinking budget, all described above:
   system prompt and tools reads only its own messages. On Inkling 2 Mini, a
   4,353-token prompt went from 37.8 s to 1.4 s. Inkling's save point sits up to
   39 tokens before that end, at a multiple of 8, so that resuming there gives
-  exactly the output of reading the whole prompt. A new chat with a very short
+  the output of reading the whole prompt. (A prompt longer than one 4,096-token
+  chunk can still differ by rounding when either read ends in a chunk of under
+  32 tokens.) A new chat with a very short
   first message pays 1.5 to 2.2 s for reading those tokens again (2.5-3.0 s
   instead of 0.8-1.05 s, measured 2026-12-17). Inkling also keeps a save point
   before the newest turn, for an edited or regenerated message.
