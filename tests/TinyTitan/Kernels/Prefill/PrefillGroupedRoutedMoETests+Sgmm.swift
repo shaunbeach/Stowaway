@@ -11,13 +11,13 @@ extension PrefillGroupedRoutedMoETests {
     _ = try ctx.pipeline("prefill_routed_moe_sgmm_down")
   }
 
-  /// Many tokens over a few experts, so runs exceed 32 rows and split, plus
+  /// Many tokens over a few experts, so runs exceed 64 rows and split, plus
   /// partial runs; compared with the CPU reference and the batched kernels.
   @Test(arguments: [4, 8])
   func sgmmMatchesReferenceAndBatchedKernels(weightBits: Int) throws {
     let d = 256
     let f = 128
-    let rows = 75
+    let rows = 150
     let topK = 4
     let numExperts = 16
     var rng = SeedTree(0x5C3A).key("routed-sgmm-\(weightBits)")
@@ -25,7 +25,7 @@ extension PrefillGroupedRoutedMoETests {
     for token in 0..<rows {
       var chosen = Set<Int>()
       while chosen.count < topK {
-        // Skewed so experts 0-3 get far more than 32 rows.
+        // Skewed so experts 0-3 get far more than 64 rows.
         let e = rng.uniform(0, 1) < 0.6 ? Int(rng.uniform(0, 3.999)) : Int(rng.uniform(0, 15.999))
         chosen.insert(e)
       }
@@ -55,7 +55,8 @@ extension PrefillGroupedRoutedMoETests {
     let entries = PrefillGroupedRoutedMoE.sgmmEntries(
       pairs: routes.sortedPairs, pairStart: 0, pairCount: routes.sortedPairs.count,
       binding: binding)
-    #expect(entries.contains { $0.rows == 32 } && entries.contains { $0.rows < 32 })
+    #expect(entries.contains { $0.rows == 64 } && entries.contains { $0.rows < 64 }
+            && entries.contains { $0.rows <= 56 })
     #expect(entries.reduce(0) { $0 + Int($1.rows) } == routes.sortedPairs.count)
 
     func run(sgmm: Bool) throws -> [Float16] {
