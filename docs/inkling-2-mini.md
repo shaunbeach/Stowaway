@@ -123,6 +123,25 @@ Measured on the internal drive with a 3,682-token prompt.
   time is no longer the limit. `TINYTITAN_INKLING_FUSED_CONTROLLER=0`
   restores the five.
 
+- **Shared K/V loads in decode attention** (2026-12-16, 8-bit K/V only, that is
+  `TINYTITAN_INKLING_KV8=1`): each of the 24 query heads loaded and dequantized
+  the keys and values of its KV head by itself; now the three heads that share
+  a KV head share one load. Every fp32 partial is bit-identical, and so is the
+  text (Swift Inkling, HotRod off, four prompts up to 22,746 tokens). Swift
+  Inkling in the server, `--ram-budget 11G --hotrod-budget 1`, 256 tokens a
+  reply, means of three interleaved rounds, off / on:
+
+  | Prompt | Attention, GPU ms a token | Decode tok/s |
+  |---|---|---|
+  | 1,729 (cold cache) | 3.92 / 2.53 | 11.84 / 11.81 |
+  | 4,297 | 4.61 / 2.89 | 13.15 / 13.39 (+1.9%) |
+  | 18,371 | 10.37 / 5.88 | 12.48 / 13.16 (+5.4%) |
+
+  A fourth round (the first run) is left out: another program was busy and
+  stages this does not touch ran 10% slower in its "on" arm. With it, +1.5%
+  and +3.5%. 16-bit K/V keeps the per-head kernel, which is as fast there.
+  `TINYTITAN_INKLING_SHARED_KV=0` restores it for 8-bit too.
+
 Where a decode token goes now (mixed, HotRod 1, 3.7k), timed stage by stage
 (`TINYTITAN_KERNEL_SPLIT=1 TINYTITAN_KERNEL_STATS=1`), GPU ms a token:
 
