@@ -1552,6 +1552,126 @@ kernel void inkling2_attn_rel_decode_split(
     if (tid == 0u) { part[0] = M; part[1] = D; }
 }
 
+/// Four consecutive 8-bit values of one row, from `elem`, a multiple of four:
+/// they share a group, so its scale and bias are read once. Bytes become
+/// floats two at a time (see `gguf_scale_bytes16`); each value is the same
+/// number `inkling2_kv_load` gives.
+static inline float4 inkling2_kv8_load4(device const uchar* cache, uint phys, uint elem) {
+    device const uchar* row = cache + phys * kInklingKVRowBytes8;
+    device const half* scales = reinterpret_cast<device const half*>(row + kInklingKVRowElements);
+    const uint group = elem / kInklingKVGroup;
+    const uint bytes = *reinterpret_cast<device const uint*>(row + elem);
+    const half2 even = as_type<half2>(bytes & 0x00FF00FFu);
+    const half2 odd = as_type<half2>((bytes >> 8) & 0x00FF00FFu);
+    const float scale = float(scales[group]) * 16777216.0f;
+    return fma(float4(float(even.x), float(odd.x), float(even.y), float(odd.y)),
+               float4(scale), float4(float(scales[kInklingKVGroups + group])));
+}
+
+/// `inkling2_attn_rel_decode_split` for an 8-bit cache, one threadgroup per
+/// split and KV head instead of one per query head (grid: splits x 8): the
+/// three query heads of a KV head share each key and value load. Per head the
+/// operations, their order and their rounding are the per-head kernel's, with
+/// the fused steps written out, so every partial is bit-identical; pass 2 is
+/// the same kernel.
+kernel void inkling2_attn_rel_decode_split_shared(
+    device const half*   q         [[buffer(0)]], // [24, 128]
+    device const uchar*  k_cache   [[buffer(1)]], // [keys, 1088], 8-bit rows
+    device const uchar*  v_cache   [[buffer(2)]], // [keys, 1088]
+    device const half*   r         [[buffer(3)]], // [24, 16]
+    device const bfloat* rel_proj  [[buffer(4)]], // [16, 1024]
+    device float*        partials  [[buffer(5)]], // [24, kInklingMaxSplits, 130]
+    constant uint&       position  [[buffer(6)]],
+    constant uint&       window    [[buffer(7)]],
+    constant uint&       ring_cap  [[buffer(8)]],
+    constant uint&       chunk     [[buffer(9)]],
+    uint2 tg   [[threadgroup_position_in_grid]],
+    uint  tid  [[thread_index_in_threadgroup]],
+    uint  sg   [[simdgroup_index_in_threadgroup]],
+    uint  lane [[thread_index_in_simdgroup]]
+) {
+    constexpr uint H = 3u;
+    const uint split = tg.x;
+    const uint kv_head = tg.y;
+    const uint N = position + 1u;
+    const uint j_start = N > window ? (N - window) : 0u;
+    const uint c0 = j_start + split * chunk;
+    const uint c1 = min(c0 + chunk, N);
+
+    threadgroup float shared_r[H * 16u];
+    threadgroup float bias[H][kInklingMaxChunk];
+    threadgroup float s_max[4][H];
+    threadgroup float s_sum[4][H];
+    threadgroup float s_acc[4][H][128];
+
+    if (tid < H * 16u) shared_r[tid] = float(r[kv_head * H * 16u + tid]);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint jj = tid; jj < c1 - c0 && jj < kInklingMaxChunk; jj += 128u) {
+        const uint delta = (N - 1u) - (c0 + jj);
+        for (uint h = 0u; h < H; ++h) {
+            float b = 0.0f;
+            if (delta < 1024u) {
+                for (uint m = 0u; m < 16u; ++m) b += shared_r[h * 16u + m] * float(rel_proj[m * 1024u + delta]);
+            }
+            bias[h][jj] = b;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    const uint d0 = lane * 4u;
+    const uint e = kv_head * 128u + d0;
+    float4 qv[H];
+    float m_run[H];
+    float d_run[H];
+    float4 acc[H];
+    for (uint h = 0u; h < H; ++h) {
+        device const half* qh = q + (kv_head * H + h) * 128u + d0;
+        qv[h] = float4(float(qh[0]), float(qh[1]), float(qh[2]), float(qh[3]));
+        m_run[h] = -INFINITY;
+        d_run[h] = 0.0f;
+        acc[h] = float4(0.0f);
+    }
+    for (uint j = c0 + sg; j < c1; j += 4u) {
+        const uint phys = ring_cap != 0u ? j % ring_cap : j;
+        const float4 kv = inkling2_kv8_load4(k_cache, phys, e);
+        const float4 vv = inkling2_kv8_load4(v_cache, phys, e);
+        for (uint h = 0u; h < H; ++h) {
+            const float4 qq = qv[h];
+            const float dot = simd_sum(fma(qq.w, kv.w, fma(qq.z, kv.z, fma(qq.y, kv.y, qq.x * kv.x))));
+            const float score = fma(dot, 0.08838834764831845f, bias[h][j - c0]);
+            const float new_m = max(m_run[h], score);
+            const float f_old = exp(m_run[h] - new_m);   // 0 on the first key (m_run = -inf)
+            const float f_new = exp(score - new_m);
+            d_run[h] = fma(d_run[h], f_old, f_new);
+            acc[h] = fma(float4(f_new), vv, acc[h] * f_old);
+            m_run[h] = new_m;
+        }
+    }
+    for (uint h = 0u; h < H; ++h) {
+        for (uint i = 0u; i < 4u; ++i) s_acc[sg][h][d0 + i] = acc[h][i];
+        if (lane == 0u) { s_max[sg][h] = m_run[h]; s_sum[sg][h] = d_run[h]; }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Merge the four simdgroups; a simdgroup that saw no key has max -inf.
+    for (uint h = 0u; h < H; ++h) {
+        float M = -INFINITY;
+        for (uint s = 0u; s < 4u; ++s) M = max(M, s_max[s][h]);
+        float D = 0.0f;
+        float A = 0.0f;
+        if (M != -INFINITY) {
+            for (uint s = 0u; s < 4u; ++s) {
+                const float w = s_max[s][h] == -INFINITY ? 0.0f : exp(s_max[s][h] - M);
+                D = fma(w, s_sum[s][h], D);
+                A = fma(w, s_acc[s][h][tid], A);
+            }
+        }
+        device float* part = partials + ((kv_head * H + h) * kInklingMaxSplits + split) * kInklingSplitStride;
+        part[2u + tid] = A;
+        if (tid == 0u) { part[0] = M; part[1] = D; }
+    }
+}
+
 kernel void inkling2_attn_rel_decode_combine(
     device const float* partials [[buffer(0)]], // [24, kInklingMaxSplits, 130]
     device const half*  sinks    [[buffer(1)]], // [24]

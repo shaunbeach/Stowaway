@@ -386,6 +386,10 @@ final class Inkling2AttentionDecode: Sendable {
     private let psoAttnRelPrefillFlash: MTLComputePipelineState
     private let psoAttnRelDecodeSplit: MTLComputePipelineState
     private let psoAttnRelDecodeCombine: MTLComputePipelineState
+    /// Pass 1 with one K/V load for the three query heads of a KV head. Only
+    /// for an 8-bit cache: on 16-bit rows it measured no faster on full
+    /// layers. Nil elsewhere, or where the GPU cannot run it.
+    private let psoAttnRelDecodeSplitShared: MTLComputePipelineState?
 
     /// `kvBits` is the K/V cache's storage width, 16 or 8. The four kernels
     /// that read the cache are built for it; at 16 they are built exactly as
@@ -408,6 +412,10 @@ final class Inkling2AttentionDecode: Sendable {
         self.psoAttnRelPrefillFlash = try context.pipeline("inkling2_attn_rel_prefill_flash", constants: kvConstants)
         self.psoAttnRelDecodeSplit = try context.pipeline("inkling2_attn_rel_decode_split", constants: kvConstants)
         self.psoAttnRelDecodeCombine = try context.pipeline("inkling2_attn_rel_decode_combine")
+        let shared = kvBits == 8 ? try context.pipeline("inkling2_attn_rel_decode_split_shared") : nil
+        self.psoAttnRelDecodeSplitShared = shared.flatMap {
+            $0.threadExecutionWidth == 32 && $0.maxTotalThreadsPerThreadgroup >= 128 ? $0 : nil
+        }
     }
 
     /// `position` and `isFullAttention` select the log-length scale the
@@ -568,6 +576,12 @@ final class Inkling2AttentionDecode: Sendable {
     static let splitDecodeDefault: Bool =
         ProcessInfo.processInfo.environment["TINYTITAN_INKLING_SPLIT_DECODE"] != "0"
 
+    /// An 8-bit cache's split-K pass 1 loads each key and value once for the
+    /// three query heads that share it, bit-identically, unless
+    /// `TINYTITAN_INKLING_SHARED_KV=0` selects the per-head kernel.
+    static let sharedKVDecodeDefault: Bool =
+        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_SHARED_KV"] != "0"
+
     /// Split-K decode attention: `inkling2_attn_rel_decode_split` over chunks
     /// of at most 256 keys (more per chunk only past 262,144 visible keys, to
     /// stay within 1,024 splits), then `inkling2_attn_rel_decode_combine`.
@@ -583,7 +597,8 @@ final class Inkling2AttentionDecode: Sendable {
                          partials: MTLBuffer,
                          position: UInt32,
                          window: UInt32,
-                         ringCap: UInt32 = 0) throws {
+                         ringCap: UInt32 = 0,
+                         sharedKV: Bool = Inkling2AttentionDecode.sharedKVDecodeDefault) throws {
         precondition(partials.length >= Self.splitPartialsBytes,
                      "encodeAttnSplit: partials must cover \(Self.splitPartialsBytes) bytes")
         let n = Int(position) + 1
@@ -592,7 +607,8 @@ final class Inkling2AttentionDecode: Sendable {
         precondition(chunk <= 256, "encodeAttnSplit: more than 262,144 visible keys")
         let splits = (visible + chunk - 1) / chunk
         guard let enc = commandBuffer.makeComputeCommandEncoder() else { throw MetalError.commandEncoderFailed }
-        enc.setComputePipelineState(psoAttnRelDecodeSplit)
+        let shared = sharedKV ? psoAttnRelDecodeSplitShared : nil
+        enc.setComputePipelineState(shared ?? psoAttnRelDecodeSplit)
         enc.setBuffer(q, offset: 0, index: 0)
         enc.setBuffer(kCache, offset: kOffset, index: 1)
         enc.setBuffer(vCache, offset: vOffset, index: 2)
@@ -607,7 +623,7 @@ final class Inkling2AttentionDecode: Sendable {
         enc.setBytes(&win, length: MemoryLayout<UInt32>.size, index: 7)
         enc.setBytes(&ring, length: MemoryLayout<UInt32>.size, index: 8)
         enc.setBytes(&chunkVar, length: MemoryLayout<UInt32>.size, index: 9)
-        enc.dispatchThreadgroups(MTLSize(width: splits, height: 24, depth: 1),
+        enc.dispatchThreadgroups(MTLSize(width: splits, height: shared == nil ? 24 : 8, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
         enc.setComputePipelineState(psoAttnRelDecodeCombine)
         enc.setBuffer(partials, offset: 0, index: 0)
