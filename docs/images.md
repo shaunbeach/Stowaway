@@ -39,7 +39,7 @@ text-only.
 Use Chat Completions `image_url` parts, Responses `input_image` parts or Anthropic
 `image` blocks, in user messages or in tool results. Images must be inline
 (`data:` URLs or base64), because the server fetches nothing from the network.
-With a vision encoder loaded, the request limit rises from 1 MiB to 32 MiB.
+With a vision encoder loaded, the request limit rises from 1 MiB to 128 MiB.
 
 ## Resolution
 

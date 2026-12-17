@@ -64,7 +64,7 @@ its `model` field rather than the alias that was asked for.
   as `<|im_end|>` cannot close its turn and open another, so a fetched page or
   a tool result cannot inject a system message.
 - **Size limits.** JSON nested past 64 levels is refused (400
-  `json_too_deep`). A request body may be 1 MiB, or 32 MiB when the model takes
+  `json_too_deep`). A request body may be 1 MiB, or 128 MiB when the model takes
   images.
 - **Function tools.** Tools are the client's to run; the server returns the
   call. The server runs exactly one kind of tool itself: its own `memory_*`

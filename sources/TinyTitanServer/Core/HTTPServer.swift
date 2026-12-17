@@ -7,10 +7,10 @@ import TinyTitan
 
 public actor TinyTitanHTTPServer {
     public static let maximumBodyBytes = 1_048_576
-    /// The body ceiling when the server takes images (`--mmproj`): a base64
-    /// photo alone is several megabytes, and a conversation re-sends every
-    /// image it holds on each turn.
-    public static let visionMaximumBodyBytes = 32 * 1_048_576
+    /// The body ceiling when the server takes images (`--mmproj`): a single
+    /// 20 MiB `RequestImage` is ~27 MiB in base64, and a multi-turn
+    /// conversation re-sends every image it holds on each turn.
+    public static let visionMaximumBodyBytes = 128 * 1_048_576
 
     /// S1: close a connection that has been idle (no request in flight) for
     /// this long. Also used as the pipeline read timeout, bounding slowloris
