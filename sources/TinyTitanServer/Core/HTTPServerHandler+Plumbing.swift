@@ -388,8 +388,15 @@ extension ServerHTTPHandler {
                 // to. This drainer runs in its own task, so `activeTask` is the
                 // only handle it has, and under pipelining that is the *next*
                 // request's task; cancelling it would stop the wrong generation.
-                if inFlightRequests <= 1 { activeTask?.cancel() }
-                context.close(promise: nil)
+                //
+                // Both steps run on the event loop: it owns the request count
+                // and the pipeline, and this is the cooperative pool. NIO only
+                // asserts that in debug builds; a release build would race.
+                let contextBox = SendableContext(context)
+                context.eventLoop.execute {
+                    if self.inFlightRequests <= 1 { self.activeTask?.cancel() }
+                    contextBox.value.close(promise: nil)
+                }
                 return
             }
         }
