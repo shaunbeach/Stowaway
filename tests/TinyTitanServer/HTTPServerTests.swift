@@ -355,6 +355,34 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
+    /// A vision server accepts multi-image conversations well past the old
+    /// 32 MiB cap while still enforcing `visionMaximumBodyBytes`.
+    @Test func visionServerAcceptsMultiTurnBodiesPast32MiB() async throws {
+        #expect(TinyTitanHTTPServer.visionMaximumBodyBytes == 128 * 1_048_576)
+        let server = TinyTitanHTTPServer(
+            modelID: "test-model",
+            queueLimit: 1,
+            backend: ScriptedServerBackend(),
+            maximumBodyBytes: TinyTitanHTTPServer.visionMaximumBodyBytes,
+            imageInput: true)
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+
+        var request = URLRequest(
+            url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        let payload = Data(#"{"model":"test-model","messages":[{"role":"user","content":"hi"}]}"#.utf8)
+        // Pad past the previous 32 MiB ceiling with JSON whitespace.
+        var body = Data(repeating: 0x20, count: 33 * 1_048_576)
+        body.append(payload)
+        request.httpBody = body
+        let (_, response) = try await URLSession.shared.data(for: request)
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+
+        try await server.shutdown()
+    }
+
     @Test func streamingUsesStableShapeAndDoneMarker() async throws {
         let server = TinyTitanHTTPServer(
             modelID: "test-model",
