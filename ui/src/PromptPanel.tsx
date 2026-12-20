@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { memo, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { ask, emptyReply, type ChatReply } from './chat.ts'
 import { fixed, whole } from './format.ts'
 
@@ -57,26 +57,10 @@ export const PromptPanel = memo(function PromptPanel({ model, elsewhere }: {
   )
 })
 
-const LEAST_PX = 100
-const MOST_PX = 360
-/** The line under the reply, and the paddings. */
-const BELOW_PX = 52
-
 function Reply({ reply, onClose }: { reply: ChatReply; onClose?: () => void }) {
   const box = useRef<HTMLDivElement>(null)
   const height = useRef(0)
   const { thinking, text, ended, error, timings } = reply
-  // As tall as the window has room for under the map, within reason.
-  const [room, setRoom] = useState(LEAST_PX)
-  useLayoutEffect(() => {
-    const measure = () => {
-      const top = (box.current?.getBoundingClientRect().top ?? 0) + window.scrollY
-      setRoom(Math.min(MOST_PX, Math.max(LEAST_PX, window.innerHeight - top - BELOW_PX)))
-    }
-    measure()
-    window.addEventListener('resize', measure)
-    return () => window.removeEventListener('resize', measure)
-  }, [])
   // Follows the writing, unless the reader has scrolled up from the end.
   useEffect(() => {
     const { current } = box
@@ -90,7 +74,7 @@ function Reply({ reply, onClose }: { reply: ChatReply; onClose?: () => void }) {
     : { done: 'Done', length: 'Stopped at the length limit', stopped: 'Stopped', failed: 'Failed' }[ended]
   return (
     <>
-      <div className="answer" ref={box} style={{ maxHeight: room }} tabIndex={0} role="region" aria-label="Reply">
+      <div className="answer" ref={box} tabIndex={0} role="region" aria-label="Reply">
         {thinking && <p className="thinking">{thinking}</p>}
         {text && <p>{text}</p>}
         {error && <p className="alert">{error}</p>}

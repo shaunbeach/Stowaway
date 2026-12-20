@@ -53,9 +53,6 @@ export function App() {
           </p>
         </section>
       )}
-      {/* Under the map, so that a growing reply never pushes it out of view. */}
-      <PromptPanel model={init?.model.name ?? ''}
-        elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
       {init && tick && (
         <section className="sparklines" aria-label="Last 60 readings">
           <Sparkline title="Writing speed" ticks={ticks}
@@ -66,6 +63,9 @@ export function App() {
             value={(t) => t.memory.wired_gb} format={gb} />
         </section>
       )}
+      {/* Last: the readings are what the page is for, and a growing reply moves none of them. */}
+      <PromptPanel model={init?.model.name ?? ''}
+        elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
     </main>
   )
 }
