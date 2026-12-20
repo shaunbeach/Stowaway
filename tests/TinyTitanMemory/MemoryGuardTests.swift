@@ -253,6 +253,70 @@ import Testing
         #expect(outcome == .stored)
     }
 
+    /// A value holding several facts is stored as the model's, so labelling it
+    /// the person's must not carry it past the rule either.
+    @Test func aCompositeClaimDoesNotOverwriteTheUsersFact() async throws {
+        let (store, scope) = try await store()
+        _ = try await store.set(try record("characters/rosa/eyes", "hazel", user: true),
+                                in: scope, guarding: true, flaggingReversions: true)
+        let outcome = try await store.set(
+            try record("characters/rosa/eyes", "green; changed in chapter 12", user: true),
+            in: scope, guarding: true, flaggingReversions: true)
+        #expect(outcome == .heldByGuard(existing: "hazel"))
+        let held = try await store.get(try MemoryKey(validating: "characters/rosa/eyes"), in: scope)
+        #expect(held?.value == "hazel")
+    }
+
+    /// The model repeating the person's fact leaves it the person's. It used
+    /// to become the model's, and the write after that could replace it.
+    @Test func aRestatementDoesNotDisarmTheGuard() async throws {
+        let (store, scope) = try await store()
+        _ = try await store.set(try record("setting/town", "Ashgrove", user: true),
+                                in: scope, guarding: true, flaggingReversions: true)
+        _ = try await store.set(try record("setting/town", "ashgrove.", user: false),
+                                in: scope, guarding: true)
+        let restated = try await store.get(try MemoryKey(validating: "setting/town"), in: scope)
+        #expect(restated?.value == "Ashgrove")
+        #expect(restated?.isUserAsserted == true)
+        let outcome = try await store.set(try record("setting/town", "Elmford", user: false),
+                                          in: scope, guarding: true)
+        #expect(outcome == .heldByGuard(existing: "Ashgrove"))
+    }
+
+    /// `memory_append` had no check at all. The line is refused and said to
+    /// be; nothing is disputed, since an addition contradicts nothing.
+    @Test func aModelToolAppendDoesNotTouchTheUsersFact() async throws {
+        let (store, scope) = try await store()
+        _ = try await store.set(try record("rules/style", "no semicolons", user: true),
+                                in: scope, guarding: true, flaggingReversions: true)
+        func append(_ key: String, guarding: Bool) async -> MemoryToolResult {
+            await MemoryTools.execute(
+                name: "memory_append",
+                arguments: ["key": .string(key), "value": .string("and no tabs")],
+                store: store, scope: scope, session: MemorySession(id: "s"),
+                limits: MemoryLimits(), guarding: guarding)
+        }
+        guard case .ok(let held) = await append("rules/style", guarding: true) else {
+            Issue.record("the append failed instead of being held"); return
+        }
+        #expect(held["stored"] == .bool(false))
+        #expect(held["held"] == .bool(true))
+        #expect(held["current"] == .string("no semicolons"))
+        let kept = try await store.get(try MemoryKey(validating: "rules/style"), in: scope)
+        #expect(kept?.value == "no semicolons")
+        #expect(kept?.isDisputed == false)
+
+        // The model's own notes still grow, and the switch still turns it off.
+        _ = try await store.set(try record("state/draft", "chapter 3", user: false),
+                                in: scope, guarding: true)
+        guard case .ok(let own) = await append("state/draft", guarding: true),
+              case .ok(let off) = await append("rules/style", guarding: false) else {
+            Issue.record("an allowed append failed"); return
+        }
+        #expect(own["stored"] == .bool(true))
+        #expect(off["stored"] == .bool(true))
+    }
+
     /// Authority has to survive the write, because the rule reads it back on
     /// the *next* write rather than at the time. A user fact written, then
     /// challenged much later, must still be protected.

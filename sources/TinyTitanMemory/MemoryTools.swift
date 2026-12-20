@@ -164,9 +164,17 @@ public enum MemoryTools {
                 guard let value = arguments["value"]?.stringValue else {
                     throw MemoryError.invalidKey(key.rawValue, "missing 'value'")
                 }
-                let record = try await store.append(value, to: key, in: scope)
-                return .ok(["stored": .bool(true), "key": .string(key.rawValue),
-                            "bytes": .int(record.value.utf8.count)])
+                switch try await store.append(value, to: key, in: scope, guarding: guarding) {
+                case .appended(let record):
+                    return .ok(["stored": .bool(true), "key": .string(key.rawValue),
+                                "bytes": .int(record.value.utf8.count)])
+                case .heldByGuard(let existing):
+                    return .ok(["stored": .bool(false), "held": .bool(true),
+                                "key": .string(key.rawValue),
+                                "reason": .string("the user stated this; your line "
+                                    + "was not added. Write it under its own key"),
+                                "current": .string(existing)])
+                }
 
             case "memory_delete":
                 let key = try key(from: arguments)

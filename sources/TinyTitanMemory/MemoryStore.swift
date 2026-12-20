@@ -33,6 +33,12 @@ public protocol MemoryStore: Sendable {
     /// model's own initiative is the same failure as overwriting it.
     func delete(_ key: MemoryKey, in scope: MemoryScope,
                 guarding: Bool) async throws -> GuardedDelete
+    /// `append`, subject to the same rule. A line the model adds to the
+    /// person's fact would either pass as the person's own words or cost the
+    /// whole fact its protection, so it is refused and belongs under a key of
+    /// its own.
+    func append(_ text: String, to key: MemoryKey, in scope: MemoryScope,
+                guarding: Bool) async throws -> GuardedAppend
     func exists(_ key: MemoryKey, in scope: MemoryScope) async throws -> Bool
     /// Keys under a prefix, newest first, bounded by `limit`.
     func list(prefix: String, limit: Int, in scope: MemoryScope) async throws -> [MemoryKey]
@@ -392,6 +398,14 @@ public enum GuardedDelete: Sendable, Equatable {
     case heldByGuard
 }
 
+public enum GuardedAppend: Sendable, Equatable {
+    /// Written; the record as stored afterwards.
+    case appended(MemoryRecord)
+    /// Refused: the person asserted this fact. It is not marked disputed,
+    /// because an addition does not contradict it.
+    case heldByGuard(existing: String)
+}
+
 public extension MemoryStore {
     /// A store with no provenance cannot enforce precedence, and pretending
     /// otherwise would be worse than not having the guard: it would report
@@ -406,5 +420,10 @@ public extension MemoryStore {
     func delete(_ key: MemoryKey, in scope: MemoryScope,
                 guarding: Bool) async throws -> GuardedDelete {
         try await delete(key, in: scope) ? .deleted : .absent
+    }
+
+    func append(_ text: String, to key: MemoryKey, in scope: MemoryScope,
+                guarding: Bool) async throws -> GuardedAppend {
+        .appended(try await append(text, to: key, in: scope))
     }
 }
