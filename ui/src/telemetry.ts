@@ -1,0 +1,98 @@
+// The events of GET /v1/telemetry (docs/server-api.md, "Live telemetry").
+// Every `_gb` is GiB and every `_mb` MiB.
+
+export type EngineState = 'idle' | 'prefill' | 'decoding'
+export type Pressure = 'green' | 'yellow' | 'red'
+
+export interface TelemetryInit {
+  schema_version: number
+  model: {
+    name: string
+    architecture: string
+    num_layers: number
+    num_experts: number
+    active_experts: number
+    layer_types: string[]
+  }
+  config: {
+    hotrod_budget: number | null
+    elastic_slots: boolean
+    ram_cap_gb: number | null
+    max_context: number
+    slots_per_layer: number[]
+  }
+  hardware: { total_ram_gb: number; wired_limit_gb: number }
+}
+
+export interface TelemetryTick {
+  ts_ms: number
+  state: EngineState
+  perf: {
+    tok_per_sec: number
+    prompt_tok_per_sec: number
+    context_used: number
+    ssd_read_mb_s: number
+    ssd_read_total_mb: number
+  }
+  memory: {
+    wired_gb: number
+    pinned_non_experts_gb: number
+    expert_cache_gb: number
+    kv_cache_gb: number
+    swap_used_mb: number
+    pressure: Pressure
+  }
+  layers: {
+    active_slots: number[]
+    hit_rate: number[]
+    ssd_misses: number[]
+    hotrod_standins: number[]
+  }
+}
+
+export const HISTORY_TICKS = 60
+const PATH = '/v1/telemetry'
+
+/**
+ * The stream's address for what was typed in the header: nothing is this
+ * page's own server, and a host, a base URL or the full address all work.
+ * Null when it is not an http(s) address.
+ */
+export function telemetryURL(typed: string): string | null {
+  const text = typed.trim()
+  if (text === '') return PATH
+  try {
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `http://${text}`)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    const base = url.pathname.replace(/\/+$/, '').replace(/\/v1(\/telemetry)?$/, '')
+    return url.origin + base + PATH
+  } catch {
+    return null
+  }
+}
+
+export interface Feed {
+  init: TelemetryInit | null
+  /** The last HISTORY_TICKS readings, oldest first. */
+  ticks: TelemetryTick[]
+  /** Swap when this page first saw this server, to show what was added since. */
+  firstSwapMB: number | null
+}
+
+export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null }
+
+/** Another model has other layers, so its readings start over. */
+export function withInit(feed: Feed, init: TelemetryInit): Feed {
+  const same =
+    feed.init?.model.name === init.model.name &&
+    feed.init.model.num_layers === init.model.num_layers
+  return { ...feed, init, ticks: same ? feed.ticks : [] }
+}
+
+export function withTick(feed: Feed, tick: TelemetryTick): Feed {
+  return {
+    ...feed,
+    ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
+    firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
+  }
+}

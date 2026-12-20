@@ -1,0 +1,52 @@
+import { useState } from 'react'
+import { LayerHeatmap } from './LayerHeatmap.tsx'
+import { MemoryPanel } from './MemoryPanel.tsx'
+import { Sparkline } from './Sparkline.tsx'
+import { StatusBar } from './StatusBar.tsx'
+import { fixed, gb, mb } from './format.ts'
+import { telemetryURL } from './telemetry.ts'
+import { useTelemetry } from './useTelemetry.ts'
+
+const SERVER_KEY = 'stowaway.server'
+
+export function App() {
+  const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
+  const { feed, connection } = useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
+  const { init, ticks, firstSwapMB } = feed
+  const tick = ticks.at(-1)
+
+  const changeServer = (typed: string) => {
+    if (typed === '') localStorage.removeItem(SERVER_KEY)
+    else localStorage.setItem(SERVER_KEY, typed)
+    setServer(typed)
+  }
+
+  return (
+    <main className={connection === 'connected' ? undefined : 'stale'}>
+      <StatusBar init={init} tick={tick} connection={connection} server={server}
+        onServerChange={changeServer} />
+      {init && tick ? (
+        <>
+          <MemoryPanel init={init} tick={tick} firstSwapMB={firstSwapMB ?? 0} />
+          <LayerHeatmap init={init} ticks={ticks} />
+          <section className="sparklines" aria-label="Last 60 readings">
+            <Sparkline title="Writing speed" ticks={ticks}
+              value={(t) => t.perf.tok_per_sec} format={(v) => `${fixed(v, 1)} tok/s`} />
+            <Sparkline title="SSD read" ticks={ticks}
+              value={(t) => t.perf.ssd_read_mb_s} format={(v) => `${mb(v)}/s`} />
+            <Sparkline title="Process memory (wired_gb)" ticks={ticks} leastSpan={0.5}
+              value={(t) => t.memory.wired_gb} format={gb} />
+          </section>
+        </>
+      ) : (
+        <section className="panel empty">
+          <p>{connection === 'offline' ? 'No Stowaway server answers here.' : 'Waiting for the first reading…'}</p>
+          <p className="muted">
+            Start one with <code>stowaway</code>, or <code>TinyTitanServer --mock-telemetry</code> for
+            a simulated run. This page keeps trying.
+          </p>
+        </section>
+      )}
+    </main>
+  )
+}

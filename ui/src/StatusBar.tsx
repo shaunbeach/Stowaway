@@ -1,0 +1,102 @@
+import { useState, type FormEvent } from 'react'
+import { fixed, mb, whole } from './format.ts'
+import { telemetryURL, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import type { Connection } from './useTelemetry.ts'
+
+const CONNECTION = {
+  connected: { icon: '●', label: 'Connected' },
+  reconnecting: { icon: '◐', label: 'Reconnecting' },
+  offline: { icon: '○', label: 'Offline' },
+}
+
+interface Props {
+  init: TelemetryInit | null
+  tick: TelemetryTick | undefined
+  connection: Connection
+  server: string
+  onServerChange: (typed: string) => void
+}
+
+export function StatusBar({ init, tick, connection, server, onServerChange }: Props) {
+  const budget = init?.config.hotrod_budget ?? null
+  const { icon, label } = CONNECTION[connection]
+  return (
+    <header>
+      <div className="identity">
+        <h1>{init ? init.model.name || 'No model loaded' : 'Stowaway'}</h1>
+        {init && (
+          <>
+            <span className="badge">{init.model.architecture}</span>
+            <span className="badge">HotRod {budget ?? 'off'}</span>
+            <span className="badge">Elastic slots {init.config.elastic_slots ? 'on' : 'off'}</span>
+          </>
+        )}
+        <div className="connection">
+          <ServerField server={server} onChange={onServerChange} />
+          <span className={`link ${connection}`} role="status">
+            <span aria-hidden="true">{icon}</span> {label}
+          </span>
+        </div>
+      </div>
+      {init && tick && <Readings init={init} tick={tick} />}
+    </header>
+  )
+}
+
+function Readings({ init, tick }: { init: TelemetryInit; tick: TelemetryTick }) {
+  const { perf, state } = tick
+  const context = init.config.max_context > 0 ? perf.context_used / init.config.max_context : 0
+  return (
+    <dl className="readings">
+      <div className="state-cell">
+        <dt>State</dt>
+        <dd><span className={`state ${state}`}>{state}</span></dd>
+      </div>
+      <Reading label="tok/s" value={fixed(perf.tok_per_sec, 1)} quiet={perf.tok_per_sec === 0} />
+      <Reading label="Prompt tok/s" value={fixed(perf.prompt_tok_per_sec, 1)}
+        quiet={state !== 'prefill' || perf.prompt_tok_per_sec === 0} />
+      <div className="context">
+        <dt>Context</dt>
+        <dd>
+          {whole(perf.context_used)} <small>/ {whole(init.config.max_context)}</small>
+          <span className="meter" aria-hidden="true">
+            <span style={{ width: `${Math.min(1, context) * 100}%` }} />
+          </span>
+        </dd>
+      </div>
+      <Reading label="SSD read" value={whole(perf.ssd_read_mb_s)} unit="MB/s"
+        quiet={perf.ssd_read_mb_s === 0} />
+      <Reading label="SSD total since load" value={mb(perf.ssd_read_total_mb).replace(' MB', '')}
+        unit="MB" />
+    </dl>
+  )
+}
+
+function Reading({ label, value, unit, quiet }: {
+  label: string; value: string; unit?: string; quiet?: boolean
+}) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd className={quiet ? 'quiet' : undefined}>{value}{unit && <small> {unit}</small>}</dd>
+    </div>
+  )
+}
+
+function ServerField({ server, onChange }: { server: string; onChange: (typed: string) => void }) {
+  const [typed, setTyped] = useState(server)
+  const valid = telemetryURL(typed) !== null
+  const submit = (event: FormEvent) => {
+    event.preventDefault()
+    if (valid) onChange(typed.trim())
+  }
+  return (
+    <form onSubmit={submit}>
+      <input value={typed} onChange={(event) => setTyped(event.target.value)}
+        placeholder="this server" aria-label="Server address" aria-invalid={!valid}
+        title="Another Stowaway's address, such as 127.0.0.1:8082. Empty: the server this page came from."
+        spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+      {typed.trim() !== server && <button disabled={!valid}>{valid ? 'Connect' : 'Not a URL'}</button>}
+    </form>
+  )
+}
