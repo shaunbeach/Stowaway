@@ -84,7 +84,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 .prompt .plain, .recording .plain { border-color: transparent; color: var(--ink-2); }
 
 /* Memory */
-.memory { display: grid; grid-template-columns: 1fr minmax(24ch, auto) minmax(18ch, auto); gap: 14px 22px; }
+.memory { display: grid; grid-template-columns: 1fr 30ch 24ch; gap: 14px 22px; }
 .memory .plot { position: relative; padding: 18px 0 14px; }
 .ceiling-label, .ram-label { position: absolute; top: 0; font-size: 11px; white-space: nowrap; }
 .ceiling-label { padding-right: 6px; font-weight: 600; }

@@ -64,7 +64,7 @@ export function MemoryPanel({ init, tick, firstSwapMB }: {
         <h2>{swapping ? '▲ Swap in use' : 'Swap used'}</h2>
         <p className="figure">{mb(memory.swap_used_mb)}</p>
         <p className="muted">
-          Whole Mac{Math.abs(addedSwap) >= 1 && `, ${addedSwap > 0 ? '+' : '−'}${mb(Math.abs(addedSwap))} since this page opened or was reset`}
+          Whole Mac{Math.abs(addedSwap) >= 1 && `, ${addedSwap > 0 ? '+' : '−'}${mb(Math.abs(addedSwap))} since opened or reset`}
         </p>
       </div>
       <div className={`pressure ${memory.pressure}`}>
