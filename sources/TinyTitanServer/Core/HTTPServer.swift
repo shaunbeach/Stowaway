@@ -67,6 +67,8 @@ public actor TinyTitanHTTPServer {
     public nonisolated let metrics: ServerMetrics
     /// Live readings, served by `GET /v1/telemetry`.
     nonisolated let telemetry: TelemetryHub
+    /// The built web dashboard, served at `/`; nil serves none.
+    private let dashboard: DashboardFiles?
     /// Largest request body accepted; see `visionMaximumBodyBytes`.
     private let maximumBodyBytes: Int
     /// Whether the served model takes images; reported in `/v1/models`.
@@ -84,12 +86,14 @@ public actor TinyTitanHTTPServer {
                 router: (any ModelRouting)? = nil,
                 coordinator: ServerCoordinator? = nil,
                 maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
-                imageInput: Bool = false) {
+                imageInput: Bool = false,
+                dashboard: DashboardFiles? = nil) {
         self.init(modelID: modelID, queueLimit: queueLimit,
                   maxConcurrentSequences: maxConcurrentSequences, backend: backend,
                   heartbeatInterval: heartbeatInterval, reasoningProfile: reasoningProfile,
                   group: group, router: router, coordinator: coordinator,
-                  maximumBodyBytes: maximumBodyBytes, imageInput: imageInput, telemetry: nil)
+                  maximumBodyBytes: maximumBodyBytes, imageInput: imageInput, telemetry: nil,
+                  dashboard: dashboard)
     }
 
     /// With telemetry from somewhere else than this engine: the simulation
@@ -105,13 +109,15 @@ public actor TinyTitanHTTPServer {
          coordinator: ServerCoordinator? = nil,
          maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
          imageInput: Bool = false,
-         telemetry: TelemetryHub?) {
+         telemetry: TelemetryHub?,
+         dashboard: DashboardFiles? = nil) {
         let metrics = ServerMetrics()
         self.metrics = metrics
         self.telemetry = telemetry ?? TelemetryHub(source: LiveTelemetrySource(
             inFlight: metrics.inFlight,
             modelID: router == nil ? modelID : nil,
             maximumContext: backend.maximumContext))
+        self.dashboard = dashboard
         self.group = group
         self.maximumBodyBytes = maximumBodyBytes
         self.imageInput = imageInput
@@ -138,6 +144,7 @@ public actor TinyTitanHTTPServer {
         let responseStore = self.responseStore
         let metrics = self.metrics
         let telemetry = self.telemetry
+        let dashboard = self.dashboard
         let maximumBodyBytes = self.maximumBodyBytes
         let imageInput = self.imageInput
         let bootstrap = ServerBootstrap(group: group)
@@ -160,6 +167,7 @@ public actor TinyTitanHTTPServer {
                         responseStore: responseStore,
                         metrics: metrics,
                         telemetry: telemetry,
+                        dashboard: dashboard,
                         maximumBodyBytes: maximumBodyBytes,
                         imageInput: imageInput))
                 }

@@ -229,9 +229,10 @@ struct MockTelemetryBackend: ServerInferenceBackend {
 extension TinyTitanHTTPServer {
     /// The server `--mock-telemetry` starts: every route is there, no model is
     /// loaded, and `/v1/telemetry` streams a simulated run.
-    public static func mockTelemetry() -> TinyTitanHTTPServer {
+    public static func mockTelemetry(dashboard: DashboardFiles? = nil) -> TinyTitanHTTPServer {
         TinyTitanHTTPServer(modelID: MockTelemetrySource.modelID, queueLimit: 1,
                             backend: MockTelemetryBackend(),
-                            telemetry: TelemetryHub(source: MockTelemetrySource()))
+                            telemetry: TelemetryHub(source: MockTelemetrySource()),
+                            dashboard: dashboard)
     }
 }

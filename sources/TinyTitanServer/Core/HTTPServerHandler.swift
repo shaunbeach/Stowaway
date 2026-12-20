@@ -49,6 +49,8 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
     let metrics: ServerMetrics
     /// Shared by every connection; streams `GET /v1/telemetry`.
     let telemetry: TelemetryHub
+    /// The built web dashboard, if there is one.
+    let dashboard: DashboardFiles?
     let maximumBodyBytes: Int
     /// Whether the served model takes images; reported in `/v1/models`.
     let imageInput: Bool
@@ -98,11 +100,13 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
          responseStore: ResponseStore,
          metrics: ServerMetrics = ServerMetrics(),
          telemetry: TelemetryHub? = nil,
+         dashboard: DashboardFiles? = nil,
          maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
          imageInput: Bool = false) {
         self.metrics = metrics
         self.telemetry = telemetry ?? TelemetryHub(source: LiveTelemetrySource(
             inFlight: metrics.inFlight, modelID: modelID, maximumContext: backend.maximumContext))
+        self.dashboard = dashboard
         self.maximumBodyBytes = maximumBodyBytes
         self.imageInput = imageInput
         self.modelID = modelID

@@ -160,6 +160,11 @@ fi
 BIN_DIR="${TINYTITAN_BIN_DIR:-$BASE_DIR/.build/release}"
 BINARY="$BIN_DIR/TinyTitanServer"
 MODELS_DIR="${TINYTITAN_MODELS_DIR:-$BASE_DIR/models}"
+# The installed server is outside the checkout, so it is told where the built
+# dashboard is. One that is not built is simply not served.
+if [[ -z "${TINYTITAN_UI_DIR:-}" && -f "$BASE_DIR/ui/dist/index.html" ]]; then
+  export TINYTITAN_UI_DIR="$BASE_DIR/ui/dist"
+fi
 # One catalogue for the model list, the install paths and the port.
 # shellcheck source=tools/tinytitan_models.sh
 source "$SCRIPT_DIR/tinytitan_models.sh"

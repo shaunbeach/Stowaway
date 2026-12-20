@@ -7,6 +7,12 @@ import TinyTitan
 import TinyTitanMemory
 import TinyTitanServerCore
 
+/// Says where the web dashboard is, when one has been built.
+func announceDashboard(_ dashboard: DashboardFiles?, port: Int) {
+    guard dashboard != nil else { return }
+    print("Stowaway dashboard at http://127.0.0.1:\(port)/")
+}
+
 /// Whether any session may take images, so request bodies big enough to
 /// carry them are admitted: an explicit --mmproj, or a discovery folder that
 /// holds at least one GGUF.
@@ -76,11 +82,13 @@ do {
         exit(2)
     }
     let signals = ServerTerminationSignals()
+    let dashboard = DashboardFiles.locate()
     if arguments.mockTelemetry {
-        let server = TinyTitanHTTPServer.mockTelemetry()
+        let server = TinyTitanHTTPServer.mockTelemetry(dashboard: dashboard)
         _ = try await server.start(port: arguments.port)
         print("Stowaway \(ServerVersion.current) mock telemetry (no model loaded) at "
             + "http://127.0.0.1:\(arguments.port)/v1/telemetry")
+        announceDashboard(dashboard, port: arguments.port)
         _ = await signals.wait()
         try await server.shutdown()
         await signals.cancel()
@@ -271,7 +279,8 @@ do {
             : TinyTitanHTTPServer.maximumBodyBytes,
         // A loaded session knows; a lazily loaded one is judged by whether a
         // vision tower could be found for it.
-        imageInput: (backend as? ServerModelSession)?.acceptsImages ?? visionPossible(arguments))
+        imageInput: (backend as? ServerModelSession)?.acceptsImages ?? visionPossible(arguments),
+        dashboard: dashboard)
     _ = try await server.start(port: arguments.port)
     let diskCache = facts.promptCacheMode == .off
         ? "off" : arguments.promptCacheDiskDirectory ?? "off"
@@ -292,6 +301,7 @@ do {
     } else {
         print("Stowaway \(ServerVersion.current) (\(ServerVersion.upstreamBase)) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")\(arguments.mmprojPath.map { " mmproj=\($0)" } ?? "")")
     }
+    announceDashboard(dashboard, port: arguments.port)
     WatchdogConfiguration.shared.announce()
     if arguments.unloadDiscardsWarmCache {
         StandardError.write(Data(

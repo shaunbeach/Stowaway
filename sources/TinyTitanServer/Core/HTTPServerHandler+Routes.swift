@@ -129,24 +129,25 @@ extension ServerHTTPHandler {
                               status: .methodNotAllowed,
                               surface: anthropic ? .anthropic : .chat)
         default:
-            routeBySegment(segments: segments, method: head.method,
+            routeBySegment(segments: segments, path: path, method: head.method,
                            anthropic: anthropic, context: context)
         }
     }
 
-    /// Paths that are not in the table above: a model id, a stored response, or
-    /// nothing. Kept out of the switch so the switch stays a table.
-    func routeBySegment(segments: [String], method: HTTPMethod, anthropic: Bool,
+    /// Paths that are not in the table above: a model id, a stored response, a
+    /// dashboard file, or nothing. Kept out of the switch so the switch stays a
+    /// table.
+    func routeBySegment(segments: [String], path: String, method: HTTPMethod, anthropic: Bool,
                         context: ChannelHandlerContext) {
         if segments.count == 3, segments[0] == "v1", segments[1] == "models" {
             handleModel(id: segments[2], method: method, anthropic: anthropic, context: context)
         } else if segments.count >= 3, segments[0] == "v1", segments[1] == "responses" {
             handleStoredResponse(segments: Array(segments.dropFirst(2)),
                                  method: method, context: context)
+        } else if mayServeDashboard(method, segments: segments) {
+            handleDashboard(path: path, anthropic: anthropic, context: context)
         } else {
-            writeRequestError(context, .notFound(message: "route not found", param: nil),
-                              status: .notFound,
-                              surface: anthropic ? .anthropic : .chat)
+            writeRouteNotFound(context, anthropic: anthropic)
         }
     }
 

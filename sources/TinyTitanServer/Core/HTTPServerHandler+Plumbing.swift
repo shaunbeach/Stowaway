@@ -523,11 +523,12 @@ extension ServerHTTPHandler {
     func writeData(_ context: ChannelHandlerContext,
                            status: HTTPResponseStatus,
                            data: Data,
+                           contentType: String = "application/json",
                            extraHeaders: [(String, String)] = []) {
         let contextBox = SendableContext(context)
         context.eventLoop.execute {
             var headers = HTTPHeaders()
-            headers.add(name: "content-type", value: "application/json")
+            headers.add(name: "content-type", value: contentType)
             headers.add(name: "content-length", value: "\(data.count)")
             headers.add(name: Self.openAIVersionHeader.0, value: Self.openAIVersionHeader.1)
             for (name, value) in extraHeaders {
