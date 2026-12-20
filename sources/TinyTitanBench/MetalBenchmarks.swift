@@ -371,7 +371,7 @@ extension TinyTitanBench {
         let gatedNormPSO = try context.pipeline(
             "gdn_gated_norm",
             constants: [MetalFunctionConstant(index: 95, value: .uint32(128))])
-        let convTail = makeBuffer(3 * Int(qkvRows), 0x44)          // [K-1, qkvDim] halfs
+        let convTail = makeBuffer(3 * Int(qkvRows) * 2, 0x44)      // [K-1, qkvDim] halfs
         let convW = makeBuffer(Int(qkvRows) * 4 * 2, 0x55)         // [qkvDim, K] bfloat
         let convOut = makeBuffer(Int(qkvRows) * 2, 0)
         let aLog = makeBuffer(Int(abRows) * 2, 0x60)
