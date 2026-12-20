@@ -14,7 +14,7 @@
 #
 # <model> is a number from the list or any unique part of the folder name
 # (`katcoder`, `qwen3.6`, `ornith`). <location> is a label such as `internal` or
-# `t7`; with only two locations it can be left out. Locations come from
+# `external`; with only two locations it can be left out. Locations come from
 # TINYTITAN_MODEL_LOCATIONS -- see tools/lib/model_locations.sh.
 #
 # A move never risks the only copy: it copies into a hidden folder beside the

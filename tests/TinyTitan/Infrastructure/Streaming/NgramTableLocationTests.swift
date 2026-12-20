@@ -53,7 +53,7 @@ struct NgramTableLocationTests {
         let sidecar = install.appendingPathComponent("ngram_table.location")
         let cases: [(String, NgramTableLocation.Failure)] = [
             ("relative/table.bin", .notAnAbsolutePath("relative/table.bin")),
-            ("/Volumes/T7/../etc/table.bin", .notAnAbsolutePath("/Volumes/T7/../etc/table.bin")),
+            ("/Volumes/External/../etc/table.bin", .notAnAbsolutePath("/Volumes/External/../etc/table.bin")),
             (link, .notARegularFile(link)),
             (elsewhere.path, .notARegularFile(elsewhere.path)),
             (elsewhere.path + "/missing.bin", .notARegularFile(elsewhere.path + "/missing.bin")),

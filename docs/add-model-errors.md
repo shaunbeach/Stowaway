@@ -183,7 +183,7 @@ shipped model's measured profile.
 for a known location is not connected.
 
 **Why:** a value for `--to` without a leading `/` or `~` is a location label
-from `TINYTITAN_MODEL_LOCATIONS` (for example `internal`, `t7`). A relative
+from `TINYTITAN_MODEL_LOCATIONS` (for example `internal`, `external`). A relative
 path such as `models/x` is read as a label too, so it ends up here.
 
 **Fix:** `tools/add_model.sh --list-locations` shows the labels that are

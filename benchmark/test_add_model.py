@@ -97,7 +97,7 @@ class AddModelTests(unittest.TestCase):
             os.environ,
             HOME=str(home),
             TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;t7={self.external}|stowaway-t7",
+            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
             TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
             TINYTITAN_ADD_MODEL_CONVERTER=str(self.tmp / "convert.py"),
             FAKE_CHECK_OUT=READY,
@@ -105,7 +105,7 @@ class AddModelTests(unittest.TestCase):
             # lookup off the network (nothing listens on port 9).
             TINYTITAN_HF_BASE="http://127.0.0.1:9",
             # Plenty of room on both named locations, whatever this Mac has.
-            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;t7=900000000",
+            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
             TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
             TINYTITAN_LOG_VIA="test",
         )
@@ -144,7 +144,7 @@ class AddModelTests(unittest.TestCase):
     # --- a whole run --------------------------------------------------------
 
     def test_unattended_run_installs_and_says_how_to_start(self) -> None:
-        events = self.events(self.install("--bits", "4", "--to", "t7"))
+        events = self.events(self.install("--bits", "4", "--to", "external"))
         kinds = [e["event"] for e in events]
         self.assertEqual(kinds[kinds.index("check")], "check")
         self.assertLess(kinds.index("check"), kinds.index("plan"))
@@ -154,7 +154,7 @@ class AddModelTests(unittest.TestCase):
         dest = self.external / "qwen3.6-35b-a3b-tune_4Bit"
         self.assertEqual(done["installs"], [{"bits": 4, "path": str(dest),
                                              "serve_as": "qwen3.6-35b-a3b-tune_4-Bit"}])
-        self.assertEqual(done["start"], "stowaway-t7 --model qwen3.6-35b-a3b-tune_4-Bit")
+        self.assertEqual(done["start"], "stowaway-external --model qwen3.6-35b-a3b-tune_4-Bit")
         self.assertTrue((dest / "verified-install.json").exists())
         self.assertFalse((self.tmp / "ext" / "add-model-staging").exists())
 
@@ -174,7 +174,7 @@ class AddModelTests(unittest.TestCase):
         self.assertIn('TINYTITAN_MODELS_DIR="', out)
 
     def test_dry_run_lists_commands_and_writes_nothing(self) -> None:
-        events = self.events(self.install("--bits", "4", "--to", "t7", "--dry-run"))
+        events = self.events(self.install("--bits", "4", "--to", "external", "--dry-run"))
         self.assertEqual(events[-1]["event"], "dry_run")
         self.assertIn("--input-snapshot", events[-1]["commands"][1])
         self.assertEqual(list(self.external.iterdir()), [])
@@ -187,8 +187,8 @@ class AddModelTests(unittest.TestCase):
     def test_list_locations(self) -> None:
         events = self.events(self.run_tool("--list-locations", "--progress", "json"))
         named = {e["label"]: e for e in events if e["named"]}
-        self.assertEqual(named["t7"]["path"], str(self.external))
-        self.assertEqual(named["t7"]["start"], "stowaway-t7")
+        self.assertEqual(named["external"]["path"], str(self.external))
+        self.assertEqual(named["external"]["start"], "stowaway-external")
         self.assertIsInstance(named["internal"]["free_gb"], int)
 
     # --- every failure is one code ------------------------------------------
@@ -201,9 +201,9 @@ class AddModelTests(unittest.TestCase):
         return error
 
     def test_usage_errors(self) -> None:
-        self.assert_code(self.install("--to", "t7", ok=False), "ADD-USAGE")      # no --bits
+        self.assert_code(self.install("--to", "external", ok=False), "ADD-USAGE")      # no --bits
         self.assert_code(self.install("--bits", "4", ok=False), "ADD-USAGE")    # no --to
-        self.assert_code(self.install("--bits", "16", "--to", "t7", ok=False), "ADD-USAGE")
+        self.assert_code(self.install("--bits", "16", "--to", "external", ok=False), "ADD-USAGE")
         self.assert_code(self.run_tool("x/y", "--progress", "json", ok=False), "ADD-USAGE")
         # Without a terminal and without --yes it refuses instead of hanging.
         result = self.run_tool("x/y", ok=False)
@@ -224,13 +224,13 @@ class AddModelTests(unittest.TestCase):
         ]
         for report, code in cases:
             with self.subTest(code=code):
-                result = self.install("--bits", "4", "--to", "t7", ok=False,
+                result = self.install("--bits", "4", "--to", "external", ok=False,
                                       extra={"FAKE_CHECK_OUT": report, "FAKE_CHECK_STATUS": "1"})
                 self.assert_code(result, code)
         self.assertEqual(list(self.external.iterdir()), [])
 
     def test_bad_name_and_location(self) -> None:
-        self.assert_code(self.install("--bits", "4", "--to", "t7", "--name", "My Model", ok=False),
+        self.assert_code(self.install("--bits", "4", "--to", "external", "--name", "My Model", ok=False),
                          "ADD-BAD-NAME")
         self.assert_code(self.install("--bits", "4", "--to", "nowhere", ok=False), "ADD-LOCATION")
         self.assert_code(self.install("--bits", "4", "--to", "relative/models", ok=False),
@@ -239,25 +239,25 @@ class AddModelTests(unittest.TestCase):
                          "ADD-FOLDER")
 
     def test_low_space_stops_unless_allowed(self) -> None:
-        low = {"TINYTITAN_FREE_KB_OVERRIDE": "t7=10000000"}     # 10 GB
-        error = self.assert_code(self.install("--bits", "4", "--to", "t7", extra=low, ok=False),
+        low = {"TINYTITAN_FREE_KB_OVERRIDE": "external=10000000"}     # 10 GB
+        error = self.assert_code(self.install("--bits", "4", "--to", "external", extra=low, ok=False),
                                  "ADD-DISK-SPACE")
         self.assertIn("10 GB", error["message"])
         self.assertEqual(list(self.external.iterdir()), [])
-        self.events(self.install("--bits", "4", "--to", "t7", "--allow-low-space", extra=low))
+        self.events(self.install("--bits", "4", "--to", "external", "--allow-low-space", extra=low))
 
     def test_conversion_failure_is_resumable_and_logged(self) -> None:
-        error = self.assert_code(self.install("--bits", "4", "--to", "t7", ok=False,
+        error = self.assert_code(self.install("--bits", "4", "--to", "external", ok=False,
                                               extra={"FAKE_CONVERT_FAIL": "1"}), "ADD-CONVERT")
         self.assertTrue(error["resumable"])
         log = pathlib.Path(error["log"]).read_text()
         self.assertIn("connection reset", log)
         self.assertIn("error ADD-CONVERT", log)
         # The rerun finishes.
-        self.assertEqual(self.events(self.install("--bits", "4", "--to", "t7"))[-1]["event"], "done")
+        self.assertEqual(self.events(self.install("--bits", "4", "--to", "external"))[-1]["event"], "done")
 
     def test_install_failure(self) -> None:
-        error = self.assert_code(self.install("--bits", "4", "--to", "t7", ok=False,
+        error = self.assert_code(self.install("--bits", "4", "--to", "external", ok=False,
                                               extra={"FAKE_REPACK_FAIL": "1"}), "ADD-INSTALL")
         self.assertFalse(error["resumable"])
         start, end = self.entries()
@@ -273,7 +273,7 @@ class AddModelTests(unittest.TestCase):
         return [json.loads(line) for line in self.history.read_text().splitlines()]
 
     def test_a_run_is_recorded_install_by_install(self) -> None:
-        self.install("--bits", "both", "--to", "t7", "--name", "my-tune")
+        self.install("--bits", "both", "--to", "external", "--name", "my-tune")
         lines = self.entries()
         self.assertEqual([(e["action"], e["result"]) for e in lines],
                          [("add", "started"), ("install", "ok"), ("install", "ok"),
@@ -281,18 +281,18 @@ class AddModelTests(unittest.TestCase):
         self.assertEqual({e["op"] for e in lines}, {lines[0]["op"]})
         self.assertEqual(lines[0]["repo"], "example/Qwen3.6-35B-A3B-Tune")
         self.assertEqual(lines[0]["bits"], "4 8")
-        self.assertEqual(lines[0]["location"], "t7")
+        self.assertEqual(lines[0]["location"], "external")
         for e, w in zip(lines[1:3], (4, 8)):
             dest = self.external / f"my-tune_{w}Bit"
-            self.assertEqual((e["path"], e["bits"], e["location"]), (str(dest), w, "t7"))
+            self.assertEqual((e["path"], e["bits"], e["location"]), (str(dest), w, "external"))
             self.assertEqual(e["manifest_sha256"],
                              hashlib.sha256((dest / "manifest.json").read_bytes()).hexdigest())
             self.assertEqual((e["via"], e["tool"]), ("test", "add_model"))
         self.assertEqual(lines[3]["path"], str(self.tmp / "ext" / "add-model-staging" / "my-tune"))
 
     def test_kept_staging_and_a_rerun_are_recorded(self) -> None:
-        self.install("--bits", "4", "--to", "t7", "--keep-staging")
-        self.install("--bits", "4", "--to", "t7")
+        self.install("--bits", "4", "--to", "external", "--keep-staging")
+        self.install("--bits", "4", "--to", "external")
         results = [(e["action"], e["result"]) for e in self.entries()]
         self.assertEqual(results[:4], [("add", "started"), ("install", "ok"),
                                        ("staging", "kept"), ("add", "ok")])
@@ -300,7 +300,7 @@ class AddModelTests(unittest.TestCase):
 
     def test_a_check_or_dry_run_records_nothing(self) -> None:
         self.run_tool("example/x", "--check-only", "--progress", "json")
-        self.install("--bits", "4", "--to", "t7", "--dry-run")
+        self.install("--bits", "4", "--to", "external", "--dry-run")
         self.assertEqual(self.entries(), [])
 
     def test_every_code_is_documented(self) -> None:

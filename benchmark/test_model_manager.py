@@ -57,7 +57,7 @@ class ModelManagerTests(unittest.TestCase):
         self.env = dict(
             os.environ,
             TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|tinytitan;t7={self.external}|tinytitan-t7",
+            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|tinytitan;external={self.external}|tinytitan-external",
             TINYTITAN_ASSUME_YES="1",
             TINYTITAN_SERVER_PATTERN="no-such-process-model-manager-test",
             FAKE_LOG=str(self.log),
@@ -131,11 +131,11 @@ class ModelManagerTests(unittest.TestCase):
         self.assertEqual((dest / "packed_experts" / "layer_0.bin").read_text(), "weights" * 3)
         self.assertEqual(self.receipt_dir(dest), str(dest))
         self.assertFalse(any(p.name.endswith(".moving") for p in self.external.iterdir()))
-        self.assertIn("tinytitan-t7", out)
+        self.assertIn("tinytitan-external", out)
 
     def test_failed_verify_keeps_the_original(self) -> None:
         src = self.install(self.internal, "qwen3.6_35B_A3B_4Bit")
-        result = self.run_tool("move", "qwen3.6", "t7", extra={"FAKE_VERIFY_FAIL": "1"}, ok=False)
+        result = self.run_tool("move", "qwen3.6", "external", extra={"FAKE_VERIFY_FAIL": "1"}, ok=False)
         self.assertIn("untouched", result.stderr)
         self.assertTrue((src / "model_weights.bin").exists())
         self.assertEqual(self.receipt_dir(src), str(src))
@@ -143,10 +143,10 @@ class ModelManagerTests(unittest.TestCase):
 
     def test_move_refuses_without_room_or_onto_an_existing_copy(self) -> None:
         self.install(self.internal, "qwen3.6_35B_A3B_4Bit")
-        result = self.run_tool("move", "qwen3.6", "t7", free={"t7": 1000}, ok=False)
+        result = self.run_tool("move", "qwen3.6", "external", free={"external": 1000}, ok=False)
         self.assertIn("needs", result.stderr)
         self.install(self.external, "qwen3.6_35B_A3B_4Bit")
-        result = self.run_tool("move", "1", "t7", ok=False)
+        result = self.run_tool("move", "1", "external", ok=False)
         self.assertIn("already exists", result.stderr)
 
     def test_ambiguous_and_unknown_names_are_refused(self) -> None:
@@ -160,7 +160,7 @@ class ModelManagerTests(unittest.TestCase):
         """Start a move, wait for `ready()`, then Ctrl+C it as a terminal does:
         SIGINT to the whole foreground process group, `cp` included."""
         env = dict(self.env, **extra)
-        proc = subprocess.Popen([BASH, str(SCRIPT), "move", "model-a", "t7"], env=env,
+        proc = subprocess.Popen([BASH, str(SCRIPT), "move", "model-a", "external"], env=env,
                                 text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 stdin=subprocess.DEVNULL, start_new_session=True)
         deadline = time.time() + 20
@@ -211,7 +211,7 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.internal, "model-a", payload="a" * 60_000)
         self.install(self.external, "model-b", payload="b" * 60_000)
         env = dict(self.env, TINYTITAN_MOVE_MARGIN_KB="0",
-                   TINYTITAN_FREE_KB_OVERRIDE=f"internal=100;t7={50 * GIB_KB}")
+                   TINYTITAN_FREE_KB_OVERRIDE=f"internal=100;external={50 * GIB_KB}")
         env.pop("TINYTITAN_ASSUME_YES")
         for order in (("model-b", "model-a"), ("model-a", "model-b")):
             result = subprocess.run([BASH, str(SCRIPT), "swap", *order], env=env, text=True,
@@ -232,7 +232,7 @@ class ModelManagerTests(unittest.TestCase):
         a = self.install(self.internal, "model-a")
         b = self.install(self.external, "model-b")
         result = self.run_tool("swap", "model-a", "model-b",
-                               free={"internal": 100, "t7": 100}, ok=False)
+                               free={"internal": 100, "external": 100}, ok=False)
         self.assertIn("not enough room", result.stderr)
         self.assertTrue(a.exists() and b.exists())
 
@@ -310,13 +310,13 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.internal, "model-a")
         (self.external / ".model-a.moving").mkdir()
         (self.external / ".model-a.moving.pid").write_text(f"{os.getpid()}\n")
-        result = self.run_tool("move", "model-a", "t7", ok=False)
+        result = self.run_tool("move", "model-a", "external", ok=False)
         self.assertIn("in progress", result.stderr)
         self.assertTrue((self.internal / "model-a").exists())
 
     def test_a_finished_move_leaves_no_marker(self) -> None:
         self.install(self.internal, "model-a")
-        self.run_tool("move", "model-a", "t7")
+        self.run_tool("move", "model-a", "external")
         self.assertEqual(sorted(p.name for p in self.external.iterdir()), ["model-a"])
 
     def test_a_disconnected_drive_is_reported_not_scanned(self) -> None:
@@ -331,14 +331,14 @@ class ModelManagerTests(unittest.TestCase):
     def test_move_is_recorded_with_where_from_and_the_manifest(self) -> None:
         src = self.install(self.internal, "model-a")
         sha = self.sha(src)
-        self.run_tool("move", "model-a", "t7")
+        self.run_tool("move", "model-a", "external")
         start, end = self.entries()
         self.assertEqual((start["action"], start["result"]), ("move", "started"))
         self.assertEqual((end["action"], end["result"]), ("move", "ok"))
         self.assertEqual(start["op"], end["op"])
         self.assertEqual(end["path"], str(self.external / "model-a"))
         self.assertEqual(end["from_path"], str(src))
-        self.assertEqual((end["from"], end["to"], end["location"]), ("internal", "t7", "t7"))
+        self.assertEqual((end["from"], end["to"], end["location"]), ("internal", "external", "external"))
         self.assertEqual(end["manifest_sha256"], sha)
         self.assertEqual(start["manifest_sha256"], sha)
         self.assertEqual(end["via"], "test")
@@ -347,7 +347,7 @@ class ModelManagerTests(unittest.TestCase):
 
     def test_a_failed_move_is_recorded_with_its_reason(self) -> None:
         self.install(self.internal, "model-a")
-        self.run_tool("move", "model-a", "t7", extra={"FAKE_VERIFY_FAIL": "1"}, ok=False)
+        self.run_tool("move", "model-a", "external", extra={"FAKE_VERIFY_FAIL": "1"}, ok=False)
         start, end = self.entries()
         self.assertEqual(end["op"], start["op"])
         self.assertEqual(end["result"], "failed")
@@ -363,7 +363,7 @@ class ModelManagerTests(unittest.TestCase):
 
     def test_a_refused_move_records_nothing(self) -> None:
         self.install(self.internal, "model-a")
-        self.run_tool("move", "model-a", "t7", free={"t7": 1000}, ok=False)
+        self.run_tool("move", "model-a", "external", free={"external": 1000}, ok=False)
         self.assertEqual(self.entries(), [])
 
     def test_swap_is_one_operation_holding_both_moves(self) -> None:
@@ -445,7 +445,7 @@ class ModelManagerTests(unittest.TestCase):
         found = {e["result"]: e for e in self.entries()[3:]}
         self.assertEqual(set(found), {"missing", "new", "changed"})
         self.assertEqual(found["missing"]["path"], str(b))
-        self.assertEqual(found["missing"]["location"], "t7")
+        self.assertEqual(found["missing"]["location"], "external")
         self.assertEqual(found["new"]["path"], str(self.internal / "model-d"))
         self.assertEqual(found["changed"]["recorded_sha256"], old_c)
         self.assertEqual(found["changed"]["manifest_sha256"], self.sha(c))
@@ -458,7 +458,7 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.internal, "model-a")
         self.install(self.internal, "model-b")
         self.run_tool("check")
-        self.run_tool("move", "model-a", "t7")
+        self.run_tool("move", "model-a", "external")
         self.run_tool("delete", "model-b")
         self.assertIn("match", self.run_tool("check").stdout)
 
@@ -467,32 +467,32 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.external, "model-b")
         self.run_tool("check")
         env = {"TINYTITAN_MODEL_LOCATIONS":
-               f"internal={self.internal};t7=/Volumes/no-such-volume-mm-test/models"}
+               f"internal={self.internal};external=/Volumes/no-such-volume-mm-test/models"}
         # model-b's drive is "not connected" under that spelling: not missing.
         out = self.run_tool("check", extra=env).stdout
-        self.assertIn("Not checked (not connected): t7", out)
+        self.assertIn("Not checked (not connected): external", out)
         self.assertNotIn("missing", out)
 
     def test_log_shows_one_line_per_operation_and_takes_notes(self) -> None:
         self.install(self.internal, "model-a")
-        self.run_tool("move", "model-a", "t7")
+        self.run_tool("move", "model-a", "external")
         self.run_tool("log", "note", "deleted", "the", "Q3_K_XL", "gguf", "by", "hand")
         out = self.run_tool("log").stdout
         lines = out.strip().splitlines()
         self.assertEqual(len(lines), 2, out)
-        self.assertRegex(lines[0], r"move\s+ok\s+model-a  internal -> t7")
+        self.assertRegex(lines[0], r"move\s+ok\s+model-a  internal -> external")
         self.assertIn("deleted the Q3_K_XL gguf by hand", lines[1])
         self.assertEqual(len(self.run_tool("log", "--all").stdout.strip().splitlines()), 3)
 
     def test_an_operation_cut_off_shows_with_no_end(self) -> None:
         self.history.write_text(json.dumps(
             {"time": "2026-12-01T10:00:00-0800", "action": "move", "result": "started",
-             "op": "x", "model": "model-a", "from": "internal", "to": "t7"}) + "\n")
+             "op": "x", "model": "model-a", "from": "internal", "to": "external"}) + "\n")
         self.assertIn("NO END", self.run_tool("log").stdout)
 
     def test_an_unwritable_history_warns_and_the_work_goes_on(self) -> None:
         self.install(self.internal, "model-a")
-        result = self.run_tool("move", "model-a", "t7",
+        result = self.run_tool("move", "model-a", "external",
                                extra={"TINYTITAN_MODEL_LOG": "/dev/null/no/model-log.jsonl"})
         self.assertIn("could not write the model history", result.stderr)
         self.assertEqual(result.stderr.count("could not write"), 1)
