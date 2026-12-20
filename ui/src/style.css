@@ -34,7 +34,7 @@ button { cursor: pointer; }
 .empty p + p { margin-top: 6px; }
 
 /* Readings that are no longer live are dimmed, never removed. */
-.stale .readings, .stale .panel:not(.empty) { opacity: 0.45; }
+.stale .readings, .stale .panel:not(.empty, .recording) { opacity: 0.45; }
 
 /* Status bar */
 .identity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
@@ -56,6 +56,14 @@ button { cursor: pointer; }
 .state.decoding { border-color: #2370cd; background: #2370cd; color: #fff; }
 .meter { display: block; height: 4px; margin-top: 2px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .meter span { display: block; height: 100%; background: var(--blue); }
+
+/* Recording */
+button:disabled { opacity: 0.5; cursor: default; }
+.record span { color: var(--critical); }
+.record.on { border-color: var(--critical); }
+.recording { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.recording p { margin-right: auto; overflow-wrap: anywhere; }
+.recording .plain { border-color: transparent; color: var(--ink-2); }
 
 /* Memory */
 .memory { display: grid; grid-template-columns: 1fr minmax(24ch, auto) minmax(18ch, auto); gap: 14px 22px; }

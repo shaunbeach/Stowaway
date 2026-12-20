@@ -1,6 +1,8 @@
 // The events of GET /v1/telemetry (docs/server-api.md, "Live telemetry").
 // Every `_gb` is GiB and every `_mb` MiB.
 
+import { recordInit, recordTick, type Recording } from './recording.ts'
+
 export type EngineState = 'idle' | 'prefill' | 'decoding'
 export type Pressure = 'green' | 'yellow' | 'red'
 
@@ -77,16 +79,22 @@ export interface Feed {
   ticks: TelemetryTick[]
   /** Swap when this page first saw this server, to show what was added since. */
   firstSwapMB: number | null
+  recording: Recording | null
 }
 
-export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null }
+export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null }
 
 /** Another model has other layers, so its readings start over. */
 export function withInit(feed: Feed, init: TelemetryInit): Feed {
   const same =
     feed.init?.model.name === init.model.name &&
     feed.init.model.num_layers === init.model.num_layers
-  return { ...feed, init, ticks: same ? feed.ticks : [] }
+  return {
+    ...feed,
+    init,
+    ticks: same ? feed.ticks : [],
+    recording: feed.recording && recordInit(feed.recording, init),
+  }
 }
 
 export function withTick(feed: Feed, tick: TelemetryTick): Feed {
@@ -94,5 +102,6 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
     ...feed,
     ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
     firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
+    recording: feed.recording && recordTick(feed.recording, tick),
   }
 }

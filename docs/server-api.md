@@ -429,6 +429,11 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - It is served after every API route, and never under `/v1/`.
 - The address field in the header points the page at another Stowaway. It is
   kept in the browser; empty means the server the page came from.
+- **Record** keeps every reading until **Stop**, up to 50,000 of them, and then
+  saves them as a CSV with one row per reading (the model and its settings are
+  columns), a CSV with one row per layer, or JSON as the server sent it. A
+  recording lives in the browser tab until it is saved. It ends by itself if
+  another model or other settings are loaded.
 - From another machine, forward the port over SSH and open
   `http://127.0.0.1:8081/` there: `ssh -N -L 8081:127.0.0.1:8081 <mac>`. The
   server has no authentication, and a proxy for the page would expose the whole

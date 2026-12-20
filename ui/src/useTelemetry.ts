@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { startRecording, stopRecording } from './recording.ts'
 import { emptyFeed, withInit, withTick, type Feed } from './telemetry.ts'
 
 export type Connection = 'connected' | 'reconnecting' | 'offline'
@@ -14,7 +15,13 @@ const RETRY_MAX_MS = 5_000
  * starting behind a proxy) and never notices a link that went quiet (a Mac
  * that slept, a dropped tunnel).
  */
-export function useTelemetry(url: string): { feed: Feed; connection: Connection } {
+export function useTelemetry(url: string): {
+  feed: Feed
+  connection: Connection
+  startRecording: () => void
+  stopRecording: () => void
+  discardRecording: () => void
+} {
   const [feed, setFeed] = useState<Feed>(emptyFeed)
   const [connection, setConnection] = useState<Connection>('reconnecting')
 
@@ -59,7 +66,10 @@ export function useTelemetry(url: string): { feed: Feed; connection: Connection 
       open()
     }
 
-    setFeed(emptyFeed)
+    setFeed(({ recording }) => ({
+      ...emptyFeed,
+      recording: recording && stopRecording(recording, 'the server address changed'),
+    }))
     setConnection('reconnecting')
     open()
     window.addEventListener('online', retryNow)
@@ -71,5 +81,13 @@ export function useTelemetry(url: string): { feed: Feed; connection: Connection 
     }
   }, [url])
 
-  return { feed, connection }
+  return {
+    feed,
+    connection,
+    startRecording: () =>
+      setFeed((feed) => ({ ...feed, recording: feed.init && startRecording(feed.init) })),
+    stopRecording: () =>
+      setFeed((feed) => ({ ...feed, recording: feed.recording && stopRecording(feed.recording) })),
+    discardRecording: () => setFeed((feed) => ({ ...feed, recording: null })),
+  }
 }

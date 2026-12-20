@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { LayerHeatmap } from './LayerHeatmap.tsx'
 import { MemoryPanel } from './MemoryPanel.tsx'
+import { RecordButton, RecordingPanel } from './Recorder.tsx'
 import { Sparkline } from './Sparkline.tsx'
 import { StatusBar } from './StatusBar.tsx'
 import { fixed, gb, mb } from './format.ts'
@@ -11,8 +12,9 @@ const SERVER_KEY = 'stowaway.server'
 
 export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
-  const { feed, connection } = useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
-  const { init, ticks, firstSwapMB } = feed
+  const { feed, connection, startRecording, stopRecording, discardRecording } =
+    useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
+  const { init, ticks, firstSwapMB, recording } = feed
   const tick = ticks.at(-1)
 
   const changeServer = (typed: string) => {
@@ -24,7 +26,13 @@ export function App() {
   return (
     <main className={connection === 'connected' ? undefined : 'stale'}>
       <StatusBar init={init} tick={tick} connection={connection} server={server}
-        onServerChange={changeServer} />
+        onServerChange={changeServer}>
+        <RecordButton recording={recording} ready={init !== null && connection === 'connected'}
+          onStart={startRecording} onStop={stopRecording} />
+      </StatusBar>
+      {recording && !recording.running && (
+        <RecordingPanel key={recording.ticks[0]?.ts_ms} recording={recording} onDiscard={discardRecording} />
+      )}
       {init && tick ? (
         <>
           <MemoryPanel init={init} tick={tick} firstSwapMB={firstSwapMB ?? 0} />

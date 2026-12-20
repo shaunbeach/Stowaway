@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  fileStem, layersCSV, MOST_TICKS, readingsCSV, recordingJSON, recordInit, recordTick, seconds,
+  startRecording, stopRecording,
+} from './recording.ts'
+import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+
+const init: TelemetryInit = {
+  schema_version: 1,
+  model: { name: 'a, "b"/c', architecture: 'qwen4_moe', num_layers: 2, num_experts: 256, active_experts: 8, layer_types: ['deltanet', 'qsa'] },
+  config: { hotrod_budget: null, elastic_slots: true, ram_cap_gb: null, max_context: 4096, slots_per_layer: [96, 96] },
+  hardware: { total_ram_gb: 16, wired_limit_gb: 11.84 },
+}
+const tick = (ts_ms: number): TelemetryTick => ({
+  ts_ms, state: 'decoding',
+  perf: { tok_per_sec: 16.5, prompt_tok_per_sec: 200, context_used: 10, ssd_read_mb_s: 800, ssd_read_total_mb: 900 },
+  memory: { wired_gb: 10.9, pinned_non_experts_gb: 2.3, expert_cache_gb: 7, kv_cache_gb: 0.1, swap_used_mb: 5, pressure: 'green' },
+  layers: { active_slots: [96, 90], hit_rate: [1, 0.5], ssd_misses: [0, 4], hotrod_standins: [2, 3] },
+})
+const two = [tick(1_797_776_000_000), tick(1_797_776_000_400)].reduce(recordTick, startRecording(init))
+
+test('a reconnect goes on recording; other settings or a stop end it', () => {
+  assert.equal(recordInit(two, structuredClone(init)), two)
+  const changed = recordInit(two, { ...init, config: { ...init.config, hotrod_budget: 0.04 } })
+  assert.equal(changed.running, false)
+  assert.equal(changed.ended, 'the model or its settings changed')
+  assert.equal(recordTick(changed, tick(1)).ticks.length, 2)
+  // Stopping what has already ended keeps the reason.
+  assert.equal(stopRecording(changed).ended, changed.ended)
+  assert.equal(seconds(two), 0.4)
+})
+
+test('a forgotten recording stops at its longest length and keeps every reading', () => {
+  const nearly = { ...two, ticks: Array.from({ length: MOST_TICKS - 1 }, (_, i) => tick(i)) }
+  const full = recordTick(nearly, tick(MOST_TICKS))
+  assert.equal(full.running, false)
+  assert.equal(full.ticks.length, MOST_TICKS)
+})
+
+test('the readings file has a row a reading, with the settings', () => {
+  const [head, first, second, end] = readingsCSV(two).split('\r\n')
+  assert.equal(end, '')
+  assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_read_mb_s,'
+    + 'ssd_read_total_mb,wired_gb,pinned_non_experts_gb,expert_cache_gb,kv_cache_gb,swap_used_mb,pressure,'
+    + 'ssd_misses,hotrod_standins,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_gb,'
+    + 'max_context,wired_limit_gb,total_ram_gb')
+  assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,900,10.9,2.3,7,0.1,5,green,`
+    + '4,5,186,"a, ""b""/c",qwen4_moe,off,true,,4096,11.84,16')
+  assert.ok(second!.includes(',0.4,decoding,'))
+})
+
+test('the layers file has a row a layer for every reading', () => {
+  const lines = layersCSV(two).trimEnd().split('\r\n')
+  assert.equal(lines.length, 1 + 2 * 2)
+  assert.ok(lines[2]!.includes(',decoding,1,qsa,0.5,4,3,90,96,'))
+  assert.equal(readingsCSV(startRecording(init)), '')
+})
+
+test('JSON is what the server sent, and the name is safe', () => {
+  assert.deepEqual(JSON.parse(recordingJSON(two)), { init, ticks: two.ticks })
+  assert.match(fileStem(two), /^stowaway-a-b-c-\d{8}-\d{6}$/)
+})

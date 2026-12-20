@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { fixed, mb, whole } from './format.ts'
 import { telemetryURL, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import type { Connection } from './useTelemetry.ts'
@@ -15,9 +15,11 @@ interface Props {
   connection: Connection
   server: string
   onServerChange: (typed: string) => void
+  /** The record button. */
+  children: ReactNode
 }
 
-export function StatusBar({ init, tick, connection, server, onServerChange }: Props) {
+export function StatusBar({ init, tick, connection, server, onServerChange, children }: Props) {
   const budget = init?.config.hotrod_budget ?? null
   const { icon, label } = CONNECTION[connection]
   return (
@@ -32,6 +34,7 @@ export function StatusBar({ init, tick, connection, server, onServerChange }: Pr
           </>
         )}
         <div className="connection">
+          {children}
           <ServerField server={server} onChange={onServerChange} />
           <span className={`link ${connection}`} role="status">
             <span aria-hidden="true">{icon}</span> {label}
