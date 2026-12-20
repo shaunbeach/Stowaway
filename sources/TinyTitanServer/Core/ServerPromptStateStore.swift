@@ -105,8 +105,10 @@ final class ServerPromptStateStore: @unchecked Sendable {
     }
 
     init(configuration: ServerPromptCacheStorageConfiguration,
-         fileManager: FileManager = .default) throws {
+         fileManager: FileManager = .default,
+         interruptedWriteAge: TimeInterval = 3_600) throws {
         self.configuration = configuration
+        self.interruptedWriteAge = interruptedWriteAge
         self.fileManager = fileManager
         if let root = configuration.diskDirectory {
             try fileManager.createDirectory(
@@ -199,20 +201,19 @@ final class ServerPromptStateStore: @unchecked Sendable {
     /// How long a write's temporary directory may sit before it counts as left
     /// behind. Far longer than any write, because another server can be using
     /// this folder and its running write must not be taken for a dead one.
-    private static let interruptedWriteAge: TimeInterval = 3_600
+    private let interruptedWriteAge: TimeInterval
 
     /// Cleans up after a server that stopped in the middle of `writeDisk`: a
     /// half-written `.tmp-` directory is deleted, and a `.bak-` one, the
     /// earlier snapshot moved aside for the swap, goes back when its
     /// replacement never arrived. Neither is listed as an entry, so without
     /// this they stay for good, outside the disk limit.
-    func reclaimInterruptedWrites(in root: URL,
-                                  olderThan age: TimeInterval = interruptedWriteAge) {
+    private func reclaimInterruptedWrites(in root: URL) {
         // Moving a directory changes its attributes, not its contents' date.
         let key = URLResourceKey.attributeModificationDateKey
         guard let children = try? fileManager.contentsOfDirectory(
             at: root, includingPropertiesForKeys: [key]) else { return }
-        let cutoff = Date().addingTimeInterval(-age)
+        let cutoff = Date().addingTimeInterval(-interruptedWriteAge)
         for directory in children {
             let name = directory.lastPathComponent
             let isBackup = name.hasPrefix(".bak-")

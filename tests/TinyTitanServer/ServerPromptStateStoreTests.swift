@@ -257,8 +257,10 @@ struct ServerPromptStateStoreTests {
         #expect(reader.loadEntries(domain: domain) == [replaced])
         #expect(try manager.contentsOfDirectory(atPath: root.path).count == 5)
 
-        reader.reclaimInterruptedWrites(in: root, olderThan: -60)
-        #expect(Set(reader.loadEntries(domain: domain).map(\.id)) == [orphaned.id, replaced.id])
+        // An hour on: everything left behind is old.
+        let later = try ServerPromptStateStore(configuration: configuration,
+                                               interruptedWriteAge: -60)
+        #expect(Set(later.loadEntries(domain: domain).map(\.id)) == [orphaned.id, replaced.id])
         #expect(Set(try manager.contentsOfDirectory(atPath: root.path))
             == [id(orphaned), id(replaced), ".tmp-notes"])
     }
