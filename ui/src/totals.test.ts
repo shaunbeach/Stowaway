@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { layersOf } from './layers.ts'
 import { startRecording } from './recording.ts'
-import { emptyFeed, withGap, withInit, withReset, withTick, type EngineState, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { emptyFeed, withGap, withInit, withReset, withTick, type EngineState, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import { addReading, allLayers, hitRate, noTotals, summarize, writingSpeed } from './totals.ts'
 
 const init: TelemetryInit = {
@@ -100,6 +100,28 @@ test('a reset that stops the reply leaves nothing of it behind', () => {
   }
   feed = withTick(feed, tick('prefill', [3, 3], [0, 0]))
   assert.deepEqual([feed.reply!.layers[0]!.lookups, feed.reply!.partial], [3, false])
+})
+
+test('after a reset the context is blank until a request, and the SSD counts from there', () => {
+  const at = (state: EngineState, context: number, ssd: number) =>
+    tick(state, [1, 1], [0, 0], { context_used: context, ssd_read_total_mb: ssd })
+  const shown = (feed: Feed) => [feed.contextCleared, feed.ticks.at(-1)!.perf.ssd_read_total_mb - (feed.ssdFromMB ?? 0)]
+  let feed = withTick(withInit(emptyFeed, init), at('idle', 900, 5000))
+  assert.deepEqual(shown(feed), [false, 5000])
+  feed = withTick(withReset(feed), at('idle', 900, 5000))
+  assert.deepEqual(shown(feed), [true, 0])
+  feed = withTick(feed, at('decoding', 40, 5300))
+  assert.deepEqual(shown(feed), [false, 300])
+
+  // What a stopped reply still reads belongs to before the reset.
+  feed = withReset(feed, true)
+  for (const reading of [at('decoding', 44, 5400), at('idle', 45, 5450), at('idle', 45, 5450)]) {
+    feed = withTick(feed, reading)
+    assert.deepEqual(shown(feed), [true, 0])
+  }
+  // Loaded again, the server counts from 0 itself.
+  feed = withTick(feed, at('prefill', 10, 120))
+  assert.deepEqual([...shown(feed), feed.ssdFromMB], [false, 120, null])
 })
 
 test('the averages of a reply stay when it is over, and run from its first token to its last', () => {

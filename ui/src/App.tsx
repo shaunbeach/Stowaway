@@ -33,7 +33,7 @@ export function App() {
 
   return (
     <main className={connection === 'connected' ? undefined : 'stale'}>
-      <StatusBar init={init} tick={tick} reply={reply} connection={connection} server={server}
+      <StatusBar feed={feed} connection={connection} server={server}
         onServerChange={changeServer}>
         <RecordButton recording={recording} ready={init !== null && connection === 'connected'}
           onStart={startRecording} onStop={stopRecording} />

@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { fixed, mb, whole } from './format.ts'
-import { telemetryURL, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
-import { writingSpeed, type Reply } from './totals.ts'
+import { telemetryURL, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { writingSpeed } from './totals.ts'
 import type { Connection } from './useTelemetry.ts'
 
 const CONNECTION = {
@@ -11,9 +11,7 @@ const CONNECTION = {
 }
 
 interface Props {
-  init: TelemetryInit | null
-  tick: TelemetryTick | undefined
-  reply: Reply | null
+  feed: Feed
   connection: Connection
   server: string
   onServerChange: (typed: string) => void
@@ -21,7 +19,9 @@ interface Props {
   children: ReactNode
 }
 
-export function StatusBar({ init, tick, reply, connection, server, onServerChange, children }: Props) {
+export function StatusBar({ feed, connection, server, onServerChange, children }: Props) {
+  const { init } = feed
+  const tick = feed.ticks.at(-1)
   const budget = init?.config.hotrod_budget ?? null
   const { icon, label } = CONNECTION[connection]
   return (
@@ -43,12 +43,13 @@ export function StatusBar({ init, tick, reply, connection, server, onServerChang
           </span>
         </div>
       </div>
-      {init && tick && <Readings init={init} tick={tick} reply={reply} />}
+      {init && tick && <Readings feed={feed} init={init} tick={tick} />}
     </header>
   )
 }
 
-function Readings({ init, tick, reply }: { init: TelemetryInit; tick: TelemetryTick; reply: Reply | null }) {
+function Readings({ feed, init, tick }: { feed: Feed; init: TelemetryInit; tick: TelemetryTick }) {
+  const { reply, contextCleared, ssdFromMB } = feed
   const { perf, state } = tick
   // An idle server frees the model, and then has no layers to read.
   const unloaded = state === 'idle' && init.model.num_layers > 0 && tick.layers.active_slots.length === 0
@@ -56,8 +57,9 @@ function Readings({ init, tick, reply }: { init: TelemetryInit; tick: TelemetryT
   const writing = state === 'decoding' ? perf.tok_per_sec
     : state === 'idle' && reply ? writingSpeed(reply) : null
   const reading = state === 'idle' ? reply?.promptPerSecond ?? null : perf.prompt_tok_per_sec || null
+  const ssdTotal = perf.ssd_read_total_mb - (ssdFromMB ?? 0)
   const average = state === 'idle' && reply ? ', average' : ''
-  const context = init.config.max_context > 0 ? perf.context_used / init.config.max_context : 0
+  const context = init.config.max_context > 0 && !contextCleared ? perf.context_used / init.config.max_context : 0
   return (
     <dl className="readings">
       <div className="state-cell">
@@ -74,8 +76,8 @@ function Readings({ init, tick, reply }: { init: TelemetryInit; tick: TelemetryT
         quiet={reading === null || state === 'decoding'} />
       <div className="context">
         <dt>Context</dt>
-        <dd>
-          {whole(perf.context_used)} <small>/ {whole(init.config.max_context)}</small>
+        <dd className={contextCleared ? 'quiet' : undefined}>
+          {contextCleared ? '–' : whole(perf.context_used)} <small>/ {whole(init.config.max_context)}</small>
           <span className="meter" aria-hidden="true">
             <span style={{ width: `${Math.min(1, context) * 100}%` }} />
           </span>
@@ -83,8 +85,8 @@ function Readings({ init, tick, reply }: { init: TelemetryInit; tick: TelemetryT
       </div>
       <Reading label="SSD read" value={whole(perf.ssd_read_mb_s)} unit="MB/s"
         quiet={perf.ssd_read_mb_s === 0} />
-      <Reading label="SSD total since load" value={mb(perf.ssd_read_total_mb).replace(' MB', '')}
-        unit="MB" />
+      <Reading label={`SSD total since ${ssdFromMB === null ? 'load' : 'reset'}`} value={mb(ssdTotal).replace(' MB', '')}
+        unit="MB" quiet={ssdTotal === 0} />
     </dl>
   )
 }

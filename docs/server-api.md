@@ -437,10 +437,11 @@ open http://127.0.0.1:8081/          # a running `stowaway`
   a reset. A client's tool loop sends a request per step, so the map is then of
   the last step (steps with no idle reading between them count as one). "Each
   layer over the last reply" has the same figures as a table.
-- **Reset** clears what the page has gathered: the graphs, the layer map, the last
-  reply's totals and the swap it compares with. It also clears the prompt box,
-  and stops a reply to it that is still being written. The server's own figures
-  (context, SSD total since load, memory) and a recording stay.
+- **Reset** clears what the page shows of the past: the graphs, the layer map, the
+  averages, the context of the last request, and the swap and SSD totals, which
+  then count from the reset. It also clears the prompt box, and stops a reply to
+  it that is still being written. Memory, which is how things are now, and a
+  recording stay. Nothing on the server is reset.
 - The prompt box sends one prompt to the server the page came from and shows the
   reply as it is written. Each prompt starts a new conversation, with no tools
   and no system message. **Stop**, or closing the page, ends the generation.

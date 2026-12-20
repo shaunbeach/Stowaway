@@ -87,9 +87,16 @@ export interface Feed {
   reply: Reply | null
   /** A reset stopped the reply: what is left of it is not counted. */
   skipping: boolean
+  /** Reset, and no request since: the context is the last one's. */
+  contextCleared: boolean
+  /** The server's SSD total at the reset, to count from; null without one. */
+  ssdFromMB: number | null
 }
 
-export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null, skipping: false }
+export const emptyFeed: Feed = {
+  init: null, ticks: [], firstSwapMB: null, recording: null, reply: null,
+  skipping: false, contextCleared: false, ssdFromMB: null,
+}
 
 /** Another model has other layers, so its readings start over. */
 export function withInit(feed: Feed, init: TelemetryInit): Feed {
@@ -106,6 +113,7 @@ export function withInit(feed: Feed, init: TelemetryInit): Feed {
 }
 
 export function withTick(feed: Feed, tick: TelemetryTick): Feed {
+  const ssdTotal = tick.perf.ssd_read_total_mb
   return {
     ...feed,
     ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
@@ -113,13 +121,17 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
     recording: feed.recording && recordTick(feed.recording, tick),
     reply: feed.init && !feed.skipping ? followReply(feed.reply, feed.init, tick, feed.ticks.at(-1)) : null,
     skipping: feed.skipping && tick.state !== 'idle',
+    contextCleared: feed.contextCleared && (feed.skipping || tick.state === 'idle'),
+    // A lower total is of a model loaded since, which counts from 0 itself.
+    ssdFromMB: feed.ssdFromMB === null || ssdTotal < feed.ssdFromMB ? null
+      : feed.skipping ? ssdTotal : feed.ssdFromMB,
   }
 }
 
 /**
- * Clears what the page has gathered: the graphs, the last reply's figures and
- * the swap it compares with. The newest reading stays, as it is how things are
- * now, and so does a recording, which has its own Discard.
+ * Clears what the page has gathered: the graphs, the last reply's figures,
+ * the context and the totals it compares with. The newest reading stays, as it
+ * is how things are now, and so does a recording, which has its own Discard.
  * `stopping` says that the reply being written is stopped with it.
  */
 export function withReset(feed: Feed, stopping = false): Feed {
@@ -128,6 +140,8 @@ export function withReset(feed: Feed, stopping = false): Feed {
     ...feed,
     ticks: now ? [now] : [],
     firstSwapMB: now?.memory.swap_used_mb ?? null,
+    contextCleared: now !== undefined,
+    ssdFromMB: now?.perf.ssd_read_total_mb ?? null,
     skipping: stopping && now !== undefined && now.state !== 'idle',
     reply: feed.init && feed.reply?.running && !stopping
       ? { ...noReply(feed.init.model.num_layers), running: true, partial: true }
