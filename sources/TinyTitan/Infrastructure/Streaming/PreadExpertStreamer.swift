@@ -30,6 +30,10 @@ private final class PrefetchDestinations: @unchecked Sendable {
 private final class SlotMemory {
     var pointer: UnsafeMutableRawPointer?
     var buffer: MTLBuffer?
+    /// Whether this memory is locked in RAM. Kept per slot because `mlock`
+    /// calls stack: locking a slot that already is would take two `munlock`
+    /// calls to undo. Read and written only on the model's streamer queue.
+    var isWired = false
 
     init(pointer: UnsafeMutableRawPointer, buffer: MTLBuffer) {
         self.pointer = pointer
@@ -84,21 +88,35 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     ///
     /// Best-effort in both directions: a refused `mlock` (the wire limit is
     /// finite) must degrade to unpinned behaviour, never fail a request.
-    /// `TINYTITAN_NO_PIN=1` disables wiring entirely.
-    /// TINYTITAN_NO_PIN=1 leaves the slot cache unwired (measured: decode falls
+    /// `TINYTITAN_NO_PIN=1` disables wiring entirely (measured: decode falls
     /// to 1.8 tok/s on Qwen3.8 4-bit as the budget is reclaimed). Read once:
     /// this is called once per layer per token, and a per-call
     /// `ProcessInfo.environment` rebuild is the same regression the decode
     /// flags had ([[env-reads]]).
-    static let pinningDisabled = ProcessInfo.processInfo.environment["TINYTITAN_NO_PIN"] != nil
+    static let pinningDisabled = pinningDisabled(
+        by: ProcessInfo.processInfo.environment["TINYTITAN_NO_PIN"])
 
-    /// Whether the last wire attempt covered every region, so a caller can
-    /// skip the per-layer walk once the whole cache is wired.
+    /// `0` and an empty value leave pinning on, like the other switches.
+    static func pinningDisabled(by value: String?) -> Bool {
+        guard let value, !value.isEmpty else { return false }
+        return value != "0"
+    }
+
+    /// `mlock`, replaced in tests to refuse a slot.
+    var lockMemory: (UnsafeMutableRawPointer, Int) -> Int32 = { mlock($0, $1) }
+
+    /// How many slots are locked in RAM.
+    var wiredSlotCount: Int { slotMemory.count { $0.isWired } }
+
+    /// Whether every slot that holds memory is wired, so a caller can skip
+    /// the per-layer walk once the whole cache is wired.
     var isPinned: Bool { slotsPinned }
 
     func setSlotsPinned(_ wanted: Bool) {
         guard !Self.pinningDisabled else { return }
-        guard wanted != slotsPinned else { return }
+        // Wired, and nothing was refused since: nothing to do. A release has
+        // no such shortcut, because a partial wire also has slots to unlock.
+        if wanted, slotsPinned { return }
         let started = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         var achieved = 0
         var bytes = 0
@@ -106,26 +124,30 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         // model's streamer queue, as this does, so the set cannot change
         // under the walk.
         cacheLock.lock()
-        let regions = slotMemory.compactMap(\.pointer)
+        let slots = slotMemory.filter { $0.pointer != nil && $0.isWired != wanted }
         cacheLock.unlock()
-        for pointer in regions {
+        for slot in slots {
+            guard let pointer = slot.pointer else { continue }
             let rc = wanted
-                ? mlock(pointer, poolSlotStride)
+                ? lockMemory(pointer, poolSlotStride)
                 : munlock(pointer, poolSlotStride)
-            if rc == 0 { achieved += 1; bytes += poolSlotStride }
-            else if Self.wireTraceEnabled {
+            if rc == 0 {
+                slot.isWired = wanted
+                achieved += 1
+                bytes += poolSlotStride
+            } else if Self.wireTraceEnabled {
                 StandardError.write(Data(
                     "[wire] \(wanted ? "mlock" : "munlock") failed errno=\(errno) bytes=\(poolSlotStride)\n".utf8))
             }
         }
-        // Treat a partial wire as unpinned so the next call retries rather
-        // than believing a half-applied state.
-        slotsPinned = wanted && achieved == regions.count
-        if Self.wireTraceEnabled {
+        // Treat a partial wire as unpinned so the next call retries (only the
+        // slots that were refused) rather than believing a half-applied state.
+        slotsPinned = wanted && achieved == slots.count
+        if Self.wireTraceEnabled, !slots.isEmpty {
             let ms = Double(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - started) / 1e6
             let verb = wanted ? "mlock" : "munlock"
             StandardError.write(Data(
-                "[wire] \(verb) \(achieved)/\(regions.count) regions, "
+                "[wire] \(verb) \(achieved)/\(slots.count) regions, "
                     .appending("\(bytes / (1024 * 1024)) MiB in ")
                     .appending(String(format: "%.1f", ms))
                     .appending(" ms\n").utf8))
@@ -463,7 +485,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     }
 
     private func retireSlots(_ count: Int) {
-        var released: [(pointer: UnsafeMutableRawPointer, buffer: MTLBuffer)] = []
+        var released: [(pointer: UnsafeMutableRawPointer, buffer: MTLBuffer, wired: Bool)] = []
         cacheLock.lock()
         let candidates = (0..<slotCount)
             .filter { !slotRetired[$0] && slotState[$0] != .loading && slotPinCount[$0] == 0 }
@@ -485,17 +507,15 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             retiredSlotCount += 1
             memory.pointer = nil
             memory.buffer = nil
-            released.append((pointer, buffer))
+            released.append((pointer, buffer, memory.isWired))
+            memory.isWired = false
         }
-        let wired = slotsPinned
         cacheLock.unlock()
         // The buffers go when this pool drains; their deallocators unmap
         // the memory. Nothing else holds them: a plan that used one has
         // finished with it (the slot was neither pinned nor loading).
         autoreleasepool {
-            if wired {
-                for slot in released { munlock(slot.pointer, poolSlotStride) }
-            }
+            for slot in released where slot.wired { munlock(slot.pointer, poolSlotStride) }
             residencySet?.remove(released.map(\.buffer))
             released.removeAll()
         }
@@ -511,7 +531,12 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }
         guard !fresh.isEmpty else { return }
         if slotsPinned {
-            for slot in fresh { if let pointer = slot.pointer { mlock(pointer, poolSlotStride) } }
+            for slot in fresh {
+                guard let pointer = slot.pointer else { continue }
+                slot.isWired = lockMemory(pointer, poolSlotStride) == 0
+            }
+            // A refused slot makes this a partial wire: the next pin retries.
+            slotsPinned = fresh.allSatisfy(\.isWired)
         }
         let buffers = fresh.compactMap(\.buffer)
         // In the set before the slots can be assigned, so the first plan to
@@ -522,6 +547,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             guard let next = fresh.popLast() else { break }
             slotMemory[slot].pointer = next.pointer
             slotMemory[slot].buffer = next.buffer
+            slotMemory[slot].isWired = next.isWired
             slotRetired[slot] = false
             retiredSlotCount -= 1
             slotExpert[slot] = -1
