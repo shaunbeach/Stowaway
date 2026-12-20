@@ -433,6 +433,9 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - The grid is live, so its counts are 0 while nothing is generated. "Each layer
   over the last reply" under it adds up the whole reply and stays until the next
   one. Requests that follow each other at once, as in a tool loop, count as one.
+- **Reset** clears what the page has gathered: the graphs, the hit rates, the
+  last reply's totals and the swap it compares with. The server's own figures
+  (context, SSD total since load, memory) and a recording stay.
 - **Record** keeps every reading until **Stop**, up to 50,000 of them. It then
   shows a summary and each layer's totals, and saves CSV files with one row per
   layer, per reading, or per layer of every reading, or JSON as the server sent

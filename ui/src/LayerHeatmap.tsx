@@ -96,12 +96,12 @@ export function LayerHeatmap({ init, ticks, reply }: {
           <>
             <p className="muted">
               {reply.running ? 'Counting the reply being worked on now.' : 'Kept until the next message.'}
-              {reply.partial && ' This page did not see all of it, so the counts are too low.'}
+              {reply.partial && ' Part of it is not counted, so the totals are too low.'}
             </p>
             <TotalsTable init={init} totals={reply.layers} />
           </>
         ) : (
-          <p className="muted">No reply yet since this page opened. Send a message and it fills in.</p>
+          <p className="muted">No reply yet. Send a message and it fills in.</p>
         )}
       </details>
     </section>

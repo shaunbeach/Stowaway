@@ -15,7 +15,7 @@ interface Props {
   connection: Connection
   server: string
   onServerChange: (typed: string) => void
-  /** The record button. */
+  /** The record and reset buttons. */
   children: ReactNode
 }
 

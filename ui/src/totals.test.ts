@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { emptyFeed, withGap, withInit, withTick, type EngineState, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { layersOf } from './layers.ts'
+import { startRecording } from './recording.ts'
+import { emptyFeed, withGap, withInit, withReset, withTick, type EngineState, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import { addReading, allLayers, hitRate, noTotals, summarize } from './totals.ts'
 
 const init: TelemetryInit = {
@@ -59,6 +61,32 @@ test('a reply the page saw only part of says so', () => {
   assert.equal(withGap(feed), feed)
   feed = withGap(withTick(feed, tick('decoding', [1, 1], [0, 0])))
   assert.equal(withTick(feed, tick('idle', [1, 1], [0, 0])).reply!.partial, true)
+})
+
+test('a reset clears the page until the next message, and keeps a recording', () => {
+  const idle = (): TelemetryTick => {
+    const t = tick('idle', [0, 0], [0, 0], {}, 70)
+    return { ...t, layers: { ...t.layers, hit_rate: [0.9, 0.8] } }
+  }
+  let feed = withInit(emptyFeed, init)
+  feed = { ...feed, recording: startRecording(init) }
+  for (const reading of [tick('decoding', [8, 8], [1, 0]), idle()]) feed = withTick(feed, reading)
+  feed = withTick(withReset(feed), idle())
+  assert.equal(feed.reply, null)
+  assert.equal(feed.firstSwapMB, 70)
+  assert.equal(feed.ticks.length, 2)
+  assert.deepEqual(layersOf(init, feed.ticks).map((l) => l.hitRate), [null, null])
+  assert.equal(feed.recording!.ticks.length, 3)
+  assert.deepEqual(feed.recording!.ticks.at(-1)!.layers.hit_rate, [0.9, 0.8])
+
+  feed = withTick(feed, { ...tick('decoding', [4, 4], [1, 0]), layers: { ...idle().layers, lookups: [4, 4] } })
+  assert.deepEqual(layersOf(init, feed.ticks).map((l) => l.hitRate), [0.9, 0.8])
+  assert.equal(feed.reply!.partial, false)
+
+  // In the middle of a reply the totals start again, and say so.
+  feed = withReset(feed)
+  assert.deepEqual([feed.reply!.partial, feed.reply!.layers[0]!.lookups], [true, 0])
+  assert.equal(withReset(emptyFeed).ticks.length, 0)
 })
 
 test('the summary counts tokens over writing time, and reads across a reload', () => {

@@ -12,7 +12,7 @@ const SERVER_KEY = 'stowaway.server'
 
 export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
-  const { feed, connection, startRecording, stopRecording, discardRecording } =
+  const { feed, connection, startRecording, stopRecording, discardRecording, reset } =
     useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
   const { init, ticks, firstSwapMB, recording, reply } = feed
   const tick = ticks.at(-1)
@@ -29,6 +29,10 @@ export function App() {
         onServerChange={changeServer}>
         <RecordButton recording={recording} ready={init !== null && connection === 'connected'}
           onStart={startRecording} onStop={stopRecording} />
+        <button onClick={reset} disabled={!tick}
+          title="Clears the graphs, the layers' hit rates and the last reply's totals. A recording is kept.">
+          Reset
+        </button>
       </StatusBar>
       {recording && !recording.running && (
         <RecordingPanel key={recording.ticks[0]?.ts_ms} recording={recording} onDiscard={discardRecording} />
