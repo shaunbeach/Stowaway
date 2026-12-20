@@ -10,6 +10,34 @@ import Testing
             .appendingPathComponent("journal-\(UUID().uuidString)")
     }
 
+    // MARK: - Removal
+
+    /// Forgetting a project while a server has it open would take the server's
+    /// lock file away and lose what it writes next, so it is refused, and the
+    /// files are left as they were.
+    @Test func removingAJournalInUseIsRefused() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("journal.ndjson")
+        let lock = url.appendingPathExtension("lock")
+        let writer = try FileJournal(url: url)
+        try await writer.append(.task(ContinuityTask(title: "kept")))
+
+        do {
+            try FileJournal.remove(at: url)
+            Issue.record("removed a journal another holder has open")
+        } catch let error as JournalError {
+            guard case .locked = error else { Issue.record("expected locked, got \(error)"); return }
+        }
+        #expect(try FileJournal.read(contentsOf: url).count == 1)
+        #expect(FileManager.default.fileExists(atPath: lock.path))
+
+        try await writer.shutDown()
+        try FileJournal.remove(at: url)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(!FileManager.default.fileExists(atPath: lock.path))
+    }
+
     // MARK: - Absent versus unreadable
 
     /// A workspace that has never been written replays as empty. This is the

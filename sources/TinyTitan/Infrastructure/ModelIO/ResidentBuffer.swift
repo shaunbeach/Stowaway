@@ -62,7 +62,7 @@ final class ResidentBuffer {
         // pressure), so the pin alone is not enough there. Best-effort: a
         // low RLIMIT_MEMLOCK must not fail the load. Set TINYTITAN_NO_PIN=1 to
         // opt out.
-        if ProcessInfo.processInfo.environment["TINYTITAN_NO_PIN"] == nil {
+        if !PreadExpertStreamer.pinningDisabled {
             let pinned = mlock(base, mappedLen) == 0
             let pinErrno = errno
             // The pin is best-effort, but a silent failure leaves the resident

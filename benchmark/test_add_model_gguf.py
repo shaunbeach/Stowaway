@@ -170,8 +170,8 @@ class AddModelGGUFTests(unittest.TestCase):
             os.environ,
             HOME=str(self.tmp / "home"),
             TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;t7={self.external}|stowaway-t7",
-            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;t7=900000000",
+            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
+            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
             TINYTITAN_HF_BASE=self.hub,
             TINYTITAN_GGUF_CHECK=str(self.tmp / "gguf_check.py"),
             TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
@@ -209,7 +209,7 @@ class AddModelGGUFTests(unittest.TestCase):
     # --- a whole run --------------------------------------------------------
 
     def test_unattended_install_keeps_unsloth_name_and_cleans_up(self) -> None:
-        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "t7")
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external")
         kinds = [e["event"] for e in events]
         self.assertLess(kinds.index("check"), kinds.index("plan"))
         plan = next(e for e in events if e["event"] == "plan")
@@ -219,7 +219,7 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertEqual(done["event"], "done", events)
         dest = self.external / "inkling-2-mini-ud-q4_k_xl"   # not "k_xl"
         self.assertEqual(done["installs"][0]["path"], str(dest))
-        self.assertEqual(done["start"], "stowaway-t7 --model inkling-2-mini-ud-q4_k_xl")
+        self.assertEqual(done["start"], "stowaway-external --model inkling-2-mini-ud-q4_k_xl")
         self.assertTrue((dest / "verified-install.json").exists())
         # An app's progress bar: download events, the last one complete.
         downloads = [e for e in events if e["event"] == "download"]
@@ -279,7 +279,7 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def test_bartowski_name_drops_the_organisation(self) -> None:
         events = self.json_run("--yes", "--gguf-file", "Qwen_Qwen3.6-35B-A3B-Q3_K_M.gguf",
-                               "--to", "t7", "--dry-run")
+                               "--to", "external", "--dry-run")
         plan = next(e for e in events if e["event"] == "plan")
         self.assertEqual(plan["name"], "qwen3.6-35b-a3b-q3_k_m")
         self.assertEqual(events[-1]["event"], "dry_run")
@@ -287,7 +287,7 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def test_a_link_to_one_file_picks_it(self) -> None:
         link = f"https://huggingface.co/{REPO}/blob/main/Inkling-2-Mini-UD-Q4_K_XL.gguf"
-        events = self.events(self.run_tool(link, "--progress", "json", "--yes", "--to", "t7", "--dry-run"))
+        events = self.events(self.run_tool(link, "--progress", "json", "--yes", "--to", "external", "--dry-run"))
         plan = next(e for e in events if e["event"] == "plan")
         self.assertEqual(plan["file"], "Inkling-2-Mini-UD-Q4_K_XL.gguf")
 
@@ -296,13 +296,13 @@ class AddModelGGUFTests(unittest.TestCase):
         staging.mkdir(parents=True)
         (staging / "Inkling-2-Mini-UD-Q4_K_XL.gguf").write_bytes(b"g" * 400)
         out = self.run_tool(REPO, "--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-                            "--to", "t7").stdout
+                            "--to", "external").stdout
         self.assertIn("Already downloaded: Inkling-2-Mini-UD-Q4_K_XL.gguf", out)
         self.assertIn("Done: inkling-2-mini-ud-q4_k_xl", out)
 
     def test_alias_maps_its_flags(self) -> None:
         events = self.events(self.run_tool(REPO, "--file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-                                           "--base", BASE, "--to", "t7", "--yes", "--dry-run",
+                                           "--base", BASE, "--to", "external", "--yes", "--dry-run",
                                            "--progress", "json", script=ALIAS))
         self.assertEqual(events[-1]["event"], "dry_run")
 
@@ -318,20 +318,20 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def test_unreadable_file_is_refused_before_download(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
-                                       "Inkling-2-Mini-UD-TQ1_0.gguf", "--to", "t7", ok=False),
+                                       "Inkling-2-Mini-UD-TQ1_0.gguf", "--to", "external", ok=False),
                          "ADD-GGUF-FILE")
         self.assertFalse((self.tmp / "ext" / "add-model-staging").exists())
 
     def test_missing_file(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
-                                       "nope.gguf", "--to", "t7", ok=False), "ADD-GGUF-FILE")
+                                       "nope.gguf", "--to", "external", ok=False), "ADD-GGUF-FILE")
 
     def test_qwen4_split_set_installs(self) -> None:
         # Unsloth's Qwen4 quants are two parts: the model, then the n-gram table.
         qwen4 = (0, "architecture=qwen4exp\nbase_model=\nlayers=40\n"
                     "expert_types=IQ4_XS,Q4_K,Q5_K,Q6_K\nsupported=yes\n")
         events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-Q8_0-00001-of-00002.gguf",
-                               "--to", "t7", extra={"FAKE_GGUF": json.dumps({"*": qwen4})})
+                               "--to", "external", extra={"FAKE_GGUF": json.dumps({"*": qwen4})})
         check = next(e for e in events if e["event"] == "check")
         self.assertEqual(check["architecture"], "qwen4exp")
         self.assertEqual(check["base"], BASE)  # from the model card: the header names none
@@ -352,7 +352,7 @@ class AddModelGGUFTests(unittest.TestCase):
         FakeHub.base_files = compat
         self.addCleanup(setattr, FakeHub, "base_files", saved)
         events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-                               "--to", "t7", "--keep-staging")
+                               "--to", "external", "--keep-staging")
         self.assertEqual(events[-1]["event"], "done", events[-1])
         cfg = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl" / "config"
         self.assertEqual((cfg / "config.json").read_bytes(), b'{"top": 1}')
@@ -372,22 +372,22 @@ class AddModelGGUFTests(unittest.TestCase):
         FakeHub.card = {"cardData": {}}
         no_base = (0, "architecture=inkling2_loop\nbase_model=\nexpert_types=NVFP4\nsupported=yes\n")
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
-                                       "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "t7", ok=False,
+                                       "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external", ok=False,
                                        extra={"FAKE_GGUF": json.dumps({"*": no_base})}),
                          "ADD-GGUF-BASE")
 
     def test_original_without_tokenizer(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
                                        "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--gguf-base", "example/Missing",
-                                       "--to", "t7", ok=False), "ADD-GGUF-BASE")
+                                       "--to", "external", ok=False), "ADD-GGUF-BASE")
 
     def test_yes_needs_a_file(self) -> None:
-        self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--to", "t7", ok=False),
+        self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--to", "external", ok=False),
                          "ADD-USAGE")
 
     def test_repack_failure_keeps_the_download(self) -> None:
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file",
-                                       "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "t7", ok=False,
+                                       "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external", ok=False,
                                        extra={"FAKE_REPACK_FAIL": "1"}), "ADD-INSTALL")
         kept = self.tmp / "ext" / "add-model-staging" / "inkling-2-mini-ud-q4_k_xl"
         self.assertTrue((kept / "Inkling-2-Mini-UD-Q4_K_XL.gguf").exists())
@@ -405,7 +405,7 @@ class AddModelGGUFTests(unittest.TestCase):
         return folder / name
 
     def test_everything_is_read_at_one_commit(self) -> None:
-        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-Q8_0-00001-of-00002.gguf", "--to", "t7")
+        events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-Q8_0-00001-of-00002.gguf", "--to", "external")
         for kind in ("check", "plan"):
             self.assertEqual(next(e for e in events if e["event"] == kind)["revision"], COMMIT)
         self.assertEqual(self.entries()[0]["revision"], COMMIT)
@@ -420,7 +420,7 @@ class AddModelGGUFTests(unittest.TestCase):
 
     def test_wrong_bytes_of_the_right_size_are_refused_and_fetched_again(self) -> None:
         FakeHub.damaged = {self.UNSLOTH}
-        arguments = ("--yes", "--gguf-file", self.UNSLOTH, "--to", "t7")
+        arguments = ("--yes", "--gguf-file", self.UNSLOTH, "--to", "external")
         result = self.run_tool(REPO, "--progress", "json", *arguments, ok=False)
         self.assert_code(result, "ADD-CHECKSUM")
         self.assertTrue(next(e for e in self.events(result) if e["event"] == "error")["resumable"])
@@ -432,13 +432,13 @@ class AddModelGGUFTests(unittest.TestCase):
     def test_a_finished_file_from_an_earlier_run_is_checked_too(self) -> None:
         self.staged().write_bytes(b"x" * 400)
         self.assert_code(self.run_tool(REPO, "--progress", "json", "--yes", "--gguf-file", self.UNSLOTH,
-                                       "--to", "t7", ok=False), "ADD-CHECKSUM")
+                                       "--to", "external", ok=False), "ADD-CHECKSUM")
 
     def test_a_partial_of_the_same_file_resumes(self) -> None:
         self.staged().write_bytes(b"g" * 150)
         self.staged(self.UNSLOTH + ".sha256").write_text(
             hashlib.sha256(FILES[self.UNSLOTH]).hexdigest() + "\n")
-        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging").stdout
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "external", "--keep-staging").stdout
         self.assertNotIn("has changed", out)
         self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
 
@@ -446,18 +446,18 @@ class AddModelGGUFTests(unittest.TestCase):
         # Resumed, it would be half of one upload and half of another.
         self.staged().write_bytes(b"x" * 150)
         self.staged(self.UNSLOTH + ".sha256").write_text("0" * 64 + "\n")
-        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging").stdout
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "external", "--keep-staging").stdout
         self.assertIn("has changed on Hugging Face", out)
         self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
 
     def test_a_longer_leftover_starts_again(self) -> None:
         self.staged().write_bytes(b"x" * 900)
-        self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7", "--keep-staging")
+        self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "external", "--keep-staging")
         self.assertEqual(self.staged().read_bytes(), FILES[self.UNSLOTH])
 
     def test_a_file_without_a_checksum_still_installs(self) -> None:
         FakeHub.checksums = False
-        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "t7").stdout
+        out = self.run_tool(REPO, "--yes", "--gguf-file", self.UNSLOTH, "--to", "external").stdout
         self.assertIn("lists no checksum", out)
 
     # --- the model history ----------------------------------------------------
@@ -468,7 +468,7 @@ class AddModelGGUFTests(unittest.TestCase):
         return [json.loads(line) for line in self.history.read_text().splitlines()]
 
     def test_a_gguf_install_is_recorded_with_its_file(self) -> None:
-        self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "t7")
+        self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external")
         lines = self.entries()
         self.assertEqual([(e["action"], e["result"]) for e in lines],
                          [("add", "started"), ("install", "ok"), ("staging", "deleted"), ("add", "ok")])

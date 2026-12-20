@@ -158,21 +158,9 @@ public struct SafeTensorsFile: Sendable {
     public func makeResident() -> Int {
         madvise(UnsafeMutableRawPointer(mutating: mapping.base),
                 mapping.length, MADV_WILLNEED)
-        let pageSize = Int(getpagesize())
-        var checksum: UInt64 = 0
-        var offset = 0
-        while offset < mapping.length {
-            checksum &+= UInt64(mapping.base.load(fromByteOffset: offset, as: UInt8.self))
-            offset += pageSize
-        }
-        // The sum is never used; it exists so the reads cannot be optimized
-        // away, which would leave the pages exactly as cold as before.
-        Self.residencyChecksum = checksum
+        PageResidency.faultIn(mapping.base, count: mapping.length)
         return mapping.length
     }
-
-    /// Written only by `makeResident`, and never read for meaning.
-    nonisolated(unsafe) private static var residencyChecksum: UInt64 = 0
 
     public func entry(_ name: String) throws -> Entry {
         guard let entry = entries[name] else { throw Failure.missing(name) }

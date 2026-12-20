@@ -98,7 +98,12 @@ public actor ContinuityStore: MemoryStore {
             // Retired in RAM only. Answering "deleted" would bring the fact
             // back after a restart with the model believing it gone.
             throw MemoryError.notPersisted(detail)
-        } catch {}
+        } catch ContinuityError.unknownMemoryItem {
+            // Gone between the look-up and the write: nothing was removed here.
+            return false
+        } catch let error as ContinuityError {
+            throw Self.translate(error)
+        }
         return true
     }
 
@@ -305,10 +310,29 @@ public actor ContinuityStore: MemoryStore {
         return try await delete(key, in: scope) ? .deleted : .absent
     }
 
+    /// The protocol's guarded append; see there for why it refuses.
+    public func append(_ text: String, to key: MemoryKey, in scope: MemoryScope,
+                       guarding: Bool) async throws -> GuardedAppend {
+        if guarding {
+            let taskID = try await task(for: scope)
+            let address = Self.address(for: key)
+            let active = await engine.recall(taskID: taskID,
+                                             namespace: address.namespace,
+                                             key: address.key)
+            if let active, active.provenance?.author == .user, active.status != .archived {
+                return .heldByGuard(existing: active.value)
+            }
+        }
+        return .appended(try await append(text, to: key, in: scope))
+    }
+
     public func set(_ record: MemoryRecord, in scope: MemoryScope,
                     guarding: Bool,
                     flaggingReversions: Bool) async throws -> GuardedWrite {
-        guard guarding, !record.isUserAsserted else {
+        // The claim alone is not enough: a value holding several facts is
+        // stored as the model's (`carriesUserAuthority`), so it must not get
+        // past the rule as the person's either.
+        guard guarding, !record.carriesUserAuthority else {
             let reverted = try await set(record, in: scope,
                                          flaggingReversions: flaggingReversions)
             return reverted ? .reverted : .stored
@@ -318,14 +342,21 @@ public actor ContinuityStore: MemoryStore {
         let active = await engine.recall(taskID: taskID,
                                          namespace: address.namespace,
                                          key: address.key)
-        if let active, active.provenance?.author == .user, active.status != .archived,
-           Self.fold(active.value) != Self.fold(record.value) {
-            _ = try? await engine.dispute(taskID: taskID,
-                                          namespace: address.namespace,
-                                          key: address.key)
-            return .heldByGuard(existing: active.value)
+        var accepted = record
+        if let active, active.provenance?.author == .user, active.status != .archived {
+            guard Self.fold(active.value) == Self.fold(record.value) else {
+                _ = try? await engine.dispute(taskID: taskID,
+                                              namespace: address.namespace,
+                                              key: address.key)
+                return .heldByGuard(existing: active.value)
+            }
+            // Agreement keeps the person's wording and authorship. Stored as
+            // the model's, a restatement would leave the fact unprotected
+            // against the next write.
+            accepted.value = active.value
+            accepted.isUserAsserted = true
         }
-        let reverted = try await set(record, in: scope,
+        let reverted = try await set(accepted, in: scope,
                                      flaggingReversions: flaggingReversions)
         return reverted ? .reverted : .stored
     }

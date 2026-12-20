@@ -38,7 +38,16 @@ public struct CPUSampler: Sendable {
     /// sampler belongs to one generation, which is one task.
     public final class Generator: @unchecked Sendable {
         private var state: UInt64
-        init(seed: UInt64) { state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed }
+        /// The seed is mixed first (SplitMix64): a client's seed is usually a
+        /// small number, and xorshift started from one draws almost exactly
+        /// zero for its first steps, which always picks the top token.
+        init(seed: UInt64) {
+            var mixed = seed &+ 0x9E37_79B9_7F4A_7C15
+            mixed = (mixed ^ (mixed >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            mixed = (mixed ^ (mixed >> 27)) &* 0x94D0_49BB_1331_11EB
+            mixed ^= mixed >> 31
+            state = mixed == 0 ? 0x9E37_79B9_7F4A_7C15 : mixed
+        }
         func next() -> Float {
             state ^= state << 13
             state ^= state >> 7
