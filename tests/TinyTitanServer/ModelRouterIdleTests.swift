@@ -70,4 +70,24 @@ struct ModelRouterIdleTests {
         #expect(await router.residentModelID == Fixture.small.id)
         #expect(await router.hasReaper)
     }
+
+    /// A client that gives up on its unload request leaves the model loaded,
+    /// so the idle timer the request had stopped must run again.
+    @Test func anAbandonedUnloadKeepsTheIdleTimer() async throws {
+        let log = RoutingEventLog()
+        let gate = RoutingGate()
+        let router = try Fixture.router(log: log, gates: [Fixture.alpha.id: gate],
+                                        idleTimeout: .seconds(300))
+        try await router.preload()
+        let running = Task { try await router.generate(Fixture.request(Fixture.alpha.id)) { _ in } }
+        await Fixture.eventually("alpha to start") { await gate.isWaiting }
+        let unloading = Task { await router.unload() }
+        await Fixture.eventually("the unload to queue") { await router.waiterCount == 1 }
+        unloading.cancel()
+        #expect(await unloading.value == false)
+        #expect(await router.residentModelID == Fixture.alpha.id)
+        #expect(await router.hasReaper)
+        await gate.open()
+        _ = try await running.value
+    }
 }

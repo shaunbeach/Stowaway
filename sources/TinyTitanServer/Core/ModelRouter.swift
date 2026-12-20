@@ -328,7 +328,12 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
                 ServerLog.residency("unloaded \(released.id)")
                 return true
             }
-            if Task.isCancelled { return false }
+            if Task.isCancelled {
+                // Nothing was released, so the model keeps its idle timer.
+                // A load that is still running starts its own.
+                if resident != nil { startReaper() }
+                return false
+            }
             await waitForTurn()
         }
         return false
