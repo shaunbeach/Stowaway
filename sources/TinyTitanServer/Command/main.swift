@@ -76,6 +76,16 @@ do {
         exit(2)
     }
     let signals = ServerTerminationSignals()
+    if arguments.mockTelemetry {
+        let server = TinyTitanHTTPServer.mockTelemetry()
+        _ = try await server.start(port: arguments.port)
+        print("Stowaway \(ServerVersion.current) mock telemetry (no model loaded) at "
+            + "http://127.0.0.1:\(arguments.port)/v1/telemetry")
+        _ = await signals.wait()
+        try await server.shutdown()
+        await signals.cancel()
+        exit(0)
+    }
     let modelURL = URL(fileURLWithPath: arguments.model).standardizedFileURL
     // Without --reasoning these are the --thinking / --reasoning-effort
     // values verbatim and nothing is read from disk; the router fits the

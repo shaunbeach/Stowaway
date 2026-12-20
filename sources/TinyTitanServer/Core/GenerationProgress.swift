@@ -27,29 +27,56 @@ final class GenerationProgress: Sendable {
     let model: String
     let startedAt: ContinuousClock.Instant
 
-    private struct State {
+    /// The generation as it stands at one moment, for `/v1/telemetry`.
+    struct Snapshot: Sendable {
+        let id: String
+        /// Where this request's own prefill began: what the prompt cache
+        /// already held, and when.
+        var prefillStart: (done: Int, at: ContinuousClock.Instant)?
+        var prefillDoneAt: ContinuousClock.Instant?
         var prefillDone = 0
         var prefillTotal = 0
         var generated = 0
         var reasoning = 0
         var firstTokenAt: ContinuousClock.Instant?
         var lastTokenAt: ContinuousClock.Instant?
+
+        /// Tokens the conversation holds: what was read plus what was written.
+        var contextTokens: Int { max(prefillDone, prefillStart?.done ?? 0) + generated }
+
+        /// Prompt tokens read for this request over the time they took, as of
+        /// the last chunk finished; 0 until one has.
+        var promptTokensPerSecond: Double {
+            guard let prefillStart, let prefillDoneAt else { return 0 }
+            return RequestTimings.rate(
+                prefillDone - prefillStart.done,
+                RequestTimings.seconds(prefillStart.at.duration(to: prefillDoneAt)))
+        }
     }
 
-    private let state = Mutex(State())
+    private let state: Mutex<Snapshot>
 
     init(id: String, model: String, startedAt: ContinuousClock.Instant = .now) {
         self.id = id
         self.model = model
         self.startedAt = startedAt
+        state = Mutex(Snapshot(id: id))
+    }
+
+    var snapshot: Snapshot { state.withLock { $0 } }
+
+    /// Prefill is about to start, `cached` tokens into the prompt.
+    func beginPrefill(cached: Int, at now: ContinuousClock.Instant = .now) {
+        state.withLock { $0.prefillStart = (cached, now) }
     }
 
     /// Prefill has reached position `done` of the prompt's `total` tokens. A
     /// prefix restored from the prompt cache counts as done.
-    func notePrefill(done: Int, total: Int) {
+    func notePrefill(done: Int, total: Int, at now: ContinuousClock.Instant = .now) {
         state.withLock {
             $0.prefillDone = done
             $0.prefillTotal = total
+            $0.prefillDoneAt = now
         }
     }
 
@@ -100,6 +127,10 @@ final class InFlightGenerations: Sendable {
 
     func end(_ progress: GenerationProgress) {
         entries.withLock { list in list.removeAll { $0 === progress } }
+    }
+
+    func snapshots() -> [GenerationProgress.Snapshot] {
+        entries.withLock { $0 }.map(\.snapshot)
     }
 
     func jsonObjects(now: ContinuousClock.Instant = .now) -> [[String: Any]] {

@@ -1009,6 +1009,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         ledger.kvBytes = runner.kvAllocatedBytes
         ServerMemoryLedger.publish(ledger)
+        LoadedModelTelemetry.publish(
+            name: session.defaultModelID, arch: model.config,
+            slotsPerLayer: model.telemetry.layers.map(\.snapshot.activeSlots),
+            maxContext: maxContext, runner: runner, ledger: ledger, counters: model.telemetry)
         return session
     }
 
@@ -1759,6 +1763,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // Read here, on the request's task: the token callback runs inside the
         // nonisolated completion call and captures the object itself.
         let progress = GenerationProgress.current
+        if case .resume(let cached) = activeStart {
+            progress?.beginPrefill(cached: cached)
+        } else {
+            progress?.beginPrefill(cached: 0)
+        }
         let result = try await runRawCompletion(
             producer: activeProducer,
             tokenizer: renderTokenizer,

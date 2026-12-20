@@ -19,10 +19,11 @@ extension ServerHTTPHandler {
     /// Start an SSE response: the head, then whatever frames the surface
     /// opens with.
     func writeStreamHead(_ context: ChannelHandlerContext,
+                                 contentType: String = "text/event-stream",
                                  initialFrames: Data,
                                  extraHeaders: [(String, String)]) -> EventLoopFuture<Void> {
         var headers = HTTPHeaders()
-        headers.add(name: "content-type", value: "text/event-stream")
+        headers.add(name: "content-type", value: contentType)
         headers.add(name: "cache-control", value: "no-cache")
         headers.add(name: "connection", value: "keep-alive")
         headers.add(name: Self.openAIVersionHeader.0, value: Self.openAIVersionHeader.1)

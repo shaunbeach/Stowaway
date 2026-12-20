@@ -40,6 +40,8 @@ extension ServerHTTPHandler {
             writeJSON(context, status: .ok, object: ["status": "ok"])
         case (.GET, "/metrics"):
             handleMetrics(context: context)
+        case (.GET, "/v1/telemetry"):
+            handleTelemetry(context: context)
         case (.GET, "/v1/models"):
             if let router {
                 writeModelList(router.servedModels, anthropic: anthropic, context: context)
@@ -118,7 +120,7 @@ extension ServerHTTPHandler {
             handleCountTokens(body: body, context: context)
         case (.POST, "/v1/models/unload"):
             routeUnload(head: head, anthropic: anthropic, context: context)
-        case (_, "/health"), (_, "/metrics"), (_, "/v1/models"), (_, "/v1/chat/completions"),
+        case (_, "/health"), (_, "/metrics"), (_, "/v1/telemetry"), (_, "/v1/models"), (_, "/v1/chat/completions"),
              (_, "/v1/responses"),
              (_, "/v1/responses/compact"),
              (_, "/v1/models/unload"), (_, "/v1/messages"), (_, "/v1/messages/count_tokens"):

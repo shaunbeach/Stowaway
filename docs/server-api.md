@@ -12,7 +12,7 @@ all three; what differs is the wire format.
 | OpenAI Responses | `POST /v1/responses`, `GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`, `POST /v1/responses/compact` | Codex CLI, the OpenAI SDKs' `responses` namespace |
 | Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude Code, the Anthropic SDKs |
 
-Shared: `GET /health`, `GET /metrics`, `GET /v1/models`, `GET /v1/models/{id}` (in the
+Shared: `GET /health`, `GET /metrics`, `GET /v1/telemetry`, `GET /v1/models`, `GET /v1/models/{id}` (in the
 Anthropic list shape when the request carries `anthropic-version`),
 `POST /v1/models/unload`.
 
@@ -366,6 +366,50 @@ curl -s 127.0.0.1:8081/metrics | jq '.averages, .last_request.timings'
 
 The log's `request … completed` line ends with the same figures:
 `queue= ttft= prefill=N@tok/s decode=N@tok/s cache= ssd=`.
+
+## Live telemetry
+
+**`GET /v1/telemetry`** streams readings as server-sent events, for a dashboard.
+It is read-only and the one route with `Access-Control-Allow-Origin: *`: any page
+open in a browser on this Mac can read it. It carries speeds, sizes and the
+model's name, never a prompt or a reply.
+
+```bash
+curl -N 127.0.0.1:8081/v1/telemetry
+TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loaded
+```
+
+- `event: init` comes first: `schema_version`, `model`, `config`, `hardware`. It
+  comes again if another model is loaded while the client is connected, since the
+  arrays then change length. With `--lazy-load` the first one has `num_layers` 0.
+  `hotrod_budget` is `null` with HotRod off, `ram_cap_gb` without `--ram-budget`.
+- `event: tick` follows every 0.4 s while reading or writing, every 2 s while
+  idle, and at once when `state` changes. A request still being prepared, or
+  waiting for a model to load, is `prefill`.
+- `: keep-alive` is sent every 15 s while idle.
+
+With nobody connected nothing is sampled: there is no timer, system call or JSON.
+The forward pass always adds to its per-layer counters, which are relaxed atomics.
+
+`_gb` is GiB and `_mb` is MiB. The fields that need a word:
+
+| Field | Meaning |
+| --- | --- |
+| `tok_per_sec` | writing speed over about the last 2 s |
+| `prompt_tok_per_sec` | this request's reading speed so far, without cached tokens; 0 until its first prefill chunk is done |
+| `ssd_read_mb_s`, `ssd_read_total_mb` | expert reads, prefetches and prefill staging included; the total counts from model load. `/metrics` counts cache misses only |
+| `wired_gb` | the process's memory footprint (`task_vm_info`); macOS gives no wired figure per process there |
+| `pinned_non_experts_gb` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `wired_gb` only, so the parts add up to less |
+| `pressure` | the kernel's level: normal, warning, critical |
+| `hit_rate` | since the last tick, HotRod stand-ins counted as hits; a layer without lookups keeps its last value |
+| `ssd_misses` | lookups that needed an SSD read since the last tick, prefill staging included |
+| `hotrod_standins` | stand-ins since the last tick |
+
+`wired_limit_gb` is `iogpu.wired_limit_mb`, or Metal's recommended limit when that
+is 0 (not set). `layer_types` is `deltanet` / `qsa` for Qwen4 and Qwen3.8,
+`sliding` / `global` for Gemma 4, `unique` / `looped` / `mxfp8_tail` for Inkling 2
+(the tail being the layers its checkpoint ships as MXFP8, whatever the install
+stores), and `moe` for the rest.
 
 ## Differences from TinyTitan's server
 

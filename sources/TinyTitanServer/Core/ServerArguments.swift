@@ -95,6 +95,8 @@ public struct ServerArguments: Equatable, Sendable {
     public let modelsDirectory: String?
     /// Print the catalog of `modelsDirectory` as JSON and exit.
     public let catalogOnly: Bool
+    /// Serve a simulated `/v1/telemetry` without loading a model.
+    public var mockTelemetry = false
     public let hotrod: Bool
     public let hotrodMinRank: Int?
     public let hotrodBudget: Float?
@@ -294,6 +296,9 @@ public struct ServerArguments: Equatable, Sendable {
                              instead of faulting the snapshot in at startup.
                              Only worth it on a machine too small to hold the
                              model, where the alternative is swapping.
+      --mock-telemetry       Load no model: GET /v1/telemetry streams a
+                             simulated 40-layer run, for building a dashboard.
+                             Needs no --model; generation requests get an error.
       --help                 Show this help.
     """
 
@@ -357,6 +362,7 @@ public struct ServerArguments: Equatable, Sendable {
         var idleUnloadSeconds = 0
         var modelsDirectory: String?
         var catalogOnly = false
+        var mockTelemetry = false
         var hotrod = false
         var hotrodMinRank: Int?
         var hotrodBudget: Float?
@@ -373,6 +379,11 @@ public struct ServerArguments: Equatable, Sendable {
             if flag == "--help" || flag == "-h" { throw ServerArgumentError.help }
             if flag == "--catalog" {
                 catalogOnly = true
+                index += 1
+                continue
+            }
+            if flag == "--mock-telemetry" {
+                mockTelemetry = true
                 index += 1
                 continue
             }
@@ -614,8 +625,9 @@ public struct ServerArguments: Equatable, Sendable {
         if catalogOnly, modelsDirectory == nil {
             throw ServerArgumentError.invalid("--catalog requires --models-dir")
         }
-        // Listing the catalog loads nothing, so it needs no initial model.
-        guard let model = model ?? (catalogOnly ? "" : nil) else {
+        // Listing the catalog and mock telemetry load nothing, so they need no
+        // initial model.
+        guard let model = model ?? (catalogOnly || mockTelemetry ? "" : nil) else {
             throw ServerArgumentError.invalid("--model is required")
         }
         if reasoningLevel != nil, thinkingWasSet || effortWasSet {
@@ -713,6 +725,7 @@ public struct ServerArguments: Equatable, Sendable {
                                hotrodMinRank: hotrodMinRank,
                                hotrodBudget: hotrodBudget,
                                reasoningLevel: reasoningLevel)
+        arguments.mockTelemetry = mockTelemetry
         if expertCacheBudgetBytes != nil, maxContextWasSet {
             arguments.ramCoveredContext = maxContext
         }
