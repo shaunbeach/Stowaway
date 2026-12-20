@@ -12,7 +12,7 @@ all three; what differs is the wire format.
 | OpenAI Responses | `POST /v1/responses`, `GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`, `POST /v1/responses/compact` | Codex CLI, the OpenAI SDKs' `responses` namespace |
 | Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude Code, the Anthropic SDKs |
 
-Shared: `GET /health`, `GET /metrics`, `GET /v1/telemetry`, `GET /v1/models`, `GET /v1/models/{id}` (in the
+Shared: `GET /health`, `GET /metrics`, `GET /v1/telemetry`, `GET /` ([dashboard](#web-dashboard)), `GET /v1/models`, `GET /v1/models/{id}` (in the
 Anthropic list shape when the request carries `anthropic-version`),
 `POST /v1/models/unload`.
 
@@ -410,6 +410,32 @@ is 0 (not set). `layer_types` is `deltanet` / `qsa` for Qwen4 and Qwen3.8,
 `sliding` / `global` for Gemma 4, `unique` / `looped` / `mxfp8_tail` for Inkling 2
 (the tail being the layers its checkpoint ships as MXFP8, whatever the install
 stores), and `moe` for the rest.
+
+## Web dashboard
+
+`ui/` is a page that shows the telemetry stream: speed and context, memory
+against the GPU's wired limit, swap, every layer's hit rate, SSD misses, HotRod
+stand-ins and slots, and the last 60 readings. Build it once, with Node
+(tested with 26), and the server offers it at `/`:
+
+```bash
+cd ui && npm install && npm run build
+open http://127.0.0.1:8081/          # a running `stowaway`
+```
+
+- The server reads `ui/dist` from the checkout it was built in. The launcher
+  passes the folder to the installed server as `TINYTITAN_UI_DIR`, which can
+  also name another one. Without a built page `/` is a 404, as before.
+- It is served after every API route, and never under `/v1/`.
+- The address field in the header points the page at another Stowaway. It is
+  kept in the browser; empty means the server the page came from.
+- From another machine, forward the port over SSH and open
+  `http://127.0.0.1:8081/` there: `ssh -N -L 8081:127.0.0.1:8081 <mac>`. The
+  server has no authentication, and a proxy for the page would expose the whole
+  API with it.
+
+To work on the page, `npm run dev` in `ui/` reloads it as it changes and passes
+`/v1` to port 8081, or to `STOWAWAY_URL`. `npm test` runs its unit tests.
 
 ## Differences from TinyTitan's server
 

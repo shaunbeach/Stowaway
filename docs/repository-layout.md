@@ -12,6 +12,7 @@ has to follow. Upstream wrote it after a structural pass over the tree
 | `tests/` | Test targets, mirroring `sources/` path for path | yes |
 | `docs/` | Reference, design notes, studies and runbooks ([index](README.md)) | yes |
 | `tools/` | Build, install, verification and conversion drivers (`*.sh`, `*.py`) | yes |
+| `ui/` | The web dashboard (React, TypeScript, Vite). `ui/dist` and `ui/node_modules` are generated and ignored | yes |
 | `benchmark/` | Benchmark scripts, the golden outputs the baseline compares against, launch helpers | yes |
 | `.build/`, `models/` | SwiftPM's build directory, and models installed into the checkout | **no** — ignored, and never a source of truth |
 
