@@ -109,8 +109,9 @@ case "delete", "forget":
     let file = resolve(arguments[1], in: directory)
     if command == "forget" {
         guard yes else { fail("this deletes every fact and session of \(file.workspace); repeat with --yes") }
-        try? FileManager.default.removeItem(at: file.url.appendingPathExtension("lock"))
-        do { try FileManager.default.removeItem(at: file.url) } catch { fail("could not delete: \(error)") }
+        do { try FileJournal.remove(at: file.url) } catch {
+            fail("could not delete: \(error)\nIf a server has this project open, stop it first.")
+        }
         print("forgot \(file.workspace)")
         exit(0)
     }

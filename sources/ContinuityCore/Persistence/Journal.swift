@@ -203,6 +203,23 @@ public actor FileJournal: ContinuityJournal {
         return descriptor
     }
 
+    /// Delete a journal and its lock file, holding the workspace lock while
+    /// they go.
+    ///
+    /// Deleting them under a process that has the journal open takes away the
+    /// file its lock is on and leaves it appending to a deleted one, so its
+    /// later writes are lost. The lock file goes last, while it is held: until
+    /// then anybody else who asks is refused.
+    /// - Throws: `JournalError.locked` when another process has it open; the
+    ///   journal is then untouched.
+    public static func remove(at url: URL) throws {
+        let lockURL = url.appendingPathExtension("lock")
+        let lock = try acquireLock(at: lockURL, journal: url)
+        defer { close(lock) }
+        try FileManager.default.removeItem(at: url)
+        try? FileManager.default.removeItem(at: lockURL)
+    }
+
     /// `O_APPEND` so every write lands at the end without a seek, which is
     /// what keeps a record from being written into the middle of another.
     private static func openForAppend(_ url: URL) throws -> Int32 {
