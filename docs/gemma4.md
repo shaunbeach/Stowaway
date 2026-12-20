@@ -165,7 +165,15 @@ comparison first.
 
 ### Agreement with llama.cpp
 
-PENDING
+`tools/llama_parity.py` on the same GGUF ([parity.md](parity.md)): 20
+greedy prompts, 606 positions, llama.cpp on the CPU against Stowaway, HotRod
+off. **Same top token 98.84%; top-10 KL mean 0.0019, median 0, p99 0.028**,
+level with the November IQ4_XS (99.01%, 0.0021). The seven disagreements are
+near-ties: llama.cpp's own top-1 margin is 0.06-0.26 nats at six of them and
+0.80 at the seventh; the German prompt's two
+answers agree for 12 tokens and then pick a different near-tie. The typo seen
+in the first German answer ("Gasmolekküle") is the model's at this
+quantization, not a Stowaway fault: nothing here separates the engines.
 
 ### Files
 
