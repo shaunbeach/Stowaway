@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { layersOf } from './layers.ts'
 import { startRecording } from './recording.ts'
 import { emptyFeed, withGap, withInit, withReset, withTick, type EngineState, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
-import { addReading, allLayers, hitRate, noTotals, summarize } from './totals.ts'
+import { addReading, allLayers, hitRate, noTotals, summarize, writingSpeed } from './totals.ts'
 
 const init: TelemetryInit = {
   schema_version: 1,
@@ -89,12 +89,26 @@ test('a reset clears the page until the next message, and keeps a recording', ()
   assert.equal(withReset(emptyFeed).ticks.length, 0)
 })
 
+test('the averages of a reply stay when it is over, and run from its first token to its last', () => {
+  const at = (ms: number, state: EngineState, context: number, prompt = 0): TelemetryTick =>
+    ({ ...tick(state, [1, 1], [0, 0], { context_used: context, prompt_tok_per_sec: prompt }), ts_ms: ms })
+  let feed = withTick(withInit(emptyFeed, init), at(0, 'idle', 900))
+  for (const reading of [at(100, 'prefill', 100, 50), at(1000, 'decoding', 101, 120), at(1400, 'decoding', 109, 120),
+    at(1800, 'decoding', 109, 120), at(2000, 'idle', 121)]) feed = withTick(feed, reading)
+  assert.equal(writingSpeed(feed.reply!), 20)
+  assert.equal(feed.reply!.promptPerSecond, 120)
+  feed = withTick(feed, at(9000, 'idle', 121))
+  assert.equal(writingSpeed(feed.reply!), 20)
+  feed = withTick(feed, at(9100, 'prefill', 5))
+  assert.deepEqual([writingSpeed(feed.reply!), feed.reply!.promptPerSecond], [null, null])
+})
+
 test('the summary counts tokens over writing time, and reads across a reload', () => {
   const run = summarize([
     tick('prefill', [], [], { context_used: 100, ssd_read_total_mb: 500 }, 10),
     tick('decoding', [], [], { context_used: 101, ssd_read_total_mb: 600, tok_per_sec: 5 }),
     tick('decoding', [], [], { context_used: 109, ssd_read_total_mb: 650, tok_per_sec: 21 }),
-    tick('idle', [], [], { context_used: 110, ssd_read_total_mb: 650 }),
+    tick('idle', [], [], { context_used: 117, ssd_read_total_mb: 650 }),
     tick('idle', [], [], { context_used: 0, ssd_read_total_mb: 30 }, 4),
   ])
   assert.equal(run.tokensPerSecond, 20)

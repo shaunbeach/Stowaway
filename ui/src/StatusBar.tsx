@@ -1,6 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { fixed, mb, whole } from './format.ts'
 import { telemetryURL, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { writingSpeed, type Reply } from './totals.ts'
 import type { Connection } from './useTelemetry.ts'
 
 const CONNECTION = {
@@ -12,6 +13,7 @@ const CONNECTION = {
 interface Props {
   init: TelemetryInit | null
   tick: TelemetryTick | undefined
+  reply: Reply | null
   connection: Connection
   server: string
   onServerChange: (typed: string) => void
@@ -19,7 +21,7 @@ interface Props {
   children: ReactNode
 }
 
-export function StatusBar({ init, tick, connection, server, onServerChange, children }: Props) {
+export function StatusBar({ init, tick, reply, connection, server, onServerChange, children }: Props) {
   const budget = init?.config.hotrod_budget ?? null
   const { icon, label } = CONNECTION[connection]
   return (
@@ -41,15 +43,20 @@ export function StatusBar({ init, tick, connection, server, onServerChange, chil
           </span>
         </div>
       </div>
-      {init && tick && <Readings init={init} tick={tick} />}
+      {init && tick && <Readings init={init} tick={tick} reply={reply} />}
     </header>
   )
 }
 
-function Readings({ init, tick }: { init: TelemetryInit; tick: TelemetryTick }) {
+function Readings({ init, tick, reply }: { init: TelemetryInit; tick: TelemetryTick; reply: Reply | null }) {
   const { perf, state } = tick
   // An idle server frees the model, and then has no layers to read.
   const unloaded = state === 'idle' && init.model.num_layers > 0 && tick.layers.active_slots.length === 0
+  // Like the layer map: live during a reply, and its averages after it.
+  const writing = state === 'decoding' ? perf.tok_per_sec
+    : state === 'idle' && reply ? writingSpeed(reply) : null
+  const reading = state === 'idle' ? reply?.promptPerSecond ?? null : perf.prompt_tok_per_sec || null
+  const average = state === 'idle' && reply ? ', average' : ''
   const context = init.config.max_context > 0 ? perf.context_used / init.config.max_context : 0
   return (
     <dl className="readings">
@@ -62,9 +69,9 @@ function Readings({ init, tick }: { init: TelemetryInit; tick: TelemetryTick }) 
           </span>
         </dd>
       </div>
-      <Reading label="tok/s" value={fixed(perf.tok_per_sec, 1)} quiet={perf.tok_per_sec === 0} />
-      <Reading label="Prompt tok/s" value={fixed(perf.prompt_tok_per_sec, 1)}
-        quiet={state !== 'prefill' || perf.prompt_tok_per_sec === 0} />
+      <Reading label={`tok/s${average}`} value={writing === null ? '–' : fixed(writing, 1)} quiet={!writing} />
+      <Reading label={`Prompt tok/s${average}`} value={reading === null ? '–' : fixed(reading, 1)}
+        quiet={reading === null || state === 'decoding'} />
       <div className="context">
         <dt>Context</dt>
         <dd>

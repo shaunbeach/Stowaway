@@ -27,7 +27,7 @@ export function App() {
 
   return (
     <main className={connection === 'connected' ? undefined : 'stale'}>
-      <StatusBar init={init} tick={tick} connection={connection} server={server}
+      <StatusBar init={init} tick={tick} reply={reply} connection={connection} server={server}
         onServerChange={changeServer}>
         <RecordButton recording={recording} ready={init !== null && connection === 'connected'}
           onStart={startRecording} onStop={stopRecording} />
@@ -36,7 +36,6 @@ export function App() {
           Reset
         </button>
       </StatusBar>
-      <PromptPanel model={init?.model.name ?? ''} elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
       {recording && !recording.running && (
         <RecordingPanel key={recording.ticks[0]?.ts_ms} recording={recording} onDiscard={discardRecording} />
       )}
@@ -44,14 +43,6 @@ export function App() {
         <>
           <MemoryPanel init={init} tick={tick} firstSwapMB={firstSwapMB ?? 0} />
           <LayerHeatmap init={init} ticks={ticks} reply={reply} />
-          <section className="sparklines" aria-label="Last 60 readings">
-            <Sparkline title="Writing speed" ticks={ticks}
-              value={(t) => t.perf.tok_per_sec} format={(v) => `${fixed(v, 1)} tok/s`} />
-            <Sparkline title="SSD read" ticks={ticks}
-              value={(t) => t.perf.ssd_read_mb_s} format={(v) => `${mb(v)}/s`} />
-            <Sparkline title="Process memory (wired_gb)" ticks={ticks} leastSpan={0.5}
-              value={(t) => t.memory.wired_gb} format={gb} />
-          </section>
         </>
       ) : (
         <section className="panel empty">
@@ -60,6 +51,19 @@ export function App() {
             Start one with <code>stowaway</code>, or <code>TinyTitanServer --mock-telemetry</code> for
             a simulated run. This page keeps trying.
           </p>
+        </section>
+      )}
+      {/* Under the map, so that a growing reply never pushes it out of view. */}
+      <PromptPanel model={init?.model.name ?? ''}
+        elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
+      {init && tick && (
+        <section className="sparklines" aria-label="Last 60 readings">
+          <Sparkline title="Writing speed" ticks={ticks}
+            value={(t) => t.perf.tok_per_sec} format={(v) => `${fixed(v, 1)} tok/s`} />
+          <Sparkline title="SSD read" ticks={ticks}
+            value={(t) => t.perf.ssd_read_mb_s} format={(v) => `${mb(v)}/s`} />
+          <Sparkline title="Process memory (wired_gb)" ticks={ticks} leastSpan={0.5}
+            value={(t) => t.memory.wired_gb} format={gb} />
         </section>
       )}
     </main>

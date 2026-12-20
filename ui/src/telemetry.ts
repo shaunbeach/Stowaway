@@ -2,7 +2,7 @@
 // Every `_gb` is GiB and every `_mb` MiB.
 
 import { recordInit, recordTick, type Recording } from './recording.ts'
-import { followReply, noTotals, type Reply } from './totals.ts'
+import { followReply, noReply, type Reply } from './totals.ts'
 
 export type EngineState = 'idle' | 'prefill' | 'decoding'
 export type Pressure = 'green' | 'yellow' | 'red'
@@ -109,12 +109,12 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
     ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
     firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
     recording: feed.recording && recordTick(feed.recording, tick),
-    reply: feed.init && followReply(feed.reply, feed.init, tick, feed.ticks.length === 0),
+    reply: feed.init && followReply(feed.reply, feed.init, tick, feed.ticks.at(-1)),
   }
 }
 
 /**
- * Clears what the page has gathered: the graphs, the last reply's totals and
+ * Clears what the page has gathered: the graphs, the last reply's figures and
  * the swap it compares with. The newest reading stays, as it is how things are
  * now, and so does a recording, which has its own Discard.
  */
@@ -125,7 +125,7 @@ export function withReset(feed: Feed): Feed {
     ticks: now ? [now] : [],
     firstSwapMB: now?.memory.swap_used_mb ?? null,
     reply: feed.init && feed.reply?.running
-      ? { layers: noTotals(feed.init.model.num_layers), running: true, partial: true }
+      ? { ...noReply(feed.init.model.num_layers), running: true, partial: true }
       : null,
   }
 }

@@ -38,13 +38,35 @@ export const allLayers = (totals: LayerTotal[]) =>
     { lookups: 0, misses: 0, standIns: 0 },
   )
 
-/** What the layers did for the latest reply, kept after it has finished. */
+/**
+ * The tokens written between two readings, and the time it took. The first idle
+ * reading counts too: it comes at once, and holds the finished context.
+ */
+function written(before: TelemetryTick, tick: TelemetryTick): { tokens: number; ms: number } {
+  const tokens = tick.perf.context_used - before.perf.context_used
+  const counts = before.state === 'decoding' && (tick.state === 'decoding' ? tokens >= 0 : tick.state === 'idle' && tokens > 0)
+  return counts ? { tokens, ms: tick.ts_ms - before.ts_ms } : { tokens: 0, ms: 0 }
+}
+
+const perSecond = ({ tokens, ms }: { tokens: number; ms: number }) =>
+  tokens === 0 || ms === 0 ? null : tokens / (ms / 1000)
+
+/** What the latest reply did, kept after it has finished. */
 export interface Reply {
   layers: LayerTotal[]
+  written: { tokens: number; ms: number }
+  /** The server's own average over the prompt; null before it has one. */
+  promptPerSecond: number | null
   running: boolean
   /** The page did not see all of it. */
   partial: boolean
 }
+
+export const noReply = (layers: number): Omit<Reply, 'running' | 'partial'> =>
+  ({ layers: noTotals(layers), written: { tokens: 0, ms: 0 }, promptPerSecond: null })
+
+/** The reply's average writing speed; null if it wrote nothing. */
+export const writingSpeed = (reply: Reply) => perSecond(reply.written)
 
 /**
  * A reply runs from the first reading that is not idle to the first that is
@@ -52,14 +74,19 @@ export interface Reply {
  * between them, as a tool loop sends them, count as one.
  */
 export function followReply(
-  reply: Reply | null, init: TelemetryInit, tick: TelemetryTick, first: boolean,
+  reply: Reply | null, init: TelemetryInit, tick: TelemetryTick, last: TelemetryTick | undefined,
 ): Reply | null {
   const working = tick.state !== 'idle'
   if (!working && !reply?.running) return reply
-  const before = reply?.running
-    ? reply
-    : { layers: noTotals(init.model.num_layers), partial: first }
-  return { layers: addReading(before.layers, tick), running: working, partial: before.partial }
+  const before = reply?.running ? reply : { ...noReply(init.model.num_layers), partial: last === undefined }
+  const more = last ? written(last, tick) : { tokens: 0, ms: 0 }
+  return {
+    layers: addReading(before.layers, tick),
+    written: { tokens: before.written.tokens + more.tokens, ms: before.written.ms + more.ms },
+    promptPerSecond: tick.perf.prompt_tok_per_sec || before.promptPerSecond,
+    running: working,
+    partial: before.partial,
+  }
 }
 
 export interface Summary {
@@ -73,17 +100,14 @@ export interface Summary {
 }
 
 export function summarize(ticks: TelemetryTick[]): Summary {
-  let tokens = 0
-  let writingMs = 0
+  const all = { tokens: 0, ms: 0 }
   let ssdReadMB = 0
   ticks.forEach((tick, i) => {
     const before = ticks[i - 1]
     if (!before) return
-    if (before.state === 'decoding' && tick.state === 'decoding'
-      && tick.perf.context_used >= before.perf.context_used) {
-      tokens += tick.perf.context_used - before.perf.context_used
-      writingMs += tick.ts_ms - before.ts_ms
-    }
+    const more = written(before, tick)
+    all.tokens += more.tokens
+    all.ms += more.ms
     // The total starts over when the model is loaded again.
     const read = tick.perf.ssd_read_total_mb - before.perf.ssd_read_total_mb
     ssdReadMB += read >= 0 ? read : tick.perf.ssd_read_total_mb
@@ -91,7 +115,7 @@ export function summarize(ticks: TelemetryTick[]): Summary {
   const highest = (value: (tick: TelemetryTick) => number) =>
     ticks.reduce((most, tick) => Math.max(most, value(tick)), 0)
   return {
-    tokensPerSecond: tokens === 0 ? null : tokens / (writingMs / 1000),
+    tokensPerSecond: perSecond(all),
     fastest: highest((tick) => tick.perf.tok_per_sec),
     ssdReadMB,
     ssdPeakMBs: highest((tick) => tick.perf.ssd_read_mb_s),

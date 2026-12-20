@@ -47,7 +47,7 @@ test('history is bounded, survives a reconnect and starts over with another mode
 })
 
 const reply = (running: boolean, totals: [number, number][]): Reply => ({
-  running, partial: false,
+  running, partial: false, written: { tokens: 0, ms: 0 }, promptPerSecond: null,
   layers: totals.map(([lookups, misses]) => ({ lookups, misses, standIns: 3, fewestSlots: 80 })),
 })
 

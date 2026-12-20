@@ -430,7 +430,8 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - It is served after every API route, and never under `/v1/`.
 - The address field in the header points the page at another Stowaway. It is
   kept in the browser; empty means the server the page came from.
-- The layer map is live during a reply. After it the map shows the whole reply:
+- The two speeds and the layer map are live during a reply. After it the speeds
+  are its averages, and the map shows the whole reply:
   each layer's average hit rate, its total misses and stand-ins, and its fewest
   slots. That stays, also once the model is unloaded, until the next request or
   a reset. A client's tool loop sends a request per step, so the map is then of
