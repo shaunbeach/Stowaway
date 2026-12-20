@@ -2,6 +2,7 @@
 // Every `_gb` is GiB and every `_mb` MiB.
 
 import { recordInit, recordTick, type Recording } from './recording.ts'
+import { followReply, type Reply } from './totals.ts'
 
 export type EngineState = 'idle' | 'prefill' | 'decoding'
 export type Pressure = 'green' | 'yellow' | 'red'
@@ -47,6 +48,8 @@ export interface TelemetryTick {
   layers: {
     active_slots: number[]
     hit_rate: number[]
+    /** What `hit_rate` is a share of. A server from before it leaves it out. */
+    lookups?: number[]
     ssd_misses: number[]
     hotrod_standins: number[]
   }
@@ -80,9 +83,11 @@ export interface Feed {
   /** Swap when this page first saw this server, to show what was added since. */
   firstSwapMB: number | null
   recording: Recording | null
+  /** The latest reply's totals; null before the first. */
+  reply: Reply | null
 }
 
-export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null }
+export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null }
 
 /** Another model has other layers, so its readings start over. */
 export function withInit(feed: Feed, init: TelemetryInit): Feed {
@@ -94,6 +99,7 @@ export function withInit(feed: Feed, init: TelemetryInit): Feed {
     init,
     ticks: same ? feed.ticks : [],
     recording: feed.recording && recordInit(feed.recording, init),
+    reply: same ? feed.reply : null,
   }
 }
 
@@ -103,5 +109,10 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
     ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
     firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
     recording: feed.recording && recordTick(feed.recording, tick),
+    reply: feed.init && followReply(feed.reply, feed.init, tick, feed.ticks.length === 0),
   }
 }
+
+/** The link broke: what a running reply did until it is back is not counted. */
+export const withGap = (feed: Feed): Feed =>
+  feed.reply?.running ? { ...feed, reply: { ...feed.reply, partial: true } } : feed

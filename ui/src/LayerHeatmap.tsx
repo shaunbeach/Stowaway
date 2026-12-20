@@ -5,20 +5,26 @@ import {
   type Layer, type Metric,
 } from './layers.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+import type { Reply } from './totals.ts'
+import { TotalsTable } from './TotalsTable.tsx'
 
 /** The types that stand out; the common one of each architecture stays plain. */
 const TYPE_MARK: Record<string, string> = {
   qsa: 'mark-a', global: 'mark-a', looped: 'mark-a', mxfp8_tail: 'mark-b',
 }
 
-export function LayerHeatmap({ init, ticks }: { init: TelemetryInit; ticks: TelemetryTick[] }) {
+export function LayerHeatmap({ init, ticks, reply }: {
+  init: TelemetryInit; ticks: TelemetryTick[]; reply: Reply | null
+}) {
   const [metric, setMetric] = useState<Metric>('hit_rate')
   const [hovered, setHovered] = useState<{ index: number; x: number; y: number } | null>(null)
   const layers = layersOf(init, ticks)
   const most = highestCount(ticks, metric)
   const types = [...new Set(layers.map((layer) => layer.type))]
   const shrunk = layers.filter(isShrunk).length
-  const tipped = hovered && layers[hovered.index]
+  // An idle server frees the model, and then has no layers to read.
+  const unloaded = ticks.at(-1)?.layers.active_slots.length === 0
+  const tipped = !unloaded && hovered && layers[hovered.index]
 
   const show = (index: number, cell: HTMLElement) => {
     const box = cell.getBoundingClientRect()
@@ -46,21 +52,28 @@ export function LayerHeatmap({ init, ticks }: { init: TelemetryInit; ticks: Tele
         </ul>
       </div>
 
-      <div className="grid" onPointerLeave={() => setHovered(null)}>
-        {layers.map((layer) => (
-          <div key={layer.index} tabIndex={0} role="img" aria-label={describe(layer)}
-            className={`cell level-${level(layer, metric, most)} ${TYPE_MARK[layer.type] ?? ''}`}
-            onPointerEnter={(event) => show(layer.index, event.currentTarget)}
-            onFocus={(event) => show(layer.index, event.currentTarget)}
-            onBlur={() => setHovered(null)}>
-            <span className="name">{layer.index} <em>{layer.type}</em></span>
-            <span className="value">{valueText(layer, metric)}</span>
-            {isShrunk(layer) && <span className="shrunk">▼{layer.fullSlots - layer.slots}</span>}
-          </div>
-        ))}
-      </div>
+      {unloaded ? (
+        <p className="unloaded">
+          Model unloaded to free its memory.
+          <span className="muted"> It loads again by itself with the next message.</span>
+        </p>
+      ) : (
+        <div className="grid" onPointerLeave={() => setHovered(null)}>
+          {layers.map((layer) => (
+            <div key={layer.index} tabIndex={0} role="img" aria-label={describe(layer)}
+              className={`cell level-${level(layer, metric, most)} ${TYPE_MARK[layer.type] ?? ''}`}
+              onPointerEnter={(event) => show(layer.index, event.currentTarget)}
+              onFocus={(event) => show(layer.index, event.currentTarget)}
+              onBlur={() => setHovered(null)}>
+              <span className="name">{layer.index} <em>{layer.type}</em></span>
+              <span className="value">{valueText(layer, metric)}</span>
+              {isShrunk(layer) && <span className="shrunk">▼{layer.fullSlots - layer.slots}</span>}
+            </div>
+          ))}
+        </div>
+      )}
 
-      <Scale metric={metric} most={most} />
+      {!unloaded && <Scale metric={metric} most={most} />}
 
       {tipped && (
         <div className={`tip ${hovered.y < 190 ? 'below' : ''}`} role="tooltip"
@@ -78,21 +91,18 @@ export function LayerHeatmap({ init, ticks }: { init: TelemetryInit; ticks: Tele
       )}
 
       <details>
-        <summary>All layers as a table</summary>
-        <table>
-          <thead>
-            <tr><th>Layer</th><th>Type</th>{METRICS.map(({ id, label }) => <th key={id}>{label}</th>)}<th>Slots at start</th></tr>
-          </thead>
-          <tbody>
-            {layers.map((layer) => (
-              <tr key={layer.index}>
-                <td>{layer.index}</td><td>{layer.type}</td>
-                {METRICS.map(({ id }) => <td key={id}>{valueText(layer, id)}</td>)}
-                <td>{layer.fullSlots}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <summary>Each layer over the last reply</summary>
+        {reply ? (
+          <>
+            <p className="muted">
+              {reply.running ? 'Counting the reply being worked on now.' : 'Kept until the next message.'}
+              {reply.partial && ' This page did not see all of it, so the counts are too low.'}
+            </p>
+            <TotalsTable init={init} totals={reply.layers} />
+          </>
+        ) : (
+          <p className="muted">No reply yet since this page opened. Send a message and it fills in.</p>
+        )}
       </details>
     </section>
   )

@@ -61,8 +61,14 @@ button { cursor: pointer; }
 button:disabled { opacity: 0.5; cursor: default; }
 .record span { color: var(--critical); }
 .record.on { border-color: var(--critical); }
-.recording { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.recording p { margin-right: auto; overflow-wrap: anywhere; }
+.recording { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; border: 1px solid #4a5157; }
+.recording-head { display: flex; align-items: center; gap: 8px; }
+.recording-head p { margin-right: auto; overflow-wrap: anywhere; }
+.summary { display: flex; flex-wrap: wrap; gap: 8px 28px; }
+.summary dd { font-size: 17px; font-weight: 600; white-space: nowrap; }
+.saves { display: flex; flex-wrap: wrap; gap: 8px; }
+.saves button { padding: 7px 14px; border-color: #4a5157; background: var(--raised); }
+.saves button:hover { background: var(--line); }
 .recording .plain { border-color: transparent; color: var(--ink-2); }
 
 /* Memory */
@@ -133,10 +139,17 @@ button:disabled { opacity: 0.5; cursor: default; }
 .tip dd { min-width: 8ch; text-align: right; font-weight: 600; }
 .tip dt { font-size: inherit; }
 summary { cursor: pointer; color: var(--ink-2); width: max-content; }
-details { overflow-x: auto; }
-table { margin-top: 8px; border-collapse: collapse; }
+details p { margin-top: 8px; }
+.unloaded { padding: 28px 0; text-align: center; }
+.table-box { max-height: 340px; overflow: auto; margin-top: 8px; }
+.recording h2 + .table-box { margin-top: -6px; }
+table { border-collapse: collapse; }
+thead th { position: sticky; top: 0; background: var(--surface); box-shadow: inset 0 -1px var(--line); }
+tfoot td { position: sticky; bottom: 0; background: var(--surface); box-shadow: inset 0 1px var(--line); font-weight: 600; }
+th button { border: 0; padding: 0; color: inherit; }
+th[aria-sort] { color: var(--ink); }
 th, td { padding: 2px 16px 2px 0; text-align: right; white-space: nowrap; }
-th { font-size: 11px; font-weight: 500; color: var(--ink-2); border-bottom: 1px solid var(--line); }
+th { font-size: 11px; font-weight: 500; color: var(--ink-2); }
 th:nth-child(2), td:nth-child(2) { text-align: left; }
 
 /* Sparklines */

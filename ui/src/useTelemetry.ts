@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { startRecording, stopRecording } from './recording.ts'
-import { emptyFeed, withInit, withTick, type Feed } from './telemetry.ts'
+import { emptyFeed, withGap, withInit, withTick, type Feed } from './telemetry.ts'
 
 export type Connection = 'connected' | 'reconnecting' | 'offline'
 
@@ -39,6 +39,7 @@ export function useTelemetry(url: string): {
       source?.close()
       clearTimeout(silence)
       clearTimeout(retry)
+      setFeed(withGap)
       const wait = RETRY_MS[failures] ?? RETRY_MAX_MS
       failures += 1
       setConnection(failures > RETRY_MS.length ? 'offline' : 'reconnecting')
@@ -81,13 +82,13 @@ export function useTelemetry(url: string): {
     }
   }, [url])
 
-  return {
-    feed,
-    connection,
+  const actions = useMemo(() => ({
     startRecording: () =>
       setFeed((feed) => ({ ...feed, recording: feed.init && startRecording(feed.init) })),
     stopRecording: () =>
       setFeed((feed) => ({ ...feed, recording: feed.recording && stopRecording(feed.recording) })),
     discardRecording: () => setFeed((feed) => ({ ...feed, recording: null })),
-  }
+  }), [])
+
+  return { feed, connection, ...actions }
 }

@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { emptyFeed, withGap, withInit, withTick, type EngineState, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { addReading, allLayers, hitRate, noTotals, summarize } from './totals.ts'
+
+const init: TelemetryInit = {
+  schema_version: 1,
+  model: { name: 'm', architecture: 'qwen4_moe', num_layers: 2, num_experts: 256, active_experts: 8, layer_types: ['deltanet', 'qsa'] },
+  config: { hotrod_budget: 0.04, elastic_slots: true, ram_cap_gb: 11.3, max_context: 4096, slots_per_layer: [96, 96] },
+  hardware: { total_ram_gb: 16, wired_limit_gb: 11.84 },
+}
+let clock = 0
+const tick = (state: EngineState, lookups: number[], misses: number[], more: Partial<TelemetryTick['perf']> = {}, swap = 0): TelemetryTick => ({
+  ts_ms: (clock += 400), state,
+  perf: { tok_per_sec: 0, prompt_tok_per_sec: 0, context_used: 0, ssd_read_mb_s: 0, ssd_read_total_mb: 0, ...more },
+  memory: { wired_gb: 10, pinned_non_experts_gb: 0, expert_cache_gb: 0, kv_cache_gb: 0, swap_used_mb: swap, pressure: 'green' },
+  layers: { active_slots: lookups.map(() => 96), hit_rate: lookups.map(() => 0), lookups, ssd_misses: misses, hotrod_standins: misses },
+})
+
+test('a hit rate over several readings weighs each by its lookups', () => {
+  // 10 of 10 missed, then none of 90: 90%, where the mean of the rates is 50%.
+  const total = [tick('decoding', [10, 0], [10, 0]), tick('decoding', [90, 0], [0, 0])]
+    .reduce(addReading, noTotals(2))
+  assert.equal(hitRate(total[0]!), 0.9)
+  assert.equal(hitRate(total[1]!), null)
+  assert.deepEqual(allLayers(total), { lookups: 100, misses: 10, standIns: 10 })
+})
+
+test('a server that sends no lookups gives counts and no rate', () => {
+  const old = tick('decoding', [5, 5], [1, 2])
+  delete old.layers.lookups
+  const total = addReading(noTotals(2), old)
+  assert.deepEqual(total.map((t) => t.misses), [1, 2])
+  assert.equal(hitRate(total[0]!), null)
+})
+
+test('a reply is counted to its end, kept while idle or unloaded, and replaced by the next', () => {
+  let feed = withTick(withInit(emptyFeed, init), tick('idle', [0, 0], [0, 0]))
+  assert.equal(feed.reply, null)
+  for (const reading of [tick('prefill', [4, 4], [4, 0]), tick('decoding', [8, 8], [1, 0]),
+    tick('idle', [2, 2], [1, 0]), tick('idle', [0, 0], [0, 0])]) feed = withTick(feed, reading)
+  assert.deepEqual(feed.reply!.layers.map((t) => [t.lookups, t.misses]), [[14, 6], [14, 0]])
+  assert.equal(feed.reply!.running, false)
+  assert.equal(feed.reply!.partial, false)
+  // Unloaded: the arrays are empty. Loaded again: init comes once more.
+  feed = withTick(feed, { ...tick('idle', [], []), layers: { active_slots: [], hit_rate: [], lookups: [], ssd_misses: [], hotrod_standins: [] } })
+  feed = withInit(feed, init)
+  assert.equal(feed.reply!.layers[0]!.lookups, 14)
+  assert.equal(feed.reply!.layers[0]!.fewestSlots, 96)
+  feed = withTick(feed, tick('prefill', [1, 1], [0, 0]))
+  assert.equal(feed.reply!.layers[0]!.lookups, 1)
+  assert.equal(withInit(feed, { ...init, model: { ...init.model, name: 'other' } }).reply, null)
+})
+
+test('a reply the page saw only part of says so', () => {
+  const opened = withTick(withInit(emptyFeed, init), tick('decoding', [1, 1], [0, 0]))
+  assert.equal(opened.reply!.partial, true)
+  let feed = withTick(withInit(emptyFeed, init), tick('idle', [0, 0], [0, 0]))
+  assert.equal(withGap(feed), feed)
+  feed = withGap(withTick(feed, tick('decoding', [1, 1], [0, 0])))
+  assert.equal(withTick(feed, tick('idle', [1, 1], [0, 0])).reply!.partial, true)
+})
+
+test('the summary counts tokens over writing time, and reads across a reload', () => {
+  const run = summarize([
+    tick('prefill', [], [], { context_used: 100, ssd_read_total_mb: 500 }, 10),
+    tick('decoding', [], [], { context_used: 101, ssd_read_total_mb: 600, tok_per_sec: 5 }),
+    tick('decoding', [], [], { context_used: 109, ssd_read_total_mb: 650, tok_per_sec: 21 }),
+    tick('idle', [], [], { context_used: 110, ssd_read_total_mb: 650 }),
+    tick('idle', [], [], { context_used: 0, ssd_read_total_mb: 30 }, 4),
+  ])
+  assert.equal(run.tokensPerSecond, 20)
+  assert.equal(run.fastest, 21)
+  assert.equal(run.ssdReadMB, 180)
+  assert.equal(run.swapChangeMB, -6)
+  assert.equal(summarize([]).tokensPerSecond, null)
+})

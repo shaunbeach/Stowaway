@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   fileStem, layersCSV, MOST_TICKS, readingsCSV, recordingJSON, recordInit, recordTick, seconds,
-  startRecording, stopRecording,
+  startRecording, stopRecording, totalsCSV,
 } from './recording.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 
@@ -16,7 +16,7 @@ const tick = (ts_ms: number): TelemetryTick => ({
   ts_ms, state: 'decoding',
   perf: { tok_per_sec: 16.5, prompt_tok_per_sec: 200, context_used: 10, ssd_read_mb_s: 800, ssd_read_total_mb: 900 },
   memory: { wired_gb: 10.9, pinned_non_experts_gb: 2.3, expert_cache_gb: 7, kv_cache_gb: 0.1, swap_used_mb: 5, pressure: 'green' },
-  layers: { active_slots: [96, 90], hit_rate: [1, 0.5], ssd_misses: [0, 4], hotrod_standins: [2, 3] },
+  layers: { active_slots: [96, 90], hit_rate: [1, 0.5], lookups: [20, 8], ssd_misses: [0, 4], hotrod_standins: [2, 3] },
 })
 const two = [tick(1_797_776_000_000), tick(1_797_776_000_400)].reduce(recordTick, startRecording(init))
 
@@ -43,18 +43,27 @@ test('the readings file has a row a reading, with the settings', () => {
   assert.equal(end, '')
   assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_read_mb_s,'
     + 'ssd_read_total_mb,wired_gb,pinned_non_experts_gb,expert_cache_gb,kv_cache_gb,swap_used_mb,pressure,'
-    + 'ssd_misses,hotrod_standins,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_gb,'
+    + 'lookups,ssd_misses,hotrod_standins,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_gb,'
     + 'max_context,wired_limit_gb,total_ram_gb')
   assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,900,10.9,2.3,7,0.1,5,green,`
-    + '4,5,186,"a, ""b""/c",qwen4_moe,off,true,,4096,11.84,16')
+    + '28,4,5,186,"a, ""b""/c",qwen4_moe,off,true,,4096,11.84,16')
   assert.ok(second!.includes(',0.4,decoding,'))
 })
 
 test('the layers file has a row a layer for every reading', () => {
   const lines = layersCSV(two).trimEnd().split('\r\n')
   assert.equal(lines.length, 1 + 2 * 2)
-  assert.ok(lines[2]!.includes(',decoding,1,qsa,0.5,4,3,90,96,'))
+  assert.ok(lines[2]!.includes(',decoding,1,qsa,0.5,8,4,3,90,96,'))
   assert.equal(readingsCSV(startRecording(init)), '')
+})
+
+test('the totals file adds up the whole recording for each layer', () => {
+  const lines = totalsCSV(two).trimEnd().split('\r\n')
+  assert.deepEqual(lines, [
+    'layer,layer_type,hit_rate,lookups,ssd_misses,hotrod_standins,fewest_active_slots,slots_at_start,seconds,model,hotrod_budget',
+    '0,deltanet,1.000000,40,0,4,96,96,0.4,"a, ""b""/c",off',
+    '1,qsa,0.500000,16,8,6,90,96,0.4,"a, ""b""/c",off',
+  ])
 })
 
 test('JSON is what the server sent, and the name is safe', () => {

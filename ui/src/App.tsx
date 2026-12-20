@@ -14,7 +14,7 @@ export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
   const { feed, connection, startRecording, stopRecording, discardRecording } =
     useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
-  const { init, ticks, firstSwapMB, recording } = feed
+  const { init, ticks, firstSwapMB, recording, reply } = feed
   const tick = ticks.at(-1)
 
   const changeServer = (typed: string) => {
@@ -36,7 +36,7 @@ export function App() {
       {init && tick ? (
         <>
           <MemoryPanel init={init} tick={tick} firstSwapMB={firstSwapMB ?? 0} />
-          <LayerHeatmap init={init} ticks={ticks} />
+          <LayerHeatmap init={init} ticks={ticks} reply={reply} />
           <section className="sparklines" aria-label="Last 60 readings">
             <Sparkline title="Writing speed" ticks={ticks}
               value={(t) => t.perf.tok_per_sec} format={(v) => `${fixed(v, 1)} tok/s`} />

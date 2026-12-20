@@ -1,6 +1,7 @@
 // A recording is every reading between Record and Stop, kept in this tab only,
 // and the files it can be saved as.
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+import { addReading, hitRate, noTotals, type LayerTotal } from './totals.ts'
 
 export interface Recording {
   init: TelemetryInit
@@ -81,6 +82,7 @@ export function readingsCSV(recording: Recording): string {
     kv_cache_gb: tick.memory.kv_cache_gb,
     swap_used_mb: tick.memory.swap_used_mb,
     pressure: tick.memory.pressure,
+    lookups: tick.layers.lookups && sum(tick.layers.lookups),
     ssd_misses: sum(tick.layers.ssd_misses),
     hotrod_standins: sum(tick.layers.hotrod_standins),
     active_slots: sum(tick.layers.active_slots),
@@ -105,6 +107,7 @@ export function layersCSV(recording: Recording): string {
       layer,
       layer_type: model.layer_types[layer],
       hit_rate: tick.layers.hit_rate[layer],
+      lookups: tick.layers.lookups?.[layer],
       ssd_misses: tick.layers.ssd_misses[layer],
       hotrod_standins: tick.layers.hotrod_standins[layer],
       active_slots: tick.layers.active_slots[layer],
@@ -113,6 +116,27 @@ export function layersCSV(recording: Recording): string {
       hotrod_budget: config.hotrod_budget ?? 'off',
     }))
   }))
+}
+
+export const layerTotals = ({ init, ticks }: Recording): LayerTotal[] =>
+  ticks.reduce(addReading, noTotals(init.model.num_layers))
+
+/** One row a layer, for the whole recording. */
+export function totalsCSV(recording: Recording): string {
+  const { model, config } = recording.init
+  return csv(layerTotals(recording).map((total, layer) => ({
+    layer,
+    layer_type: model.layer_types[layer],
+    hit_rate: hitRate(total)?.toFixed(6),
+    lookups: total.lookups,
+    ssd_misses: total.misses,
+    hotrod_standins: total.standIns,
+    fewest_active_slots: total.fewestSlots,
+    slots_at_start: config.slots_per_layer[layer],
+    seconds: seconds(recording),
+    model: model.name,
+    hotrod_budget: config.hotrod_budget ?? 'off',
+  })))
 }
 
 /** Everything, as the server sent it. */
