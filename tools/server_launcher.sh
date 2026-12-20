@@ -1481,14 +1481,20 @@ fi
 if [[ -n "$server_log" && -f "$server_log" ]]; then
   cat "$server_log"
 fi
+# The first model id in a /v1/models reply, or nothing when it names none (the
+# caller warns and falls back, so an empty answer must not end the script).
+advertised_model_id() {
+  printf '%s' "$1" \
+    | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]+"' \
+    | sed -E 's/.*"([^"]+)"$/\1/' | grep -v -- '-fast$' | head -1 || true
+}
+
 # The id the server actually advertises for this install. The catalog knows
 # it when it is available; otherwise ask the running server.
 if (( dynamic )); then
   MODEL="$MODEL_ID_LAUNCH"
 else
-  MODEL="$(printf '%s' "$models_json" \
-    | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]+"' \
-    | sed -E 's/.*"([^"]+)"$//' | grep -v -- '-fast$' | head -1)"
+  MODEL="$(advertised_model_id "$models_json")"
 fi
 if [[ -z "$MODEL" ]]; then
   echo "WARNING: could not read the model id from /v1/models" >&2

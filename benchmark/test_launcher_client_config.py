@@ -104,5 +104,30 @@ class MergeClientConfigTests(unittest.TestCase):
         self.assertIn("tinytitan", json.loads(self.file.read_text())["provider"])
 
 
+class AdvertisedModelTests(unittest.TestCase):
+    """The id read from /v1/models when the launcher has no catalog."""
+
+    def model(self, reply: str) -> str:
+        script = "set -euo pipefail\n" + function("advertised_model_id") + \
+            'MODEL="$(advertised_model_id "$1")"\nprintf "%s" "$MODEL"\n'
+        result = subprocess.run(["/bin/bash", "-c", script, "model", reply],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_the_first_id_is_read_and_fast_aliases_are_skipped(self) -> None:
+        reply = json.dumps({"object": "list", "data": [
+            {"id": "qwen4-35b-a3b-fast", "object": "model"},
+            {"id": "qwen4-35b-a3b-ud-q4_k_m", "object": "model"}, {"id": "other"}]})
+        self.assertEqual(self.model(reply), "qwen4-35b-a3b-ud-q4_k_m")
+        self.assertEqual(self.model(reply.replace('": "', '":"')), "qwen4-35b-a3b-ud-q4_k_m")
+
+    def test_a_reply_without_an_id_is_empty_rather_than_fatal(self) -> None:
+        self.assertEqual(self.model('{"data": []}'), "")
+
+    def test_the_launcher_holds_no_control_characters(self) -> None:
+        self.assertEqual(re.findall(r"[\x00-\x08\x0b-\x1f]", LAUNCHER), [])
+
+
 if __name__ == "__main__":
     unittest.main()
