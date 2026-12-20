@@ -85,9 +85,11 @@ export interface Feed {
   recording: Recording | null
   /** The latest reply's totals; null before the first. */
   reply: Reply | null
+  /** A reset stopped the reply: what is left of it is not counted. */
+  skipping: boolean
 }
 
-export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null }
+export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null, skipping: false }
 
 /** Another model has other layers, so its readings start over. */
 export function withInit(feed: Feed, init: TelemetryInit): Feed {
@@ -109,7 +111,8 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
     ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
     firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
     recording: feed.recording && recordTick(feed.recording, tick),
-    reply: feed.init && followReply(feed.reply, feed.init, tick, feed.ticks.at(-1)),
+    reply: feed.init && !feed.skipping ? followReply(feed.reply, feed.init, tick, feed.ticks.at(-1)) : null,
+    skipping: feed.skipping && tick.state !== 'idle',
   }
 }
 
@@ -117,14 +120,16 @@ export function withTick(feed: Feed, tick: TelemetryTick): Feed {
  * Clears what the page has gathered: the graphs, the last reply's figures and
  * the swap it compares with. The newest reading stays, as it is how things are
  * now, and so does a recording, which has its own Discard.
+ * `stopping` says that the reply being written is stopped with it.
  */
-export function withReset(feed: Feed): Feed {
+export function withReset(feed: Feed, stopping = false): Feed {
   const now = feed.ticks.at(-1)
   return {
     ...feed,
     ticks: now ? [now] : [],
     firstSwapMB: now?.memory.swap_used_mb ?? null,
-    reply: feed.init && feed.reply?.running
+    skipping: stopping && now !== undefined && now.state !== 'idle',
+    reply: feed.init && feed.reply?.running && !stopping
       ? { ...noReply(feed.init.model.num_layers), running: true, partial: true }
       : null,
   }

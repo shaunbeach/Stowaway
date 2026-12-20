@@ -89,6 +89,19 @@ test('a reset clears the page until the next message, and keeps a recording', ()
   assert.equal(withReset(emptyFeed).ticks.length, 0)
 })
 
+test('a reset that stops the reply leaves nothing of it behind', () => {
+  let feed = withInit(emptyFeed, init)
+  for (const reading of [tick('idle', [0, 0], [0, 0]), tick('decoding', [8, 8], [1, 0])]) feed = withTick(feed, reading)
+  feed = withReset(feed, true)
+  // The server needs a moment to stop, and its first idle reading has the rest.
+  for (const reading of [tick('decoding', [4, 4], [1, 0]), tick('idle', [2, 2], [1, 0]), tick('idle', [0, 0], [0, 0])]) {
+    feed = withTick(feed, reading)
+    assert.equal(feed.reply, null)
+  }
+  feed = withTick(feed, tick('prefill', [3, 3], [0, 0]))
+  assert.deepEqual([feed.reply!.layers[0]!.lookups, feed.reply!.partial], [3, false])
+})
+
 test('the averages of a reply stay when it is over, and run from its first token to its last', () => {
   const at = (ms: number, state: EngineState, context: number, prompt = 0): TelemetryTick =>
     ({ ...tick(state, [1, 1], [0, 0], { context_used: context, prompt_tok_per_sec: prompt }), ts_ms: ms })

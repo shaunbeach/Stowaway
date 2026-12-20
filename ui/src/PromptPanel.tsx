@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { memo, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from 'react'
 import { ask, emptyReply, type ChatReply } from './chat.ts'
 import { fixed, whole } from './format.ts'
 
@@ -6,8 +6,12 @@ import { fixed, whole } from './format.ts'
  * Sends one prompt to the server this page came from and shows the reply as it
  * is written. Memoized, as the page around it changes several times a second.
  */
-export const PromptPanel = memo(function PromptPanel({ model, elsewhere }: {
+export const PromptPanel = memo(function PromptPanel({ model, elsewhere, resets, writing }: {
   model: string
+  /** Counts the page's resets: each one stops and clears this box. */
+  resets: number
+  /** Set while a reply to this box is being written. */
+  writing: RefObject<boolean>
   /** The page shows another server, which only takes prompts from its own page. */
   elsewhere: boolean
 }) {
@@ -16,15 +20,25 @@ export const PromptPanel = memo(function PromptPanel({ model, elsewhere }: {
   const [reply, setReply] = useState<ChatReply | null>(null)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
+  useEffect(() => {
+    request.current?.abort()
+    request.current = null
+    setPrompt('')
+    setReply(null)
+  }, [resets])
 
   const running = reply !== null && reply.ended === null
+  useEffect(() => { writing.current = running }, [running, writing])
   const ready = !elsewhere && model !== '' && prompt.trim() !== ''
   const send = () => {
     if (running || !ready) return
     const abort = new AbortController()
     request.current = abort
     setReply(emptyReply)
-    void ask({ model, prompt, thinking, signal: abort.signal }, setReply)
+    void ask({ model, prompt, thinking, signal: abort.signal }, (now) => {
+      // A reset lets go of the request, whose last words must not come back.
+      if (request.current === abort) setReply(now)
+    })
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()

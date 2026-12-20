@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { LayerHeatmap } from './LayerHeatmap.tsx'
 import { MemoryPanel } from './MemoryPanel.tsx'
 import { PromptPanel } from './PromptPanel.tsx'
@@ -18,6 +18,12 @@ export function App() {
     useTelemetry(streamURL)
   const { init, ticks, firstSwapMB, recording, reply } = feed
   const tick = ticks.at(-1)
+  const [resets, setResets] = useState(0)
+  const writing = useRef(false)
+  const resetAll = () => {
+    reset(writing.current)
+    setResets((count) => count + 1)
+  }
 
   const changeServer = (typed: string) => {
     if (typed === '') localStorage.removeItem(SERVER_KEY)
@@ -31,8 +37,8 @@ export function App() {
         onServerChange={changeServer}>
         <RecordButton recording={recording} ready={init !== null && connection === 'connected'}
           onStart={startRecording} onStop={stopRecording} />
-        <button onClick={reset} disabled={!tick}
-          title="Clears the graphs, the layers' hit rates and the last reply's totals. A recording is kept.">
+        <button onClick={resetAll} disabled={!tick}
+          title="Clears the graphs, the layer map and the prompt box, and stops a reply to it. A recording is kept.">
           Reset
         </button>
       </StatusBar>
@@ -64,7 +70,7 @@ export function App() {
         </section>
       )}
       {/* Last: the readings are what the page is for, and a growing reply moves none of them. */}
-      <PromptPanel model={init?.model.name ?? ''}
+      <PromptPanel model={init?.model.name ?? ''} resets={resets} writing={writing}
         elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
     </main>
   )

@@ -21,7 +21,7 @@ export function useTelemetry(url: string): {
   startRecording: () => void
   stopRecording: () => void
   discardRecording: () => void
-  reset: () => void
+  reset: (stopping: boolean) => void
 } {
   const [feed, setFeed] = useState<Feed>(emptyFeed)
   const [connection, setConnection] = useState<Connection>('reconnecting')
@@ -89,7 +89,7 @@ export function useTelemetry(url: string): {
     stopRecording: () =>
       setFeed((feed) => ({ ...feed, recording: feed.recording && stopRecording(feed.recording) })),
     discardRecording: () => setFeed((feed) => ({ ...feed, recording: null })),
-    reset: () => setFeed(withReset),
+    reset: (stopping: boolean) => setFeed((feed) => withReset(feed, stopping)),
   }), [])
 
   return { feed, connection, ...actions }
