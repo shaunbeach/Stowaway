@@ -169,6 +169,12 @@ after a 3,700-token prompt on the internal SSD (30 November 2026):
 | GGUF UD-IQ4_XS | 0.130 | 16.4 |
 | MLX 4-bit | 0.657 | 19.6–20.0 |
 
+Unsloth's UD-Q4_K_XL (20 December 2026) scores 0.053 on the same text and
+writes 14.4 tok/s after a 1,800-token document at `--ram 11.2` (64 slots),
+15.9 with `--hotrod-budget 0.04`. Use `--ram 10.5` (48 slots) to keep long
+prompts from pushing other apps into swap. [gemma4.md](gemma4.md) has the
+full panel, the external-drive numbers and where a token's time goes.
+
 ### Qwen 3.6 35B-A3B
 
 Against the Q8_0 over 4 × 4,096 tokens, all at about 4-bit size or less:

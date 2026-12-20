@@ -28,6 +28,7 @@ what was measured at the time.
 | [qwen4.md](qwen4.md) | Qwen4 35B-A3B lab notebook: quality and speed of every setup, and the speed and memory work |
 | [plan-dflash.md](plan-dflash.md) | DFlash2 speculative decoding for Qwen4: built, experimental, off by default |
 | [inkling-2-mini.md](inkling-2-mini.md) | Inkling 2 Mini: what runs, how it was built, what it measures |
+| [gemma4.md](gemma4.md) | Gemma 4 26B-A4B: the UD-Q4_K_XL panel (memory, quality, speed on both drives, GPU profile) |
 | [inkling-dflash2.md](inkling-dflash2.md) | DFlash2 speculative decoding for Inkling 2 Mini: acceptance, the verify pass, why it was stopped |
 | [gguf-import-plan.md](gguf-import-plan.md) | The GGUF install route: formats, status and results |
 | [parity.md](parity.md) | Checking output against transformers and llama.cpp |
