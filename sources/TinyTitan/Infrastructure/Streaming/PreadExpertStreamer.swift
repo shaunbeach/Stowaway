@@ -70,6 +70,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// Whether this streamer's slots are elastic: mapped one by one, and
     /// retired and restored by `setRetiredSlots`. The switch by default.
     let elasticSlots: Bool
+    /// The layer's counters for `/v1/telemetry`; nil outside a loaded model.
+    private let telemetry: LayerTelemetry?
 
     /// Wire or release the slot memory. Decode wants it wired; prefill wants
     /// it released.
@@ -221,11 +223,13 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 eventCoordinator: ExpertIOEventCoordinator? = nil,
                 metalStagingPool: MetalExpertStagingPool? = nil,
                 metalIOService: MetalExpertIOService? = nil,
-                elasticSlots: Bool = PreadExpertStreamer.elasticSlotsEnabled) throws {
+                elasticSlots: Bool = PreadExpertStreamer.elasticSlotsEnabled,
+                telemetry: LayerTelemetry? = nil) throws {
         precondition(slotCount > 0, "slotCount must be positive")
         self.layout = layout
         self.slotCount = slotCount
         self.elasticSlots = elasticSlots
+        self.telemetry = telemetry
         self.cachePolicy = cachePolicy
         self.eventCoordinator = eventCoordinator
         self.metalStagingPool = metalStagingPool
@@ -459,6 +463,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }
         cacheLock.lock()
         defer { cacheLock.unlock() }
+        telemetry?.setActiveSlots(slotCount - retiredSlotCount)
         return retiredSlotCount
     }
 
@@ -752,6 +757,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         statisticsRequestedExperts &+= UInt64(experts.count)
         statisticsHits &+= UInt64(experts.count - misses.count)
         statisticsMisses &+= UInt64(misses.count)
+        telemetry?.noteLookups(hits: experts.count - misses.count, misses: misses.count)
         statisticsPeakLoadingSlots = max(
             statisticsPeakLoadingSlots,
             slotState.count(where: { $0 == .loading }))
@@ -1323,6 +1329,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      count: Int(layout.expertStride))
                     }
                 }
+                telemetry?.noteBytesRead(UInt64(offsets.count) * layout.expertStride)
                 operation.finish(.success(()))
             } catch {
                 operation.finish(.failure(error))
@@ -1428,6 +1435,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private func recordSuccessfulLoadsUnlocked(experts: [Int], elapsedNanos: UInt64) {
         guard !experts.isEmpty else { return }
         statisticsBytesRead &+= UInt64(experts.count) * layout.expertStride
+        telemetry?.noteBytesRead(UInt64(experts.count) * layout.expertStride)
         statisticsReadOperations &+= UInt64(experts.count)
         statisticsLoadBatches &+= 1
         statisticsTotalLoadNanos &+= elapsedNanos

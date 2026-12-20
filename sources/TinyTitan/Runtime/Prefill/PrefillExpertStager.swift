@@ -78,6 +78,8 @@ final class PrefillExpertStager {
     /// Each pool buffer's length: the model's largest routed-expert stride.
     private var bufferLength = 0
     private(set) var layer = -1
+    /// The layer's counters: a staged expert is an SSD read the cache never sees.
+    private var telemetry: LayerTelemetry?
     /// Per-prefill counts for the phase report.
     private(set) var stagedCount = 0
     private(set) var usedCount = 0
@@ -93,6 +95,7 @@ final class PrefillExpertStager {
         staged.removeAll(keepingCapacity: true)
         operations.removeAll(keepingCapacity: true)
         self.layer = layer
+        telemetry = model.telemetry.layers[layer]
         let chosen = Array(experts.prefix(capacity))
         guard !chosen.isEmpty else { return }
         stride = try model.routedExpertByteStride(layer: layer)
@@ -145,6 +148,7 @@ final class PrefillExpertStager {
                                                    size: UInt64(stride), layer: layer,
                                                    expert: expert)
             usedCount += 1
+            telemetry?.noteLookups(hits: 0, misses: 1)
         }
         return views
     }
@@ -167,6 +171,7 @@ final class PrefillExpertStager {
         buffers.removeAll()
         bufferLength = 0
         layer = -1
+        telemetry = nil
         stagedCount = 0
         usedCount = 0
     }

@@ -48,6 +48,8 @@ public struct Model {
     /// `ExpertSlotLayout`, never more in total than that count times the
     /// layer count.
     public let expertSlotCounts: [Int]
+    /// Per-layer expert traffic and the stores' sizes for `/v1/telemetry`.
+    public let telemetry: ModelTelemetry
     public let expertCachePolicy: ExpertCachePolicy
     public let integrityPolicy: ModelIntegrityPolicy
     public var modelID: String { manifest.modelID }
@@ -299,6 +301,8 @@ public struct Model {
                 base: slotCount, layers: packedExpertsLayout.numLayers,
                 maxPerLayer: packedExpertsLayout.expertsPerLayer)
         }
+        self.telemetry = Self.makeTelemetry(config: config, layout: packedExpertsLayout,
+                                            slotCounts: expertSlotCounts)
         self.expertCachePolicy = expertCachePolicy
         self.integrityPolicy = integrityPolicy
         self.residentWeights = residentWeights
@@ -1076,7 +1080,8 @@ public struct Model {
             cachePolicy: expertCachePolicy,
             eventCoordinator: expertIOEventCoordinator,
             metalStagingPool: metalStagingPool,
-            metalIOService: metalIOService)
+            metalIOService: metalIOService,
+            telemetry: telemetry.layers[L])
         if let slotResidency, let streamer = streamersBox.streamers[L] {
             streamer.attachResidencySet(slotResidency)
         }

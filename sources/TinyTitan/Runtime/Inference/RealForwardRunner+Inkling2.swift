@@ -583,7 +583,7 @@ extension RealForwardRunner {
             memset(sconvState.contents(), 0, 48 * 19968 * MemoryLayout<Float>.stride)
         }
         try kv?.reserve(tokens: position + 1, slot: slot)
-        adjustElasticExpertSlots()
+        noteStoresReserved()
         predictivePrefetch?.beginToken()
 
         // 1. Embedding lookup + embedNorm (asynchronous)

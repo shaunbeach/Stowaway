@@ -322,6 +322,7 @@ extension RealForwardRunner {
             ptr[i] = UInt32(plan.experts[i])
         }
         totalHotRodSubstitutions &+= UInt64(plan.substitutions)
+        model.telemetry.layers[L].noteStandIns(plan.substitutions)
     }
 
     private func ensurePassRows(_ n: Int) throws -> DFlashPassRows {
@@ -464,7 +465,7 @@ extension RealForwardRunner {
         model.setExpertCachePinned(true)
         try kv.reserve(tokens: p + N, slot: 0)
         try qsaIndexer?.reserve(tokens: p + N)
-        adjustElasticExpertSlots()
+        noteStoresReserved()
         let rows = try ensurePassRows(N)
         rows.passes += 1
         rows.rowsRun += N

@@ -61,10 +61,10 @@ extension RealForwardRunner {
     public var retiredExpertSlots: Int { elasticSlots?.retired ?? 0 }
 
     /// Matches the expert cache to the K/V the stores hold now. Called right
-    /// after every `reserve`, before anything for the new positions is
-    /// encoded: no plan is outstanding then, and the slots a finished step
-    /// still pins are skipped (and asked for again next step). Cheap when
-    /// nothing moved: two counters compared.
+    /// after every `reserve` (by `noteStoresReserved`), before anything for
+    /// the new positions is encoded: no plan is outstanding then, and the
+    /// slots a finished step still pins are skipped (and asked for again next
+    /// step). Cheap when nothing moved: two counters compared.
     func adjustElasticExpertSlots() {
         guard var state = elasticSlots, let kv else { return }
         let signature = (kv: kv.resizeCount, indexer: qsaIndexer?.reservedTokens ?? 0)

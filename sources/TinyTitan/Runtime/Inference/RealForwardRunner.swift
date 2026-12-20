@@ -559,6 +559,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
     }
     public internal(set) var totalHotRodSubstitutions: UInt64 = 0
+    /// The stores' resize counters when `noteStoresReserved` last published
+    /// their size.
+    var telemetryKVSignature: (kv: Int, indexer: Int) = (-1, -1)
     /// Stand-ins by the router rank of the pick they replaced (0 = top pick),
     /// for diagnostics; grows to top-k on the first stand-in.
     public internal(set) var hotRodSubstitutionsByRank: [UInt64] = []
