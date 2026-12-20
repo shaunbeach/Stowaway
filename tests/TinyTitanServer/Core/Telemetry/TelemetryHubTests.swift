@@ -191,6 +191,7 @@ struct TelemetryHTTPTests {
             let tick = try JSONDecoder().decode(TelemetryTick.self, from: event.data)
             #expect(tick.layers.activeSlots.count == opening.model.numLayers)
             #expect(tick.layers.hitRate.count == opening.model.numLayers)
+            #expect(tick.layers.lookups.count == opening.model.numLayers)
             #expect(tick.layers.ssdMisses.count == opening.model.numLayers)
             #expect(tick.layers.hotrodStandins.count == opening.model.numLayers)
         }

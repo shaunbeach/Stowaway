@@ -182,10 +182,12 @@ struct MockTelemetrySampler: TelemetrySampler {
                     + 0.002 * Double(retiredSlots)
                 standInShare = 0.22 + 0.16 * (1 - abs(Double(layer) - 19.5) / 19.5) + jitter(0.05)
             }
-            let misses = Int((lookups * missRate).rounded())
-            if lookups >= 1 {
-                hitRate[layer] = (1 - Double(misses) / lookups.rounded()).telemetryRounded(4)
+            let asked = Int(lookups.rounded())
+            let misses = min(asked, Int((lookups * missRate).rounded()))
+            if asked > 0 {
+                hitRate[layer] = (1 - Double(misses) / Double(asked)).telemetryRounded(4)
             }
+            layers.lookups.append(asked)
             layers.hitRate.append(hitRate[layer])
             layers.ssdMisses.append(misses)
             layers.hotrodStandins.append(Int((lookups * standInShare).rounded()))

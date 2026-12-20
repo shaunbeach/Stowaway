@@ -123,9 +123,11 @@ struct ExpertTrafficDeltas {
         for (index, now) in current.enumerated() {
             let before = previous[index]
             let misses = now.misses &- before.misses
-            if let rate = Self.rate(hits: now.hits &- before.hits, misses: misses) {
+            let hits = now.hits &- before.hits
+            if let rate = Self.rate(hits: hits, misses: misses) {
                 hitRate[index] = rate
             }
+            layers.lookups.append(Int(clamping: hits &+ misses))
             layers.activeSlots.append(now.activeSlots)
             layers.ssdMisses.append(Int(clamping: misses))
             layers.hotrodStandins.append(Int(clamping: now.standIns &- before.standIns))

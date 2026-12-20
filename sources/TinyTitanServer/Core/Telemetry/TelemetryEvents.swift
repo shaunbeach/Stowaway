@@ -119,12 +119,16 @@ struct TelemetryTick: Codable, Sendable, Equatable {
     struct Layers: Codable, Sendable, Equatable {
         var activeSlots: [Int] = []
         var hitRate: [Double] = []
+        /// What `hitRate` is a share of. With it ticks can be added up: the
+        /// rate over several is 1 - misses / lookups, each summed.
+        var lookups: [Int] = []
         var ssdMisses: [Int] = []
         var hotrodStandins: [Int] = []
 
         enum CodingKeys: String, CodingKey {
             case activeSlots = "active_slots"
             case hitRate = "hit_rate"
+            case lookups
             case ssdMisses = "ssd_misses"
             case hotrodStandins = "hotrod_standins"
         }

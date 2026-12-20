@@ -402,6 +402,7 @@ The forward pass always adds to its per-layer counters, which are relaxed atomic
 | `pinned_non_experts_gb` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `wired_gb` only, so the parts add up to less |
 | `pressure` | the kernel's level: normal, warning, critical |
 | `hit_rate` | since the last tick, HotRod stand-ins counted as hits; a layer without lookups keeps its last value |
+| `lookups` | experts asked for since the last tick, which `hit_rate` is a share of. Over several ticks the rate is 1 − misses ÷ lookups, each added up |
 | `ssd_misses` | lookups that needed an SSD read since the last tick, prefill staging included |
 | `hotrod_standins` | stand-ins since the last tick |
 
@@ -429,11 +430,14 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - It is served after every API route, and never under `/v1/`.
 - The address field in the header points the page at another Stowaway. It is
   kept in the browser; empty means the server the page came from.
-- **Record** keeps every reading until **Stop**, up to 50,000 of them, and then
-  saves them as a CSV with one row per reading (the model and its settings are
-  columns), a CSV with one row per layer, or JSON as the server sent it. A
-  recording lives in the browser tab until it is saved. It ends by itself if
-  another model or other settings are loaded.
+- The grid is live, so its counts are 0 while nothing is generated. "Each layer
+  over the last reply" under it adds up the whole reply and stays until the next
+  one. Requests that follow each other at once, as in a tool loop, count as one.
+- **Record** keeps every reading until **Stop**, up to 50,000 of them. It then
+  shows a summary and each layer's totals, and saves CSV files with one row per
+  layer, per reading, or per layer of every reading, or JSON as the server sent
+  it. A recording lives in the browser tab until it is saved. It ends by itself
+  if another model or other settings are loaded.
 - From another machine, forward the port over SSH and open
   `http://127.0.0.1:8081/` there: `ssh -N -L 8081:127.0.0.1:8081 <mac>`. The
   server has no authentication, and a proxy for the page would expose the whole

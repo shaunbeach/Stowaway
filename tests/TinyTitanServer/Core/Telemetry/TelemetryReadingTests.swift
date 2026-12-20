@@ -45,7 +45,7 @@ struct TelemetryReadingTests {
             == ["wired_gb", "pinned_non_experts_gb", "expert_cache_gb", "kv_cache_gb",
                 "swap_used_mb", "pressure"])
         #expect(Set(try #require(tick["layers"] as? [String: Any]).keys)
-            == ["active_slots", "hit_rate", "ssd_misses", "hotrod_standins"])
+            == ["active_slots", "hit_rate", "lookups", "ssd_misses", "hotrod_standins"])
     }
 
     @Test func countsAreSinceTheLastTick() {
@@ -53,6 +53,7 @@ struct TelemetryReadingTests {
         var (layers, read, total) = deltas.advance(
             to: [.init(hits: 109, misses: 101, standIns: 8, bytesRead: 1_500, activeSlots: 96)])
         #expect(layers.hitRate == [0.9])
+        #expect(layers.lookups == [10])
         #expect(layers.ssdMisses == [1])
         #expect(layers.hotrodStandins == [3])
         #expect(layers.activeSlots == [96])
@@ -61,6 +62,7 @@ struct TelemetryReadingTests {
         (layers, read, total) = deltas.advance(
             to: [.init(hits: 109, misses: 101, standIns: 8, bytesRead: 1_500, activeSlots: 93)])
         #expect(layers.hitRate == [0.9])
+        #expect(layers.lookups == [0])
         #expect(layers.ssdMisses == [0] && layers.hotrodStandins == [0])
         #expect(layers.activeSlots == [93])
         #expect(read == 0 && total == 1_500)
@@ -155,7 +157,7 @@ struct TelemetryReadingTests {
         #expect(slots.first == 96 && slots.min()! < 93)
         #expect(zip(slots, slots.dropFirst()).contains { $0 < $1 })
         #expect(ticks.allSatisfy { $0.layers.hitRate.allSatisfy((0...1).contains) })
-        #expect(ticks.allSatisfy { $0.layers.ssdMisses.allSatisfy { $0 >= 0 } })
+        #expect(ticks.allSatisfy { zip($0.layers.ssdMisses, $0.layers.lookups).allSatisfy { (0...$1).contains($0) } })
         #expect(ticks.allSatisfy { $0.layers.hotrodStandins.allSatisfy { $0 >= 0 } })
         #expect(run() == ticks)
     }
