@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { whole } from './format.ts'
 import {
-  highestCount, isShrunk, layersOf, level, METRICS, scaleOf, valueText,
+  highestCount, layersOf, level, METRICS, scaleOf, slotsGivenUp, valueText,
   type Layer, type Metric,
 } from './layers.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
@@ -18,13 +18,11 @@ export function LayerHeatmap({ init, ticks, reply }: {
 }) {
   const [metric, setMetric] = useState<Metric>('hit_rate')
   const [hovered, setHovered] = useState<{ index: number; x: number; y: number } | null>(null)
-  const layers = layersOf(init, ticks)
-  const most = highestCount(ticks, metric)
+  const layers = layersOf(init, ticks.at(-1), reply)
+  const most = highestCount(ticks, reply, metric)
   const types = [...new Set(layers.map((layer) => layer.type))]
-  const shrunk = layers.filter(isShrunk).length
-  // An idle server frees the model, and then has no layers to read.
-  const unloaded = ticks.at(-1)?.layers.active_slots.length === 0
-  const tipped = !unloaded && hovered && layers[hovered.index]
+  const shrunk = layers.filter((layer) => slotsGivenUp(layer) > 0).length
+  const tipped = hovered && layers[hovered.index]
 
   const show = (index: number, cell: HTMLElement) => {
     const box = cell.getBoundingClientRect()
@@ -52,28 +50,21 @@ export function LayerHeatmap({ init, ticks, reply }: {
         </ul>
       </div>
 
-      {unloaded ? (
-        <p className="unloaded">
-          Model unloaded to free its memory.
-          <span className="muted"> It loads again by itself with the next message.</span>
-        </p>
-      ) : (
-        <div className="grid" onPointerLeave={() => setHovered(null)}>
-          {layers.map((layer) => (
-            <div key={layer.index} tabIndex={0} role="img" aria-label={describe(layer)}
-              className={`cell level-${level(layer, metric, most)} ${TYPE_MARK[layer.type] ?? ''}`}
-              onPointerEnter={(event) => show(layer.index, event.currentTarget)}
-              onFocus={(event) => show(layer.index, event.currentTarget)}
-              onBlur={() => setHovered(null)}>
-              <span className="name">{layer.index} <em>{layer.type}</em></span>
-              <span className="value">{valueText(layer, metric)}</span>
-              {isShrunk(layer) && <span className="shrunk">▼{layer.fullSlots - layer.slots}</span>}
-            </div>
-          ))}
-        </div>
-      )}
+      <div className="grid" onPointerLeave={() => setHovered(null)}>
+        {layers.map((layer) => (
+          <div key={layer.index} tabIndex={0} role="img" aria-label={describe(layer)}
+            className={`cell level-${level(layer, metric, most)} ${TYPE_MARK[layer.type] ?? ''}`}
+            onPointerEnter={(event) => show(layer.index, event.currentTarget)}
+            onFocus={(event) => show(layer.index, event.currentTarget)}
+            onBlur={() => setHovered(null)}>
+            <span className="name">{layer.index} <em>{layer.type}</em></span>
+            <span className="value">{valueText(layer, metric)}</span>
+            {slotsGivenUp(layer) > 0 && <span className="shrunk">▼{slotsGivenUp(layer)}</span>}
+          </div>
+        ))}
+      </div>
 
-      {!unloaded && <Scale metric={metric} most={most} />}
+      <Scale metric={metric} most={most} reply={reply} />
 
       {tipped && (
         <div className={`tip ${hovered.y < 190 ? 'below' : ''}`} role="tooltip"
@@ -112,12 +103,17 @@ const describe = (layer: Layer) =>
   `Layer ${layer.index}, ${layer.type}: ` +
   METRICS.map(({ id, label }) => `${label} ${valueText(layer, id)}`).join(', ')
 
-function Scale({ metric, most }: { metric: Metric; most: number }) {
-  const note = {
-    hit_rate: 'of expert lookups since the last reading, stand-ins counted as hits',
-    ssd_misses: 'lookups that went to the SSD since the last reading',
-    hotrod_standins: 'experts HotRod replaced since the last reading',
-    active_slots: 'of the slots the layer started with',
+function Scale({ metric, most, reply }: { metric: Metric; most: number; reply: Reply | null }) {
+  const note = reply === null ? 'no reply yet: the next message fills the map' : reply.running ? {
+    hit_rate: 'live: of expert lookups since the last reading, stand-ins counted as hits',
+    ssd_misses: 'live: lookups that went to the SSD since the last reading',
+    hotrod_standins: 'live: experts HotRod replaced since the last reading',
+    active_slots: 'live: of the slots the layer started with',
+  }[metric] : {
+    hit_rate: 'average over the whole reply, stand-ins counted as hits',
+    ssd_misses: 'total of the whole reply: lookups that went to the SSD',
+    hotrod_standins: 'total of the whole reply: experts HotRod replaced',
+    active_slots: 'the fewest during the reply, of the slots the layer started with',
   }[metric]
   return (
     <p className="scale">

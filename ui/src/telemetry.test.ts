@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { highestCount, layersOf, level, scaleOf } from './layers.ts'
 import { emptyFeed, HISTORY_TICKS, telemetryURL, withInit, withTick } from './telemetry.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+import type { Reply } from './totals.ts'
 
 const init = (name: string, layers: number): TelemetryInit => ({
   schema_version: 1,
@@ -45,22 +46,42 @@ test('history is bounded, survives a reconnect and starts over with another mode
   assert.equal(withInit(feed, init('b', 2)).ticks.length, 0)
 })
 
-test('a layer nothing has asked yet has no hit rate, and one that only missed has 0', () => {
-  const ticks = [
-    tick(0, { hit_rate: [0, 0], ssd_misses: [0, 7] }),
-    tick(0, { hit_rate: [0, 0], ssd_misses: [0, 0], active_slots: [96, 90] }),
-  ]
-  const layers = layersOf(init('a', 2), ticks)
-  assert.deepEqual(layers.map((l) => l.hitRate), [null, 0])
-  assert.deepEqual(layers.map((l) => l.slots), [96, 90])
-  assert.deepEqual(layers.map((l) => level(l, 'hit_rate', 0)), [0, 1])
-  assert.deepEqual(layers.map((l) => level(l, 'active_slots', 0)), [6, 5])
-  assert.equal(highestCount(ticks, 'ssd_misses'), 7)
-  assert.equal(highestCount([...ticks, { ...ticks[1]!, state: 'decoding' }], 'ssd_misses'), 0)
+const reply = (running: boolean, totals: [number, number][]): Reply => ({
+  running, partial: false,
+  layers: totals.map(([lookups, misses]) => ({ lookups, misses, standIns: 3, fewestSlots: 80 })),
+})
+
+test('the map is live during a reply and shows all of it afterwards', () => {
+  // Layer 0 was not asked yet: the server still repeats the last reply's rate.
+  const now = tick(0, { hit_rate: [0.9, 0.75, 0], ssd_misses: [0, 2, 7], active_slots: [96, 90, 96] })
+  const live = layersOf(init('a', 3), now, reply(true, [[0, 0], [100, 4], [7, 7]]))
+  assert.deepEqual(live.map((l) => l.hitRate), [null, 0.75, 0])
+  assert.deepEqual(live.map((l) => [l.misses, l.slots]), [[0, 96], [2, 90], [7, 96]])
+  assert.deepEqual(live.map((l) => level(l, 'hit_rate', 0)), [0, 2, 1])
+  assert.deepEqual(live.map((l) => level(l, 'active_slots', 0)), [6, 5, 6])
+
+  // Idle, and then without the model in memory: the same, with no layers read.
+  const done = reply(false, [[0, 0], [100, 4], [7, 7]])
+  const after = layersOf(init('a', 3), now, done)
+  assert.deepEqual(after.map((l) => l.hitRate), [null, 0.96, 0])
+  assert.deepEqual(after.map((l) => [l.misses, l.standIns, l.slots]), [[0, 3, 80], [4, 3, 80], [7, 3, 80]])
+  assert.deepEqual(layersOf(init('a', 3), tick(0), done), after)
+
+  // Nothing to show: a map without figures, not zeros that look measured.
+  const [blank] = layersOf(init('a', 3), tick(0), null)
+  assert.deepEqual([blank!.hitRate, blank!.slots, level(blank!, 'active_slots', 0)], [null, null, 0])
+})
+
+test('the scale of the counts follows what the map shows', () => {
+  const ticks = [tick(0, { ssd_misses: [0, 7] }), tick(0, { ssd_misses: [1, 2] })]
+  assert.equal(highestCount(ticks, reply(true, [[9, 9], [9, 9]]), 'ssd_misses'), 7)
+  assert.equal(highestCount([...ticks, { ...ticks[1]!, state: 'decoding' }], reply(true, [[9, 9]]), 'ssd_misses'), 2)
+  assert.equal(highestCount(ticks, reply(false, [[400, 30], [400, 12]]), 'ssd_misses'), 30)
+  assert.equal(highestCount(ticks, null, 'ssd_misses'), 0)
 })
 
 test('counts use the whole scale, and the legend matches the colours', () => {
-  const [layer] = layersOf(init('a', 1), [tick(0, { ssd_misses: [12] })])
+  const [layer] = layersOf(init('a', 1), tick(0, { ssd_misses: [12], hotrod_standins: [0] }), reply(true, [[12, 12]]))
   assert.equal(level(layer!, 'ssd_misses', 12), 6)
   assert.equal(level(layer!, 'ssd_misses', 72), 1)
   assert.equal(level(layer!, 'hotrod_standins', 12), 0)

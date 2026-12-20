@@ -85,11 +85,9 @@ export interface Feed {
   recording: Recording | null
   /** The latest reply's totals; null before the first. */
   reply: Reply | null
-  /** Reset, and no layer asked for an expert since. */
-  cleared: boolean
 }
 
-export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null, cleared: false }
+export const emptyFeed: Feed = { init: null, ticks: [], firstSwapMB: null, recording: null, reply: null }
 
 /** Another model has other layers, so its readings start over. */
 export function withInit(feed: Feed, init: TelemetryInit): Feed {
@@ -106,20 +104,14 @@ export function withInit(feed: Feed, init: TelemetryInit): Feed {
 }
 
 export function withTick(feed: Feed, tick: TelemetryTick): Feed {
-  const cleared = feed.cleared && !(tick.layers.lookups ?? tick.layers.ssd_misses).some((n) => n > 0)
   return {
     ...feed,
-    cleared,
-    ticks: [...feed.ticks, cleared ? withoutRates(tick) : tick].slice(-HISTORY_TICKS),
+    ticks: [...feed.ticks, tick].slice(-HISTORY_TICKS),
     firstSwapMB: feed.firstSwapMB ?? tick.memory.swap_used_mb,
     recording: feed.recording && recordTick(feed.recording, tick),
     reply: feed.init && followReply(feed.reply, feed.init, tick, feed.ticks.length === 0),
   }
 }
-
-/** A layer keeps its last hit rate while idle, which a reset has to hide. */
-const withoutRates = (tick: TelemetryTick): TelemetryTick =>
-  ({ ...tick, layers: { ...tick.layers, hit_rate: tick.layers.hit_rate.map(() => 0) } })
 
 /**
  * Clears what the page has gathered: the graphs, the last reply's totals and
@@ -130,12 +122,11 @@ export function withReset(feed: Feed): Feed {
   const now = feed.ticks.at(-1)
   return {
     ...feed,
-    ticks: now ? [withoutRates(now)] : [],
+    ticks: now ? [now] : [],
     firstSwapMB: now?.memory.swap_used_mb ?? null,
     reply: feed.init && feed.reply?.running
       ? { layers: noTotals(feed.init.model.num_layers), running: true, partial: true }
       : null,
-    cleared: true,
   }
 }
 

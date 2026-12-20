@@ -1,5 +1,6 @@
 import { percent, whole } from './format.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+import { hitRate, type Reply } from './totals.ts'
 
 export type Metric = 'hit_rate' | 'ssd_misses' | 'hotrod_standins' | 'active_slots'
 
@@ -13,42 +14,58 @@ export const METRICS: { id: Metric; label: string }[] = [
 export interface Layer {
   index: number
   type: string
-  /** Null until the layer has been asked for an expert. */
+  /** Null until the reply has asked the layer for an expert. */
   hitRate: number | null
   misses: number
   standIns: number
-  slots: number
+  /** Null without a model in memory and a reply to show. */
+  slots: number | null
   fullSlots: number
 }
 
-/** Every layer's newest reading. `ticks` is the recent history, oldest first. */
-export function layersOf(init: TelemetryInit, ticks: TelemetryTick[]): Layer[] {
-  const now = ticks.at(-1)?.layers
+/**
+ * What the map shows of each layer: the newest reading while a reply is being
+ * worked on, and the whole reply after it. That stays, also without the model
+ * in memory, until the next reply or a reset.
+ */
+export function layersOf(init: TelemetryInit, tick: TelemetryTick | undefined, reply: Reply | null): Layer[] {
   return Array.from({ length: init.model.num_layers }, (_, index) => {
-    const fullSlots = init.config.slots_per_layer[index] ?? 0
-    const used = ticks.some(
-      ({ layers }) => (layers.hit_rate[index] ?? 0) > 0 || (layers.ssd_misses[index] ?? 0) > 0,
-    )
-    return {
+    const total = reply?.layers[index]
+    const layer = {
       index,
       type: init.model.layer_types[index] ?? 'moe',
-      hitRate: used ? (now?.hit_rate[index] ?? null) : null,
-      misses: now?.ssd_misses[index] ?? 0,
-      standIns: now?.hotrod_standins[index] ?? 0,
-      slots: now?.active_slots[index] ?? fullSlots,
-      fullSlots,
+      fullSlots: init.config.slots_per_layer[index] ?? 0,
+    }
+    const slots = tick?.layers.active_slots[index] ?? null
+    if (!reply?.running) {
+      return {
+        ...layer,
+        hitRate: total ? hitRate(total) : null,
+        misses: total?.misses ?? 0,
+        standIns: total?.standIns ?? 0,
+        slots: total?.fewestSlots ?? slots,
+      }
+    }
+    // The server repeats the last reply's rate until this one asks the layer.
+    const asked = total !== undefined && (total.lookups > 0 || total.misses > 0)
+    return {
+      ...layer,
+      hitRate: asked ? (tick?.layers.hit_rate[index] ?? null) : null,
+      misses: tick?.layers.ssd_misses[index] ?? 0,
+      standIns: tick?.layers.hotrod_standins[index] ?? 0,
+      slots,
     }
   })
 }
 
-export const isShrunk = (layer: Layer) => layer.slots < layer.fullSlots
+export const slotsGivenUp = ({ slots, fullSlots }: Layer) => slots === null ? 0 : Math.max(0, fullSlots - slots)
 
 export function valueText(layer: Layer, metric: Metric): string {
   switch (metric) {
     case 'hit_rate': return layer.hitRate === null ? '–' : percent(layer.hitRate)
     case 'ssd_misses': return whole(layer.misses)
     case 'hotrod_standins': return whole(layer.standIns)
-    case 'active_slots': return whole(layer.slots)
+    case 'active_slots': return layer.slots === null ? '–' : whole(layer.slots)
   }
 }
 
@@ -69,7 +86,7 @@ export function level(layer: Layer, metric: Metric, most: number): number {
   switch (metric) {
     case 'hit_rate': return layer.hitRate === null ? 0 : step(layer.hitRate, HIT_RATE_STEPS)
     case 'active_slots':
-      return layer.fullSlots === 0 ? 0 : step(layer.slots / layer.fullSlots, SLOT_STEPS)
+      return layer.slots === null || layer.fullSlots === 0 ? 0 : step(layer.slots / layer.fullSlots, SLOT_STEPS)
     default: {
       const count = metric === 'ssd_misses' ? layer.misses : layer.standIns
       return count === 0 || most === 0 ? 0 : Math.min(LEVELS, Math.ceil((count / most) * LEVELS))
@@ -78,12 +95,16 @@ export function level(layer: Layer, metric: Metric, most: number): number {
 }
 
 /**
- * The highest count in the recent readings of the state the engine is in now:
- * reading a prompt misses far more than writing does, and would leave every
- * layer dark for the rest of the reply.
+ * The count the darkest-to-brightest scale ends at. After a reply it is the
+ * highest layer's. During one it is the highest of the recent readings in the
+ * state the engine is in now: reading a prompt misses far more than writing
+ * does, and would leave every layer dark for the rest of the reply.
  */
-export function highestCount(ticks: TelemetryTick[], metric: Metric): number {
+export function highestCount(ticks: TelemetryTick[], reply: Reply | null, metric: Metric): number {
   if (metric !== 'ssd_misses' && metric !== 'hotrod_standins') return 0
+  if (!reply?.running) {
+    return Math.max(0, ...(reply?.layers ?? []).map((total) => metric === 'ssd_misses' ? total.misses : total.standIns))
+  }
   const state = ticks.at(-1)?.state
   return ticks.filter((tick) => tick.state === state).reduce((most, tick) => Math.max(most, ...tick.layers[metric]), 0)
 }

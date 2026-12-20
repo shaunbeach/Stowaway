@@ -75,12 +75,12 @@ test('a reset clears the page until the next message, and keeps a recording', ()
   assert.equal(feed.reply, null)
   assert.equal(feed.firstSwapMB, 70)
   assert.equal(feed.ticks.length, 2)
-  assert.deepEqual(layersOf(init, feed.ticks).map((l) => l.hitRate), [null, null])
+  assert.deepEqual(layersOf(init, feed.ticks.at(-1), feed.reply).map((l) => l.hitRate), [null, null])
   assert.equal(feed.recording!.ticks.length, 3)
   assert.deepEqual(feed.recording!.ticks.at(-1)!.layers.hit_rate, [0.9, 0.8])
 
   feed = withTick(feed, { ...tick('decoding', [4, 4], [1, 0]), layers: { ...idle().layers, lookups: [4, 4] } })
-  assert.deepEqual(layersOf(init, feed.ticks).map((l) => l.hitRate), [0.9, 0.8])
+  assert.deepEqual(layersOf(init, feed.ticks.at(-1), feed.reply).map((l) => l.hitRate), [0.9, 0.8])
   assert.equal(feed.reply!.partial, false)
 
   // In the middle of a reply the totals start again, and say so.

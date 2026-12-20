@@ -48,12 +48,19 @@ export function StatusBar({ init, tick, connection, server, onServerChange, chil
 
 function Readings({ init, tick }: { init: TelemetryInit; tick: TelemetryTick }) {
   const { perf, state } = tick
+  // An idle server frees the model, and then has no layers to read.
+  const unloaded = state === 'idle' && init.model.num_layers > 0 && tick.layers.active_slots.length === 0
   const context = init.config.max_context > 0 ? perf.context_used / init.config.max_context : 0
   return (
     <dl className="readings">
       <div className="state-cell">
         <dt>State</dt>
-        <dd><span className={`state ${state}`}>{state}</span></dd>
+        <dd>
+          <span className={`state ${state}`}
+            title={unloaded ? 'The model was unloaded to free its memory. The next message loads it again.' : undefined}>
+            {unloaded ? 'unloaded' : state}
+          </span>
+        </dd>
       </div>
       <Reading label="tok/s" value={fixed(perf.tok_per_sec, 1)} quiet={perf.tok_per_sec === 0} />
       <Reading label="Prompt tok/s" value={fixed(perf.prompt_tok_per_sec, 1)}

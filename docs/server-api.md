@@ -430,11 +430,14 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - It is served after every API route, and never under `/v1/`.
 - The address field in the header points the page at another Stowaway. It is
   kept in the browser; empty means the server the page came from.
-- The grid is live, so its counts are 0 while nothing is generated. "Each layer
-  over the last reply" under it adds up the whole reply and stays until the next
-  one. Requests that follow each other at once, as in a tool loop, count as one.
-- **Reset** clears what the page has gathered: the graphs, the hit rates, the
-  last reply's totals and the swap it compares with. The server's own figures
+- The layer map is live during a reply. After it the map shows the whole reply:
+  each layer's average hit rate, its total misses and stand-ins, and its fewest
+  slots. That stays, also once the model is unloaded, until the next request or
+  a reset. A client's tool loop sends a request per step, so the map is then of
+  the last step (steps with no idle reading between them count as one). "Each
+  layer over the last reply" has the same figures as a table.
+- **Reset** clears what the page has gathered: the graphs, the layer
+  map, the last reply's totals and the swap it compares with. The server's own figures
   (context, SSD total since load, memory) and a recording stay.
 - **Record** keeps every reading until **Stop**, up to 50,000 of them. It then
   shows a summary and each layer's totals, and saves CSV files with one row per
