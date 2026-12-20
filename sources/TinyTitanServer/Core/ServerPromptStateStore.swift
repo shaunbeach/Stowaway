@@ -127,6 +127,7 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }
         guard let root = configuration.diskDirectory,
               configuration.diskLimitBytes > 0 else { return [] }
+        reclaimInterruptedWrites(in: root)
         let keys: Set<URLResourceKey> = [
             .isDirectoryKey,
             .isSymbolicLinkKey,
@@ -192,6 +193,38 @@ final class ServerPromptStateStore: @unchecked Sendable {
                       entry.domain == domain else { return nil }
                 return entry
             }
+        }
+    }
+
+    /// How long a write's temporary directory may sit before it counts as left
+    /// behind. Far longer than any write, because another server can be using
+    /// this folder and its running write must not be taken for a dead one.
+    private static let interruptedWriteAge: TimeInterval = 3_600
+
+    /// Cleans up after a server that stopped in the middle of `writeDisk`: a
+    /// half-written `.tmp-` directory is deleted, and a `.bak-` one, the
+    /// earlier snapshot moved aside for the swap, goes back when its
+    /// replacement never arrived. Neither is listed as an entry, so without
+    /// this they stay for good, outside the disk limit.
+    func reclaimInterruptedWrites(in root: URL,
+                                  olderThan age: TimeInterval = interruptedWriteAge) {
+        // Moving a directory changes its attributes, not its contents' date.
+        let key = URLResourceKey.attributeModificationDateKey
+        guard let children = try? fileManager.contentsOfDirectory(
+            at: root, includingPropertiesForKeys: [key]) else { return }
+        let cutoff = Date().addingTimeInterval(-age)
+        for directory in children {
+            let name = directory.lastPathComponent
+            let isBackup = name.hasPrefix(".bak-")
+            guard isBackup || name.hasPrefix(".tmp-"),
+                  let id = UUID(uuidString: String(name.dropFirst(5).prefix(36))),
+                  let changed = try? directory.resourceValues(forKeys: [key])
+                    .attributeModificationDate,
+                  changed <= cutoff else { continue }
+            let final = root.appendingPathComponent(id.uuidString.lowercased())
+            if isBackup, !fileManager.fileExists(atPath: final.path),
+               (try? fileManager.moveItem(at: directory, to: final)) != nil { continue }
+            try? fileManager.removeItem(at: directory)
         }
     }
 

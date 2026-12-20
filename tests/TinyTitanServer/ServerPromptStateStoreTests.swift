@@ -226,6 +226,43 @@ struct ServerPromptStateStoreTests {
             atPath: payload.deletingLastPathComponent().path))
     }
 
+    /// What a server killed in the middle of a write leaves behind: a partial
+    /// `.tmp-` directory goes, and a snapshot moved aside (`.bak-`) comes back
+    /// when its replacement never arrived. Fresh ones are left alone, since
+    /// another server may be writing them.
+    @Test func interruptedWritesAreReclaimed() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configuration = ServerPromptCacheStorageConfiguration(
+            memoryLimitBytes: 0, diskDirectory: root, diskLimitBytes: 1_024)
+        let orphaned = makeEntry(tokens: [1, 2])
+        let replaced = makeEntry(tokens: [3, 4])
+        let writer = try ServerPromptStateStore(configuration: configuration)
+        for entry in [orphaned, replaced] {
+            _ = await writer.save(entry: entry, snapshot: makeSnapshot(
+                position: 2, payload: Data([1, 2, 3, 4, 5, 6, 7])))
+        }
+        func id(_ entry: ServerPromptCacheEntry) -> String { entry.id.uuidString.lowercased() }
+        func leftover(_ prefix: String, _ entry: ServerPromptCacheEntry) -> URL {
+            root.appendingPathComponent("\(prefix)-\(id(entry))-\(UUID().uuidString.lowercased())")
+        }
+        let manager = FileManager.default
+        try manager.moveItem(at: root.appendingPathComponent(id(orphaned)), to: leftover(".bak", orphaned))
+        try manager.createDirectory(at: leftover(".bak", replaced), withIntermediateDirectories: false)
+        try manager.createDirectory(at: leftover(".tmp", replaced), withIntermediateDirectories: false)
+        let unrelated = root.appendingPathComponent(".tmp-notes")
+        try manager.createDirectory(at: unrelated, withIntermediateDirectories: false)
+
+        let reader = try ServerPromptStateStore(configuration: configuration)
+        #expect(reader.loadEntries(domain: domain) == [replaced])
+        #expect(try manager.contentsOfDirectory(atPath: root.path).count == 5)
+
+        reader.reclaimInterruptedWrites(in: root, olderThan: -60)
+        #expect(Set(reader.loadEntries(domain: domain).map(\.id)) == [orphaned.id, replaced.id])
+        #expect(Set(try manager.contentsOfDirectory(atPath: root.path))
+            == [id(orphaned), id(replaced), ".tmp-notes"])
+    }
+
     private func makeEntry(tokens: [Int32]) -> ServerPromptCacheEntry {
         ServerPromptCacheEntry(
             id: UUID(),
