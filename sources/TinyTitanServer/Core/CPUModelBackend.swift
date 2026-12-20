@@ -177,8 +177,9 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
             topK: configuration.topK ?? 0,
             minP: configuration.minP,
             // Deterministic unless the request asks for variety, so the same
-            // prompt gives the same answer and a regression is visible.
-            seed: configuration.temperature > 0 ? nil : 0)
+            // prompt gives the same answer and a regression is visible. A
+            // request that asks for variety can still name its seed.
+            seed: configuration.temperature > 0 ? configuration.seed : 0)
         let generator = sampler.makeGenerator()
 
         model.reset()

@@ -409,15 +409,10 @@ public struct AffineSnapshot: Sendable {
 
     /// Touch a byte per page so the mapping is resident. Returns the bytes.
     private static func faultIn(_ weights: ResidentWeights) -> Int {
-        var touched = 0
+        // `madvise(WILLNEED)` is not exposed here and this is a load-time
+        // cost paid once.
         weights.data.withUnsafeBytes { raw in
-            // `madvise(WILLNEED)` is not exposed here and this is a load-time
-            // cost paid once.
-            var offset = 0
-            while offset < raw.count {
-                touched &+= Int(raw[offset])
-                offset += 4096
-            }
+            if let base = raw.baseAddress { PageResidency.faultIn(base, count: raw.count) }
         }
         return weights.data.count
     }

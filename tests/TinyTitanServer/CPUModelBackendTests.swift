@@ -182,6 +182,29 @@ import Testing
         return (completion, sink.all, spoken)
     }
 
+    /// A client that names a seed gets the same sampled answer again. The
+    /// seed used to be dropped, and every sampled request drew its own.
+    @Test func aClientSeedRepeatsASampledAnswer() async throws {
+        let (backend, directory, _) = try await scriptedBackend(thinking: .off)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Two candidates a step, so a run's length is how often it stayed put.
+        func lengths() async throws -> [Int] {
+            var lengths: [Int] = []
+            for seed in UInt64(1)...8 {
+                let sampled = GenerationConfig(maxNewTokens: 32, temperature: 50, topK: 2, seed: seed)
+                let request = ValidatedChatRequest(
+                    messages: [GFTokenizer.Message(role: .user, content: "hi")],
+                    tools: [], stream: true, includeUsage: false,
+                    generationConfig: sampled, maximumCompletionTokens: 32)
+                lengths.append(try await backend.generate(request) { _ in }.usage.completionTokens)
+            }
+            return lengths
+        }
+        let first = try await lengths()
+        #expect(try await lengths() == first)
+        #expect(Set(first).count > 1, "small seeds must not all draw alike: \(first)")
+    }
+
     /// A client stop string that ends the answer is named on the completion,
     /// as the GPU path names it, so a Messages client is told `stop_sequence`
     /// and which one. The CPU path used to end the turn and forget which.

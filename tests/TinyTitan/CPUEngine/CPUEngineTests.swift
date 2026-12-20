@@ -761,6 +761,29 @@ import Testing
         #expect(draw() == draw())
     }
 
+    /// The first draw already depends on the seed, small seeds included.
+    @Test func smallSeedsSpreadTheFirstDraw() {
+        let logits = [Float](repeating: 0, count: 100)
+        let firsts = (UInt64(0)..<50).map { seed in
+            let sampler = CPUSampler(temperature: 1, seed: seed)
+            return sampler.pick(logits, using: sampler.makeGenerator())
+        }
+        #expect(Set(firsts).count > 25, "\(firsts)")
+    }
+
+    /// Faulting a mapping in reads one byte of each page, the last, partial
+    /// page included. The sum proves the reads happened.
+    @Test func faultingInReadsEveryPage() {
+        let page = Int(getpagesize())
+        let bytes = [UInt8](unsafeUninitializedCapacity: 3 * page + 1) { buffer, count in
+            buffer.initialize(repeating: 0)
+            for index in 0..<4 { buffer[index * page] = UInt8(index + 1) }
+            count = 3 * page + 1
+        }
+        let sum = bytes.withUnsafeBytes { PageResidency.faultIn($0.baseAddress!, count: $0.count) }
+        #expect(sum == 1 + 2 + 3 + 4)
+    }
+
     /// Top-p trims by mass. With almost all of it on one token, a small p
     /// leaves only that token.
     @Test func topPKeepsOnlyTheMass() {
