@@ -439,6 +439,10 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 - **Reset** clears what the page has gathered: the graphs, the layer
   map, the last reply's totals and the swap it compares with. The server's own figures
   (context, SSD total since load, memory) and a recording stay.
+- The prompt box sends one prompt to the server the page came from and shows the
+  reply as it is written. Each prompt starts a new conversation, with no tools
+  and no system message. **Stop**, or closing the page, ends the generation.
+  With **Thinking** off the request asks for none; on, the server's level applies.
 - **Record** keeps every reading until **Stop**, up to 50,000 of them. It then
   shows a summary and each layer's totals, and saves CSV files with one row per
   layer, per reading, or per layer of every reading, or JSON as the server sent

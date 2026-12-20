@@ -25,7 +25,7 @@ h1 { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 h2, dt { font-size: 11px; font-weight: 500; color: var(--ink-2); }
 ul { list-style: none; }
 b { font-weight: 600; color: var(--ink); }
-button, input { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; }
+button, input, textarea { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 4px; padding: 3px 8px; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .muted { color: var(--ink-2); }
@@ -34,7 +34,7 @@ button { cursor: pointer; }
 .empty p + p { margin-top: 6px; }
 
 /* Readings that are no longer live are dimmed, never removed. */
-.stale .readings, .stale .panel:not(.empty, .recording) { opacity: 0.45; }
+.stale .readings, .stale .panel:not(.empty, .recording, .prompt) { opacity: 0.45; }
 
 /* Status bar */
 .identity { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
@@ -69,7 +69,19 @@ button:disabled { opacity: 0.5; cursor: default; }
 .saves { display: flex; flex-wrap: wrap; gap: 8px; }
 .saves button { padding: 7px 14px; border-color: #4a5157; background: var(--raised); }
 .saves button:hover { background: var(--line); }
-.recording .plain { border-color: transparent; color: var(--ink-2); }
+.prompt { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.prompt form { display: flex; gap: 10px; }
+.prompt textarea { flex: 1; min-width: 0; resize: vertical; min-height: 52px; padding: 8px 10px; }
+.prompt ::placeholder { color: var(--ink-2); opacity: 1; }
+.send { display: grid; gap: 4px; align-content: start; }
+.send .go { padding: 5px 18px; background: #2370cd; border-color: #2370cd; color: #fff; }
+.send label { display: flex; align-items: center; gap: 5px; color: var(--ink-2); }
+.answer { max-height: 220px; overflow: auto; padding: 8px 10px; border-left: 3px solid var(--line); }
+.answer p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer p + p { margin-top: 10px; }
+.answer .thinking { color: var(--ink-2); }
+.answer-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.prompt .plain, .recording .plain { border-color: transparent; color: var(--ink-2); }
 
 /* Memory */
 .memory { display: grid; grid-template-columns: 1fr minmax(24ch, auto) minmax(18ch, auto); gap: 14px 22px; }

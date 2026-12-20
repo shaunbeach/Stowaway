@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { LayerHeatmap } from './LayerHeatmap.tsx'
 import { MemoryPanel } from './MemoryPanel.tsx'
+import { PromptPanel } from './PromptPanel.tsx'
 import { RecordButton, RecordingPanel } from './Recorder.tsx'
 import { Sparkline } from './Sparkline.tsx'
 import { StatusBar } from './StatusBar.tsx'
@@ -12,8 +13,9 @@ const SERVER_KEY = 'stowaway.server'
 
 export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
+  const streamURL = telemetryURL(server) ?? '/v1/telemetry'
   const { feed, connection, startRecording, stopRecording, discardRecording, reset } =
-    useTelemetry(telemetryURL(server) ?? '/v1/telemetry')
+    useTelemetry(streamURL)
   const { init, ticks, firstSwapMB, recording, reply } = feed
   const tick = ticks.at(-1)
 
@@ -34,6 +36,7 @@ export function App() {
           Reset
         </button>
       </StatusBar>
+      <PromptPanel model={init?.model.name ?? ''} elsewhere={new URL(streamURL, location.href).origin !== location.origin} />
       {recording && !recording.running && (
         <RecordingPanel key={recording.ticks[0]?.ts_ms} recording={recording} onDiscard={discardRecording} />
       )}
