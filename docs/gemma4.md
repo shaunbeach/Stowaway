@@ -10,7 +10,7 @@ work (the November GGUF import and its first measurements) is in
 Unsloth's `gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf` (17.0 GB, commit `c099eb48`),
 installed with `tools/add_model.sh --gguf-file` as
 `gemma-4-26b-a4b-it-ud-q4_k_xl` (15.8 GB: experts Q4_K gate/up with Q5_1
-down, Q5_K/Q8_0 in the last layer; residents 8-bit; 3.4 MB an expert). It
+down, Q5_K/Q8_0 in the last layer; residents 8-bit; 3.7 MB a typical expert, 4.8 MB in the last layer). It
 takes the tuned Gemma profile row (prefetch 1, wired cache). The vision
 projector is not needed: Gemma reads images through its turbo-fieldfare
 vision pack. Build: commit `10bbbb0c` (`dashboard-with-audit-fixes`, which is
