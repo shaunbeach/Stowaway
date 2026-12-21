@@ -20,9 +20,15 @@ A bigger expert cache means fewer SSD reads and faster writing. A conversation
 longer than planned grows past the target, and the server logs
 `ram over target`. `GET /metrics` shows each part under `memory`.
 
-For Inkling 2 Mini, the target buys this many cached experts a layer: 16 at
-`--ram 7`, 24 at 7.5, 40 at 9 and 48 at 10. Measured at 24: 6.2 GB of memory at
-5,000 tokens, 6.8 GB at 18,000 and 7.3 GB at 35,000.
+Cached experts a layer each target buys, text only (21 December 2026):
+
+| `--ram` | 7 | 8 | 9 | 10 | 11 | 11.2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Qwen4 35B-A3B, UD-Q4_K_M | | 48 | | 72 | | 96 (no RAM prompt cache) |
+| Swift Inkling 2 Mini | 32 | 40 | 48 | 48 | 72 | |
+
+A vision encoder takes about 0.8 GB of that. The first line of the server's log
+says what it planned (`slots=`).
 
 ## Small Macs
 
@@ -30,13 +36,14 @@ Each model has a minimum: its weights, runtime and scratch, plus the smallest
 cache that holds one token's experts. The server refuses a target below it and
 names the number.
 
-| Model | Minimum |
+| Model | Minimum, text only |
 |---|---:|
 | LFM2.5 8B-A1B | 1.9 GB |
-| Ornith 1.5 35B-A3B | 2.6 GB (3.5 GB with its vision encoder) |
-| Gemma 4 26B-A4B | 2.9 GB |
-| Inkling 2 Mini | 3.5 GB |
-| Qwen3.8-Flash-Next 125B-A6B | 6.2 GB |
+| Ornith 1.5 35B-A3B, 4-bit | 2.4 GB |
+| Gemma 4 26B-A4B | 2.9 GB (MLX 4-bit), 4.1 GB (UD-Q4_K_XL) |
+| Inkling 2 Mini, NVFP4 | 3.0 GB |
+| Qwen4 35B-A3B | 3.8 GB |
+| Qwen3.8-Flash-Next 125B-A6B | 6.2 GB (November 2026) |
 
 Just above the minimum, the server first gives up the prompt cache's RAM tier
 (snapshots still go to disk), then reads prompts in chunks of 1,024 tokens, then
