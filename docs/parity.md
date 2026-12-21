@@ -56,6 +56,7 @@ Inside a chat turn the two agree:
 | Install (same GGUF both sides) | Positions | Same top token | Top-10 KL mean / median / p99 |
 |---|---|---|---|
 | Gemma 4 26B-A4B UD-IQ4_XS | 604 | 99.01% | 0.0021 / 0.0000 / 0.035 |
+| Gemma 4 26B-A4B UD-Q4_K_XL (20 December) | 606 | 98.84% | 0.0019 / 0.0000 / 0.028 |
 | Qwen4 35B-A3B UD-Q4_K_M | 593 | 97.64% | 0.0189 / 0.0001 / 0.374 |
 
 The six disagreements are at llama.cpp margins of 0.05-0.25 nats. Results and
