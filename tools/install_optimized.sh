@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds Stowaway and installs every program it ships -- TinyTitanServer,
 # TinyTitanCLI, TinyTitanRepack, TinyTitanBench -- with their resource bundles
-# into ~/.tinytitan/bin, where the `tinytitan` command and the model tools look
+# into ~/.tinytitan/bin, where the `stowaway` command and the model tools look
 # for them. The server compiles its GPU code at start-up from
 # TinyTitan_TinyTitan.bundle, so the bundles are installed with the binaries;
 # copying only a binary would keep the old, slow GPU code.
@@ -39,8 +39,11 @@ done
 for bundle in "$built"/*.bundle; do
   name=$(basename "$bundle")
   case "$name" in *Tests.bundle) continue ;; esac
+  # Copied beside the old one first: a full disk then leaves that one in place.
+  rm -rf "$bin/.$name.new"
+  cp -R "$bundle" "$bin/.$name.new"
   rm -rf "$bin/$name"
-  cp -R "$bundle" "$bin/$name"
+  mv "$bin/.$name.new" "$bin/$name"
 done
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 git diff --quiet HEAD -- 2>/dev/null || commit="$commit + uncommitted changes"

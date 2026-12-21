@@ -470,9 +470,13 @@ looks_like_gguf() {
   r="${r%%\?*}"; r="${r%%/tree/*}"
   [[ "$r" == *-gguf || "$r" == *.gguf ]]
 }
+# The token goes to curl through a file descriptor: on its command line, every
+# process on this Mac could read it for as long as a download takes.
+hf_auth() {
+  [[ -z "${HF_TOKEN:-}" ]] || printf 'header = "Authorization: Bearer %s"\n' "$HF_TOKEN"
+}
 hf_api() {
-  curl -sfL --connect-timeout 15 -H "User-Agent: stowaway-add-model" \
-    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} "$@"
+  curl -sfL --connect-timeout 15 -H "User-Agent: stowaway-add-model" -K <(hf_auth) "$@"
 }
 # A resumable download: curl's progress bar for a person, quiet for an app.
 # For an app (--progress json) the bar is a `download` event every two
@@ -480,13 +484,13 @@ hf_api() {
 hf_download() {  # <url> <destination> [<expected bytes> <part> <parts>]
   if (( ! JSON )); then
     curl -fL -C - --retry 5 --retry-delay 5 -# -H "User-Agent: stowaway-add-model" \
-      ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1"
+      -K <(hf_auth) -o "$2" "$1"
     return
   fi
   local fields
   fields="$(jstr file "$(basename "$2")")$(jraw total_bytes "${3:-0}")$(jraw part "${4:-1}")$(jraw parts "${5:-1}")"
   curl -fL -C - --retry 5 --retry-delay 5 -sS -H "User-Agent: stowaway-add-model" \
-    ${HF_TOKEN:+-H "Authorization: Bearer $HF_TOKEN"} -o "$2" "$1" &
+    -K <(hf_auth) -o "$2" "$1" &
   local pid=$! status
   while kill -0 "$pid" 2>/dev/null; do
     emit download "$fields$(jraw done_bytes "$(file_bytes "$2")")"
@@ -920,19 +924,28 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     read -r base || base=""
     base="$(hf_repo "$base")"
   fi
-  [[ "$base" == */* ]] || fail ADD-GGUF-BASE "no original model given" \
+  # It can come from the file's own header, so it is held to a repository's form
+  # before it goes into a URL.
+  [[ "$base" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail ADD-GGUF-BASE "no original model given" \
     "pass --gguf-base <org>/<name>, the repository the GGUF was made from"
+  # One commit for the checks and the downloads, and in the model history.
+  local base_rev
+  base_rev="$(hf_api --max-time 30 "$HF_BASE/api/models/$base" 2>/dev/null | "$CHECK_PY" -c '
+import json, re, sys
+sha = json.load(sys.stdin).get("sha") or ""
+print(sha if re.fullmatch("[0-9a-f]{40}", sha) else "")' 2>/dev/null || true)"
+  base_rev="${base_rev:-main}"
   # Where the tokenizer files are: the top level, or tokenizer-compat/ when the
   # top level holds another tokenizer (Qwen4 ships tiktoken there and the
   # Hugging Face set, chat template included, under tokenizer-compat/).
   tok_dir=""
-  if ! hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer.json" 2>/dev/null \
-     && hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/tokenizer-compat/tokenizer.json" 2>/dev/null; then
+  if ! hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/$base_rev/tokenizer.json" 2>/dev/null \
+     && hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/$base_rev/tokenizer-compat/tokenizer.json" 2>/dev/null; then
     tok_dir="tokenizer-compat/"
   fi
   local needed
   for needed in config.json "${tok_dir}tokenizer.json" "${tok_dir}tokenizer_config.json"; do
-    hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/main/$needed" \
+    hf_api --max-time 30 -o /dev/null -I "$HF_BASE/$base/resolve/$base_rev/$needed" \
       || fail ADD-GGUF-BASE "$base has no $needed that this Mac can read" \
         "pass --gguf-base with the original (non-GGUF) model's repository; a gated one needs HF_TOKEN"
   done
@@ -1010,7 +1023,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   LOG="$staging/add-model.log"
   say "Logging to $LOG"
   caffeinate -i -w $$ >/dev/null 2>&1 &
-  mlog_begin add "route=gguf" "repo=$repo" "revision=$commit" "gguf_file=$file" "base=$base" "name=$name" \
+  mlog_begin add "route=gguf" "repo=$repo" "revision=$commit" "gguf_file=$file" "base=$base" "base_revision=$base_rev" "name=$name" \
     "to=$models_dir" ${disk_label:+"location=$disk_label"} "staging=$staging"
 
   if (( need_build )); then
@@ -1028,7 +1041,7 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
   for cfg in config.json tokenizer.json tokenizer_config.json chat_template.jinja \
              generation_config.json special_tokens_map.json; do
     case "$cfg" in config.json|generation_config.json) from="$cfg" ;; *) from="$tok_dir$cfg" ;; esac
-    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/main/$from"; then
+    if ! hf_api --max-time 120 -o "$staging/config/$cfg" "$HF_BASE/$base/resolve/$base_rev/$from"; then
       rm -f "$staging/config/$cfg"
       case "$cfg" in
         config.json|tokenizer.json|tokenizer_config.json)

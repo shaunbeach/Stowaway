@@ -256,23 +256,25 @@ select_dest() {
 # --- safety ------------------------------------------------------------------
 
 STOPPED=0
-# What counts as a model process. Overridable only so the tests, which answer
+# What counts as a model process: the program's own name, not its command line,
+# which an editor or a `tail` on one of these files has too. Overridable only so the tests, which answer
 # every question yes, can never stop a real server on the machine running them.
 SERVER_PATTERN="${TINYTITAN_SERVER_PATTERN:-TinyTitanServer|TinyTitanCLI}"
 ensure_no_server() {
   (( STOPPED )) && return 0
   local running
-  running="$(pgrep -fl "$SERVER_PATTERN" 2>/dev/null || true)"
+  running="$(pgrep -x "$SERVER_PATTERN" 2>/dev/null | tr '\n' ',' || true)"
+  [[ -n "$running" ]] && running="$(ps -o pid=,command= -p "${running%,}" 2>/dev/null || true)"
   if [[ -n "$running" ]]; then
     say "A Stowaway process is running and may be reading these models:"
     printf '%s\n' "$running" | sed 's/^/  /'
     confirm "Stop it now?" y || die "nothing changed; stop the server first"
-    pkill -f "$SERVER_PATTERN" 2>/dev/null
+    pkill -x "$SERVER_PATTERN" 2>/dev/null
     local waited=0
-    while pgrep -f "$SERVER_PATTERN" >/dev/null 2>&1 && (( waited < 20 )); do
+    while pgrep -x "$SERVER_PATTERN" >/dev/null 2>&1 && (( waited < 20 )); do
       sleep 1; waited=$(( waited + 1 ))
     done
-    pgrep -f "$SERVER_PATTERN" >/dev/null 2>&1 && die "the server did not stop"
+    pgrep -x "$SERVER_PATTERN" >/dev/null 2>&1 && die "the server did not stop"
   fi
   STOPPED=1
 }
@@ -286,7 +288,7 @@ start_hint() {
   if [[ -n "$cmd" ]]; then
     say "$name starts with: $cmd  (the ${LOC_LABELS[$loc]} models)"
   else
-    say "Serve it with: TINYTITAN_MODELS_DIR=\"${LOC_PATHS[$loc]}\" tinytitan"
+    say "Serve it with: TINYTITAN_MODELS_DIR=\"${LOC_PATHS[$loc]}\" stowaway"
   fi
 }
 
@@ -337,7 +339,7 @@ move_one() {
   # Marks the copy as in progress for `clean` in another window.
   MOVE_MARKER="$tmp.pid"
   printf '%s\n' "$$" > "$MOVE_MARKER"
-  trap 'rm -f "$MOVE_MARKER"; mlog_exit_hook' EXIT
+  trap 'move_status=$?; rm -f "$MOVE_MARKER"; ( exit "$move_status" ); mlog_exit_hook' EXIT
   mlog_model_fields "$src" "${LOC_LABELS[$from]}"
   mlog_begin move ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "from=${LOC_LABELS[$from]}" "to=${LOC_LABELS[$d]}" "to_path=$dest"
   MOVE_SRC="$src"
@@ -348,6 +350,12 @@ move_one() {
   if ! copy_with_progress "$src" "$tmp" "${M_KB[$j]}"; then
     rm -rf "$tmp"
     die "the copy failed; $name is untouched at $src"
+  fi
+  # Checked again: the copy took minutes, and `mv` onto a folder that has
+  # appeared since would put this one inside it.
+  if [[ -e "$dest" ]]; then
+    rm -rf "$tmp"
+    die "$dest appeared during the copy; $name is untouched at $src"
   fi
   mv "$tmp" "$dest" || die "could not rename the copy into place; $name is untouched at $src"
   # Until it verifies, the renamed copy is still only a copy: a cancel removes it.

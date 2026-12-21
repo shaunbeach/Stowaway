@@ -17,6 +17,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # install from the release tarball keeps its binaries in `~/.tinytitan/bin`.
 BIN="${TINYTITAN_BIN_DIR:-$ROOT/.build/release}/TinyTitanRepack"
 MODELS="${TINYTITAN_MODELS_DIR:-$ROOT/models}"
+# The converters below are named from the checkout's root.
+[[ "$MODELS" == /* ]] || MODELS="$PWD/$MODELS"
+[[ "$BIN" == /* ]] || BIN="$PWD/$BIN"
+cd "$ROOT" || exit 1
 
 # The install menu's list of models, labels and sizes comes from the shared
 # catalogue so this file and the installer cannot disagree about what exists.

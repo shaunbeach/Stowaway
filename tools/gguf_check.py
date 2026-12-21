@@ -10,6 +10,7 @@ supported, reason). Exits 0 when the file can be installed, 1 when it cannot,
 2 when the header could not be read. Standard library only, so it runs on the
 system Python.
 """
+import os
 import struct
 import sys
 import urllib.request
@@ -91,6 +92,11 @@ def fetch(source, size):
     if source.startswith("http"):
         request = urllib.request.Request(source, headers={"Range": "bytes=0-%d" % (size - 1),
                                                           "User-Agent": "stowaway-gguf-check"})
+        token = os.environ.get("HF_TOKEN")
+        hub = os.environ.get("TINYTITAN_HF_BASE") or "https://huggingface.co"
+        if token and source.startswith(hub.rstrip("/") + "/"):
+            # Not sent on to the host a download redirects to.
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         with urllib.request.urlopen(request, timeout=60) as response:
             return response.read(size)
     with open(source, "rb") as handle:

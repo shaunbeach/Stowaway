@@ -448,11 +448,11 @@ class AccessError(RuntimeError):
 
 
 def _get(url: str, *, want_json: bool, missing_ok: bool = False):
-    headers = {"User-Agent": "tinytitan-model-check"}
+    request = urllib.request.Request(url, headers={"User-Agent": "tinytitan-model-check"})
     token = os.environ.get("HF_TOKEN")
     if token:
-        headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, headers=headers)
+        # Not sent on to the host a download redirects to.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
             body = response.read()

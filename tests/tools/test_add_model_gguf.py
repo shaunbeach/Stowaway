@@ -33,6 +33,7 @@ BASH = "/bin/bash"
 REPO = "unsloth/Inkling-2-Mini-GGUF"
 BASE = "example/Inkling-2-Mini"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"   # what `main` is on
+BASE_COMMIT = "89abcdef0123456789abcdef0123456789abcdef"
 
 # file name -> bytes served; sizes in the listing come from these.
 FILES = {
@@ -76,6 +77,7 @@ class FakeHub(http.server.BaseHTTPRequestHandler):
     checksums = True
     damaged: set = set()      # names served with the right size and wrong bytes
     requested: list = []
+    tokens: set = set()
     base_files = {"config.json": b"{}", "tokenizer.json": b"{}", "tokenizer_config.json": b"{}"}
 
     def log_message(self, *args) -> None:  # quiet
@@ -84,6 +86,7 @@ class FakeHub(http.server.BaseHTTPRequestHandler):
     def body(self) -> bytes | None:
         path = urllib.parse.urlparse(self.path).path
         self.requested.append(path)
+        self.tokens.add(self.headers.get("Authorization"))
         if path in (f"/api/models/{REPO}/tree/main", "/api/models/example/Ckpt/tree/main",
                     f"/api/models/{REPO}/tree/{COMMIT}", f"/api/models/example/Ckpt/tree/{COMMIT}"):
             listing = [{"type": "file", "path": p, "size": len(b)} for p, b in self.files.items()]
@@ -101,7 +104,9 @@ class FakeHub(http.server.BaseHTTPRequestHandler):
         if path.startswith(prefix):
             data = self.files.get(path[len(prefix):])
             return data and (b"?" * len(data) if path[len(prefix):] in self.damaged else data)
-        prefix = f"/{BASE}/resolve/main/"
+        if path == f"/api/models/{BASE}":
+            return json.dumps({"sha": BASE_COMMIT}).encode()
+        prefix = f"/{BASE}/resolve/{BASE_COMMIT}/"
         if path.startswith(prefix):
             return self.base_files.get(path[len(prefix):])
         return None
@@ -151,7 +156,7 @@ class AddModelGGUFTests(unittest.TestCase):
     def setUp(self) -> None:
         FakeHub.card = {"cardData": {"base_model": BASE}}
         FakeHub.commit, FakeHub.checksums, FakeHub.damaged = COMMIT, True, set()
-        FakeHub.requested = []
+        FakeHub.requested, FakeHub.tokens = [], set()
         self.tmp = pathlib.Path(tempfile.mkdtemp(prefix="add-gguf-"))
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.internal = self.tmp / "internal" / "models"
@@ -242,6 +247,16 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertNotIn("evil", result.stdout)
 
     # --- a whole run --------------------------------------------------------
+
+    def test_a_token_reaches_the_hub_with_every_request(self) -> None:
+        self.run_tool(REPO, "--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external",
+                      extra={"HF_TOKEN": "hf_secret"})
+        self.assertEqual(FakeHub.tokens, {"Bearer hf_secret"})
+
+    def test_a_base_model_that_is_not_a_repository_name_is_refused(self) -> None:
+        result = self.run_tool(REPO, "--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+                               "--to", "external", "--gguf-base", "a/b;touch x", ok=False)
+        self.assertIn("ADD-GGUF-BASE", result.stdout + result.stderr)
 
     def test_unattended_install_keeps_unsloth_name_and_cleans_up(self) -> None:
         events = self.json_run("--yes", "--gguf-file", "Inkling-2-Mini-UD-Q4_K_XL.gguf", "--to", "external")

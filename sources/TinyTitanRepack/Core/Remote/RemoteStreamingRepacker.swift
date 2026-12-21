@@ -969,10 +969,15 @@ public extension RemoteStreamingRepacker {
             throw RepackError.configurationInvalid(
                 detail: "output directory already exists: \(paths.finalDirectory)")
         }
-        guard try Posix.entryKind(paths.partialDirectory) == .absent,
-              try Posix.entryKind(paths.checkpointFile) == .absent else {
+        guard try Posix.entryKind(paths.checkpointFile) == .absent else {
             throw RepackError.installStateIncompatible(
                 detail: "saved remote download exists; resume or discard it first")
+        }
+        // Without a checkpoint nothing can resume it: it is what an interrupted
+        // local import left, and it used to block the same import from running
+        // again. The install lock is held, so no other import is writing it.
+        if try Posix.entryKind(paths.partialDirectory) == .directory {
+            try FileManager.default.removeItem(atPath: paths.partialDirectory)
         }
     }
 
