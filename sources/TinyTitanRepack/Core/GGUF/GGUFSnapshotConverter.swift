@@ -9,7 +9,7 @@ import TinyTitanFormat
 /// (near-lossless) and the vectors are stored as bf16. The tokenizer and
 /// `config.json` come from the original model's repository (`configDir`).
 ///
-/// docs/gguf-import-plan.md has the route and why it was chosen.
+/// docs/studies/gguf-import.md has the route and why it was chosen.
 public enum GGUFSnapshotConverter {
     public struct Result: Sendable {
         public let tensorCount: Int

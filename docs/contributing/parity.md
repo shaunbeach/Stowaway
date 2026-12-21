@@ -92,7 +92,7 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   chunks): llama.cpp's own UD-Q4_K_M scores mean KLD 0.0345 (same top 92.1%),
   Stowaway's 0.0335; paired per position the difference is -0.0010 (SE
   0.0009). For UD-Q3_K_XL over all four chunks: llama.cpp 0.0554, Stowaway
-  0.0553 (`docs/qwen4.md`). Stowaway's arithmetic adds no measurable loss
+  0.0553 (`docs/studies/qwen4.md`). Stowaway's arithmetic adds no measurable loss
   against the reference, so the untried items above would have nothing to
   recover in KLD.
 

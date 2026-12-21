@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-/// DFlash shadow mode (docs/plan-dflash.md, phase 3): the drafter proposes
+/// DFlash shadow mode (docs/studies/qwen4-dflash.md, phase 3): the drafter proposes
 /// a block at every decode step and the target decodes exactly as it would
 /// without it. Each draft is then scored against the tokens the target went
 /// on to emit, which is what verification would have accepted: under greedy

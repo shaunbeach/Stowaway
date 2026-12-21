@@ -145,7 +145,7 @@ final class MoE {
         self.realDecodeNumExperts = specializedNumExperts
         // 16 is the argument buffer's blob-array extent (kMaxStreamedExperts
         // in moe.metal). Router select and phase-2 reduce both have k != 8
-        // variants; see docs/qwen38-flash-next-port.md.
+        // variants; see docs/studies/qwen38-flash-next-port.md.
         //
         // `0` is a real value: a dense model has no routed experts, so it has
         // no router to score and no routed FFN to run. The runtime is still

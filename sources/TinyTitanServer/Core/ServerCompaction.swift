@@ -27,7 +27,7 @@ public enum CompactionMode: String, Codable, Sendable {
 /// reading it. This server is loopback-only and is summarising the caller's own
 /// session, so the payload is a base64 JSON envelope the client is not expected to
 /// inspect, and it is versioned so tomorrow's shape can be told apart from
-/// today's. `docs/server-api.md` says this in as many words rather than letting
+/// today's. `docs/reference/server-api.md` says this in as many words rather than letting
 /// "encrypted" imply a key that does not exist.
 public struct CompactionEnvelope: Codable, Equatable, Sendable {
     /// Envelope version, so a replayed payload from another build is refused by

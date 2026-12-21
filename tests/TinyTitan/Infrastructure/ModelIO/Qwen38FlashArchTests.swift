@@ -2,7 +2,7 @@ import Testing
 @testable import TinyTitan
 
 /// Pins the Qwen3.8-Flash-Next geometry against the checkpoint facts recorded
-/// in docs/qwen38-flash-next-port.md, so a later edit cannot silently drift
+/// in docs/studies/qwen38-flash-next-port.md, so a later edit cannot silently drift
 /// from the verified config.json.
 @Suite struct Qwen38FlashArchTests {
     @Test func geometryMatchesTheVerifiedCheckpointConfig() {

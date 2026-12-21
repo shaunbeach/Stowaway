@@ -3,10 +3,6 @@ import TinyTitanFormat
 import Metal
 
 /// MTP: the speculative checkpoint, the width-2 verify (pair schedule), and the one-layer draft adapter.
-///
-/// Split from RealForwardRunner.swift in the modularity refactor
-/// (docs/modularity-refactor.md) as pure code motion: one concern
-/// per file, no signature or behavior changes.
 extension RealForwardRunner {
     func captureSpeculativeCheckpoint(maximumBytes: Int) throws
         -> SpeculativeInferenceCheckpoint {

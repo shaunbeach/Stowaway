@@ -76,4 +76,4 @@ The Qwen encoder is compared with transformers on real images
 (`tools/vision_reference.py`): 0.2–1% relative error, where transformers' own
 BF16 run is 5–12% off. Inkling's is within 0.7% of the 32-bit reference. Qwen4's
 answers were compared with llama.cpp's on the same model and images
-([qwen4.md](qwen4.md#images)).
+([qwen4.md](../studies/qwen4.md#images)).

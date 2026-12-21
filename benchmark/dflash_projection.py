@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DFlash go/no-go projection (docs/plan-dflash.md, "Cost model for the go/no-go").
+"""DFlash go/no-go projection (docs/studies/qwen4-dflash.md, "Cost model for the go/no-go").
 
 Takes acceptance from shadow-mode logs (TINYTITAN_DFLASH_SHADOW_LOG, one JSON
 line per scored draft), the expert-union replay from `route_union.py`

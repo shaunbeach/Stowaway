@@ -6,8 +6,8 @@ import Testing
 ///
 /// The whole-model check lives in `TinyTitanBench cpu35`, because it needs a two
 /// gigabyte snapshot and agreement with `tools/qwen35_reference.py` — both
-/// measured, both recorded in `docs/plan-cpu-side-engine.md`. What is here is
-/// everything that can be checked without one, which is the loader's contract
+/// measured, both recorded in `docs/plan-cpu-side-engine.md` at tag
+/// `upstream-5.10`. What is here is everything that can be checked without one, which is the loader's contract
 /// and the arithmetic between the GEMVs.
 @Suite struct CPUEngineTests {
 

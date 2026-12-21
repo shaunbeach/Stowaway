@@ -1,4 +1,4 @@
-// The events of GET /v1/telemetry (docs/server-api.md, "Live telemetry").
+// The events of GET /v1/telemetry (docs/reference/server-api.md, "Live telemetry").
 // Every `_gb` is GiB and every `_mb` MiB.
 
 import { recordInit, recordTick, type Recording } from './recording.ts'

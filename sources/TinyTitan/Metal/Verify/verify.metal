@@ -3,7 +3,7 @@ using namespace metal;
 
 // ============================================================================
 // verify — decode-style kernels over N rows for speculative verification
-// (docs/plan-dflash.md, phase 5).
+// (docs/studies/qwen4-dflash.md, phase 5).
 //
 // verify_int8_gemv_t<T>: the 8-bit affine GEMV of `dequant_int8_gemv_vec`
 // (Quant/dequant_int8.metal) for T input rows at once. Each weight block is

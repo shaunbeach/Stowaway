@@ -175,7 +175,7 @@ then one `compaction` item carrying the note, which the next response takes as i
 base `input`. The two in-scope failures above are the tests it was written
 against. The pipeline — thinking off, a tokenizer-verified budget, a second pass
 that compresses rather than truncates, and guards that drop instruction echoes and
-recognise a repetition loop — is documented in `docs/server-api.md`.
+recognise a repetition loop — is documented in `docs/reference/server-api.md`.
 
 **This record has not been re-run against it yet.** The score above still measures
 the tree before that work; the next run is expected to show 9 passed and 1 failed,

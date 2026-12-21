@@ -30,7 +30,7 @@ Memory runs inside the server process. There is no database to install, no
 port to open and no connection to lose: `ContinuityEngine` is a Swift actor in
 the same binary as the model, and the only thing it touches outside memory is
 one journal file per workspace. The engine itself is documented in
-[`sources/ContinuityCore/README.md`](../sources/ContinuityCore/README.md).
+[`sources/ContinuityCore/README.md`](../../sources/ContinuityCore/README.md).
 
 The engine's request lifecycle is unchanged. `MemoryBackend` wraps any
 `ServerInferenceBackend`: on the way in it installs a short system fragment
@@ -158,7 +158,7 @@ from the smallest model up; duplication and retrieval need a 4B; durability
 needs a 4B and is *worse* on a 9B; the reply check needs a 9B; and supersession
 needs the stored rule supplied with the question, where both installs are exact.
 That is why the default is the 4B, not the 2B and not the 9B —
-`docs/side-engine-tasks.md` carries the matrix.
+`docs/reference/side-engine-tasks.md` carries the matrix.
 
 **And it is budgeted like the model call it is.** A judgement re-reads a prompt
 and generates: measured at 15.2 s on the 4B and 29.8 s on the 9B. One

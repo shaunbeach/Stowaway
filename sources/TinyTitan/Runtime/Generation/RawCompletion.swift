@@ -316,7 +316,7 @@ public func runRawCompletion(producer: any LogitProducer,
         budget: config.constraint == nil ? config.reasoningBudget : nil,
         tokenizer: tokenizer, promptIDs: promptIds)
     var loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-    // DFlash verification (docs/plan-dflash.md, phases 4-6): a block
+    // DFlash verification (docs/studies/qwen4-dflash.md, phases 4-6): a block
     // replaces the decode step and hands back several tokens, which the loop
     // then takes in order instead of sampling. Each row is sampled with the
     // ordinary sampler at its own position, with the drafts before it in its

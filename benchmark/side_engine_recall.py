@@ -3,7 +3,7 @@
 
 T7 is 100% on the main benchmark's pairs and has no caller: `memory_search` is
 a tool call the client's turn waits on, and a judgement costs 15.2 s on the 4B
-(`docs/side-engine-tasks.md`). So the question a caller has to answer first is
+(`docs/reference/side-engine-tasks.md`). So the question a caller has to answer first is
 what the ranking is worth. This compares the deterministic token ranking
 `MemoryRanking` uses — a term in the key scores 3, in the value 1, and a fact
 sharing no term is not returned at all — against asking the engine, for each

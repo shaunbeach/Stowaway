@@ -1,7 +1,7 @@
 # Qwen4-Exp readiness
 
 **Superseded.** Written before Qwen4's release; the model has since been installed
-and measured ([qwen4.md](qwen4.md)). Kept as a record of the preparation.
+and measured ([qwen4.md](studies/qwen4.md)). Kept as a record of the preparation.
 
 Preparing for a Qwen4 built on Qwen3.8-Flash-Next's architecture
 (`model_type: qwen4_exp`: hyper-connections, the QSA sparse indexer, the PLE

@@ -47,7 +47,7 @@ final class CompletionSpinner {
 
     /// Queues a small buffer behind each armed buffer (`commitAwakeBuffer`).
     /// On by default where the runner asks for it (the hyper-connection
-    /// families, docs/qwen4.md: code decode +7-13%);
+    /// families, docs/studies/qwen4.md: code decode +7-13%);
     /// `TINYTITAN_DECODE_AWAKE=0` turns it off.
     static let awakeEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_AWAKE"] != "0"
 

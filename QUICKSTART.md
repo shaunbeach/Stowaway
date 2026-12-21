@@ -61,7 +61,7 @@ Python packages the converter needs, in `~/.tinytitan/converter-venv`.
 Converting needs about 50 GB free while it runs.
 
 Other models, including ready-made GGUF files that skip the conversion, are in
-[docs/models.md](docs/models.md).
+[docs/guides/models.md](docs/guides/models.md).
 
 ## 4. Start the server
 
@@ -166,9 +166,9 @@ The first message of a long conversation takes the longest (a 10,000-token
 prompt takes about a minute with Ornith on an M4 Air). Later messages are much
 faster, because the server reuses what it has already read.
 
-More: [memory targets](docs/memory.md), [images](docs/images.md),
-[models on an external drive](docs/managing-models.md),
-[the faster approximate mode](docs/hotrod-reference.md).
+More: [memory targets](docs/guides/memory-targets.md), [images](docs/guides/images.md),
+[models on an external drive](docs/guides/managing-models.md),
+[the faster approximate mode](docs/guides/hotrod.md).
 
 ## Updating after a change
 

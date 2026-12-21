@@ -36,7 +36,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLI = ROOT / ".build/release/TinyTitanCLI"
 RESULTS = ROOT / "benchmark/expert-cache"
 
-DEFAULT_SOURCE = "docs/qwen38-flash-next-port.md"
+DEFAULT_SOURCE = "docs/studies/qwen38-flash-next-port.md"
 INSTRUCTION = ("\n\nContinue this document, writing at least 300 more words in the same "
                "style. Do not summarize and do not stop early.\n")
 

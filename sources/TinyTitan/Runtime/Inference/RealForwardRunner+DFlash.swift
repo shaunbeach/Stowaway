@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-/// DFlash verification (docs/plan-dflash.md, phase 4): the bookkeeping of a
+/// DFlash verification (docs/studies/qwen4-dflash.md, phase 4): the bookkeeping of a
 /// speculative block, run with the decode step itself so its numerics are
 /// decode's by construction.
 ///
@@ -59,7 +59,7 @@ extension RealForwardRunner {
     /// Whether the pass stages its linear layers with N-row projections
     /// (`encodeGDNLayerRows`): `TINYTITAN_DFLASH_PASS_GEMV=1` or `=0` when
     /// set, otherwise on exactly under HotRod. Identical output either way;
-    /// the speed flips with HotRod (docs/plan-dflash.md). Without it the
+    /// the speed flips with HotRod (docs/studies/qwen4-dflash.md). Without it the
     /// expert reads hid under the slower row-by-row attention and staging
     /// exposed them (code prompt, 256 tokens: 21.2-21.6 s against 19.65 s);
     /// under HotRod 0.05 the reads are short and staging wins on every

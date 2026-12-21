@@ -3,10 +3,6 @@ import TinyTitanFormat
 import Metal
 
 /// Chunked prefill: the chunk executor, both attention encoders, the KV cache writes, the routed-MoE tile stage, and the final head.
-///
-/// Split from RealForwardRunner.swift in the modularity refactor
-/// (docs/modularity-refactor.md) as pure code motion: one concern
-/// per file, no signature or behavior changes.
 extension RealForwardRunner {
     /// Prefill-to-decode transition: forget prefill's LFU counts so decode's
     /// working set can take the slots. Opt-in (TINYTITAN_EXPERT_USE_RESET=1):

@@ -19,8 +19,8 @@ import TinyTitanKernelsC
 /// `acc += scale * Σ(q·x) + bias * Σ(x)` -- so the two paths agree on more
 /// than just the algebra. It does not agree bit-for-bit: accumulation order
 /// differs, so a layer computed here will not reproduce the GPU's last-bit
-/// rounding. See `docs/cpu-coexecution-plan.md` for what that means for the
-/// golden baseline.
+/// rounding. See `docs/cpu-coexecution-plan.md` at tag `upstream-5.10` for what
+/// that means for the golden baseline.
 public enum CPUExpertFFN {
     public static let groupSize = 64
 

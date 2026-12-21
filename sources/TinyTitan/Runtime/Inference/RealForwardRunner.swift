@@ -547,7 +547,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// hyper-connection build of the Qwen3.8 family) takes 0.05: KLD against
     /// Unsloth's Q8_0 (4 x 4,096 tokens) 0.097 on the UD-Q4_K_M install
     /// against 0.170 unbounded and 0.040 off, for 14.9 against 15.2 tok/s on
-    /// a warm document (docs/qwen4.md, 2026-12-04). Families not yet measured
+    /// a warm document (docs/studies/qwen4.md, 2026-12-04). Families not yet measured
     /// keep the former unbounded budget; `--hotrod-budget 1e30` restores it.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
                                     nvfp4Experts: Bool = false,

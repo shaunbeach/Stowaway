@@ -54,7 +54,7 @@ public struct DFlashDraft: Sendable, Equatable {
 /// The DFlash2 drafter on Metal: the tap ring the target writes, the context
 /// rings (K/V per layer for the last `window` committed positions), and the
 /// block pass. Follows `benchmark/dflash_reference.py` operation for
-/// operation; see docs/plan-dflash.md, "The forward pass".
+/// operation; see docs/studies/qwen4-dflash.md, "The forward pass".
 ///
 /// Positions are absolute. The rings hold position `t` at slot `t % window`;
 /// `committed` is the range whose K/V are present, and a draft at `p` needs

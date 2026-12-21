@@ -25,7 +25,7 @@
 #   tools/add_model.sh --list-locations [--progress json]      # where it can go
 #
 # Every failure carries a stable code (`error ADD-DISK-SPACE: ...`) whose
-# causes and fix are in docs/add-model-errors.md. --progress json writes one
+# causes and fix are in docs/guides/add-model-errors.md. --progress json writes one
 # JSON object per line on stdout and nothing else there; the same document
 # lists the events.
 #
@@ -59,7 +59,7 @@ BIN_DIR="${TINYTITAN_BIN_DIR:-$ROOT/.build/release}"
 REPACK="$BIN_DIR/TinyTitanRepack"
 DEFAULT_MODELS="${TINYTITAN_MODELS_DIR:-$ROOT/models}"
 VENV="$HOME/.tinytitan/converter-venv"
-ERRORS_DOC="$ROOT/docs/add-model-errors.md"
+ERRORS_DOC="$ROOT/docs/guides/add-model-errors.md"
 # The checker and the converter. Overridable only so the tests can stand in
 # for a 70 GB download; a person has no reason to set these.
 CHECK_SCRIPT="${TINYTITAN_MODEL_CHECK:-$ROOT/tools/model_check.py}"
@@ -77,7 +77,7 @@ mlog_setup "$ROOT" add_model
 trap mlog_exit_hook EXIT
 
 # Peak disk per choice, GB: in-flight source shards, the affine snapshot(s) and
-# the install(s) all exist at once near the end. From docs/adding-a-model.md,
+# the install(s) all exist at once near the end. From docs/contributing/adding-a-model.md,
 # re-derived against `prepare_agentworld.py --plan` (20.0 GB at 4-bit, 36.9 GB
 # at 8-bit for the 35B-A3B geometry).
 NEED_4=50
@@ -139,7 +139,7 @@ bold() {
 }
 
 # fail <code> <message> [<fix>] -- the one way this script stops on an error.
-# The code is stable and is a heading in docs/add-model-errors.md; the message
+# The code is stable and is a heading in docs/guides/add-model-errors.md; the message
 # says what happened this time, the fix what to do about it.
 fail() {
   local code="$1" message="$2" fix="${3:-}" anchor resumable=false
@@ -442,7 +442,7 @@ start_line_for() {
 # A GGUF keeps the quantization it was made with: the routed experts stay in
 # its blocks byte for byte and the rest is requantized to 8-bit by
 # TinyTitanRepack --input-gguf. There is no width to choose and no Python
-# converter; what a person picks is the file. docs/gguf-import-plan.md has the
+# converter; what a person picks is the file. docs/studies/gguf-import.md has the
 # format details.
 
 start_cmd=""

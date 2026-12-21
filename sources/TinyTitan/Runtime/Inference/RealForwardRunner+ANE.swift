@@ -2,10 +2,6 @@ import Foundation
 import Metal
 
 /// The ANE prefill bridge (Track A): stages the normed chunk out, predicts, and rebinds the command buffer so the rest of the layer proceeds exactly as on the GPU path.
-///
-/// Split from RealForwardRunner.swift in the modularity refactor
-/// (docs/modularity-refactor.md) as pure code motion: one concern
-/// per file, no signature or behavior changes.
 extension RealForwardRunner {
     /// One full-attention layer's prefill attention on the Neural Engine
     /// (Track A). The layer's input norm is already encoded on `cb`; this

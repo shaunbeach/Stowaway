@@ -6,7 +6,7 @@ The work is on branch `inkling-dflash2` (not merged into `main`). Everything is
 opt-in: without `TINYTITAN_DFLASH`, Inkling decodes exactly as on `main`, and
 the golden check `inkling-nvfp4` passes on the branch build.
 
-This follows the Qwen4 DFlash2 work ([plan-dflash.md](plan-dflash.md)) and
+This follows the Qwen4 DFlash2 work ([plan-dflash.md](qwen4-dflash.md)) and
 the earlier DSpark replay (*Speculative decoding* in
 [inkling-2-mini.md](inkling-2-mini.md)).
 

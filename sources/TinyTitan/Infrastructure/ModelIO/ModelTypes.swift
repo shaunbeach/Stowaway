@@ -12,7 +12,7 @@ public enum ModelFamily: String, Sendable, Equatable {
     /// (3x gated-DeltaNet -> 1x sparse-indexed attention), 512 experts top-10,
     /// hyper-connection residual streams, and hashed n-gram embeddings at
     /// layer 1. Text-only; the checkpoint's vision tower is never repacked.
-    /// See docs/qwen38-flash-next-port.md for the verified design record.
+    /// See docs/studies/qwen38-flash-next-port.md for the verified design record.
     case qwen38flash = "qwen38flash"
     /// The Qwen3.8-Flash-Next draft head: one full-attention layer with its
     /// own 512 experts, hyper-connection gates and indexer, plus two fusion
@@ -558,7 +558,7 @@ public struct ArchConfig: Sendable, Equatable {
 
     /// Qwen3.8-Flash-Next 125B-A6B (`qwen4_exp` text config), text-only.
     /// Geometry read from the official checkpoint's config.json and the
-    /// transformers modeling source; see docs/qwen38-flash-next-port.md.
+    /// transformers modeling source; see docs/studies/qwen38-flash-next-port.md.
     /// The full-attention slots describe the QSA layers (every 4th layer);
     /// the sliding-window mirrors mask value 1 exactly as qwen36 does.
     public static let qwen38FlashNext = ArchConfig(

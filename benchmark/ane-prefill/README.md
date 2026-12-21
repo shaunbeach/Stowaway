@@ -190,7 +190,7 @@ matrix, 103 GB at the real chunk. Measured, it is 5.7× slower where it runs and
 fails outright one chunk size up, and it does not help the load either — that
 scales with the score arena, not with package composition. The numbers, the probe
 and the reproduction commands are in
-[`docs/ane-gather-graph-sizing.md`](../../docs/ane-gather-graph-sizing.md) and
+`docs/ane-gather-graph-sizing.md` (at tag `upstream-5.10`) and
 `benchmark/ane_gather_probe.py`.
 
 **Do not raise that past 8,192 on 3.8.** Its `h12288` variant is accepted by the

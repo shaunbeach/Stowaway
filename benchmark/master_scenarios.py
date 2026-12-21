@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.13
 """The ten master prompts as runnable scenarios.
 
-`docs/benchmark-master-prompts.md` is the design; this is the executable form.
+`docs/contributing/benchmark-master-prompts.md` is the design; this is the executable form.
 Each scenario is a session-1 brief that fixes a set of facts, a per-session
 instruction, the sessions that change a fact, and a JSON quiz scored against
 what is true *by then*. Nothing here is memory-specific: the driver decides

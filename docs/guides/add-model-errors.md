@@ -7,7 +7,7 @@ error that has a stable code:
 error ADD-DISK-SPACE: only 31 GB free in /Volumes/External/tinytitan/models; this build needs about 50 GB while converting
   fix:  free some space, choose another drive, or a smaller build; ...
   log:  /Volumes/External/tinytitan/add-model-staging/<name>/add-model.log
-  more: docs/add-model-errors.md#add-disk-space
+  more: docs/guides/add-model-errors.md#add-disk-space
 ```
 
 With `--progress json` the same error is a single JSON line,

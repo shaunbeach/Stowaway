@@ -8,7 +8,7 @@
 #       [--name <install-folder>] [--base <org>/<original-model>] [--keep-gguf] [--dry-run]
 #
 # Every other add_model.sh flag passes through (--check-only, --progress json,
-# --allow-low-space). docs/add-model-errors.md explains each error code.
+# --allow-low-space). docs/guides/add-model-errors.md explains each error code.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

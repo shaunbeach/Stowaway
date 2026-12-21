@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TinyTitan
 
-/// The adaptive switch (docs/plan-dflash.md): drafting pauses when a run of
+/// The adaptive switch (docs/studies/qwen4-dflash.md): drafting pauses when a run of
 /// blocks keeps fewer tokens per row than a row costs in plain decode
 /// tokens, and probes again after a pause that doubles while runs keep
 /// losing. Times are synthetic: a plain step costs 100 ns.

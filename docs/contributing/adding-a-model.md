@@ -29,7 +29,7 @@ pipeline via `prepare_agentworld.py --repo <org>/<name> --revision <sha>` and
 before creating the converter's virtualenv (`~/.tinytitan/converter-venv`)
 or building the repacker. A rerun keeps a finished conversion or install, but a
 download that failed part way starts over from the first shard (converted
-shards are deleted as it goes; see [add-model-errors.md](add-model-errors.md)).
+shards are deleted as it goes; see [add-model-errors.md](../guides/add-model-errors.md)).
 `--dry-run` stops before anything is fetched.
 
 Every question also has a flag, so a script or an app can run it without a
@@ -37,14 +37,14 @@ terminal: `--bits 4|8|both --to <location|path> --yes`, plus `--name`,
 `--keep-staging` and `--progress json` (one JSON event per line).
 `--check-only` and `--list-locations` answer the first and third questions on
 their own. Each failure has a stable code (`ADD-DISK-SPACE`, `ADD-ACCESS`, …);
-[add-model-errors.md](add-model-errors.md) explains each one and its fix, and
+[add-model-errors.md](../guides/add-model-errors.md) explains each one and its fix, and
 lists the JSON events.
 
 Installs then live wherever you put them, and `tools/model_manager.sh` keeps a
 small internal drive workable: `list` shows every model on every location with
 its size, free space and whether its receipt matches its folder; `move`, `swap`
 and `delete` do the rest, and `log` shows the history both tools keep of what
-they did ([managing-models.md](managing-models.md#the-model-history)). A move copies, re-verifies and re-issues the receipt
+they did ([managing-models.md](../guides/managing-models.md#the-model-history)). A move copies, re-verifies and re-issues the receipt
 at the new place, and only then removes the original (§6 is why that step
 exists). Locations are named folders in `TINYTITAN_MODEL_LOCATIONS`
 (`internal=…;external=…`; see `tools/lib/model_locations.sh`), and the wizard offers
@@ -261,7 +261,7 @@ The project's bar, in this order:
 ## 5. Document it where a user will look
 
 - `README.md` — the supported-models table, with the status stated honestly.
-- `docs/models.md` — how to install it and what was measured; `docs/images.md`
+- `docs/guides/models.md` — how to install it and what was measured; `docs/guides/images.md`
   if it takes images.
 - Deviations are stated, not hidden: presence penalty, extra template kwargs,
   an unverified tool-call dialect, an inherited profile value.
@@ -295,5 +295,5 @@ moved or swapped directory.
 - [ ] All eight wiring points above
 - [ ] Conversion and install, one width at a time, snapshots deleted after
 - [ ] Continuations, golden target, receipt, catalog, launcher keys
-- [ ] README and `docs/models.md` — with deviations and status
+- [ ] README and `docs/guides/models.md` — with deviations and status
 - [ ] Committed, pushed, and the receipts re-issued if the checkout moved

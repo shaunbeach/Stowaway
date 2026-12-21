@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.13
 """Do the side-engine's seven tasks actually work?
 
-`docs/side-engine-tasks.md` argues that a 2B fails at composition and
+`docs/reference/side-engine-tasks.md` argues that a 2B fails at composition and
 succeeds at single decisions. T1 is measured -- 92% against 0 of 12 for the
 composed version of the same job. This measures the other six the same way,
 so the design is a finding rather than a claim.

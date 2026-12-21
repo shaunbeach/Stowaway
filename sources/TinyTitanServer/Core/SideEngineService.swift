@@ -76,7 +76,7 @@ public enum ServerSideEngineFactory {
     /// The 4B is the smallest that decides contradiction, duplication and
     /// retrieval on the shipped prompts; the 2B is not the verification
     /// instrument, and the reply check needs the 9B
-    /// (`docs/side-engine-tasks.md`).
+    /// (`docs/reference/side-engine-tasks.md`).
     public static let defaultInstall = "qwen3.5_4B_4Bit"
 
     /// Names a directory, an install under the models directory, or `0`/`off`.

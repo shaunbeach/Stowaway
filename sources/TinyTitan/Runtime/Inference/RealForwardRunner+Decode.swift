@@ -4,10 +4,6 @@ import Metal
 import QuartzCore
 
 /// Single-token decode: the layer loop, both attention encoders, and the hit/fixup routed-MoE stage.
-///
-/// Split from RealForwardRunner.swift in the modularity refactor
-/// (docs/modularity-refactor.md) as pure code motion: one concern
-/// per file, no signature or behavior changes.
 extension RealForwardRunner {
     public func produce(token: Int32, position: Int, into logits: MTLBuffer) async throws {
         try await produce(token: token, position: position, slot: 0, into: logits)

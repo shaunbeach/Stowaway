@@ -32,7 +32,8 @@ flags are worth reading and the count is not worth trusting.
 So the gate is: run this, read every flag, and record the verdict. The list
 is small -- two to nine per run -- which is what makes that practical.
 
-The gate itself, from `docs/plan-memory-guard-and-shadow.md`: under 5%
+The gate itself, from `docs/plan-memory-guard-and-shadow.md` at tag
+`upstream-5.10`: under 5%
 mislabelled, and no invented fact labelled `user` at all.
 
 The scoring is deliberately generous to the model. A fact counts as

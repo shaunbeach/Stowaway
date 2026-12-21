@@ -2,7 +2,7 @@ import Foundation
 import Metal
 import QuartzCore
 
-/// DFlash phase 5, step 1 (docs/plan-dflash.md): a block's rows run layer by
+/// DFlash phase 5, step 1 (docs/studies/qwen4-dflash.md): a block's rows run layer by
 /// layer instead of token by token, still on decode's own kernels, so each
 /// row's arithmetic is a decode step's by construction.
 ///
@@ -363,7 +363,7 @@ extension RealForwardRunner {
     /// `y[t] = W x[t]` for `rows` input rows in one dispatch, reading each
     /// weight block once: `verify_int8_gemv`, whose every output row is
     /// bit-identical to decode's `dequant_int8_gemv_vec` on that row (checked
-    /// over a token's 412 resident matrices, docs/plan-dflash.md). R = 2 up to
+    /// over a token's 412 resident matrices, docs/studies/qwen4-dflash.md). R = 2 up to
     /// 7 rows, the two-simdgroup split at 8, the faster layout measured.
     func encodeVerifyGEMV(_ cb: MTLCommandBuffer, _ w: TensorView,
                           x: MTLBuffer, xStride: Int, y: MTLBuffer, yStride: Int,

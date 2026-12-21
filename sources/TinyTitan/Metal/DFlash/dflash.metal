@@ -1,4 +1,4 @@
-// DFlash2 drafter kernels (docs/plan-dflash.md, "The forward pass").
+// DFlash2 drafter kernels (docs/studies/qwen4-dflash.md, "The forward pass").
 //
 // Compiled as its own module (`MetalContext.moduleLibrary(module: "dflash")`)
 // the first time a drafter is loaded, so a server without one never pays for

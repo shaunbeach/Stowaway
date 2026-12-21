@@ -3,7 +3,7 @@
 The lab notebook for Qwen4: what was done to make it fast on the 16 GB M4 Air,
 what each step measured, and how to go back. Sections are dated and kept as
 written, so a later one can supersede an earlier one; the current setup comes
-first. To install the model, see [models.md](models.md#qwen4-35b-a3b).
+first. To install the model, see [models.md](../guides/models.md#qwen4-35b-a3b).
 Measurements follow AGENTS.md's protocol unless a line
 says otherwise: interleaved arms, 75 s cool-down, two rounds, `/bin/bash`,
 `--ram 10`, KV 8-bit, prompt cache off, temperature 0.

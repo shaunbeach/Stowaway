@@ -18,7 +18,7 @@ Protocol (matches the published v4.1 benchmark):
   - identical prompt, seed, sampling, context, KV precision, and budget
   - medians decide; the spread is reported alongside
 
-Decision rule for Gate 0, per docs/v4.4-decode-width-plan.md:
+Decision rule for Gate 0, per docs/v4.4-decode-width-plan.md (at tag upstream-5.10):
   busy_per_token >= 45 ms  -> decode is bandwidth-bound; ceiling ~1.35x
   busy_per_token ~ 28-33 ms -> the remainder is dependency stall; ceiling ~1.9-2.1x
 

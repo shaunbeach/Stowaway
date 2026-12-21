@@ -141,7 +141,7 @@ struct TargetPairVerification: Sendable {
     let predictionAfterSecond: Int32
     /// Two contiguous FP16 pre-final-norm target hidden rows.
     let hiddenRows: Data
-    /// Phase attribution for the B1 investigation (docs/v4.4 Track B):
+    /// Phase attribution for the B1 investigation (`docs/v4.4-decode-width-plan.md` at tag `upstream-5.10`, Track B):
     /// wall nanos in the 40-layer prefill-path traversal, the two-row final
     /// head command buffer, and the two CPU argmax scans respectively.
     let backboneNanos: UInt64

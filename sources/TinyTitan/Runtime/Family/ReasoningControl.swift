@@ -9,7 +9,7 @@ import Foundation
 /// 0.99 (default 0.9, high; its `max` is 0.99 again and is not offered).
 /// Qwen3.8 verified against
 /// the pinned upstream `chat_template.jinja` on 2026-08-27; see
-/// docs/qwen38-flash-next-port.md. Re-verified 2026-09-11 against every
+/// docs/studies/qwen38-flash-next-port.md. Re-verified 2026-09-11 against every
 /// installed template (Qwen 3.6, AgentWorld, Ornith 1.5, Qwen3.8, and the
 /// CPU engine's Qwen3.5): ReasoningLevelTemplateTests renders each one.
 public enum ModelReasoningControl: Sendable, Equatable {

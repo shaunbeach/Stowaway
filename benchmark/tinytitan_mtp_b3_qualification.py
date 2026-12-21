@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Track B3: qualify MTP with the pair verify schedule against scalar decode.
 
-Gate (docs/v4.4-decode-width-plan.md Track B3): on a scenario with acceptance
+Gate (docs/v4.4-decode-width-plan.md at tag upstream-5.10, Track B3): on a scenario with acceptance
 >= 0.65, MTP-on must beat the MTP-off scalar control by >= 10% median, with
 byte-identical greedy output. Run per quantization; arms are interleaved
 off/on/on/off with a fresh server per run and a discarded warmup per arm.

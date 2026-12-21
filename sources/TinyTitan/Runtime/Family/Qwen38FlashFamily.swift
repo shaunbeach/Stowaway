@@ -3,7 +3,7 @@ import Foundation
 /// Qwen3.8-Flash-Next (`qwen4_exp`) family knowledge: the tensor-name contract
 /// of the repacked `.gturbo`. Every name here was checked against the pinned
 /// checkpoint's own index (all 3,164 entries); see
-/// docs/qwen38-flash-next-port.md.
+/// docs/studies/qwen38-flash-next-port.md.
 ///
 /// Three things differ from the Qwen3.5-MoE families and each would be a
 /// silent mis-load if assumed rather than read:

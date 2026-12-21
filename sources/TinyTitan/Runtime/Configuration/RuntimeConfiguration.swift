@@ -231,9 +231,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     ///
     /// The reader finding is left as a finding, not acted on: the serial page-cache
     /// reader beats the bounded parallel default by 8.334 against 7.717 tok/s, but
-    /// `docs/v4-core-design.md` records that trade as deliberate - about 20% for a
-    /// footprint that is actually bounded - so reversing it is a product decision
-    /// about memory predictability, not a defect to fix.
+    /// upstream's `docs/v4-core-design.md` (at tag `upstream-5.10`) records that trade
+    /// as deliberate - about 20% for a footprint that is actually bounded - so
+    /// reversing it is a product decision about memory predictability, not a defect to fix.
     public static let defaultExpertCacheBudgetBytes = 8 << 30
 
     /// Decode defaults that are not one number across the catalogue.

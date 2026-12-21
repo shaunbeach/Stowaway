@@ -882,7 +882,7 @@ public enum ResponsesAPIBuilder {
 
     /// The item that carries a compaction note. `encrypted_content` is required
     /// by the schema; what this server puts in it is documented in
-    /// `docs/server-api.md`.
+    /// `docs/reference/server-api.md`.
     public static func compactionItem(id: String,
                                       encryptedContent: String,
                                       createdBy: String) -> [String: Any] {

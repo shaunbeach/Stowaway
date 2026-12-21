@@ -1,7 +1,7 @@
 import Foundation
 
 /// A GGUF block format a routed expert matrix is kept in, byte for byte as the
-/// GGUF ships it (docs/gguf-import-plan.md). Raw values are the format codes
+/// GGUF ships it (docs/studies/gguf-import.md). Raw values are the format codes
 /// `gguf_blocks.metal` switches on.
 public enum GGUFExpertBlockFormat: UInt32, Sendable, CaseIterable {
     case q3K = 1

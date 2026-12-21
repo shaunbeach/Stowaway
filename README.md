@@ -66,8 +66,8 @@ closest one that is may stand in for it, within a set error budget. The exact
 row was measured about a week earlier with a slightly smaller expert cache (80
 slots a layer against 88), which affects its speed but not its output. The
 document speeds are with a warm cache.
-[How HotRod works](docs/hotrod-reference.md) ·
-[All Qwen4 measurements](docs/qwen4.md)
+[How HotRod works](docs/guides/hotrod.md) ·
+[All Qwen4 measurements](docs/studies/qwen4.md)
 
 **Three models side by side**, each from the internal SSD and measured the same
 way: the server, the same 1,800-token document (cache warm) and short code
@@ -91,8 +91,8 @@ Python, December 2026. ² Against llama.cpp's UD-Q4_K_XL of the same release
 positions, 20 December 2026; noisy (± about 0.01). At 11.2 GB, Gemma pushes
 0.35–0.6 GB of other apps into swap the first time it reads a 32,000-token
 prompt; at 10.5 GB nothing swaps.
-[All Gemma 4 measurements](docs/gemma4.md) ·
-[Inkling 2 Mini](docs/inkling-2-mini.md)
+[All Gemma 4 measurements](docs/studies/gemma4.md) ·
+[Inkling 2 Mini](docs/studies/inkling-2-mini.md)
 
 ## Quick start
 
@@ -140,7 +140,7 @@ A *regression baseline* is a stored output that every engine change must
 reproduce byte for byte; *upstream* means the baseline was captured by TinyTitan
 on an M3 and has not been repeated here.
 
-[Installing models](docs/models.md) covers each route, the supported GGUF
+[Installing models](docs/guides/models.md) covers each route, the supported GGUF
 formats and what was measured for each model.
 
 ## Using the server
@@ -158,15 +158,15 @@ stowaway --help                     # every option
 | **Features** | Streaming, tool calls, schema-enforced JSON output, images, reasoning levels and a thinking budget |
 | **Prompt cache** | Conversations resume from RAM or SSD instead of being read again |
 | **Memory** | `--ram` sets a target for the whole process; the model unloads after five idle minutes |
-| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, a [web dashboard](docs/server-api.md#web-dashboard) for them, and llama.cpp-style `timings` on Chat Completions |
+| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, a [web dashboard](docs/reference/server-api.md#web-dashboard) for them, and llama.cpp-style `timings` on Chat Completions |
 
 The server listens on `127.0.0.1` only and has no authentication. Do not expose
 it to a network.
 
-More: [API reference](docs/server-api.md) ·
-[Memory targets](docs/memory.md) ·
-[Images](docs/images.md) ·
-[Models on several drives](docs/managing-models.md)
+More: [API reference](docs/reference/server-api.md) ·
+[Memory targets](docs/guides/memory-targets.md) ·
+[Images](docs/guides/images.md) ·
+[Models on several drives](docs/guides/managing-models.md)
 
 ## What Stowaway adds
 
@@ -190,13 +190,13 @@ the server. Built on top of it here:
   minimum instead of a fixed 4 GB.
 - **Quality tooling.** KL-divergence scoring against llama.cpp, and a calibrated
   4-bit Qwen 3.6 four times closer to the original than the standard 4-bit
-  build ([study](docs/qwen36-4bit-quality-study.md)).
+  build ([study](docs/studies/qwen36-4bit-quality.md)).
 - **Model management.** Adding a model from its URL, moving installs between
   drives, and a history of every change.
 
 Experiments that did not pay off are written up too, for example
-[speculative decoding on Inkling 2](docs/inkling-dflash2.md) and
-[looping Qwen4's layers](docs/qwen4-looping-plan.md).
+[speculative decoding on Inkling 2](docs/studies/inkling-dflash2.md) and
+[looping Qwen4's layers](docs/studies/qwen4-looping.md).
 
 ## Development
 

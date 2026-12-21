@@ -48,7 +48,7 @@ arithmetic that decides the speed question, and a staged plan with stop points.
   hardcoded for Inkling (see the varloop note: `executionLayerSequence`, the runner's sconv sizes,
   the Inkling decode and prefill loops), so Qwen4 needs that generalised, not built from nothing.
 - **HotRod already does two of the three guardrails Gemini suggested**
-  (docs/hotrod-reference.md):
+  (docs/guides/hotrod.md):
   - **Protect the top slot:** rank 0 is never substituted (`min_rank=1`, the default);
     `--hotrod-min-rank` can raise it.
   - **Margin gate:** a stand-in is used only when `routing weight × (logit gap) ≤ budget`.

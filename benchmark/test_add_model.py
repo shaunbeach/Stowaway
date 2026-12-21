@@ -26,7 +26,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "add_model.sh"
 BASH = "/bin/bash"   # the factory 3.2, which is what the lint gate holds scripts to
-DOC = ROOT / "docs" / "add-model-errors.md"
+DOC = ROOT / "docs" / "guides" / "add-model-errors.md"
 
 READY = """verdict=ready
 repo=example/Qwen3.6-35B-A3B-Tune

@@ -90,7 +90,7 @@ public struct MemoryRetrievalHint: Sendable, Equatable {
 ///
 /// **Why it is not on the request path.** A judgement is a full CPU
 /// generation: 15.2 s on the 4B, measured over the wired cases
-/// (`docs/side-engine-tasks.md`). `memory_search` is a tool call the turn
+/// (`docs/reference/side-engine-tasks.md`). `memory_search` is a tool call the turn
 /// waits on, and a candidate loop over a store would cost minutes. So
 /// `register` records the question and returns; one background task walks the
 /// scope's facts while the server is idle, and a search reads only the hints

@@ -2,10 +2,6 @@ import Foundation
 import Metal
 
 /// Diagnostics: TINYTITAN_KERNEL_STATS timing, route/prefetch traces, and the RDAdvise policy. Never on the production hot path unless the corresponding env switch is set.
-///
-/// Split from RealForwardRunner.swift in the modularity refactor
-/// (docs/modularity-refactor.md) as pure code motion: one concern
-/// per file, no signature or behavior changes.
 extension RealForwardRunner {
     func recordRDAdvice(_ result: ExpertIOAdviceResult, wallNanos: UInt64) {
         totalRDAdviseNanos &+= wallNanos

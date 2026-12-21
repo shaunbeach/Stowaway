@@ -6,7 +6,7 @@ import TinyTitanValidationSupport
 
 @testable import TinyTitan
 
-/// DFlash phase 4's exit test (docs/plan-dflash.md): a block of five rows
+/// DFlash phase 4's exit test (docs/studies/qwen4-dflash.md): a block of five rows
 /// verified on the synthetic Qwen4 and rolled back to `n` kept rows leaves
 /// the runner exactly where `n + 1` plain decode steps leave it. "Exactly"
 /// is bitwise, measured on the logits of the steps that follow: enough of

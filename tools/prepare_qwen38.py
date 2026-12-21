@@ -278,7 +278,7 @@ STRIP_WEIGHT_SUFFIXES = (
 # Getting this wrong is silent. Every tensor still matches the checkpoint
 # byte for byte, every parity harness still agrees -- both sides read the same
 # stored value -- and the model generates fluent nonsense. It cost a full
-# investigation; see docs/qwen38-flash-next-port.md.
+# investigation; see docs/studies/qwen38-flash-next-port.md.
 UNIT_OFFSET_NORM_SUFFIXES = (
     ".hc_norm",
     ".self_attn.q_norm",

@@ -10,7 +10,7 @@ has to follow. Upstream wrote it after a structural pass over the tree
 | --- | --- | --- |
 | `sources/` | The Swift package's targets, one directory per target | yes |
 | `tests/` | Test targets, mirroring `sources/` path for path | yes |
-| `docs/` | Reference, design notes, studies and runbooks ([index](README.md)) | yes |
+| `docs/` | Reference, design notes, studies and runbooks ([index](../README.md)) | yes |
 | `tools/` | Build, install, verification and conversion drivers (`*.sh`, `*.py`) | yes |
 | `ui/` | The web dashboard (React, TypeScript, Vite). `ui/dist` and `ui/node_modules` are generated and ignored | yes |
 | `benchmark/` | Benchmark scripts, the golden outputs the baseline compares against, launch helpers | yes |
@@ -117,5 +117,5 @@ ignored and should not be committed anywhere.
   `RealForwardRunner` → the phase files.
 - The server's is `HTTPServer.swift` (the actor) → `HTTPServerHandler.swift`
   (the per-connection handler) → `HTTPServerHandler+Routes.swift`.
-- The format is `docs/gturbo-format.md`; the memory layer is
-  `sources/ContinuityCore/README.md` and `docs/agent-memory.md`.
+- The format is `docs/reference/gturbo-format.md`; the memory layer is
+  `sources/ContinuityCore/README.md` and `docs/reference/agent-memory.md`.

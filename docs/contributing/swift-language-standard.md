@@ -75,4 +75,4 @@ Found while measuring, each mechanical and behaviour-preserving:
 - `nonisolated(unsafe)` only with the invariant written directly above it, in
   the `unchecked-invariant:` form the lint gate checks.
 - A new file's entry point: `main.swift` only for top-level code; an `@main`
-  type lives in a file named after it (see `docs/repository-layout.md`).
+  type lives in a file named after it (see `docs/contributing/repository-layout.md`).

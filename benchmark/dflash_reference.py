@@ -7,7 +7,7 @@ reference implementation, SGLang's `models/dflash.py` (`DFlashDraftModel`,
 and in float32, and it reads the same weights the runtime will: the drafter
 from RadixArk's GGUF (Unsloth's conversion), the target's embedding and LM
 head from the Stowaway install (or a target GGUF), and the target's hidden
-states from a `TINYTITAN_ACT_DUMP` run. `docs/plan-dflash.md` ("What the
+states from a `TINYTITAN_ACT_DUMP` run. `docs/studies/qwen4-dflash.md` ("What the
 drafter is", open questions 1-8) has the derivation of every step.
 
 **Context.** For each committed target token at position `t`:

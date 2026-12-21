@@ -3,7 +3,7 @@ import Foundation
 /// The seven single-decision tasks the side-engine is asked, and the prompts
 /// that ask them.
 ///
-/// `docs/side-engine-tasks.md` is the argument: a small model fails at
+/// `docs/reference/side-engine-tasks.md` is the argument: a small model fails at
 /// composition — "return the parts of this fact the person stated" was 0 of 12
 /// — and succeeds at one decision at a time (T1, "did the person state this
 /// clause?", measured 92%). Every task here is therefore **one question with a
@@ -14,7 +14,7 @@ import Foundation
 ///
 /// **Which model, and for which tasks.** The engine is model-agnostic — any
 /// dense Qwen3.5 snapshot fits — but the tasks are not decided equally at every
-/// size. Measured over the same cases (`docs/side-engine-tasks.md`):
+/// size. Measured over the same cases (`docs/reference/side-engine-tasks.md`):
 /// contradiction is good from the smallest up; duplication and retrieval need a
 /// 4B; durability needs a 4B and is *worse* on the 9B; the reply check needs a
 /// 9B; and supersession needs the stored rule supplied with the question, where
@@ -329,7 +329,7 @@ public actor SideEngine {
 ///
 /// This wrapper adds no model assumption to the engine, so the snapshot
 /// directory is the whole choice of model. For the shipped prompts the 4B is
-/// the verified floor and the 9B decides more (`docs/side-engine-tasks.md`);
+/// the verified floor and the 9B decides more (`docs/reference/side-engine-tasks.md`);
 /// the 2B does not.
 ///
 /// unchecked-invariant: every member is touched only from the `SideEngine`

@@ -3,7 +3,7 @@ import Metal
 import TinyTitan
 
 /// `verify-cost`: the GPU cost of reading a token's resident 8-bit weights for
-/// N rows at once, against the decode kernel for one (docs/plan-dflash.md,
+/// N rows at once, against the decode kernel for one (docs/studies/qwen4-dflash.md,
 /// "Cost model": the f(N) in `resident x f(N)`).
 ///
 ///   TinyTitanBench verify-cost --model <install> [--rounds 12] [--rows-per-simdgroup 1|2|4] [--split 2|4]

@@ -57,7 +57,7 @@ its `model` field rather than the alias that was asked for.
 ## What every protocol shares
 
 - **Text, and images where the model has a vision encoder.** See
-  [images.md](images.md). File, audio and document inputs are refused with the
+  [images.md](../guides/images.md). File, audio and document inputs are refused with the
   protocol's error envelope naming the offending part, never silently dropped,
   and so are images sent to a text-only model.
 - **Control tokens in content stay text.** A message that spells a marker such
@@ -117,7 +117,7 @@ its `model` field rather than the alias that was asked for.
   and truncate the summary, had the fix silently lost. llama.cpp's
   `reasoning_budget_tokens` caps the thinking tokens of one request, and
   overrides the server's `--reasoning-budget`
-  ([reasoning-budget.md](reasoning-budget.md)). The Messages API asks for the level per request too, through
+  ([reasoning-budget.md](../guides/reasoning-budget.md)). The Messages API asks for the level per request too, through
   `thinking`: `disabled` is a real off, `enabled` maps its Anthropic
   `budget_tokens` onto the same ladder (under 4k is `low`, under 16k `medium`,
   else `xhigh`), enforces it as a cap, and is refused only for the budget rules Anthropic itself
@@ -347,7 +347,7 @@ speeds read these too:
 | `prepare_ms`, `cache_lookup_ms`, `vision_ms` | the parts of `setup_ms` |
 | `cache_tier` | `live`, `ram`, `disk` or `none` |
 | `expert_hits`, `expert_misses`, `expert_hit_rate`, `ssd_read_mib` | routed-expert streaming |
-| `expert_stand_ins` | [HotRod](hotrod-reference.md) substitutions, which also count as hits |
+| `expert_stand_ins` | [HotRod](../guides/hotrod.md) substitutions, which also count as hits |
 
 The Responses and Messages bodies stay as their clients expect them; their
 timings are in `/metrics`.
@@ -491,7 +491,7 @@ Beyond images, timings, metrics and the thinking budget, all described above:
   `TINYTITAN_SYSTEM_CHECKPOINT=0` and `TINYTITAN_EDIT_CHECKPOINT=0` turn these
   off.
 
-[upstream-audit-sweep.md](upstream-audit-sweep.md) records which of TinyTitan's
+[upstream-audit-sweep.md](../studies/upstream-audit-sweep.md) records which of TinyTitan's
 later server fixes were taken, and why.
 
 ## Testing

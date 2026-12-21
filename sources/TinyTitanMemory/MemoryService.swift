@@ -31,7 +31,7 @@ public actor MemoryService {
     ///
     /// A judgement is a full generation on a CPU model, not a lookup:
     /// measured over the wired cases, 15.2 s per case on the 4B and 29.8 s on
-    /// the 9B (`docs/side-engine-tasks.md`). A per-fact candidate loop would
+    /// the 9B (`docs/reference/side-engine-tasks.md`). A per-fact candidate loop would
     /// therefore cost minutes, so the loop is bounded by a budget for the
     /// whole consolidation instead. Six questions is about a minute and a half
     /// on the 4B, which is the pause consolidation already runs in.

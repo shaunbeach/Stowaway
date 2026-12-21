@@ -1,7 +1,7 @@
 import Foundation
 
 /// Decides, step by step, whether the generation loop drafts a DFlash block
-/// or takes a plain decode step (docs/plan-dflash.md, "adaptive switch").
+/// or takes a plain decode step (docs/studies/qwen4-dflash.md, "adaptive switch").
 ///
 /// A block pays when it emits tokens faster than plain decode would: with
 /// `rows` rows run and `emitted` tokens out, when tokens kept per row run

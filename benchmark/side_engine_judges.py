@@ -1,7 +1,7 @@
 #!/usr/bin/env python3.13
 """Who should judge: the resident 4B, or the big model already on the engine?
 
-The side-engine's tasks are one-word decisions (`docs/side-engine-tasks.md`).
+The side-engine's tasks are one-word decisions (`docs/reference/side-engine-tasks.md`).
 The default judge is a dense 4B on the CPU, chosen because it never takes the
 main engine and never evicts the person's prompt cache — but the served model
 is already loaded, is smarter, and costs no extra RAM. This runs the same

@@ -288,7 +288,7 @@ public struct ModelProfile: Sendable, Equatable {
             profile.prefetchDepth = v == "1" ? max(1, profile.prefetchDepth) : 0
         }
         // The ring depth itself has no override: every value but 1 measured a
-        // loss (docs/qwen38-prefetch-predictor-study.md, Lever 5/8), so the
+        // loss (`docs/qwen38-prefetch-predictor-study.md` at tag `upstream-5.10`, Lever 5/8), so the
         // profile row's depth is the only source.
         return profile
     }

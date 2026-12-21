@@ -1,7 +1,7 @@
 # Installing models
 
 Every way to install a model, what each route supports, and what was measured.
-The [README](../README.md#supported-models) has the short list of supported
+The [README](../../README.md#supported-models) has the short list of supported
 models.
 
 Commands that start with `stowaway` use `~/.tinytitan/models`. The scripts under
@@ -76,7 +76,7 @@ repository's name; `--gguf-base` overrides it. Allow about three times the file'
 size in free space during the install. An interrupted download resumes.
 
 The import was checked against llama.cpp on the same files
-([parity.md](parity.md)), and [gguf-import-plan.md](gguf-import-plan.md) has the
+([parity.md](../contributing/parity.md)), and [gguf-import-plan.md](../studies/gguf-import.md) has the
 design and the per-model results.
 
 ## From the catalogue
@@ -124,7 +124,7 @@ cold and then a warm expert cache, and for a short code prompt:
 
 On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
 0.0335 against the Q8_0 and llama.cpp 0.0345: the engine adds no measurable loss
-of its own. [qwen4.md](qwen4.md) has every build and measurement.
+of its own. [qwen4.md](../studies/qwen4.md) has every build and measurement.
 
 Since 16 December 2026 the same arguments give 96 slots: the token-embedding
 table is read from disk a row at a time instead of being held in memory. Replies
@@ -136,7 +136,7 @@ at a time and checks them in one pass. With HotRod off, the output is
 byte-identical to decoding without it. Code was written 24% faster with HotRod
 off and 8% faster at budget 0.05; a 9,200-token document was no faster with
 HotRod off and 4–15% slower at 0.05. The drafter's memory is not counted in
-`--ram`. See [plan-dflash.md](plan-dflash.md).
+`--ram`. See [plan-dflash.md](../studies/qwen4-dflash.md).
 
 ### Inkling 2 Mini
 
@@ -151,7 +151,7 @@ TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <
 
 It wrote about 11 tokens a second with `--hotrod`, averaged over a code prompt
 and a 3,700-token prompt (23 November 2026). It cannot turn reasoning off; "off"
-selects its lowest level. [inkling-2-mini.md](inkling-2-mini.md) covers builds,
+selects its lowest level. [inkling-2-mini.md](../studies/inkling-2-mini.md) covers builds,
 quality and what was tried.
 
 ### Gemma 4 26B-A4B
@@ -172,7 +172,7 @@ after a 3,700-token prompt on the internal SSD (30 November 2026):
 Unsloth's UD-Q4_K_XL (20 December 2026) scores 0.053 on the same text and
 writes 14.4 tok/s after a 1,800-token document at `--ram 11.2` (64 slots),
 15.9 with `--hotrod-budget 0.04`. Use `--ram 10.5` (48 slots) to keep long
-prompts from pushing other apps into swap. [gemma4.md](gemma4.md) has the
+prompts from pushing other apps into swap. [gemma4.md](../studies/gemma4.md) has the
 full panel, the external-drive numbers and where a token's time goes.
 
 ### Qwen 3.6 35B-A3B
@@ -187,7 +187,7 @@ Against the Q8_0 over 4 × 4,096 tokens, all at about 4-bit size or less:
 | MLX 4-bit | 0.073 |
 
 `benchmark/calibrated_expert_quant.py` makes the calibrated build. The
-[quality study](qwen36-4bit-quality-study.md) explains how and why.
+[quality study](../studies/qwen36-4bit-quality.md) explains how and why.
 
 ### MiniCPM-V 4.7 35B-A3B
 
@@ -218,9 +218,9 @@ It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
 ## In the tree, not supported
 
 Flint 40B-A2.5B and Maxwell-V1-Flash have converters and engine code, but no
-regression baseline and no published measurements. Treat them as experiments. [plan-flint.md](plan-flint.md) is Flint's design document.
+regression baseline and no published measurements. Treat them as experiments. [plan-flint.md](../studies/flint.md) is Flint's design document.
 
 ## Adding a new family
 
-[adding-a-model.md](adding-a-model.md) is the runbook for making a checkpoint a
+[adding-a-model.md](../contributing/adding-a-model.md) is the runbook for making a checkpoint a
 fully supported model: wiring, conversion, verification and documentation.

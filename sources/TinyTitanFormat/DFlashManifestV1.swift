@@ -12,7 +12,7 @@ import Foundation
 /// the weights against `expectedTensors`, so a shape the runtime would misread
 /// is refused at install time too.
 ///
-/// `docs/plan-dflash.md` ("What the drafter is") derives every field.
+/// `docs/studies/qwen4-dflash.md` ("What the drafter is") derives every field.
 package struct DFlashManifestV1: Codable, Equatable, Sendable {
     package static let magic = "GTURBO-DFLASH"
     package static let fileName = "manifest.json"

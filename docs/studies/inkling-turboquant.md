@@ -1,7 +1,7 @@
 # Note: TurboQuant K/V for Inkling 2 (not started)
 
 Status: written 2026-11-30, deliberately not built. Step 5 of the plan taken
-from the RustingStrata review (`docs/parity.md` came out of step 1). Pick this
+from the RustingStrata review (`docs/contributing/parity.md` came out of step 1). Pick this
 up only if Inkling's memory at long context becomes the limit.
 
 ## What it is

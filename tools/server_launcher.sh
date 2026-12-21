@@ -65,7 +65,7 @@
 #              Qwen4) goes to the expert cache instead
 #   --hotrod        faster, approximate writing: an expert that is not in memory
 #              may be replaced by the closest one that is (off by default;
-#              docs/hotrod-reference.md). `--hotrod-budget <x>` caps how far a
+#              docs/guides/hotrod.md). `--hotrod-budget <x>` caps how far a
 #              stand-in may stray and `--hotrod-min-rank <n>` (default 1) keeps
 #              the top picks exact; either one implies --hotrod
 #   --yarn          enable YaRN context scaling
@@ -493,7 +493,7 @@ if (( ! dynamic )); then
   if ! tinytitan_static_catalog "$MODELS_DIR"; then
     echo "" >&2
     echo "ERROR: $TINYTITAN_CATALOG_ERROR." >&2
-    echo "       Add one first: docs/adding-a-model.md, or tools/install_models.sh." >&2
+    echo "       Add one first: tools/add_model.sh <hugging-face-url>, or tools/install_models.sh (docs/guides/models.md)." >&2
     exit 2
   fi
   if (( ${#TINYTITAN_CATALOG_MISSING[@]} > 0 )); then

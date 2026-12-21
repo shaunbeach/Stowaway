@@ -5,7 +5,7 @@ using namespace metal;
 // GGUF K-quant and Q8_0 blocks, decoded sixteen weights at a time.
 //
 // Routed experts installed from a GGUF keep the file's blocks byte for byte
-// (see docs/gguf-import-plan.md). A matrix row is a run of blocks: 256 values
+// (see docs/studies/gguf-import.md). A matrix row is a run of blocks: 256 values
 // per block for the K-quants, 32 for Q8_0. Every scale in these formats covers
 // a multiple of sixteen consecutive values, so a sixteen-value chunk that
 // starts on a multiple of sixteen has exactly one scale (and one min), which

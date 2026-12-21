@@ -63,8 +63,8 @@ On Qwen4 35B-A3B UD-Q4_K_M, with 88 expert slots a layer, measured against the
 
 A larger expert cache also lowers the loss, because fewer experts are missing in
 the first place: at budget 0.05, WikiText KLD went from 0.093 at 64 slots to 0.081
-at 80. Details are in [qwen4.md](qwen4.md) and
-[inkling-2-mini.md](inkling-2-mini.md#hotrod-on-inkling).
+at 80. Details are in [qwen4.md](../studies/qwen4.md) and
+[inkling-2-mini.md](../studies/inkling-2-mini.md#hotrod-on-inkling).
 
 ## Choosing a mode
 

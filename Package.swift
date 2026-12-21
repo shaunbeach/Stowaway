@@ -8,7 +8,7 @@ import PackageDescription
 /// tree is clean under. Enforced here rather than documented, so a target
 /// added later cannot quietly opt out. The ones deliberately *not* adopted
 /// (and why, with their measured diagnostic counts) are recorded in
-/// `docs/swift-language-standard.md`.
+/// `docs/contributing/swift-language-standard.md`.
 let tinytitanLanguageStandard: [SwiftSetting] = [
     .enableUpcomingFeature("InferIsolatedConformances"),
     .enableUpcomingFeature("ImmutableWeakCaptures"),

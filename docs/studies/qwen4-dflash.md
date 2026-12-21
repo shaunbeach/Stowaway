@@ -26,7 +26,7 @@ the 24 GB M3: -32% to -47%. The causes were specific to that setup:
 - the draft path ran only for pure greedy requests, which the server's default
   sampling never is.
 
-Qwen4 under HotRod is a different regime (`docs/qwen4.md`, "Where the time
+Qwen4 under HotRod is a different regime (`docs/studies/qwen4.md`, "Where the time
 goes" and "Where the GPU waits"): 99% expert hits, about 40 of 57 ms a token
 reading resident weights, about 10 ms a token of GPU idle in the router round
 trips, and routed experts about 8 ms. Resident reads, router idle and the LM
@@ -932,7 +932,7 @@ gives `a_1`, `a_1·a_2`, …. `t_snap(N)` writes (N-1) x 60 MiB of GDN state, ab
 1.5-2 ms at N = 4 (*estimate*); `t_ngram` is ~1 ms of SSD reads that should
 overlap the draft pass and so mostly cost nothing.
 
-From `docs/qwen4.md` (Q4, 80 slots, HotRod 0.05, warm document): resident
+From `docs/studies/qwen4.md` (Q4, 80 slots, HotRod 0.05, warm document): resident
 ~40 ms, routed ~8, idle ~10. `U(2) = 1.585` was measured on Qwen3.6 (same 256
 experts, top-8); `U(3..5)` comes from phase 1, and `f(N)` from phase 5's
 kernels (1.0 is the ideal; the prefill path measured 1.6-1.7).

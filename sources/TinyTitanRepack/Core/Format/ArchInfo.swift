@@ -908,7 +908,7 @@ struct ArchInfo: Sendable, Equatable {
     /// text-only: the vision tower is never repacked, and with equal text
     /// positions the interleaved mrope collapses exactly onto the existing
     /// NeoX-subdim rotary. Every field below is read from the config; nothing
-    /// is inferred. See docs/qwen38-flash-next-port.md.
+    /// is inferred. See docs/studies/qwen38-flash-next-port.md.
     private static func loadQwen4Exp(configPath: String,
                                      tc: [String: Any],
                                      root: [String: Any]) throws -> ArchInfo {

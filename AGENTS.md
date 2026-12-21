@@ -24,7 +24,7 @@ mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
 Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 / Qwen4 35B-A3B, Inkling 2 Mini,
 Qwen3.8-Flash-Next, Gemma 4 26B-A4B, LFM2.5 and the dense Qwen 3.5, with images.
-**The README is the authority on what is supported**; `docs/models.md` has the
+**The README is the authority on what is supported**; `docs/guides/models.md` has the
 details.
 
 **This is the only source tree.** There is no second copy to keep in step: the
@@ -104,7 +104,7 @@ and `sources/TinyTitanServer/` hold the installer, CLI and loopback server.
 `sources/TinyTitanMemory/` and `sources/ContinuityCore/` are persistent agent
 memory, `sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the
 benchmark driver and the validation/reference target. `tests/` mirrors
-`sources/` path for path and never loads a model; `docs/repository-layout.md`
+`sources/` path for path and never loads a model; `docs/contributing/repository-layout.md`
 has the conventions.
 
 ```bash
@@ -138,7 +138,7 @@ run it to satisfy a check, a gate or a benchmark. `tools/add_model.sh <hf-url>`
 adds a model; `tools/model_manager.sh` lists, moves, swaps and deletes installs
 between the internal drive and an external one (the maintainer's wrappers for
 both are in `AGENTS.local.md`).
-`docs/adding-a-model.md` is the runbook for wiring a new checkpoint.
+`docs/contributing/adding-a-model.md` is the runbook for wiring a new checkpoint.
 
 **What happened to an install is in the model history, not to be guessed.**
 Both tools append every add, move, swap, delete, verify and clean to

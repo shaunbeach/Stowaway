@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import TinyTitan
 
-/// Phase 6 (docs/plan-dflash.md): the accept rule for one-hot drafts keeps the
+/// Phase 6 (docs/studies/qwen4-dflash.md): the accept rule for one-hot drafts keeps the
 /// target's distribution exactly. A toy target over three tokens, two
 /// positions deep; every sample outcome of a block of two drafts is enumerated
 /// with its exact probability, and the emitted sequences' distribution is
