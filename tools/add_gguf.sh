@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a model from a GGUF on Hugging Face (llama.cpp's format), keeping the
 # GGUF's own quantization. This is tools/add_model.sh's GGUF route under its
-# first name; add_model.sh (and `stowaway-add`) takes GGUF repositories too.
+# first name; add_model.sh (`stowaway add-model`) takes GGUF repositories too.
 #
 #   tools/add_gguf.sh https://huggingface.co/<org>/<name>-GGUF          # lists the files, asks
 #   tools/add_gguf.sh <org>/<name>-GGUF --file <name>-Q3_K_M.gguf --to <location|/path> [--yes]

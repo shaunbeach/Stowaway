@@ -26,9 +26,7 @@ case "$MODEL" in
   ornith|qwen36|agentworld) : ;;
   *) echo "TINYTITAN_MEMVAL_MODEL must be ornith, qwen36 or agentworld" >&2; exit 2 ;;
 esac
-# One launcher for every model and client now; `codex` keeps the agent loop,
-# which is what these benchmarks drove before.
-LAUNCH=("$ROOT/tools/server_launcher.sh" codex full "$MODEL" "$QUANT" default off)
+LAUNCH=("$ROOT/tools/server_launcher.sh" server full "$MODEL" "$QUANT" default off)
 [[ -x "${LAUNCH[0]}" ]] || { echo "no launcher at ${LAUNCH[0]}" >&2; exit 2; }
 LABEL="${TINYTITAN_MEMVAL_LABEL:-$MODEL-${QUANT}bit}"
 SCRATCH="${TINYTITAN_MEMVAL_SCRATCH:-$ROOT/.build/benchmark-logs/memval-scratch-$LABEL}"
@@ -126,16 +124,21 @@ echo "  provenance: $(git -C "$ROOT" rev-parse --short HEAD) binary $(shasum -a 
 # the requests.
 listening_pids() { lsof -ti :"$PORT" -sTCP:LISTEN 2>/dev/null || true; }
 
-stop_server() {
+# Only our server, whatever else listens on the port.
+signal_server() {
   local pid
   for pid in $(listening_pids); do
-    ps -p "$pid" -o command= | grep -q TinyTitanServer && kill -TERM "$pid" 2>/dev/null || true
+    ps -p "$pid" -o command= | grep -q TinyTitanServer && kill "-$1" "$pid" 2>/dev/null || true
   done
+}
+
+stop_server() {
+  signal_server TERM
   for _ in $(seq 1 90); do
     [[ -z "$(listening_pids)" ]] && break
     sleep 1
   done
-  for pid in $(listening_pids); do kill -KILL "$pid" 2>/dev/null || true; done
+  signal_server KILL
   [[ -n "${LAUNCHER_PID:-}" ]] && kill "$LAUNCHER_PID" 2>/dev/null || true
   LAUNCHER_PID=""
 }

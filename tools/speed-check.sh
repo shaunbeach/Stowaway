@@ -61,6 +61,11 @@ printf 'arm\tround\trequest\tprompt_tokens\tcompletion_tokens\tttft_s\tprefill_s
 order=(${arms[@]+"${arms[@]}"})
 reversed=(); i=${#arms[@]}; while [ $i -gt 0 ]; do i=$((i - 1)); reversed+=("${arms[$i]}"); done
 run=0
+# Stopping this script stops the server it started.
+pid="" poller=""
+trap 'kill -INT ${pid:-} ${poller:-} 2>/dev/null' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for ((round = 1; round <= rounds; round++)); do
   if [ $((round % 2)) -eq 0 ]; then list=(${reversed[@]+"${reversed[@]}"}); else list=(${order[@]+"${order[@]}"}); fi
   for a in ${list[@]+"${list[@]}"}; do
@@ -103,6 +108,7 @@ for ((round = 1; round <= rounds; round++)); do
     # only once it has stopped.
     kill -INT $pid; wait $pid 2>/dev/null
     kill $poller 2>/dev/null; wait $poller 2>/dev/null
+    pid="" poller=""
     field() { echo "$1" | tr ' ' '\n' | sed -n "s/^$2=//p" | head -1; }
     n=0
     for r in ${replies[@]+"${replies[@]}"}; do

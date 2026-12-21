@@ -631,6 +631,30 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
+    /// Answered from the request's head, with none of its body sent: a page in a
+    /// browser could otherwise make the server hold its upload first.
+    @Test(arguments: [
+        ("Host: evil.example\r\nContent-Type: application/json\r\n", 5_000_000, "403"),
+        ("Host: localhost\r\nContent-Type: text/plain\r\n", 5_000_000, "413"),
+    ])
+    func aForeignRequestIsRefusedBeforeItsBody(headers: String, length: Int, status: String) async throws {
+        let server = TinyTitanHTTPServer(modelID: "test-model", queueLimit: 1,
+                                         backend: ScriptedServerBackend())
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+        let socket = try connectedSocket(port: port)
+        // The text/plain one has to pass its own limit first; the other sends
+        // nothing at all.
+        let sent = status == "413" ? String(repeating: "x", count: (1 << 20) + 4096) : ""
+        try writeAll(socket: socket, text: "POST /v1/chat/completions HTTP/1.1\r\n\(headers)"
+                        + "Content-Length: \(length)\r\n\r\n\(sent)")
+        let response = try readUntil(socket: socket, timeoutMilliseconds: 2_000,
+                                     condition: { $0.contains("HTTP/1.1") })
+        #expect(response.contains("HTTP/1.1 \(status)"), Comment(rawValue: response))
+        Darwin.close(socket)
+        try await server.shutdown()
+    }
+
     @Test func shutdownAfterListenerClosesIsIdempotent() async throws {
         let server = TinyTitanHTTPServer(
             modelID: "test-model",

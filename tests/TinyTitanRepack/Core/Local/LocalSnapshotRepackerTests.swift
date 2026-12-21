@@ -34,6 +34,30 @@ import Testing
             .appendingPathComponent("packed_experts/layer_00.bin")) == .regular)
     }
 
+    /// An import that was interrupted leaves its partial folder, which nothing can
+    /// resume. The same import must then run again, not stop at that folder.
+    @Test func anInterruptedImportDoesNotBlockTheNext() async throws {
+        let root = Self.temporaryRoot("local-mtp-interrupted")
+        let snapshot = (root as NSString).appendingPathComponent("snapshot")
+        let output = (root as NSString).appendingPathComponent("model.gturbo")
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        _ = try SyntheticSnapshot.buildQwenMTP(at: snapshot)
+        let partial = try RemoteInstallPaths(outputDirectory: output).partialDirectory
+        try FileManager.default.createDirectory(atPath: partial, withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: URL(fileURLWithPath: partial).appendingPathComponent("weights.bin"))
+
+        _ = try await RemoteStreamingRepacker.runLocalSnapshot(
+            options: LocalSnapshotRepackOptions(
+                inputSnapshotDir: snapshot,
+                outputDir: output,
+                modelID: "ornith-1.5-35b-a3b-mtp-4bit",
+                minFreeReserveBytes: 0))
+
+        #expect(try Posix.entryKind(partial) == .absent)
+        #expect(try Posix.entryKind((output as NSString)
+            .appendingPathComponent("verified-install.json")) == .regular)
+    }
+
     @Test func rejectsUnsafeShardPathBeforeCopying() throws {
         let root = Self.temporaryRoot("local-mtp-unsafe")
         let snapshot = (root as NSString).appendingPathComponent("snapshot")

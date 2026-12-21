@@ -330,7 +330,8 @@ import Testing
         let clientCall = ParsedToolCall(id: "c1", name: "read_file",
                                         arguments: .object(["path": .string("a.swift")]),
                                         argumentsJSON: "{}")
-        let memory = memoryCall("memory_set", ["key": "state/build", "value": "broken"])
+        let memory = memoryCall("memory_set", ["key": .string("state/build"),
+                                                "value": .string("broken")])
         let inner = ScriptedBackend([completion("Reading.", calls: [memory, clientCall])])
         let (service, configuration) = service()
         let backend = MemoryBackend(wrapping: inner, service: service,
