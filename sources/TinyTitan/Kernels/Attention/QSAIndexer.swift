@@ -729,6 +729,10 @@ public final class QSAIndexer {
         }
     }
 
+    /// `TINYTITAN_QSA_SELECT_TRACE=1`: how long each selection took on the CPU.
+    private static let selectTrace =
+        ProcessInfo.processInfo.environment["TINYTITAN_QSA_SELECT_TRACE"] == "1"
+
     /// The chunk's selection, or nil when every query in the chunk is inside
     /// the dense-exact window. Carries both forms: the mask that existing
     /// callers and the activation dump read, and the compacted index list the
@@ -739,7 +743,7 @@ public final class QSAIndexer {
     /// budget runs out. A query inside the window keeps everything it can see.
     func selectKeysPrefill(startPosition: Int, tokens: Int,
                            layer: Int = -1) -> QSASelection? {
-        let traceStart = ProcessInfo.processInfo.environment["TINYTITAN_QSA_SELECT_TRACE"] == "1"
+        let traceStart = Self.selectTrace
             ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0
         defer {
             if traceStart != 0 {

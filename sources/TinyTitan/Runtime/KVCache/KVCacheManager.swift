@@ -128,6 +128,7 @@ public final class KVCacheManager {
     private static let fp16Size = 2
     public static let quantizationGroupSize = 64
 
+    /// lint:allow-long sizes and allocates each layer's buffers in one pass.
     public init(device: MTLDevice,
                 config: ArchConfig,
                 maxContext: Int,

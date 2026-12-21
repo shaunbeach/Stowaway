@@ -125,6 +125,7 @@ final class MoE {
     /// defaults 2816/704/128 predate Qwen-only support; Qwen 3.6 passes
     /// 2048/512/256). `siluActivation` selects the expert FFN activation
     /// (false = gelu_pytorch_tanh, true = silu).
+    /// lint:allow-long a list of pipelines, each assigned to its own constant.
     init(context: MetalContext,
          routerTopKSimd: Bool = true,
          siluActivation: Bool = false,

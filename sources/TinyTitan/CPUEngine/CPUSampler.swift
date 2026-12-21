@@ -121,8 +121,9 @@ public struct CPUSampler: Sendable {
     /// engine-agreement work (TT-002). The GPU path prints the same line from
     /// `sampleOnce`; a greedy argmax alone hides how close the decision was.
     /// Lines arrive in generation order, so the Nth is generated token N.
+    static let logitTrace = ProcessInfo.processInfo.environment["TINYTITAN_LOGIT_TRACE"] == "1"
     private func trace(_ logits: [Float], chosen: Int) {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_LOGIT_TRACE"] == "1" else { return }
+        guard Self.logitTrace else { return }
         var first = -Float.greatestFiniteMagnitude
         var second = first
         var firstID = 0

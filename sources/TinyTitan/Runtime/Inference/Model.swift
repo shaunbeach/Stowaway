@@ -97,16 +97,6 @@ public struct Model {
     }
     public var sharedExpertWeightBits: Int { manifest.quant?.sharedExpert.weightBits ?? 8 }
 
-    /// A tensor's own declared width, when the manifest overrides its slot.
-    ///
-    /// The five slots are the build's defaults; a tensor whose width differs
-    /// from every slot's carries a per-tensor override keyed by stem (the name
-    /// without `.weight`). The dense Qwen 3.5 installs are built that way.
-    func weightBits(forTensorNamed name: String) -> Int? {
-        let stem = name.hasSuffix(".weight") ? String(name.dropLast(".weight".count)) : name
-        return manifest.quantOverrides[stem]
-    }
-
     /// The width a *role's* tensors are stored at: the per-tensor override the
     /// manifest declares for that role, else the slot's width.
     ///
@@ -978,16 +968,6 @@ public struct Model {
                 // Nothing is silently lost; the async path only overlaps the
                 // SHA-256 verification with the chunk's GPU work.
             }
-        }
-    }
-
-    /// Drop a layer's expert cache. Safe once that layer's work is finished:
-    /// the next use reopens it lazily, which is how it was created.
-    public func releaseLayerStreamer(_ L: Int) {
-        streamersQueue.sync {
-            guard L >= 0, L < streamersBox.streamers.count else { return }
-            streamersBox.streamers[L] = nil
-            streamersBox.layerVerified[L] = false
         }
     }
 

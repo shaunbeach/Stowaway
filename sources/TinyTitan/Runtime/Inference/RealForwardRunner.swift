@@ -160,8 +160,6 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let rms: RMSNorm
     let int4: DequantInt4GEMV
     let affine: AffineQuantGEMV?
-    /// The k/v role's dispatcher when its width differs from the attention slot's.
-    let affineKV: AffineQuantGEMV?
     /// Every affine dispatcher this model's roles need, by width. `int4` covers
     /// 4, which needs no entry here.
     let affineByWidth: [Int: AffineQuantGEMV]
@@ -576,6 +574,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var rdadviseAdaptiveState: RDAdviceAdaptivePolicyState
     var rdadviseAdaptivePosition: Int = -1
     var rdadviseAdaptivePositionBytes: UInt64 = 0
+    /// lint:allow-long the runner's ~200 constants for every model family. Splitting
+    /// it means moving each family's state into a type of its own first.
     public init(model: Model, context: MetalContext, maxContext: Int,
                 slots: Int = 1,
                 runtimeConfiguration: RuntimeConfiguration = .production,
@@ -689,8 +689,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // family qualifies (the one-layer MTP draft has no exported sidecar
         // and must stay silently on the GPU); with the switch on and the
         // sidecar missing, construction fails closed with the export command.
-        // Track A: ANE prefill, on by default for the one family that has an
-        // exported sidecar. Measured end to end on an idle machine with a
+        // Off unless `TINYTITAN_PREFILL_ANE` asks for it. Measured on TinyTitan's
+        // 24 GB M3, end to end on an idle machine with a
         // 9,316-token prompt: 313.6 s against 99.9 s at 4-bit, a 3.14x
         // request, and 1.91x at 8-bit. It costs about 0.023 s per generated
         // token in decode, so it does not break even against the ~215 s
@@ -791,7 +791,6 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
         self.affineByWidth = affineByWidth
         self.affine = affineByWidth[model.attentionWeightBits]
-        self.affineKV = affineByWidth[model.kvProjectionWeightBits]
         // The vocabulary head carries its own bit width. It matched the
         // attention slot in every earlier family, so the head simply reused
         // the attention GEMV -- which reads an 8-bit head as packed 4-bit the

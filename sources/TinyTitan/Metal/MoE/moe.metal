@@ -912,42 +912,6 @@ static inline void moe_phase1_gate_up_act_u16load_body(
     if (lane == 0) acts[slot * F + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
 }
 
-static inline void moe_phase1_gate_up_act_subset_u16load_body(
-    device const RoutedBlobs& routed,
-    constant ExpertOffsets& routed_offsets,
-    device const half* x,
-    device half* acts,
-    device const uint* active_slots,
-    uint active_count,
-    uint D,
-    uint F,
-    uint top_k,
-    uint rows_per_tg,
-    uint tg_idx,
-    uint sg_idx,
-    uint lane
-) {
-    const uint rowg = tg_idx * rows_per_tg + sg_idx;
-    if (rowg >= active_count * F) return;
-    const uint active_idx = rowg / F;
-    const uint slot = active_slots[active_idx];
-    if (slot >= top_k) return;
-    const uint f = rowg % F;
-
-    device const uint8_t* base = routed.blob[slot];
-    const ExpertOffsets re = routed_offsets;
-    device const uint8_t* gW = base + re.gate_W_off;
-    device const uint8_t* uW = base + re.up_W_off;
-    device const bfloat* gS = (device const bfloat*)(base + re.gate_s_off);
-    device const bfloat* uS = (device const bfloat*)(base + re.up_s_off);
-    device const bfloat* gB = (device const bfloat*)(base + re.gate_b_off);
-    device const bfloat* uB = (device const bfloat*)(base + re.up_b_off);
-
-    const float2 gu = moe_int4_gate_up_rows_simd_dev_vec_u16load(
-        gW, gS, gB, uW, uS, uB, x, f, D, lane);
-    if (lane == 0) acts[slot * F + f] = half(clamp(moe_gate_up_activation(gu.x, gu.y), -65504.0f, 65504.0f));
-}
-
 kernel void moe_phase1_gate_up_act_u16load(
     device const RoutedBlobs& routed [[buffer(0)]],
     constant ExpertOffsets& routed_offsets [[buffer(1)]],

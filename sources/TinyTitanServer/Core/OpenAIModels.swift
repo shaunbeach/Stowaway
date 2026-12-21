@@ -73,8 +73,6 @@ public struct OpenAIContentPart: Codable, Equatable, Sendable {
     }
 }
 
-public typealias OpenAITextPart = OpenAIContentPart
-
 public enum OpenAIMessageContent: Codable, Equatable, Sendable {
     case text(String)
     case parts([OpenAIContentPart])

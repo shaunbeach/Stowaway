@@ -3,18 +3,18 @@ import Foundation
 import Metal
 import Synchronization
 
-
-
-/// Raw staging pointers are allocated by Metal and remain valid until the
-/// owning prefetch ring releases them. This wrapper makes that lifetime
-/// invariant explicit at the scheduler boundary.
-/// unchecked-invariant: the ring retains every backing MTLBuffer until this
-/// request has reached a terminal state.
+/// Where a speculative read writes, and the Metal buffers that memory belongs to.
+/// Held by the read itself: the prefetch ring can be released while a read is still
+/// queued, and the bytes then went to freed memory.
+/// unchecked-invariant: immutable after init; the memory is written only by the one
+/// read that holds this.
 private final class PrefetchDestinations: @unchecked Sendable {
     let values: [UnsafeMutableRawPointer]
+    private let owners: [any MTLBuffer]
 
-    init(_ values: [UnsafeMutableRawPointer]) {
+    init(_ values: [UnsafeMutableRawPointer], owners: [any MTLBuffer]) {
         self.values = values
+        self.owners = owners
     }
 }
 
@@ -238,6 +238,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private var statisticsPeakLoadingSlots = 0
     private let cacheLock = NSLock()
 
+    /// lint:allow-long one straight line of validation, slot allocation and reader
+    /// set-up; every stored property is assigned here, so a part cannot move out.
     public init(layout: StreamLayout,
                 device: MTLDevice,
                 slotCount: Int,
@@ -1328,9 +1330,11 @@ public final class PreadExpertStreamer: @unchecked Sendable {
 
     /// Starts a bounded, raw speculative read. The destination buffers are not
     /// cache slots, so an incorrect prediction cannot evict an authoritative
-    /// expert. Demand work is always scheduled at higher priority.
+    /// expert. Demand work is always scheduled at higher priority. `owners` are
+    /// kept until the read has finished.
     public func beginPrefetch(experts: [Int],
-                              destinations: [UnsafeMutableRawPointer]) throws
+                              destinations: [UnsafeMutableRawPointer],
+                              owners: [any MTLBuffer] = []) throws
         -> ExpertLoadOperation {
         guard experts.count == destinations.count else {
             throw ModelError.internalInconsistency(
@@ -1342,7 +1346,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             }
             return layout.streamOffset + layout.expertOffset(layer: 0, expert: expert)
         }
-        let safeDestinations = PrefetchDestinations(destinations)
+        let safeDestinations = PrefetchDestinations(destinations, owners: owners)
         let operation = ExpertLoadOperation()
         ExpertIOScheduler.shared.submit(priority: .speculative) { [self, operation, safeDestinations] in
             operation.markInFlight()

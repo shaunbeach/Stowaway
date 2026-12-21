@@ -129,14 +129,6 @@ extension RealForwardRunner {
         position + ropePositionOffset(slot: slot)
     }
 
-    /// True while a slot's KV holds an image. A snapshot carries this (and
-    /// the offset); the prompt cache keys such an entry on its images too,
-    /// since every image's placeholders are the same tokens.
-    public func hasVisionState(slot: Int = 0) -> Bool {
-        ropePositionOffset(slot: slot) != 0 || visionKVSlots.contains(slot)
-            || (slot == 0 && pendingVision != nil)
-    }
-
     /// Plan the positions for a prefill that carries images. Returns false for
     /// an ordinary prefill.
     func beginVisionPrefill(tokenCount: Int, startPosition: Int, slot: Int) throws -> Bool {

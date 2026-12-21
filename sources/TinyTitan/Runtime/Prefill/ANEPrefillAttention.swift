@@ -246,6 +246,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
     ///   contract with the graph's fixed shapes, so a nearer one is not usable.
     /// - Parameter maskMode: `.folded` everywhere except a verification run;
     ///   nil reads `TINYTITAN_ANE_MASK` (the tests pass it explicitly).
+    /// lint:allow-long a gate per property of the sidecar, each with its own error.
     init(modelDirectory: URL, device: MTLDevice,
          hiddenSize: Int, kvDim: Int, weightsSha256: String?,
          family: ModelFamily, fullAttentionLayerMask: [UInt8],

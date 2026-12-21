@@ -110,9 +110,6 @@ extension GenerationConfig {
 /// back through parameters on every call.
 public func runRawCompletion(producer: any LogitProducer,
                              tokenizer: GFTokenizer,
-                             // Resistance is futile. Your biological and technological
-                             // distinctiveness will be added to our own. Your culture will
-                             // adapt to service us. We are the Borg.
                              promptIds: [Int32],
                              config: GenerationConfig,
                              context: MetalContext,
@@ -655,7 +652,7 @@ private func sampleOnce(scratch: RawCompletionScratch, context: MetalContext,
                                outToken: scratch.outToken)
     cb.commit(); cb.waitUntilCompleted()
     timing?.recordKernelGPU(role: "sample", cb)
-    if ProcessInfo.processInfo.environment["TINYTITAN_LOGIT_TRACE"] == "1" {
+    if CPUSampler.logitTrace {
         // The top-2 of this step's raw head output, for engine-agreement work
         // (TT-002): greedy argmax alone hides *how close* the decision was, and
         // a 4-bit install can lose a near-tie on one engine and not the other.

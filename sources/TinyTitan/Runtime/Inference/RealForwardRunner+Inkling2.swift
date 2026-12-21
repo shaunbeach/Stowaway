@@ -47,6 +47,10 @@ extension RealForwardRunner {
     static let inklingStagedCommits =
         ProcessInfo.processInfo.environment["TINYTITAN_INKLING_STAGED_COMMITS"] != "0"
 
+    /// `TINYTITAN_FUSED_QRG=0` runs the query, relative and gate projections as
+    /// three kernels instead of one.
+    static let fusedQRGEnabled = ProcessInfo.processInfo.environment["TINYTITAN_FUSED_QRG"] != "0"
+
     /// Commits a layer's attention-side work at a stage boundary and goes on
     /// in a new buffer. Fed in pieces, the GPU starts while the rest of the
     /// layer is still being encoded, and the same kernels in the same order
@@ -255,7 +259,7 @@ extension RealForwardRunner {
 
         if model.qoProjectionWeightBits == 4,
            q.dtype != 1, r.dtype != 1, gateAttn.dtype != 1,
-           ProcessInfo.processInfo.environment["TINYTITAN_FUSED_QRG"] != "0",
+           Self.fusedQRGEnabled,
            let fusedQRG = fusedQRGGEMV {
             try fusedQRG.encode(commandBuffer: cb,
                                 qWeights: q.buffer, qWeightsOffset: Int(q.offset),

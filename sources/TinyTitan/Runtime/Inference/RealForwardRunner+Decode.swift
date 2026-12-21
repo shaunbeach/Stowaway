@@ -39,20 +39,6 @@ extension RealForwardRunner {
         await forwardStepGate.release()
     }
 
-    /// Decode one row per slot in `rows`, each row's logits landing in the
-    /// matching buffer of `logits`. The rows advance in call order; the
-    /// token-wise stages are still run per row (not yet fused across the
-    /// batch), so this is the correctness-first batched entry point.
-    public func produceBatch(_ rows: [(token: Int32, position: Int, slot: Int)],
-                             logits: [MTLBuffer]) async throws {
-        precondition(rows.count == logits.count,
-                     "one logits buffer per batch row")
-        for (row, buffer) in zip(rows, logits) {
-            try await produce(token: row.token, position: row.position,
-                              slot: row.slot, into: buffer)
-        }
-    }
-
     /// lint:allow-long the orchestrator for one decode step, in the same
     /// shape as executePrefillChunk: embed, the per-layer dispatch, the head.
     func produceToken(token: Int32,
@@ -756,6 +742,8 @@ extension RealForwardRunner {
     /// hottest CPU frames in a decode sample (Swift String indexing).
     static let ablationTarget = ProcessInfo.processInfo.environment["TINYTITAN_ABLATE"]
     func ablated(_ name: String) -> Bool { Self.ablationTarget == name }
+    /// `TINYTITAN_LAYER_TRACE`: one line a layer.
+    static let layerTrace = ProcessInfo.processInfo.environment["TINYTITAN_LAYER_TRACE"] != nil
 
     /// Per-kernel GPU attribution for the GDN decode chain.
     ///
@@ -1900,7 +1888,7 @@ extension RealForwardRunner {
             encodeAndCommitNanos: clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tCb2Start)
         transferredExpertLease = true
         totalBodyNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tBodyStart
-        if ProcessInfo.processInfo.environment["TINYTITAN_LAYER_TRACE"] != nil,
+        if Self.layerTrace,
            position < 3 || position % 16 == 0 {
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let attnUs = (attnCB.gpuEndTime - attnCB.gpuStartTime) * 1_000_000
