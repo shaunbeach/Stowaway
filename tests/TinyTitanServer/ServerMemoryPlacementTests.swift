@@ -70,6 +70,12 @@ import TinyTitanMemory
         let plain = [system("Working directory: /Users/ada/src/tinytitan\nPlatform: darwin"),
                      user("hi")]
         #expect(ServerMemory.declaredWorkingDirectory(in: plain) == "/Users/ada/src/tinytitan")
+
+        // A folder name may hold spaces: cut at the first one, two projects
+        // under "My Novel ..." shared a workspace.
+        let spaced = [system("Working directory: /Users/ada/My Novel One \nPlatform: darwin"),
+                      user("hi")]
+        #expect(ServerMemory.declaredWorkingDirectory(in: spaced) == "/Users/ada/My Novel One")
     }
 
     @Test func codexStyleEnvironmentContextIsRecognised() {

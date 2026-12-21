@@ -67,7 +67,10 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         set { responseModelLock.withLock { _responseModelID = newValue } }
     }
     var body = ByteBuffer()
-    var oversized = false
+    /// The most this request's body may hold.
+    var bodyLimit = 0
+    /// The same for a body that is not JSON, which no route reads.
+    static let maximumOtherBodyBytes = 1 << 20
     /// This request has already been answered with an error (oversized headers
     /// or body), so its remaining body is discarded and `.end` closes instead of
     /// routing.
@@ -142,7 +145,6 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
         case .head(let head):
             self.head = head
             body.clear()
-            oversized = false
             rejected = false
             drainedSinceReject = 0
             // Checked before this request is routed or counted as in-flight: an
@@ -175,14 +177,26 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             requestPhaseState = RequestPhaseState()
             activeTask = nil
             inFlightRequests += 1
+            // A page in the browser can post here without asking, under its own
+            // Host name or as text/plain. `route` refuses both, but only after
+            // the body arrived, so refuse the first now and hold little of the
+            // second.
+            bodyLimit = maximumBodyBytes
+            if let refusal = LoopbackHostPolicy.refusal(for: head) {
+                rejected = true
+                writeError(context, status: refusal.status,
+                           OpenAIErrorEnvelope(message: refusal.message, code: refusal.code))
+            } else if head.headers.first(name: "content-type")?
+                .lowercased().hasPrefix("application/json") != true {
+                bodyLimit = min(maximumBodyBytes, Self.maximumOtherBodyBytes)
+            }
         case .body(var part):
             if rejected {
                 _ = drainAfterReject(context, bytes: part.readableBytes)
                 return
             }
-            if body.readableBytes + part.readableBytes > maximumBodyBytes {
+            if body.readableBytes + part.readableBytes > bodyLimit {
                 rejected = true
-                oversized = true
                 body.clear()
                 // Answer now rather than at `.end`. Waiting meant reading and
                 // discarding the whole body first, so a client could make the
@@ -210,11 +224,6 @@ final class ServerHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
             // S35: do not retain the (up to 1 MiB) request body buffer across
             // keep-alive requests.
             defer { body = ByteBuffer() }
-            if oversized {
-                // Already answered when the cap was crossed; this is the tail of
-                // a body we stopped reading.
-                return
-            }
             route(head: head, body: body, context: context)
         }
     }

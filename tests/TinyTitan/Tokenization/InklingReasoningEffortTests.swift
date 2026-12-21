@@ -53,13 +53,10 @@ struct InklingReasoningEffortTests {
         #expect(chatmlOff["reasoning_effort"] == nil)
     }
 
-    @Test("The installed Inkling template renders minimal with thinking off")
+    @Test("The installed Inkling template renders minimal with thinking off",
+          .disabled(if: InstalledInkling.isMissing, "no Inkling 2 Mini install here"))
     func installedTemplateRendersMinimalForOff() async throws {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models/inkling-2-mini_4Bit")
-        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("tokenizer").path) else {
-            return
-        }
+        let dir = try #require(InstalledInkling.directory)
         let user: [GFTokenizer.Message] = [.init(role: .user, content: "Hello there")]
 
         let off = try await GFTokenizer.load(forModelDirectory: dir, thinkingMode: .off)
@@ -82,13 +79,10 @@ struct InklingReasoningEffortTests {
 
     /// Every level Stowaway offers Inkling renders the number its template
     /// maps it to, and plain "on" renders the template default, 0.9 (high).
-    @Test("The installed Inkling template renders every offered level")
+    @Test("The installed Inkling template renders every offered level",
+          .disabled(if: InstalledInkling.isMissing, "no Inkling 2 Mini install here"))
     func installedTemplateRendersEveryLevel() async throws {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models/inkling-2-mini_4Bit")
-        guard FileManager.default.fileExists(atPath: dir.appendingPathComponent("tokenizer").path) else {
-            return
-        }
+        let dir = try #require(InstalledInkling.directory)
         let user: [GFTokenizer.Message] = [.init(role: .user, content: "Hello there")]
         let expected: [ReasoningLevel: String] = [
             .off: "0.1", .minimal: "0.1", .low: "0.2", .medium: "0.7", .high: "0.9", .xhigh: "0.99",

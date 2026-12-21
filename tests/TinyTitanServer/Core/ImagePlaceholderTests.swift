@@ -40,4 +40,52 @@ import TinyTitan
         let twice = ServerModelSession.imagePlaceholders(once, dialect: .inkling, miniCPM: false)
         #expect(twice[1].content == once[1].content)
     }
+
+    private func validate(_ json: String) throws -> ValidatedChatRequest {
+        try OpenAIRequestValidator.validate(
+            JSONDecoder().decode(OpenAIChatRequest.self, from: Data(json.utf8)), modelID: "m")
+    }
+
+    /// Text that spells the marker, before and after a real image, in a message, a
+    /// tool result and a tool call's arguments: only the image counts.
+    @Test func textThatSpellsTheMarkerIsNotAnImage() throws {
+        let request = try validate(#"""
+        {"model":"m","messages":[
+          {"role":"user","content":"the template has <|vision_start|><|image_pad|><|vision_end|> in it"},
+          {"role":"assistant","content":"yes, <|image_pad|>","tool_calls":[{"id":"c1","type":"function",
+             "function":{"name":"write","arguments":"{\"text\":\"<|image_pad|>\"}"}}]},
+          {"role":"tool","tool_call_id":"c1","content":"ok"},
+          {"role":"user","content":[{"type":"text","text":"and <|vision_start|><|image_pad|><|vision_end|> here: "},
+             {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},
+             {"type":"text","text":" <|image_pad|>"}]}]}
+        """#)
+        #expect(request.images.map(\.placeholderIndex) == [2])
+        let slots = ImagePlaceholders.slots(messages: request.messages, tools: [],
+                                            images: request.images, literal: "<|image_pad|>")
+        #expect(slots == [false, false, false, false, true, false])
+        // The whole prompt, its last two markers (a cached prefix holds the
+        // rest), and its last one alone.
+        let found = [3, 9, 12, 20, 31, 40]
+        #expect(ServerVision.imageSlots(found, count: 1, markers: slots, whole: true) == [31])
+        #expect(ServerVision.imageSlots([31, 40], count: 1, markers: slots, whole: false) == [31])
+        #expect(ServerVision.imageSlots([40], count: 0, markers: slots, whole: false).isEmpty)
+    }
+
+    /// Gemma's marker is one token, so its literal is told apart by position too.
+    @Test func gemmaTellsItsMarkerFromText() throws {
+        let request = try validate(#"""
+        {"model":"m","messages":[{"role":"user","content":[
+          {"type":"text","text":"<|image|> means "},
+          {"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]}]}
+        """#)
+        #expect(ImagePlaceholders.slots(messages: request.messages, tools: [], images: request.images,
+                                        literal: ServerVision.gemmaPlaceholder) == [false, true])
+    }
+
+    /// Markers that do not fit the prompt change nothing: `expand` refuses it.
+    @Test func anUnexplainedCountIsLeftAlone() {
+        #expect(ServerVision.imageSlots([1, 2], count: 1, markers: [true], whole: true) == [1, 2])
+        #expect(ServerVision.imageSlots([1, 2], count: 1, markers: [], whole: true) == [1, 2])
+        #expect(ServerVision.imageSlots([1], count: 1, markers: [], whole: true) == [1])
+    }
 }

@@ -127,13 +127,10 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
 
     public enum CPUBackendError: Error, CustomStringConvertible {
         case unsupported(String)
-        case promptTooLong(Int, Int)
 
         public var description: String {
             switch self {
             case .unsupported(let detail): detail
-            case .promptTooLong(let count, let limit):
-                "prompt is \(count) tokens and the context is \(limit)"
             }
         }
     }
@@ -162,7 +159,9 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
         let promptIDs = try renderTokenizer.encodeChat(request.messages)
         let prompt = promptIDs.map(Int.init)
         guard prompt.count < context else {
-            throw CPUBackendError.promptTooLong(prompt.count, context)
+            throw ServerRequestError.invalid(
+                message: "prompt is \(prompt.count) tokens and the context is \(context)",
+                param: "messages", code: "context_length_exceeded")
         }
         let budget = min(request.maximumCompletionTokens, context - prompt.count)
         var configuration = request.generationConfig
@@ -185,6 +184,8 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
         model.reset()
         var logits: [Float] = []
         for (index, token) in prompt.enumerated() {
+            // A client that has gone away must not hold the CPU for the rest.
+            try Task.checkCancellation()
             logits = try model.step(token: token, needsLogits: index == prompt.count - 1)
         }
 
@@ -199,6 +200,7 @@ public actor CPUModelBackend: ServerInferenceBackend, PromptCacheDescribing {
         var produced = 0
         var reason = "length"
         while produced < budget {
+            try Task.checkCancellation()
             // Structured output: floor every token the grammar no longer
             // accepts before the sampler sees the row. The same contract as
             // the GPU path's mask, on the same kind of buffer.

@@ -56,7 +56,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
     /// session and extract them again; a fifty-turn coding session paid that
     /// on every pause. Only turns after this index are read now, plus the
     /// one before them for context.
-    private var consolidatedThrough: [String: Int] = [:]
+    private var consolidatedThrough: [String: Date] = [:]
     /// One generation at a time through this backend.
     ///
     /// The HTTP layer admits one request at a time, but a consolidation is
@@ -148,6 +148,13 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
             // a client tool ends here as well: the client has to run that one,
             // and continuing would strand its result.
             guard !memoryCalls.isEmpty, otherCalls.isEmpty else {
+                // What it asked to remember beside that call is still stored;
+                // only the answer has nowhere to go.
+                for call in memoryCalls {
+                    _ = await service.execute(name: call.name,
+                                              arguments: ServerMemory.arguments(from: call.arguments),
+                                              in: context)
+                }
                 let finished = Self.settled(completion, content: transcript,
                                             reasoning: thoughts, toolCalls: otherCalls)
                 await journal(request: request, completion: finished, context: context,
@@ -351,8 +358,10 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
                                               limit: configuration.consolidationMaximumTurns,
                                               in: scope)
         let chronological = Array(newestFirst.reversed())
-        let through = consolidatedThrough[context.session.id] ?? -1
-        let fresh = chronological.filter { $0.index > through }
+        // By time, not by index: once a session is longer than the journal
+        // keeps, every new turn shifts the indexes and gets the same last one.
+        let through = consolidatedThrough[context.session.id] ?? .distantPast
+        let fresh = chronological.filter { $0.timestamp > through }
         guard let last = fresh.last else {
             ServerLog.memory("consolidation skipped session=\(context.session.id): no new turns")
             return
@@ -365,7 +374,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
         }
         // One already-distilled turn ahead of the new ones, so a reply that
         // answers the previous prompt is read with that prompt.
-        let overlap = chronological.last { $0.index <= through }.map { [$0] } ?? []
+        let overlap = chronological.last { $0.timestamp <= through }.map { [$0] } ?? []
         let turns = overlap + fresh
         let existing = await service.recordedFacts(in: scope, limit: 400)
         let request = ServerMemory.consolidationRequest(
@@ -391,7 +400,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
                              + "finish=\(completion.finishReason) output=\"\(head)\"")
         }
         let written = await service.storeConsolidation(records, in: context)
-        consolidatedThrough[context.session.id] = last.index
+        consolidatedThrough[context.session.id] = last.timestamp
         ServerLog.memory("consolidated session=\(context.session.id) turns=\(fresh.count) "
                          + "facts=\(written) keys=\(records.map(\.key.rawValue).joined(separator: ","))"
                          + " prompt=\(completion.usage.promptTokens) "

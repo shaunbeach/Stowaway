@@ -2,35 +2,33 @@ import Foundation
 import Testing
 @testable import TinyTitan
 
-@Suite("Inkling decoder")
+/// The tokenizer comes with the model and is not in the tree, so tests that read it
+/// run only where one is installed, and are reported as skipped elsewhere.
+enum InstalledInkling {
+    static let directory: URL? = ["inkling-2-mini_4Bit", "swift-inkling-2-mini_4Bit"]
+        .map { FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".tinytitan/models").appendingPathComponent($0) }
+        .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("tokenizer").path) }
+    static var isMissing: Bool { directory == nil }
+}
+
+@Suite("Inkling decoder", .disabled(if: InstalledInkling.isMissing, "no Inkling 2 Mini install here"))
 struct InklingDecoderTests {
-    let tok: GFTokenizer?
+    let tok: GFTokenizer
 
     init() async throws {
-        // Either Inkling 2 Mini install carries the same tokenizer; whichever
-        // is on this machine is used, and the suite skips when neither is.
-        let models = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models")
-        let path = ["inkling-2-mini_4Bit", "swift-inkling-2-mini_4Bit"]
-            .map { models.appendingPathComponent($0).appendingPathComponent("tokenizer") }
-            .first { FileManager.default.fileExists(atPath: $0.path) }
-        if let path {
-            self.tok = try? await GFTokenizer.load(from: path)
-        } else {
-            self.tok = nil
-        }
+        let directory = try #require(InstalledInkling.directory)
+        tok = try await GFTokenizer.load(from: directory.appendingPathComponent("tokenizer"))
     }
 
     private func decoder(allowedTools: Set<String> = ["get_weather"]) throws -> StructuredAssistantDecoder {
-        let t = try #require(tok)
-        return StructuredAssistantDecoder(tokenizer: t,
+        StructuredAssistantDecoder(tokenizer: tok,
                                           allowedTools: allowedTools,
                                           idGenerator: { "call_fixed" })
     }
 
     @Test("Basic thinking and thought channel transitions")
     func basicThinking() throws {
-        guard let tok else { return }
         let d = try decoder()
         let thinkStartID = try #require(tok.thinkStartID)
         let thinkEndID = try #require(tok.thinkEndID)
@@ -50,7 +48,6 @@ struct InklingDecoderTests {
 
     @Test("Tool call buffering parses JSON payload")
     func toolCallParsing() throws {
-        guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let msgModelID = try #require(tok.specialTokenID("<|message_model|>"))
         let toolCallStartID = try #require(tok.toolCallStartID)
@@ -77,7 +74,6 @@ struct InklingDecoderTests {
 
     @Test("Malformed tool-call JSON comes back as text and is recorded")
     func malformedToolCallBecomesText() throws {
-        guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let thinkStartID = try #require(tok.thinkStartID)
         let endMessageID = try #require(tok.toolCallEndID)
@@ -104,7 +100,6 @@ struct InklingDecoderTests {
 
     @Test("A tool the request did not offer comes back as a call for the client to refuse")
     func unknownToolIsReturnedAsACall() throws {
-        guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let toolCallStartID = try #require(tok.toolCallStartID)
         let endMessageID = try #require(tok.toolCallEndID)
@@ -126,7 +121,6 @@ struct InklingDecoderTests {
 
     @Test("An unknown name a client could not send back comes back as text")
     func unknownToolWithUnsendableNameBecomesText() throws {
-        guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let toolCallStartID = try #require(tok.toolCallStartID)
         let endMessageID = try #require(tok.toolCallEndID)
@@ -146,7 +140,6 @@ struct InklingDecoderTests {
 
     @Test("Non-tool response with message_model streams cleanly")
     func nonToolResponse() throws {
-        guard let tok else { return }
         let d = try decoder(allowedTools: ["get_weather"])
         let msgModelID = try #require(tok.specialTokenID("<|message_model|>"))
         let contentTextID = try #require(tok.specialTokenID("<|content_text|>"))

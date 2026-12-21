@@ -324,6 +324,27 @@ import Testing
         #expect(events.toolCalls.map(\.name) == ["read_file"])
     }
 
+    /// A turn that remembers something and calls a client tool ends for the
+    /// client to run its tool; the fact is stored all the same.
+    @Test func aMemoryCallBesideAClientCallIsStillStored() async throws {
+        let clientCall = ParsedToolCall(id: "c1", name: "read_file",
+                                        arguments: .object(["path": .string("a.swift")]),
+                                        argumentsJSON: "{}")
+        let memory = memoryCall("memory_set", ["key": "state/build", "value": "broken"])
+        let inner = ScriptedBackend([completion("Reading.", calls: [memory, clientCall])])
+        let (service, configuration) = service()
+        let backend = MemoryBackend(wrapping: inner, service: service,
+                                    configuration: configuration)
+
+        let completion = try await backend.generate(request(), onEvent: { _ in })
+
+        #expect(inner.callCount == 1)
+        #expect(completion.toolCalls.map(\.name) == ["read_file"])
+        let context = try #require(await service.beginSession(id: "reader"))
+        let facts = await service.recordedFacts(in: context.scope, limit: 10)
+        #expect(facts.contains { $0.key.rawValue == "state/build" && $0.value == "broken" })
+    }
+
     @Test func stopsAtTheRoundLimit() async throws {
         // A model that only ever calls memory must not loop forever. It gets
         // its rounds, one generation that overruns them, and one final turn

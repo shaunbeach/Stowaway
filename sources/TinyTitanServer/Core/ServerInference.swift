@@ -1292,7 +1292,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// cache decides first which images a cached prefix already holds.
     private func planVision(_ request: ValidatedChatRequest,
                             promptIDs: [Int32],
-                            slot: Int) throws -> (ids: [Int32], spans: [VisionImageSpan])? {
+                            slot: Int) throws -> VisionPlan? {
         guard !request.images.isEmpty else { return nil }
         guard let vision else {
             throw ServerRequestError.invalid(
@@ -1304,14 +1304,34 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 message: "images are served one request at a time; start the server with --max-concurrent-sequences 1",
                 param: "messages", code: "unsupported_content")
         }
-        let prepared = try vision.expand(promptIDs, images: request.images[...])
+        let markers = ImagePlaceholders.slots(messages: request.messages, tools: request.tools,
+                                              images: request.images, literal: vision.markerText)
+        let prepared = try vision.expand(promptIDs, images: request.images[...], markers: markers)
         guard prepared.ids.count < maxContext else {
             throw ServerRequestError.invalid(
                 message: "prompt exceeds the configured context",
                 param: "messages",
                 code: "context_length_exceeded")
         }
-        return prepared
+        return VisionPlan(ids: prepared.ids, spans: prepared.spans, markers: markers)
+    }
+
+    /// An image request's expanded prompt, and which of the conversation's image
+    /// markers are images (`ImagePlaceholders.slots`).
+    private struct VisionPlan {
+        let ids: [Int32]
+        let spans: [VisionImageSpan]
+        let markers: [Bool]
+
+        /// How many images the first `cached` tokens of `ids` hold, where the
+        /// rest still has bare markers. Nil when no text spells a marker, so
+        /// counting the runs is enough.
+        func covered(by cached: Int, of ids: [Int32], imageTokenID: Int32) -> Int? {
+            guard markers.contains(false) else { return nil }
+            if ids == self.ids { return spans.filter { $0.tokenStart < cached }.count }
+            let tail = ids[cached...].filter { $0 == imageTokenID }.count
+            return markers.filter { $0 }.count - markers.suffix(tail).filter { $0 }.count
+        }
     }
 
     /// Settle what an image request prefills once the cache has answered:
@@ -1323,7 +1343,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// would begin inside the prefix).
     private func settleVision(
         _ request: ValidatedChatRequest,
-        plan: (ids: [Int32], spans: [VisionImageSpan]),
+        plan: VisionPlan,
         resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart)
     ) throws -> (resolved: (effectivePromptIDs: [Int32], start: RawCompletionStart),
                  input: VisionPrefillInput?) {
@@ -1333,7 +1353,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         var first = 0
         var spans = plan.spans
         if case .resume(let cached) = resolved.start {
-            let covered = vision.imageRuns(in: resolved.effectivePromptIDs.prefix(cached))
+            let covered = plan.covered(by: cached, of: resolved.effectivePromptIDs,
+                                       imageTokenID: vision.imageTokenID)
+                ?? vision.imageRuns(in: resolved.effectivePromptIDs.prefix(cached))
             // A direct prefix hit resumes on the expanded render itself; a
             // continuation's re-rendered tail still holds bare placeholders.
             let tail: (ids: [Int32], spans: [VisionImageSpan])? =
@@ -1341,7 +1363,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     ? (plan.ids, plan.spans.filter { $0.tokenStart >= cached })
                     : covered <= request.images.count
                         ? try? vision.expand(resolved.effectivePromptIDs, from: cached,
-                                             images: request.images[covered...])
+                                             images: request.images[covered...],
+                                             markers: plan.markers)
                         : nil
             if let tail,
                covered + tail.spans.count == request.images.count,

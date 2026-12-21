@@ -19,6 +19,11 @@ public struct RequestImage: Sendable, Equatable {
 
     public let data: Data
 
+    /// Which `placeholder` of the conversation's message texts is this image,
+    /// counting from 0. A message can also spell the placeholder as text (a chat
+    /// template a tool read does), and only the validator can tell the two apart.
+    var placeholderIndex = 0
+
     public init(data: Data) {
         self.data = data
     }

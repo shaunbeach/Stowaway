@@ -71,11 +71,13 @@ import Testing
         #expect(decoded == call.arguments)
     }
 
-    @Test func encodesToolCallsAndToolResultsInChatTemplate() async throws {
-        let modelDir = URL(fileURLWithPath: ("~/.tinytitan/models/lfm2.5_8B_A1B_4Bit" as NSString).expandingTildeInPath)
-        guard let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDir) else {
-            return
-        }
+    private static let installedTokenizer = GFTokenizer.tokenizerFolder(
+        forModelDirectory: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".tinytitan/models/lfm2.5_8B_A1B_4Bit"))
+
+    @Test(.enabled(if: Self.installedTokenizer != nil, "no LFM2.5 8B install here"))
+    func encodesToolCallsAndToolResultsInChatTemplate() async throws {
+        let tokenizerFolder = try #require(Self.installedTokenizer)
         let tok = try await GFTokenizer.load(from: tokenizerFolder)
         #expect(tok.dialect == .lfm)
 

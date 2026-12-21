@@ -130,7 +130,9 @@ public enum OpenAIMessageContent: Codable, Equatable, Sendable {
                             message: "image_url content parts require image_url.url",
                             param: param, code: "invalid_value")
                     }
-                    images.append(try RequestImage(url: url, param: param))
+                    var image = try RequestImage(url: url, param: param)
+                    image.placeholderIndex = ImagePlaceholders.count(of: RequestImage.placeholder, in: out)
+                    images.append(image)
                     out += RequestImage.placeholder
                 default:
                     throw ServerRequestError.invalid(
@@ -878,9 +880,10 @@ public enum OpenAIRequestValidator {
         }
         // The family's row when the client says nothing: LFM2.5 is meant to
         // run at 1.05, every other family at 1 (off).
+        // Below 1 rewards repetition, which the sampler does not do.
         let repetitionPenalty = request.repetitionPenalty ?? effectiveSampling.repetitionPenalty
-        guard repetitionPenalty > 0 else {
-            throw invalid("repetition_penalty must be positive",
+        guard repetitionPenalty.isFinite, repetitionPenalty >= 1 else {
+            throw invalid("repetition_penalty must be at least 1",
                           "repetition_penalty", "invalid_value")
         }
         // No artificial output cap: when the client omits max_tokens /
@@ -1072,6 +1075,7 @@ public enum OpenAIRequestValidator {
         var knownCalls: [String: (name: String, resolved: Bool)] = [:]
         var result: [GFTokenizer.Message] = []
         var sawConversationMessage = false
+        var placeholders = 0
         for message in input {
             guard let role = GFTokenizer.Role(rawValue: message.role) else {
                 throw invalid("unsupported message role \(message.role)",
@@ -1094,6 +1098,8 @@ public enum OpenAIRequestValidator {
                 throw invalid("images are supported in user messages and tool results only",
                               "messages", "unsupported_content")
             }
+            for index in imagesBefore..<images.count { images[index].placeholderIndex += placeholders }
+            placeholders += ImagePlaceholders.count(of: RequestImage.placeholder, in: content ?? "")
             let calls: [GFTokenizer.HistoricalToolCall] = try (message.toolCalls ?? []).map { call in
                 guard role == .assistant, call.type == "function",
                       !call.id.isEmpty, knownCalls[call.id] == nil,

@@ -500,6 +500,25 @@ final class ServerVision: @unchecked Sendable {
         return grid.height * grid.width
     }
 
+    /// The entries of `found` that are images, or `found` itself when that needs
+    /// no telling apart or `markers` does not fit it. A tail of the conversation
+    /// (`whole` false) is matched to the end of `markers`.
+    static func imageSlots(_ found: [Int], count: Int, markers: [Bool], whole: Bool) -> [Int] {
+        guard found.count != count, whole ? markers.count == found.count
+                                          : markers.count >= found.count else { return found }
+        let images = zip(found, markers.suffix(found.count)).filter(\.1).map(\.0)
+        return images.count == count ? images : found
+    }
+
+    /// The text that encodes to this model's image marker.
+    var markerText: String {
+        switch tower {
+        case .gemma: Self.gemmaPlaceholder
+        case .inkling: GFTokenizer.inklingImageMarker
+        default: "<|image_pad|>"
+        }
+    }
+
     /// Hex SHA-256 of each image's bytes: what tells two images apart in the
     /// prompt cache, whose tokens cannot (every image's placeholders are the
     /// same token).
@@ -511,12 +530,16 @@ final class ServerVision: @unchecked Sendable {
     /// of tokens -- Qwen's run (its markers are already in the prompt), or
     /// Gemma's begin marker, run and end marker -- sized from the images'
     /// dimensions, without encoding them. The placeholders are matched to
-    /// `images` in order; a count that differs (the user typed the marker as
-    /// text) is refused rather than guessed at. Returns the spans in the
-    /// expanded tokens' positions.
+    /// `images` in order. Text that spells the marker makes more of them than
+    /// images; `markers` (`ImagePlaceholders.slots`, for the whole conversation)
+    /// then says which are images, and the others stay the text's own token. A
+    /// count it does not explain is refused rather than guessed at. Returns the
+    /// spans in the expanded tokens' positions.
     func expand(_ ids: [Int32], from start: Int = 0,
-                images: ArraySlice<RequestImage>) throws -> (ids: [Int32], spans: [VisionImageSpan]) {
-        let slots = ids.indices.filter { $0 >= start && ids[$0] == imageTokenID }
+                images: ArraySlice<RequestImage>,
+                markers: [Bool] = []) throws -> (ids: [Int32], spans: [VisionImageSpan]) {
+        let slots = Self.imageSlots(ids.indices.filter { $0 >= start && ids[$0] == imageTokenID },
+                                    count: images.count, markers: markers, whole: start == 0)
         guard slots.count == images.count else {
             throw ServerRequestError.invalid(
                 message: "the prompt holds \(slots.count) image placeholder(s) for \(images.count) image(s); "

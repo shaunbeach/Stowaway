@@ -128,6 +128,9 @@ struct ClientCLITests {
             "ANTHROPIC_DEFAULT_HAIKU_MODEL": "test-model",
             "ANTHROPIC_DEFAULT_SONNET_MODEL": "test-model",
             "ANTHROPIC_DEFAULT_OPUS_MODEL": "test-model",
+            // Its own settings, hooks and history, not the ones of whoever
+            // runs the tests.
+            "CLAUDE_CONFIG_DIR": directory.appendingPathComponent("config").path,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "DISABLE_TELEMETRY": "1",
         ], directory: directory)

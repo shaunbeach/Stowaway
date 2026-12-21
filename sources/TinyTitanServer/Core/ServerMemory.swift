@@ -29,9 +29,9 @@ enum ServerMemory {
             // Claude Code: "Working directory: /path", "Primary working
             // directory: /path", usually as a bulleted line in an
             // environment block.
-            /(?im)^[ \t]*[-*]?[ \t]*(?:primary[ \t]+)?working[ \t]+directory:[ \t]*(\/\S+)/,
+            /(?im)^[ \t]*[-*]?[ \t]*(?:primary[ \t]+)?working[ \t]+directory:[ \t]*(\/[^\r\n]*)/,
             // A plain "cwd: /path" line, which some tools emit.
-            /(?im)^[ \t]*[-*]?[ \t]*cwd:[ \t]*(\/\S+)/,
+            /(?im)^[ \t]*[-*]?[ \t]*cwd:[ \t]*(\/[^\r\n]*)/,
         ]
         for message in messages where message.role == .system {
             guard let content = message.content, !content.isEmpty else { continue }

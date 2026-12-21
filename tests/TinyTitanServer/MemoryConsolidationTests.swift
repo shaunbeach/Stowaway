@@ -662,7 +662,10 @@ import ContinuityCore
 
     // MARK: 3. incremental consolidation
 
-    @Test func aSecondConsolidationReadsOnlyTheNewTurns() async throws {
+    /// Also once the session is longer than the journal keeps (two turns here),
+    /// where the positions of the turns it still has shift by one each time.
+    @Test(arguments: [false, true])
+    func aSecondConsolidationReadsOnlyTheNewTurns(pastTheJournalsLimit: Bool) async throws {
         let inner = ScriptedBackend([
             completion("Chapter one."),          // turn 1
             completion("[]"),                    // consolidation of turn 1
@@ -671,9 +674,17 @@ import ContinuityCore
             completion("Chapter three."),        // turn 3
             completion("[]"),                    // consolidation of turn 3
         ])
-        let service = MemoryService(configuration: configuration(), durableStore: InMemoryStore(),
-                                    journal: InMemoryJournal())
-        let backend = MemoryBackend(wrapping: inner, service: service, configuration: configuration())
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("turns-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var configuration = configuration()
+        configuration.storage.directory = directory
+        configuration.journalLimits.turnsPerSession = pastTheJournalsLimit ? 2 : 200
+        let service = pastTheJournalsLimit
+            ? MemoryService(configuration: configuration)
+            : MemoryService(configuration: configuration, durableStore: InMemoryStore(),
+                            journal: InMemoryJournal())
+        let backend = MemoryBackend(wrapping: inner, service: service, configuration: configuration)
         // One conversation growing turn by turn: the first user message stays
         // the same, so it is one session with three turns, not three sessions.
         func conversation(_ prompts: [String], _ replies: [String]) -> ValidatedChatRequest {
