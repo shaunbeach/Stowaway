@@ -70,7 +70,7 @@ def problems(path: str) -> list[str]:
                     out.append(f"{path}:{number}: broken link {target}")
                 elif anchor and full.endswith(".md") and anchor not in anchors(full):
                     out.append(f"{path}:{number}: no such heading {target}")
-        near = " ".join(lines[max(0, number - 3):number + 2])
+        near = " ".join(lines[max(0, number - 4):number + 2])
         for match in PATH.finditer(line):
             if not os.path.exists(match.group(1)) and not IN_HISTORY.search(near):
                 out.append(f"{path}:{number}: names {match.group(1)}, which does not exist")

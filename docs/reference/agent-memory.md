@@ -548,7 +548,8 @@ it retrieved memory is evidence rather than truth.
 **v1** (tag `memory-v1`, commit `0175e5b`): the in-process store with
 engine-driven consolidation, routed keys, the idle durability barrier,
 per-project placement and the single-writer lock. Measured at three runs per
-arm on pong and the hundred-chapter novel; see the evaluation document.
+arm on pong and the hundred-chapter novel
+(`docs/memory-evaluation-2026-09-06.md` at tag `pre-cleanup-2026-12-13`).
 
 **v2** (tag `memory-v2`): v1 plus — the bootstrap ranked by the request with
 priority namespaces and dependencies; a "changed in the most recent session"
@@ -557,8 +558,8 @@ extraction shown every key by name and values only for keys the session
 touches; consolidation after thirty seconds of quiet instead of two minutes;
 no RAM ceiling by default; thirty-day retention and a cap on project files;
 the store under `<TinyTitan>/memory`; and "memory tools" named as such
-everywhere. Measured against v1 on the same benchmarks: see
-`docs/memory-database-v2-comparison-2026-09-07.md`.
+everywhere. The measurements against v1 are in
+`docs/memory-database-v2-comparison-2026-09-07.md` at tag `pre-cleanup-2026-12-13`.
 
 **v3** (tag `memory-v3`): v2 plus — the extraction lists keys by name only
 for namespaces the session touches and summarises the rest (the every-key

@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Capture a deterministic generation baseline, so a refactor of the runtime
 # can be checked against byte-identical output rather than "the tests still
-# pass". Phase 2 of the production audit needs this before RealForwardRunner
-# is decomposed.
+# pass".
 #
-#   tools/golden-baseline.sh [target ...]     # default: ornith-8
-#   tools/golden-baseline.sh --check [...]    # compare against the stored file
-#   tools/golden-baseline.sh --server [...]   # CLI and server must agree
+#   tools/golden-baseline.sh --check <target ...>    # compare against the stored files
+#   tools/golden-baseline.sh --server <target ...>   # CLI and server must agree
+#   tools/golden-baseline.sh --capture <target ...>  # replace the stored files
+#
+# --capture has to be asked for: it overwrites the reference every later check
+# trusts.
 #
 # Targets: ornith-4, ornith-8, qwen36-4, qwen36-8, qwen38-4, qwen38-8,
 # agentworld-4, agentworld-8, katcoder-4, katcoder-8, and the dense
@@ -14,8 +16,6 @@
 # and qwen4-4. The katcoder and qwen35 targets are declared whether
 # or not their install is present: a target is inert until the directory is
 # there, and checked as soon as it is.
-# Bare 4 and 8 still mean
-# Ornith, because the stored baselines are named for it.
 #
 # Qwen3.8-Flash-Next is the broader gate: it is the only family exercising
 # hyper-connections, the PLE block and the QSA indexer, and at 8-bit it is the
@@ -87,6 +87,8 @@ elif [ -d "$ROOT/models" ]; then
 else
   MODELS_DIR="$HOME/.tinytitan/models"
 fi
+# The launcher (--server) has its own default; give it the folder chosen here.
+export TINYTITAN_MODELS_DIR="$MODELS_DIR"
 BUILD_COMMIT="${GOLDEN_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD)}"
 
 # One prompt was a thin gate: 96 tokens of one answer, too short to reach a
@@ -137,17 +139,22 @@ READY_TIMEOUT="${READY_TIMEOUT:-1800}"
 # and a regression in the GPU path is what this has to catch.
 export TINYTITAN_PREFILL_ANE=off
 
-mode=capture
+mode=""
 server_mode=0
 targets=()
 for arg in "$@"; do
   case "$arg" in
-    --check)  mode=check ;;
-    --server) server_mode=1 ;;
-    *)        targets+=("$arg") ;;
+    --check)   mode=check ;;
+    --capture) mode=capture ;;
+    --server)  server_mode=1 ;;
+    -*)        echo "unknown option: $arg (--check, --capture, --server)" >&2; exit 2 ;;
+    *)         targets+=("$arg") ;;
   esac
 done
-[ ${#targets[@]} -eq 0 ] && targets=(ornith-8)
+if [ ${#targets[@]} -eq 0 ] || { [ -z "$mode" ] && [ "$server_mode" = 0 ]; }; then
+  echo "usage: tools/golden-baseline.sh --check|--server|--capture <target ...>   (for example --check qwen4-4)" >&2
+  exit 2
+fi
 
 if [ ! -x "$CLI" ]; then
   echo "missing $CLI — run: swift build -c release" >&2
@@ -192,7 +199,11 @@ cleanup() {
   fi
   srv_pid=""
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A trapped signal does not end the script by itself; without the exit, Ctrl-C
+# stopped one prompt and the loop went on to the next.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Render the same message list through the server and through the CLI, and
 # require the generated text to match.
@@ -304,9 +315,11 @@ print((message.get("reasoning_content") or "") + (message.get("content") or ""),
 }
 
 for t in "${targets[@]+"${targets[@]}"}"; do
+  # The folder name `stowaway add-model` gives, where it differs from the catalogue's.
+  alt=""
   case "$t" in
-    4|ornith-4) dir="ornith-1.5_35B_A3B_4Bit"; file="ornith-1.5-35b-a3b-4bit.txt"; q=4 ;;
-    8|ornith-8) dir="ornith-1.5_35B_A3B_8Bit"; file="ornith-1.5-35b-a3b-8bit.txt"; q=8 ;;
+    ornith-4) dir="ornith-1.5_35B_A3B_4Bit"; alt="ornith-1.5-35b-a3b_4Bit"; file="ornith-1.5-35b-a3b-4bit.txt"; q=4 ;;
+    ornith-8) dir="ornith-1.5_35B_A3B_8Bit"; alt="ornith-1.5-35b-a3b_8Bit"; file="ornith-1.5-35b-a3b-8bit.txt"; q=8 ;;
     qwen38-4)   dir="qwen3.8-flash-next_125B_A6B_4Bit"
                 file="qwen3.8-flash-next-125b-a6b-4bit.txt"; q=4 ;;
     qwen38-8)   dir="qwen3.8-flash-next_125B_A6B_8Bit"
@@ -345,6 +358,7 @@ for t in "${targets[@]+"${targets[@]}"}"; do
        status=1; continue ;;
   esac
   model="$MODELS_DIR/$dir"
+  [ -z "$alt" ] || [ -d "$model" ] || model="$MODELS_DIR/$alt"
   if [ ! -f "$model/verified-install.json" ]; then
     echo "missing baseline model $t: no verified install at $model" >&2
     status=1
@@ -395,7 +409,7 @@ for t in "${targets[@]+"${targets[@]}"}"; do
     echo "  $name: captured -> ${file#$ROOT/} ($(wc -c < "$work" | tr -d ' ') bytes)"
   else
     if [ ! -f "$file" ]; then
-      echo "  $name: no baseline at ${file#$ROOT/}; run without --check first"; status=1
+      echo "  $name: no baseline at ${file#$ROOT/} (--capture makes one)"; status=1
     elif diff -q <(sed '1,/^---$/d' "$file") "$work" >/dev/null; then
       echo "  $name: ok — output identical to baseline"
     else

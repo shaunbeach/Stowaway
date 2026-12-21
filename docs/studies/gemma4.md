@@ -3,7 +3,7 @@
 The lab notebook for Gemma 4: what was measured, how, and what it says. To
 install the model, see [models.md](../guides/models.md#gemma-4-26b-a4b). Earlier Gemma
 work (the November GGUF import and its first measurements) is in
-[gguf-import-plan.md](gguf-import.md#gemma-4-26b-a4b-unsloths-ggufs).
+[gguf-import.md](gguf-import.md#gemma-4-26b-a4b-unsloths-ggufs).
 
 ## UD-Q4_K_XL panel (2026-12-20)
 

@@ -6,7 +6,7 @@ The work is on branch `inkling-dflash2` (not merged into `main`). Everything is
 opt-in: without `TINYTITAN_DFLASH`, Inkling decodes exactly as on `main`, and
 the golden check `inkling-nvfp4` passes on the branch build.
 
-This follows the Qwen4 DFlash2 work ([plan-dflash.md](qwen4-dflash.md)) and
+This follows the Qwen4 DFlash2 work ([qwen4-dflash.md](qwen4-dflash.md)) and
 the earlier DSpark replay (*Speculative decoding* in
 [inkling-2-mini.md](inkling-2-mini.md)).
 
@@ -31,7 +31,7 @@ was not tried.
 ### Installing it
 
 The safetensors are converted to a `dflash` GGUF in RadixArk's tensor names,
-then installed with the existing GGUF route:
+then installed with the existing GGUF route. The converter is only on the branch:
 
 ```bash
 python3 benchmark/dflash_hf_to_gguf.py <hf-dir> <out>.gguf        # BF16 matrices, F32 norms
@@ -54,7 +54,7 @@ path: `TINYTITAN_DFLASH=<drafter dir>`.
 Inkling's decode wrote the four taps for every token
 (`TINYTITAN_INKLING_TAP_VISITS`). `benchmark/dflash/dflash_reference.py --drafter-hf`
 then ran the drafter in numpy over them, and
-`benchmark/inkling_dflash_phase1.sh` runs one arm. The tap check matched
+`benchmark/inkling_dflash_phase1.sh` (on the branch) runs one arm. The tap check matched
 64/64 positions in every arm.
 
 Tokens per verify pass with greedy drafts (k = drafts checked; T 1.0 is a

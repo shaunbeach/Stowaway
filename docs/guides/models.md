@@ -76,7 +76,7 @@ repository's name; `--gguf-base` overrides it. Allow about three times the file'
 size in free space during the install. An interrupted download resumes.
 
 The import was checked against llama.cpp on the same files
-([parity.md](../contributing/parity.md)), and [gguf-import-plan.md](../studies/gguf-import.md) has the
+([parity.md](../contributing/parity.md)), and [gguf-import.md](../studies/gguf-import.md) has the
 design and the per-model results.
 
 ## From the catalogue
@@ -136,7 +136,7 @@ at a time and checks them in one pass. With HotRod off, the output is
 byte-identical to decoding without it. Code was written 24% faster with HotRod
 off and 8% faster at budget 0.05; a 9,200-token document was no faster with
 HotRod off and 4–15% slower at 0.05. The drafter's memory is not counted in
-`--ram`. See [plan-dflash.md](../studies/qwen4-dflash.md).
+`--ram`. See [qwen4-dflash.md](../studies/qwen4-dflash.md).
 
 ### Inkling 2 Mini
 
@@ -218,7 +218,7 @@ It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
 ## In the tree, not supported
 
 Flint 40B-A2.5B and Maxwell-V1-Flash have converters and engine code, but no
-regression baseline and no published measurements. Treat them as experiments. [plan-flint.md](../studies/flint.md) is Flint's design document.
+regression baseline and no published measurements. Treat them as experiments. [flint.md](../studies/flint.md) is Flint's design document.
 
 ## Adding a new family
 

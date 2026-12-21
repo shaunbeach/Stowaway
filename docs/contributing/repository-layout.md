@@ -1,8 +1,7 @@
 # Repository layout
 
 What lives where, why it is arranged this way, and the conventions a new file
-has to follow. Upstream wrote it after a structural pass over the tree
-(2026-09-11); it was checked against Stowaway's tree on 2026-12-15.
+has to follow.
 
 ## Top level
 
@@ -10,10 +9,10 @@ has to follow. Upstream wrote it after a structural pass over the tree
 | --- | --- | --- |
 | `sources/` | The Swift package's targets, one directory per target | yes |
 | `tests/` | Test targets, mirroring `sources/` path for path | yes |
-| `docs/` | Reference, design notes, studies and runbooks ([index](../README.md)) | yes |
+| `docs/` | `guides/`, `reference/`, `contributing/` and `studies/` ([index](../README.md)) | yes |
 | `tools/` | Build, install, verification and conversion drivers (`*.sh`, `*.py`) | yes |
 | `ui/` | The web dashboard (React, TypeScript, Vite). `ui/dist` and `ui/node_modules` are generated and ignored | yes |
-| `benchmark/` | Benchmark scripts, the golden outputs the baseline compares against, launch helpers | yes |
+| `benchmark/` | The golden outputs, and measurement scripts by subject ([index](../../benchmark/README.md)) | yes |
 | `.build/`, `models/` | SwiftPM's build directory, and models installed into the checkout | **no** — ignored, and never a source of truth |
 
 Nothing else in the tree is generated. The `stowaway` command keeps its models
@@ -34,24 +33,21 @@ directory is the name of the target:
   installer and the command line. Each has its entry point in `Command/` and the
   rest as a library the tests import (in `Core/`, except the CLI's).
   `Package.swift` declares two targets for each.
-- **`TinyTitanMemoryTool`, `ContinuityDemo`** — small executables for agent memory
-  and for the continuity engine.
+- **`TinyTitanMemoryTool`, `ContinuityDemo`** — small executables that inspect
+  agent memory and the continuity engine's journals.
 - **`TinyTitanFormat`, `TinyTitanMemory`, `ContinuityCore`** — the `.gturbo` and
   GGUF format types, the memory layer, and the session/continuity engine.
 - **`TinyTitanBench`, `TinyTitanValidation`, `TinyTitanKernelsC`** — the benchmark
   harness, the validation/reference target, and the C kernels.
 
-Two naming conventions follow from this and are worth stating, because both
-were violated by exactly one file each and both violations were fixed in the
-2026-09-11 pass:
+Two naming conventions follow from this:
 
 1. **`main.swift` means top-level code.** A file with top-level statements is
    named `main.swift` (`TinyTitanCLI/Command`, `TinyTitanServer/Command`,
    `TinyTitanRepack/Command`, `TinyTitanMemoryTool`). A file whose entry point is
    `@main` is named after its type (`TinyTitanBench/TinyTitanBench.swift`,
-   `ContinuityDemo/ContinuityDemo.swift`). `@main` in a `main.swift` happens to
-   compile while the target is a single file and stops compiling the moment a
-   second file joins the target — which is how `TinyTitanBench` was caught.
+   `ContinuityDemo/ContinuityDemo.swift`): `@main` in a `main.swift` stops
+   compiling when a second file joins the target.
 2. **Feature files are named for the type or the axis they extend**:
    `Model.swift` + `Model+Loading.swift`, `HTTPServerHandler.swift` +
    `HTTPServerHandler+{Routes,Chat,Responses,Anthropic,Compact,Metrics,Plumbing}.swift`. A
@@ -60,10 +56,13 @@ were violated by exactly one file each and both violations were fixed in the
 ## Tests mirror sources
 
 `tests/<Target>/...` mirrors the target's own directory shape, so a test is
-found the same way the code is: `sources/TinyTitan/Runtime/Prefill/X.swift` is
-tested by `tests/TinyTitan/Runtime/Prefill/...`. Where a target has a `Core/`
+found the same way the code is: a file in `sources/TinyTitan/Runtime/Prefill/` is
+tested in `tests/TinyTitan/Runtime/Prefill/`. Where a target has a `Core/`
 library half, the test path repeats it (`sources/TinyTitanServer/Core` ↔
 `tests/TinyTitanServer/Core`).
+
+`tests/tools/` tests the scripts in `tools/`, in Python. A benchmark script's own
+tests sit beside it. `tests/run_python.sh` finds and runs every Python suite.
 
 `tests/TinyTitan/Runtime/qwen38_tensor_names.txt` and
 `tests/TinyTitanRepack/Core/Support/qwen38_tensor_names.txt` are byte-identical
@@ -75,9 +74,9 @@ Removing one means one suite silently loses its fixture, so leave them.
 ## File size
 
 There is no line-count ceiling on a *file*; the gate is on functions
-(`tools/lint.sh`, 120 lines, with an inline `lint:allow-long <reason>`
-exemption for orchestrators that are genuinely one sequence). File size is a
-readability question, and the convention that came out of this pass is:
+and initialisers (`tools/lint.sh`, 120 lines, with an inline
+`lint:allow-long <reason>` exemption for ones that are genuinely one sequence).
+File size is a readability question, and the convention is:
 
 - **A file should hold one type, or one type plus the value types it speaks
   in.** When a file held a type and its supporting value types, those moved
@@ -94,9 +93,8 @@ readability question, and the convention that came out of this pass is:
   becomes `internal`. That is the price of the split and the reason it is done
   only where the read improves.
 
-The largest files today are `ServerInference.swift` (2,609 lines),
-`RealForwardRunner.swift` (2,003) and its `+Decode` (1,919) and `+Prefill`
-(1,868) phases.
+The largest files are `ServerInference.swift`, `RealForwardRunner.swift` and its
+`+Decode` and `+Prefill` phases, at about 1,900 to 2,700 lines each.
 
 The rule for the next split: move a *cluster*
 — an entry point with its own helpers — never half of one pipeline, and check
@@ -105,11 +103,16 @@ for `private` members on both sides of the seam first, because a file-scoped
 
 ## Generated and local files
 
-`models/`, `.build/`, `.swiftpm/`, `benchmark/mock/`,
-`.qwen/`, `.claude/`, `docs/personal/`, `AGENTS.local.md` and `memory/` are
-ignored. `benchmark/__pycache__` and `tools/__pycache__` are
-Python's, ignored by the same rule as any `__pycache__`. `.DS_Store` is
-ignored and should not be committed anywhere.
+`models/`, `.build/`, `.swiftpm/`, `.claude/`, `docs/personal/`,
+`AGENTS.local.md`, `memory/`, `benchmark/results/` and every `__pycache__` are
+ignored. Notes with a machine's own paths, and raw logs, belong in
+`docs/personal/` or outside the tree.
+
+## A finished experiment
+
+Its result goes on one page in `docs/studies/`: outcome first, then how it was
+measured, then a "tried and dropped" table. Raw logs stay out of the tree. Code
+that lost stays on a branch tagged `archive/<name>`, which the page names.
 
 ## Where to start reading
 

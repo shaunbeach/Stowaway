@@ -43,6 +43,26 @@ The server reads one models folder at a time. To serve the external one:
 TINYTITAN_MODELS_DIR=/Volumes/External/tinytitan/models stowaway
 ```
 
+## Keeping Qwen4's n-gram table on another drive
+
+About half of a Qwen4 or Qwen3.8-Flash-Next install is one file, the n-gram
+table. It needs very little bandwidth (about 4 KB a token), so it can sit on an
+external drive while the experts stay on the internal SSD. In the install folder,
+replace `ngram_table.bin` with a one-line `ngram_table.location` naming the
+table's absolute path:
+
+```bash
+mv <install>/ngram_table.bin <external drive>/tables/<model>.ngram_table.bin
+echo <external drive>/tables/<model>.ngram_table.bin > <install>/ngram_table.location
+tools/model_manager.sh verify <model>
+```
+
+The path must be absolute, without `..`, and name a regular file; symbolic links
+are refused. `verify` checks the table like the install's own files. If the drive
+is not connected, the model does not load and the message names the path. `move`
+moves only the install folder: the table stays where the file points, and the
+sizes listed leave it out.
+
 ## The model history
 
 Every add, move, swap, delete, verify and clean is appended to

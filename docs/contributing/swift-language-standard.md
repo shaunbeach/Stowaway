@@ -1,15 +1,15 @@
 # The Swift language standard
 
 What this tree is written to, what the compiler enforces, and what was
-deliberately left for its own pass. Measured on 2026-09-11 with Swift 6.3.3;
-the numbers come from builds, not from reading release notes.
+deliberately left for its own pass. The counts were measured on 2026-09-11, before
+the fork, so expect them to have drifted.
 
 ## The baseline
 
 | | |
 | --- | --- |
-| Toolchain | Apple Swift **6.4** (`swiftlang-6.4.0.34.1`), macOS 27.0, arm64 |
-| Manifest | `// swift-tools-version: 6.4` |
+| Toolchain | Apple Swift **6.3** or newer, macOS 26, arm64 |
+| Manifest | `// swift-tools-version:6.3` |
 | Language mode | `swiftLanguageModes: [.v6]` -- Swift 6 mode, so strict concurrency and the graduated 6.0/6.1/6.2 features are already errors, not warnings |
 
 Features that are no longer "upcoming" -- they graduated into language mode 6
@@ -22,7 +22,7 @@ probing `-enable-upcoming-feature <name>` and finding the flag retired:
 ## Enforced: the three that are still upcoming and the tree is clean under
 
 Declared once in `Package.swift` as `tinytitanLanguageStandard` and applied to
-**every target** (28 of 28), so a target added later cannot quietly opt out:
+**every target**, so a target added later cannot quietly opt out:
 
 ```swift
 .enableUpcomingFeature("InferIsolatedConformances")
@@ -37,10 +37,6 @@ feature doing its job -- a member reached through a transitive import is a
 dependency the file never declared. The first measurement of this was 13
 diagnostics; the compiler stops at the first error per file, so the honest count
 came from iterating builds until clean, and the loop is what found the rest.
-
-Verified with the flags coming from the manifest (no `-Xswiftc`): build 0
-errors / 0 warnings, `tools/lint.sh` clean, **1458 tests in 226 suites** pass,
-and the golden baseline is byte-identical on Ornith 4-bit.
 
 ## Deliberately not adopted, with the measured cost
 

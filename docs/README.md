@@ -1,79 +1,78 @@
 # Documentation
 
-Start with the [README](../README.md), which says what Stowaway is and what it
-supports, and the [quickstart](../QUICKSTART.md). This folder has the rest: guides,
-reference, Stowaway's studies and plans, and the design history inherited from
-[TinyTitan](https://github.com/Pummelchen/TinyTitan), the project Stowaway was
-forked from at 5.10.
+Start with the [README](../README.md) for what Stowaway is and what it supports,
+and the [quickstart](../QUICKSTART.md) to get it running. The rest is here, in
+four folders:
+
+| Folder | What belongs in it |
+|---|---|
+| `guides/` | How to do something, for a person using Stowaway |
+| `reference/` | How something behaves: APIs, formats, optional features |
+| `contributing/` | How to change Stowaway |
+| `studies/` | What was measured, and why something was built or dropped |
 
 ## Guides
 
 | Document | What |
 |---|---|
-| [models.md](guides/models.md) | Installing models: every route, the GGUF formats, and notes and measurements for each model |
-| [managing-models.md](guides/managing-models.md) | Moving models between drives, and the history of changes |
-| [memory.md](guides/memory-targets.md) | What `--ram` covers, each model's minimum, small Macs |
-| [images.md](guides/images.md) | Setting up image input, resolution, cost and limits |
-| [hotrod-reference.md](guides/hotrod.md) | HotRod, the faster approximate mode: how it works and how to tune it |
-| [reasoning-budget.md](guides/reasoning-budget.md) | Capping how long a model thinks (`--reasoning-budget`) |
-| [add-model-errors.md](guides/add-model-errors.md) | Every `add-model` error code and its fix |
-
-## Stowaway's studies and plans
-
-Dated engineering records, including the experiments that were stopped. They say
-what was measured at the time.
-
-| Document | What |
-|---|---|
-| [qwen4.md](studies/qwen4.md) | Qwen4 35B-A3B lab notebook: quality and speed of every setup, and the speed and memory work |
-| [plan-dflash.md](studies/qwen4-dflash.md) | DFlash2 speculative decoding for Qwen4: built, experimental, off by default |
-| [inkling-2-mini.md](studies/inkling-2-mini.md) | Inkling 2 Mini: what runs, how it was built, what it measures |
-| [gemma4.md](studies/gemma4.md) | Gemma 4 26B-A4B: the UD-Q4_K_XL panel (memory, quality, speed on both drives, GPU profile) |
-| [inkling-dflash2.md](studies/inkling-dflash2.md) | DFlash2 speculative decoding for Inkling 2 Mini: acceptance, the verify pass, why it was stopped |
-| [gguf-import-plan.md](studies/gguf-import.md) | The GGUF install route: formats, status and results |
-| [parity.md](contributing/parity.md) | Checking output against transformers and llama.cpp |
-| [qwen36-4bit-quality-study.md](studies/qwen36-4bit-quality.md) | How lossy the 4-bit Qwen 3.6 was against a Q8_0 reference, and the calibrated build that replaced it |
-| [upstream-audit-sweep.md](studies/upstream-audit-sweep.md) | Which of upstream's later fixes were taken, and why |
-| [qwen4-looping-plan.md](studies/qwen4-looping.md) | Looped Qwen4: built, no gain on Q4, stopped |
-| [qwen4-readiness.md](qwen4-readiness.md) | Preparing for Qwen4 before its release (superseded by qwen4.md) |
-| [plan-turboquant-kv-inkling.md](studies/inkling-turboquant.md) | TurboQuant K/V for Inkling 2: written, not built |
-| [plan-flint.md](studies/flint.md) | Flint 40B-A2.5B: implemented, not validated or supported |
+| [models](guides/models.md) | Installing models: every route, the GGUF formats, and notes for each model |
+| [managing-models](guides/managing-models.md) | Models on several drives, and the history of changes |
+| [memory-targets](guides/memory-targets.md) | What `--ram` covers, each model's minimum, small Macs |
+| [images](guides/images.md) | Setting up image input, resolution, cost and limits |
+| [hotrod](guides/hotrod.md) | HotRod, the faster approximate mode: how it works and how to tune it |
+| [reasoning-budget](guides/reasoning-budget.md) | Capping how long a model thinks |
+| [add-model-errors](guides/add-model-errors.md) | Every `add-model` error code and its fix |
 
 ## Reference
 
-Inherited from TinyTitan and still describing running code. The server, layout
-and model documents are kept current; in the others a detail may predate
-Stowaway's changes.
+| Document | What |
+|---|---|
+| [server-api](reference/server-api.md) | The OpenAI and Anthropic APIs, the dashboard, timings and metrics |
+| [structured-output](reference/structured-output.md) | Grammar-constrained (JSON) output |
+| [openresponses-conformance](reference/openresponses-conformance.md) | How `/v1/responses` scores on the Open Responses suite |
+| [gturbo-format](reference/gturbo-format.md) | The `.gturbo` install format |
+| [watchdogs](reference/watchdogs.md) | What stops a runaway generation |
+| [agent-memory](reference/agent-memory.md) | Persistent agent memory (off by default) |
+| [side-engine-tasks](reference/side-engine-tasks.md) | What agent memory asks the small CPU model, and how well it answers |
+
+## Contributing
 
 | Document | What |
 |---|---|
-| [adding-a-model.md](contributing/adding-a-model.md) | Runbook for wiring a new checkpoint into the family |
-| [gturbo-format.md](reference/gturbo-format.md) | The `.gturbo` install format |
-| [repository-layout.md](contributing/repository-layout.md) | Where things live; `tests/` mirrors `sources/` |
-| [server-api.md](reference/server-api.md) | The server's OpenAI and Anthropic APIs, timings and metrics |
-| [openresponses-conformance.md](reference/openresponses-conformance.md) | Open Responses conformance |
-| [structured-output.md](reference/structured-output.md) | Grammar-constrained (JSON) output |
-| [agent-memory.md](reference/agent-memory.md) | The persistent agent-memory feature (off by default) |
-| [watchdogs.md](reference/watchdogs.md) | Generation watchdogs |
-| [side-engine-tasks.md](reference/side-engine-tasks.md) | What the CPU side-engine is asked, and how |
-| [benchmark-master-prompts.md](contributing/benchmark-master-prompts.md) | The master prompts the benchmarks use |
-| [swift-language-standard.md](contributing/swift-language-standard.md) | The Swift language-mode policy |
+| [repository-layout](contributing/repository-layout.md) | Where things live and how files are named |
+| [adding-a-model](contributing/adding-a-model.md) | Runbook for wiring in a new checkpoint |
+| [parity](contributing/parity.md) | Checking output against transformers and llama.cpp |
+| [swift-language-standard](contributing/swift-language-standard.md) | The Swift language mode and features |
 
-## Upstream history
+[AGENTS.md](../AGENTS.md) has the working rules. The benchmarks have their own
+[index](../benchmark/README.md).
 
-Context, not instructions: these describe upstream's 24 GB M3 and its plans,
-and numbers in them were measured on that machine. They are kept because
-source comments, scripts or the golden prompts point to them. Upstream's
-release notes, release tooling, paper and other plans were removed on
-2026-12-13 and are in git at tag `pre-cleanup-2026-12-13`; tag `upstream-5.10`
-is the tree as forked.
+## Studies
 
-- **Handover:** [handover-tinytitan.md](handover-tinytitan.md), upstream's last
-  handover after 5.9 (also part of `benchmark/quality/quant_perplexity_ab.py`'s corpus).
-- **Engine design and versions:** `v4-core-design.md`, `v4.1-…` through
-  `v4.5-ane-prefill.md`, `modularity-refactor.md`.
-- **Qwen3.8-Flash-Next studies and verdicts:** the `qwen38-*.md` files.
-- **Plans:** `plan-cpu-side-engine.md`, `plan-memory-guard-and-shadow.md`,
-  `plan-watchdogs.md`, `cpu-coexecution-plan.md`, `ane-gather-graph-sizing.md`.
-- **Memory evaluations:** `memory-evaluation-2026-09-06.md`,
-  `memory-database-v2-comparison-2026-09-07.md`, `test-plan.md`.
+One page for each subject: the result first, how it was measured, and what was
+tried and dropped. Numbers are from a 16 GB MacBook Air M4 unless a page says
+otherwise, and are what was true on the date given.
+
+| Document | Subject | Outcome |
+|---|---|---|
+| [qwen4](studies/qwen4.md) | Qwen4 35B-A3B: quality, speed and memory | supported |
+| [qwen4-dflash](studies/qwen4-dflash.md) | DFlash2 speculative decoding for Qwen4 | built, off by default |
+| [qwen4-looping](studies/qwen4-looping.md) | Running Qwen4's middle layers three times | no gain, stopped |
+| [inkling-2-mini](studies/inkling-2-mini.md) | Inkling 2 Mini: builds, quality, speed | supported |
+| [inkling-dflash2](studies/inkling-dflash2.md) | DFlash2 speculative decoding for Inkling | slower, stopped |
+| [inkling-turboquant](studies/inkling-turboquant.md) | TurboQuant K/V for Inkling | plan, not built |
+| [gemma4](studies/gemma4.md) | Gemma 4 26B-A4B: quality, speed and memory | supported |
+| [qwen36-4bit-quality](studies/qwen36-4bit-quality.md) | A better 4-bit Qwen 3.6 | four times closer to the 8-bit model |
+| [qwen38-flash-next-port](studies/qwen38-flash-next-port.md) | Qwen3.8-Flash-Next 125B-A6B on a 24 GB M3 (upstream) | supported |
+| [gguf-import](studies/gguf-import.md) | Installing from GGUF files | shipped |
+| [flint](studies/flint.md) | Flint 40B-A2.5B | in the tree, never validated |
+| [upstream-audit-sweep](studies/upstream-audit-sweep.md) | Which of upstream's later fixes were taken | done |
+
+A finished study is condensed to a page like these. The dated notebook it came
+from stays in git, and the page ends with the command that shows it.
+
+## What is no longer here
+
+Upstream TinyTitan's design documents, plans and evaluations describe its 24 GB
+M3 and versions before the fork. They are in git at tag
+`pre-cleanup-2026-12-13`; tag `upstream-5.10` is the tree as forked.
