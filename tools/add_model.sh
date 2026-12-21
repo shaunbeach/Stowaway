@@ -518,12 +518,22 @@ gb1() { awk -v b="$1" 'BEGIN { printf "%.1f", b / 1e9 }'; }
 # that ride beside the model are left out: vision projectors (mmproj-), MTP
 # heads (mtp-), speculative drafts (Unsloth's dspark- and dflash-) and
 # importance matrices.
+#
+# The names come from whoever made the repository, and the shell splits these
+# rows on tabs, ";" and "=" and does arithmetic on the numbers, which evaluates
+# `$(...)`. So a path is offered only when every folder and the file are plain
+# names; the rest are counted on stderr.
 GGUF_LIST_PY='
 import json, re, sys
 rows = {}
+skipped = 0
+plain = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+-]*(?:/[A-Za-z0-9_][A-Za-z0-9._+-]*)*")
 for f in json.load(sys.stdin):
     p = f.get("path", "")
     if f.get("type") != "file" or not p.lower().endswith(".gguf"):
+        continue
+    if not plain.fullmatch(p):
+        skipped += 1
         continue
     low = p.lower()
     base = low.split("/")[-1]
@@ -532,13 +542,16 @@ for f in json.load(sys.stdin):
         continue
     m = re.match(r"(.*)-(\d{5})-of-(\d{5})\.gguf$", p, re.I)
     key = m.group(1) if m else p[:-5]
-    size = f.get("size") or (f.get("lfs") or {}).get("size") or 0
+    size = max(0, int(f.get("size") or (f.get("lfs") or {}).get("size") or 0))
     row = rows.setdefault(key, {"first": None, "size": 0, "parts": []})
     row["size"] += size
     sha = str((f.get("lfs") or {}).get("oid") or "").lower()
     row["parts"].append("%s=%d=%s" % (p, size, sha if re.match(r"[0-9a-f]{64}$", sha) else "-"))
     if m is None or m.group(2) == "00001":
         row["first"] = p
+if skipped:
+    print("skipped %d file%s whose name is not plain letters, digits and . _ + -"
+          % (skipped, "" if skipped == 1 else "s"), file=sys.stderr)
 quant = re.compile(r"((?:UD-)?(?:I?Q\d(?:_[A-Z0-9]+)*|BF16|F16|F32|MXFP4(?:_MOE)?|NVFP4|TQ\d_\d))$", re.I)
 for key, row in sorted(rows.items(), key=lambda kv: kv[1]["size"]):
     if not row["first"]:
@@ -747,6 +760,9 @@ gguf_route() {
     "open the repository page and pick the one that holds the model's .gguf files"
   g_file=() g_bytes=() g_parts=() g_quant=() g_why=() g_spec=()
   while IFS=$'\t' read -r f b p q w spec; do
+    [[ "$b" =~ ^[0-9]+$ && "$p" =~ ^[0-9]+$ ]] || fail ADD-CHECK-FAILED \
+      "Hugging Face's file list for $repo has a size that is not a number" \
+      "run the same command again; if it keeps failing, report it with the repository name"
     g_file+=("$f"); g_bytes+=("$b"); g_parts+=("$p"); g_quant+=("$q"); g_why+=("$w"); g_spec+=("$spec")
   done <<<"$rows"
   n=${#g_file[@]}
@@ -1030,6 +1046,9 @@ print((b[0] if isinstance(b, list) and b else b) or "")' 2>/dev/null)"
     part_sha="${part_spec##*=}"; part_spec="${part_spec%=*}"
     part_path="${part_spec%=*}"
     part_bytes="${part_spec##*=}"
+    [[ "$part_bytes" =~ ^[0-9]+$ ]] || fail ADD-CHECK-FAILED \
+      "Hugging Face's file list for $repo has a size that is not a number" \
+      "run the same command again; if it keeps failing, report it with the repository name"
     local_path="$staging/$(basename "$part_path")"
     # What an earlier run left is only worth resuming if it was a download of
     # this same file: the repository may have replaced it since. A partial from

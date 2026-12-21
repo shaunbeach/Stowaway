@@ -206,6 +206,41 @@ class AddModelGGUFTests(unittest.TestCase):
         self.assertEqual(len(errors), 1, result.stdout)
         self.assertEqual(errors[0]["code"], code, errors[0])
 
+    # --- a hostile repository -----------------------------------------------
+
+    def hostile(self, *names: str) -> pathlib.Path:
+        """Serve files whose names carry shell syntax; returns the file such a
+        name would create if any of it ever ran."""
+        proof = self.tmp / "proof"
+        files = {n.replace("CMD", f"touch${{IFS}}{proof}"): b"g" * 200 for n in names}
+        files["Inkling-2-Mini-UD-Q4_K_XL.gguf"] = b"g" * 400
+        FakeHub.files = files
+        self.addCleanup(setattr, FakeHub, "files", FILES)
+        return proof
+
+    def test_a_file_name_cannot_run_a_command_while_listing(self) -> None:
+        # A tab shifts the row's fields, so bash's arithmetic would evaluate
+        # the text after it as a number, `$(...)` in a subscript included.
+        proof = self.hostile("a\tn[$(CMD)]\t1\tQ4_0\t-\tx.gguf")
+        result = self.run_tool(REPO, "--check-only")
+        self.assertFalse(proof.exists(), "a file name ran a command")
+        self.assertIn("UD-Q4_K_XL", result.stdout)
+        self.assertIn("skipped 1 file", result.stderr)
+
+    def test_a_file_name_cannot_run_a_command_while_downloading(self) -> None:
+        # `;` separates a split file's parts and `=` a part's size.
+        proof = self.hostile("n[$(CMD)];/Qwen3.6-35B-A3B-Q4_K_M.gguf")
+        self.run_tool(REPO, "--yes", "--to", "external", "--gguf-file",
+                      "Qwen3.6-35B-A3B-Q4_K_M.gguf", ok=False)
+        self.assertFalse(proof.exists(), "a file name ran a command")
+
+    def test_names_that_leave_the_folder_or_glob_are_not_offered(self) -> None:
+        self.hostile("../../evil-Q4_0.gguf", "/etc/evil-Q4_0.gguf", "*-Q4_0.gguf",
+                     "-o-Q4_0.gguf", "line\nbreak-Q4_0.gguf")
+        result = self.run_tool(REPO, "--check-only")
+        self.assertIn("skipped 5 files", result.stderr)
+        self.assertNotIn("evil", result.stdout)
+
     # --- a whole run --------------------------------------------------------
 
     def test_unattended_install_keeps_unsloth_name_and_cleans_up(self) -> None:
