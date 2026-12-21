@@ -17,11 +17,12 @@ The first install is the baseline; each other is compared against it. A run
 whose token hash does not match the baseline is refused rather than averaged —
 two installs scoring different text is not a comparison.
 
-The default text is assembled from this repository's own documentation. It is
-held out in the sense that matters here: the comparison is between two widths
-of the same weights on identical tokens, so training contamination affects
-both arms equally. `--text` names a file instead, and `--tokens` bounds the
-work (1024 by default).
+The default text is `corpus/held-out-prose.txt`: three of this project's documents
+as they stood on 2026-12-21, frozen so that editing the documentation cannot
+change a score. It is held out in the sense that matters here: the comparison is
+between two widths of the same weights on identical tokens, so training
+contamination affects both arms equally. `--text` names a file instead, and
+`--tokens` bounds the work (1024 by default).
 """
 from __future__ import annotations
 
@@ -36,32 +37,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / ".build/release/TinyTitanBench"
-# Natural prose, not part of any golden, and cheap to read. Order is fixed so
-# the token hash is reproducible.
-CORPUS = [
-    "docs/side-engine-tasks.md",
-    "docs/agent-memory.md",
-    "docs/handover-tinytitan.md",
-    ".qwen/wiki/Engineering-Notes.md",
-]
+# Natural prose, not part of any golden. Never edit it: the token hash, and every
+# score compared against an older one, depends on its exact bytes.
+CORPUS = "benchmark/corpus/held-out-prose.txt"
 
 SUMMARY = re.compile(r"mean nll ([\d.]+)\s+perplexity ([\d.]+)\s+seconds ([\d.]+)")
 HEADER = re.compile(r"token hash ([0-9a-f]+)")
 
 
-def corpus_text(named: str | None) -> tuple[str, list[str]]:
-    if named:
-        return Path(named).read_text(encoding="utf-8"), [named]
-    pieces, used = [], []
-    for relative in CORPUS:
-        path = ROOT / relative
-        if not path.exists():
-            continue
-        pieces.append(path.read_text(encoding="utf-8"))
-        used.append(relative)
-    if not pieces:
-        raise SystemExit(f"none of the default corpus files exist under {ROOT}")
-    return "\n\n".join(pieces), used
+def corpus_text(named: str | None) -> tuple[str, str]:
+    """The text to score and the name to report it under."""
+    path = Path(named) if named else ROOT / CORPUS
+    if not path.exists():
+        raise SystemExit(f"the text to score does not exist: {path}")
+    return path.read_text(encoding="utf-8"), named or CORPUS
 
 
 def score(install: str, text: Path, tokens: int, nll_out: Path) -> dict:
@@ -109,8 +98,8 @@ def main() -> int:
               f"  missing {BENCH}", file=sys.stderr)
         return 2
 
-    body, sources = corpus_text(args.text)
-    print("held-out text: " + ", ".join(sources))
+    body, source = corpus_text(args.text)
+    print(f"held-out text: {source}")
     with tempfile.TemporaryDirectory() as tmp:
         text = Path(tmp) / "held-out.txt"
         text.write_text(body, encoding="utf-8")

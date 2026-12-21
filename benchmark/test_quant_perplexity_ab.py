@@ -12,6 +12,7 @@ No model, no built binary.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import pathlib
 import tempfile
@@ -80,16 +81,18 @@ class CorpusTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / "held-out.txt"
             path.write_text("one two three", encoding="utf-8")
-            text, used = ab.corpus_text(str(path))
-            self.assertEqual(text, "one two three")
-            self.assertEqual(used, [str(path)])
+            self.assertEqual(ab.corpus_text(str(path)), ("one two three", str(path)))
 
-    def test_the_default_corpus_is_the_repository_documentation(self):
+    def test_the_default_corpus_is_frozen(self):
         text, used = ab.corpus_text(None)
-        self.assertTrue(text)
-        self.assertTrue(used)
-        for relative in used:
-            self.assertTrue((ROOT / relative).exists(), relative)
+        self.assertEqual(used, ab.CORPUS)
+        self.assertEqual(
+            hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "0dad2006ced82844176d554137df776fe143ca64263d48fa1d54432df4d141fa")
+
+    def test_a_missing_text_is_refused(self):
+        with self.assertRaises(SystemExit):
+            ab.corpus_text("/nonexistent/held-out.txt")
 
 
 if __name__ == "__main__":
