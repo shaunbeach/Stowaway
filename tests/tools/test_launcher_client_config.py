@@ -14,6 +14,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import tomllib
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -22,6 +23,55 @@ LAUNCHER = (ROOT / "tools/server_launcher.sh").read_text()
 
 def function(name: str) -> str:
     return re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", LAUNCHER, re.S | re.M).group(0)
+
+
+class OwnHomeConfigTests(unittest.TestCase):
+    """Codex and Qwen Code get a home of their own, and still keep settings in it."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory(prefix="client-home-")
+        self.addCleanup(folder.cleanup)
+        self.home = folder.name
+
+    def configure(self, client: str, model: str, port: int = 8081) -> pathlib.Path:
+        script = (function("backup_once") + function("merge_client_config") + function(f"configure_{client}")
+                  + f"BASE_URL=http://127.0.0.1:{port}/v1\nlaunch_model={model}\nconfigure_{client}\n")
+        env = dict(os.environ, HOME=self.home)
+        env.pop("CODEX_HOME_TinyTitan", None)
+        env.pop("QWEN_HOME_TinyTitan", None)
+        result = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = {"codex": ".codex-tinytitan/config.toml", "qwen": ".qwen-tinytitan/settings.json"}[client]
+        return pathlib.Path(self.home) / name
+
+    def test_codex_keeps_what_it_wrote_itself(self) -> None:
+        file = self.configure("codex", "one")
+        self.assertEqual(tomllib.loads(file.read_text())["model"], "one")
+        file.write_text('approval_policy = "never"\n' + file.read_text()
+                        + '\n[projects."/a b"]\ntrust_level = "trusted"\n\n[model_providers.mine]\nname = "Mine"\n')
+        for model, port in (("two", 9000), ("three", 9001)):
+            self.configure("codex", model, port)
+        data = tomllib.loads(file.read_text())
+        self.assertEqual((data["model"], data["model_provider"], data["approval_policy"]),
+                         ("three", "tinytitan", "never"))
+        self.assertEqual(data["projects"], {"/a b": {"trust_level": "trusted"}})
+        self.assertEqual(data["model_providers"]["mine"], {"name": "Mine"})
+        self.assertEqual(data["model_providers"]["tinytitan"]["base_url"], "http://127.0.0.1:9001/v1")
+
+    def test_qwen_keeps_what_it_wrote_itself(self) -> None:
+        file = self.configure("qwen", "one")
+        data = json.loads(file.read_text())
+        self.assertEqual(data["modelProviders"]["openai"][0]["id"], "one")
+        self.assertEqual(data["security"]["auth"]["selectedType"], "openai")
+        self.assertIs(data["memory"]["enableAutoSkill"], False)
+        data["ui"] = {"theme": "dark"}
+        data["memory"]["enableAutoSkill"] = True
+        data["modelProviders"]["openai"].append({"id": "x", "name": "Mine"})
+        file.write_text(json.dumps(data))
+        data = json.loads(self.configure("qwen", "two").read_text())
+        self.assertEqual([entry["id"] for entry in data["modelProviders"]["openai"]], ["two", "x"])
+        self.assertEqual((data["model"]["name"], data["ui"]), ("two", {"theme": "dark"}))
+        self.assertIs(data["memory"]["enableAutoSkill"], True)
 
 
 class MergeClientConfigTests(unittest.TestCase):

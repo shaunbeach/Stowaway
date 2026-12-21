@@ -1521,17 +1521,26 @@ backup_once() {
 configure_codex() {
   local dir="${CODEX_HOME_TinyTitan:-$HOME/.codex-tinytitan}"
   mkdir -p "$dir"
-  backup_once "$dir/config.toml"
-  cat > "$dir/config.toml" <<EOF
-# Written by Stowaway tools/server_launcher.sh
-model = "$launch_model"
-model_provider = "tinytitan"
-
-[model_providers.tinytitan]
-name = "Stowaway"
-base_url = "$BASE_URL"
-wire_api = "responses"
-EOF
+  local file="$dir/config.toml" kept=""
+  backup_once "$file"
+  # Codex keeps its own settings in this file too, such as which folders are
+  # trusted, so only the lines written here are replaced: two keys above the
+  # first table, and our provider's table.
+  if [[ -f "$file" ]]; then
+    kept="$(awk '
+      /^[[:space:]]*\[/ { table = 1; ours = ($0 ~ /^[[:space:]]*\[model_providers\.tinytitan\]/) }
+      ours { next }
+      !table && /^[[:space:]]*(model|model_provider)[[:space:]]*=/ { next }
+      /^# Written by Stowaway tools\/server_launcher\.sh$/ { next }
+      { print }' "$file")"
+  fi
+  # What is kept may start with keys that belong above any table, and ours is a
+  # table, so it goes last.
+  {
+    printf '# Written by Stowaway tools/server_launcher.sh\nmodel = "%s"\nmodel_provider = "tinytitan"\n' "$launch_model"
+    [[ -z "$kept" ]] || printf '%s\n' "$kept"
+    printf '\n[model_providers.tinytitan]\nname = "Stowaway"\nbase_url = "%s"\nwire_api = "responses"\n' "$BASE_URL"
+  } > "$file.new" && mv "$file.new" "$file"
   export CODEX_HOME="$dir"
   export OPENAI_API_KEY="${OPENAI_API_KEY:-dummy}"
   echo "  Codex configured: $dir/config.toml"
@@ -1561,35 +1570,7 @@ configure_qwen() {
   # config (providers, keys, memories) untouched.
   local dir="${QWEN_HOME_TinyTitan:-$HOME/.qwen-tinytitan}"
   mkdir -p "$dir"
-  backup_once "$dir/settings.json"
-  cat > "$dir/settings.json" <<EOF
-{
-  "modelProviders": {
-    "openai": [
-      {
-        "id": "$launch_model",
-        "name": "[Stowaway] $launch_model",
-        "baseUrl": "$BASE_URL",
-        "description": "Stowaway local server",
-        "envKey": "OPENAI_API_KEY"
-      }
-    ]
-  },
-  "security": {
-    "auth": {
-      "selectedType": "openai"
-    }
-  },
-  "model": {
-    "name": "$launch_model"
-  },
-  "memory": {
-    "enableManagedAutoMemory": false,
-    "enableManagedAutoDream": false,
-    "enableAutoSkill": false
-  }
-}
-EOF
+  merge_client_config "$dir/settings.json" qwen openai "$launch_model" 0
   export QWEN_HOME="$dir"
   export OPENAI_API_KEY="${OPENAI_API_KEY:-dummy}"
   # TinyTitan's cold prefill of qwen-code's large system prompt can exceed
@@ -1607,6 +1588,7 @@ EOF
 # kept beside it, and only when the provider's entry changes. Each client has its own schema, so the shape is passed in:
 #   zed       language_models.openai_compatible.<id> = {api_url, available_models}
 #   opencode  provider.<id> = {npm, name, options.baseURL, models}
+#   qwen      modelProviders.<id> = [{id, name, baseUrl, envKey}], and its model
 merge_client_config() {
   local file="$1" schema="$2" provider="$3" model="$4" context="$5"
   mkdir -p "$(dirname "$file")"
@@ -1697,6 +1679,21 @@ if schema == "opencode":
         },
     }
     table(table(data, "provider"), provider).update(block)
+elif schema == "qwen":
+    providers = table(data, "modelProviders")
+    others = [entry for entry in providers.get(provider) or []
+              if not str(entry.get("name", "")).startswith("[Stowaway]")]
+    providers[provider] = [{
+        "id": model,
+        "name": f"[Stowaway] {model}",
+        "baseUrl": base_url,
+        "description": "Stowaway local server",
+        "envKey": "OPENAI_API_KEY",
+    }] + others
+    table(table(data, "security"), "auth")["selectedType"] = provider
+    table(data, "model")["name"] = model
+    for key in ("enableManagedAutoMemory", "enableManagedAutoDream", "enableAutoSkill"):
+        table(data, "memory").setdefault(key, False)
 else:  # zed
     block = {
         "api_url": base_url,
@@ -1819,10 +1816,8 @@ fi
 echo "Launching $(client_label "$CLIENT")..."
 echo ""
 
-# The model keeps running after the client exits; the next launcher run stops
-# it on this port and starts fresh. The trap was installed with the server
-# above, so the server-only path is covered too; this keeps the two lifetimes
-# matched when the person Ctrl-Cs the client instead.
+# The server stops with the launcher, by the trap installed with it above, so
+# when the client exits or the person presses Ctrl-C.
 
 client_status=0
 case "$CLIENT" in
