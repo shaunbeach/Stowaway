@@ -165,8 +165,8 @@ comparison first; the last two are not built.
 
 ### 4-bit resident weights, rejected (2026-12-21)
 
-The first lead was tried and rejected. An importer option on branch
-`gemma4-qat-residents` (`TinyTitanRepack --resident-bits 4`, unmerged) writes
+The first lead was tried and rejected. An importer option at tag
+`archive/gemma4-qat-residents` (`TinyTitanRepack --resident-bits 4`, unmerged) writes
 every resident weight but the router at 4 bits, group 64. Two builds: the
 regular UD-Q4_K_XL (R4) and Unsloth's QAT GGUF (`gemma-4-26B-A4B-it-qat-GGUF`,
 every weight Q4_0, regrouped from 32 to 64 values). Both freed room for 16-24

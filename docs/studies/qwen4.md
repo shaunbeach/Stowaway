@@ -252,7 +252,7 @@ no slot is given up, and the speed is the same.
 
 ## Tried and dropped
 
-Branches named here are in the maintainer's checkout and were not published.
+The `archive/` tags named here are in the maintainer's checkout and were not published.
 
 | What | Result | Why |
 |---|---|---|
@@ -260,28 +260,28 @@ Branches named here are in the maintainer's checkout and were not published.
 | UD-Q3_K_XL, 96 slots | HotRod off: KLD 0.0553 WikiText, 0.0108 code. At 0.05: 0.0798 and 0.0160 | at 0.05 it is 11-14% faster on code than Q4 at 80 slots with the same WikiText KLD, but worse on code |
 | UD-Q2_K_XL, 112 slots | 0.0973 WikiText with HotRod off | worse than Q4 at 0.05 and no faster than Q3 under HotRod |
 | ISTA-DASLab's GSQ-RCO IQ3_S | not better | higher KLD than Q4 |
-| NVIDIA's NVFP4 checkpoint (branch `qwen4-nvfp4`) | speed +2 to +10%, KLD +19 to +54% against UD-Q4_K_M | the speed does not pay for the loss |
-| A custom quant from the BF16 weights (branch `qwen4-custom-quant`) | not better | no mix matched Unsloth's file |
+| NVIDIA's NVFP4 checkpoint (tag `archive/qwen4-nvfp4`) | speed +2 to +10%, KLD +19 to +54% against UD-Q4_K_M | the speed does not pay for the loss |
+| A custom quant from the BF16 weights (tag `archive/qwen4-custom-quant`) | not better | no mix matched Unsloth's file |
 | Hybrid: the GGUF's experts, calibrated 4-bit for the rest | 0.1051 WikiText with HotRod off; 0.1261 at 0.05 with 96 slots | worse at every budget for ~10% more warm speed |
 | Calibrated 4-bit experts, 8-bit for the rest | 0.063 against the GGUF's 0.040, before the rope fix | the GGUF spends ~0.5 bits a weight more on experts |
 | Q8_0 n-gram table (21.7 GB), 88 slots | at 0.04: 0.0136 code, 0.0687 WikiText, against 0.0133 and 0.0706 | no measurable change in KLD or speed |
 | 6-bit instead of 8-bit resident weights, HotRod off | 0.0107 code (+54%), 0.0488 WikiText (+33%) | an estimated 10% speedup is not worth it |
 | **HotRod** | | |
-| A budget or slot count per layer (branch `cortex-hotrod-layers`) | not better | missed its quality goal at today's speed |
+| A budget or slot count per layer (tag `archive/cortex-hotrod-layers`) | not better | missed its quality goal at today's speed |
 | Never replacing the top two picks; weighting a stand-in by its own score | 0.0135-0.0143 code at 0.05, against 0.0137 and 0.0140 for the normal rule | within run-to-run variation |
 | Leaving a missing expert out | 0.0181 code at 0.05 | clearly worse than a stand-in |
 | **Decode** | | |
 | Prompt-lookup drafts | not better | too little of a reply repeats earlier text |
 | More slots in early layers (`TINYTITAN_SLOT_LAYOUT`) | hit rate 0.7280 against 0.7283 on code | no gain |
 | Spinning without sleeping | warm 16.5 → 14.9 tok/s, code 15.0 → 12.0 | the GPU's own work gets slower |
-| An awake buffer across the expert reads (branch `awake-through-ssd`) | at 0.04: -1.3% on code, or -0.2% on a queue of its own | does not help decode |
+| An awake buffer across the expert reads (tag `archive/awake-through-ssd`) | at 0.04: -1.3% on code, or -0.2% on a queue of its own | does not help decode |
 | A GPU thread that spins through the CPU's work, as Splash does | nothing over the awake buffer | needs a private Metal feature |
 | Committing the expert buffer early, behind a CPU signal | not built | Splash measured it: it starts 106-170 µs after the signal |
 | Faster unpacking in the 8-bit kernels | 23.26 → 23.18 ms | they already run at 88-96 GB/s |
 | Fixed-shape 8-bit kernels; 2 or 4 rows a group in the expert down kernel | no change; 7.63-8.50 ms against 5.90-6.18 | noise; slower |
 | **Reading prompts** | | |
 | Matrix-unit kernels for the gates (`TINYTITAN_PREFILL_GATES_MPP=1`, opt-in) | first token 0.6-2% sooner, KLD 0.0367 → 0.0375 | changes output for almost nothing |
-| Less scratch memory in the expert kernel (branch `qwen4-kernel-quickwins`) | 9,212 tokens: 47.18 → 46.58 s (-1.27%), same output | too small; not merged |
+| Less scratch memory in the expert kernel (tag `archive/qwen4-kernel-quickwins`) | 9,212 tokens: 47.18 → 46.58 s (-1.27%), same output | too small; not merged |
 | **Memory** | | |
 | Emptying a cache slot in place | `madvise` could lose live data; Metal's purgeable state freed nothing | each slot is its own mapping instead |
 

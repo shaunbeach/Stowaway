@@ -2,7 +2,8 @@
 
 **Status (2026-12-14): stopped. The verify pass is built and byte-identical to
 decoding without it, but it is slower: 9.1 against 11.7 tok/s at HotRod 1.**
-The work is on branch `inkling-dflash2` (not merged into `main`). Everything is
+The work is not in `main`; it is kept at tag `archive/inkling-dflash2`, called the
+branch below. Everything is
 opt-in: without `TINYTITAN_DFLASH`, Inkling decodes exactly as on `main`, and
 the golden check `inkling-nvfp4` passes on the branch build.
 
