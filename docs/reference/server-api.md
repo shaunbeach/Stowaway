@@ -207,7 +207,7 @@ the stored conversation and its output are prepended to the new input — and
 `GET /v1/responses/{id}`, `GET .../input_items` and `DELETE` work on it.
 `POST .../cancel` answers 400: nothing this server produces is a background
 response. `store: false` keeps nothing, and a `previous_response_id` that
-names nothing is 404 `previous_response_not_found`-style (`not_found`).
+names nothing is answered 404 with code `not_found`.
 
 **The object** has every field the API defines (`background`,
 `completed_at`, `incomplete_details`, `max_tool_calls`, `prompt_cache_key`,

@@ -29,7 +29,7 @@ on-disk layout changes only there.
 
 ## Why the format exists
 
-The models are 19-200 GB and the machines are 24-128 GB. A `.gturbo` install is
+The models are 15-200 GB and the machines have 16-128 GB of memory. A `.gturbo` install is
 built so that **the runtime never has to hold the whole model**, and so that a
 model can be streamed, laid out, and verified without a second copy anywhere on
 disk:

@@ -22,7 +22,7 @@ Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
 (taken at 5.10): a Swift and Metal engine for Apple Silicon that runs
 mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
-Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 / Qwen4 35B-A3B, Inkling 2 Mini,
+Qwen4 / Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 35B-A3B, Inkling 2 Mini,
 Qwen3.8-Flash-Next, Gemma 4 26B-A4B, LFM2.5 and the dense Qwen 3.5, with images.
 **The README is the authority on what is supported**; `docs/guides/models.md` has the
 details.
@@ -52,12 +52,10 @@ receipt fields, and never edit the golden prompts, which mention TinyTitan.
 the other project is meant, say "upstream TinyTitan".
 
 **Upstream** is the git remote `upstream` (fetch only; pushing to it is
-disabled and must stay disabled). Upstream's release tooling, release notes,
-paper and older plans were removed on 2026-12-13; tag `upstream-5.10` is the
-tree as forked and `pre-cleanup-2026-12-13` the tree before that removal. The
-upstream docs still under `docs/` describe upstream's 24 GB M3 and are context,
-not instructions for this project; `docs/handover-tinytitan.md` is upstream's
-last handover, not a current one.
+disabled and must stay disabled). What was removed from the tree is in git: tag
+`upstream-5.10` is the tree as forked, `pre-cleanup-2026-12-13` the tree before
+upstream's release tooling and plans went, and `pre-cleanup-2026-12-21` the tree
+before its unused benchmarks went and the studies were condensed.
 
 ## The machine
 
@@ -79,8 +77,8 @@ a 24 GB M3, and much of it does not transfer:
 | Prompt-cache snapshots (spill) | `~/.tinytitan/prompt-cache` |
 | Personal launch commands, cheat sheet, client config | `AGENTS.local.md` |
 
-Ports: 8081 the internal drive's models, 8082 the external drive's,
-8083 Gemma. Only one model server fits in memory at a time.
+Only one model server fits in memory at a time. `stowaway` serves on port 8081;
+the maintainer's other ports are in `AGENTS.local.md`.
 
 ## Working here
 
@@ -92,8 +90,9 @@ keep greedy output bit-identical.
 
 **Scope: an LLM engine and its local server, and nothing else.** The supported
 way to use a model is the loopback server with a client the user already has
-(Arc, Zed, Codex, Claude Code, `curl`). There is deliberately no desktop app or
-GUI; do not add one, and do not take on work only a GUI needs.
+(Zed, Codex, Claude Code, `curl`). The one page the server has is the dashboard
+in `ui/`, which shows its readings and has a prompt box to test with. Do not add
+a desktop app or turn the dashboard into a chat client.
 
 ## Layout and commands
 
@@ -104,13 +103,21 @@ and `sources/TinyTitanServer/` hold the installer, CLI and loopback server.
 `sources/TinyTitanMemory/` and `sources/ContinuityCore/` are persistent agent
 memory, `sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the
 benchmark driver and the validation/reference target. `tests/` mirrors
-`sources/` path for path and never loads a model; `docs/contributing/repository-layout.md`
-has the conventions.
+`sources/` path for path and never loads a model; `tests/tools/` covers `tools/`.
+`ui/` is the dashboard (`npm ci && npm run build` there; the server serves
+`ui/dist`). `docs/contributing/repository-layout.md` has the conventions.
+
+`docs/` has four folders: `guides/` (how to use it), `reference/` (how it
+behaves), `contributing/` (how to change it) and `studies/` (what was measured).
+A finished experiment is **one page in `studies/`**: outcome first, then how it was
+measured, then a "tried and dropped" table. Update the subject's page rather than
+adding a dated file; raw logs and notes with this machine's paths stay out of the
+tree. Losing code goes to a branch tagged `archive/<name>`, not into `main`.
 
 ```bash
 swift build -c release                     # build everything
 tools/install_optimized.sh                 # build + install all four programs into ~/.tinytitan/bin
-.build/release/TinyTitanCLI --model ~/.tinytitan/models/ornith-1.5_35B_A3B_4Bit \
+.build/release/TinyTitanCLI --model ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \
   --prompt "The capital of France is" --max-new 64
 ```
 
@@ -166,50 +173,55 @@ If a check fails, tell the user and stop; never kill a server you did not start,
 never delete or reinstall a model. Run one model process at a time.
 
 Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
-(`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), the user's daily model, run
-as the client runs it: `--ram 11.2 --prompt-cache-ram 0 --no-mmproj
---hotrod-budget 0.04` (96 expert slots). Swift Inkling 2 Mini is the other
-install on the internal drive; Ornith 1.5, Qwen 3.6 and the rest are on the
-external drive (`AGENTS.local.md` lists which). The dense Qwen 3.5 models are
-not installed.
+(`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), run as the client runs it:
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod-budget 0.04` (96 expert
+slots). `AGENTS.local.md` lists the other installs and where they are.
 
 `tools/lint.sh` runs the gates CI enforces beyond the compiler (`tools/lint.sh
 <gate>` runs one): no `as!`/`try!` under `sources/` without a
-`lint:allow-force <reason>` above it; no function over 120 lines without an
-inline `lint:allow-long <reason>` in its doc comment (keep that note directly
-above the function); every `@unchecked Sendable` carrying an
+`lint:allow-force <reason>` above it; no function or initialiser over 120 lines
+without an inline `lint:allow-long <reason>` in its doc comment (keep that note
+directly above it); every `@unchecked Sendable` carrying an
 `unchecked-invariant:` note; the converter expert-order probe; no hardcoded
-SwiftPM triple in a build path; and every shell script parsing and running
-under `/bin/bash` 3.2.57. On 3.2, write an empty-safe array expansion as
-`${a[@]+"${a[@]}"}`. The `converter` gate and the converter's python suites
-(`cd benchmark && python3 -m unittest test_prepare_qwen38 test_qwen38_resume_e2e`)
-need `numpy`, `safetensors` and `ml_dtypes` in the `python3` they run under
-(`AGENTS.local.md` says which Python has them here); where it lacks them,
-report them *not checked* rather than installing packages unasked.
+SwiftPM triple in a build path; every shell script parsing under `/bin/bash`
+3.2.57 without newer syntax; and `docs`, which checks that links, headings and
+every repository path named in prose or a comment exist (name the git tag beside
+a path that is only in history). On 3.2, write an empty-safe array expansion as
+`${a[@]+"${a[@]}"}`.
+
+`tests/run_python.sh` runs every Python suite in parallel, in about a minute. The
+`converter` gate and the converter suites need `numpy`, `safetensors` and
+`ml_dtypes` in the `python3` they run under (`TINYTITAN_PYTHON` picks another;
+`AGENTS.local.md` says which one has them here). Where it lacks them, report them
+*not checked* rather than installing packages unasked.
 
 **Output quality is guarded by the golden check, and every runtime change must
-pass it.** `tools/golden-baseline.sh --check ornith-4 qwen36-4` runs four
-greedy prompts per model (a short answer, code, step-by-step arithmetic, and a
-pinned ~8k-token document that takes two prefill chunks) and requires the
-output to be **byte-identical** to `benchmark/golden/<hw.model>/` (this Mac is
-`Mac16,12`; upstream's M3 files are under `Mac15,3/`). It finds installs in
-`~/.tinytitan/models`; when an install is on the external drive, check it from
-there with `TINYTITAN_MODELS_DIR=<that models folder>` (one model directory per
-run). The Mac16,12 files were captured with the build from
-before this project's speed work (`73e2ff1`), so a pass means output is
-unchanged since then. A change to the shared decode loop also runs
-`--check gemma4-4`: Gemma 4 takes the ungated-attention and sandwich-norm
-branches no Qwen target reaches, and a staged-commit change broke only it
-(fixed with that baseline's capture; the raw-prompt `longdoc` output
-degrades by itself, as it did in September's build, while the chat-templated
-document reads correctly).
+pass it.** `tools/golden-baseline.sh --check qwen4-4` runs four greedy prompts (a
+short answer, code, step-by-step arithmetic, and a pinned ~8k-token document that
+takes two prefill chunks) and requires the output to be **byte-identical** to
+`benchmark/golden/<hw.model>/` (this Mac is `Mac16,12`; upstream's M3 files are
+under `Mac15,3/`). Each file's header names the commit it was captured at.
+
+| Target | What only it reaches |
+|---|---|
+| `qwen4-4` | hyper-connections, the sparse-attention indexer, the n-gram block, K-quant experts |
+| `ornith-4`, `qwen36-4` | the Qwen 3.5/3.6 family; affine experts |
+| `gemma4-4` | ungated attention, sandwich norms, sliding windows |
+| `inkling-nvfp4` | the looped core, relative attention, NVFP4 experts |
+
+Run every target whose install is here, and all of them for a change to the shared
+decode loop: a staged-commit change once broke only Gemma. Say which could not
+run. The script looks in `~/.tinytitan/models`; for an install on the external
+drive, set `TINYTITAN_MODELS_DIR=<that models folder>`. Gemma's raw-prompt
+`longdoc` output degrades by itself, and Flash-Next's is empty; both are what the
+models do ([golden outputs](benchmark/golden/README.md)).
 
 A speed change that keeps output byte-identical cannot change quality, and
 that is the bar to aim for. A change that cannot be byte-identical (a different
 reduction order, lower precision) is a numerics change: it needs the user's
 agreement, a quality comparison beyond the hash (e.g.
 `benchmark/quality/quant_perplexity_ab.py`), and only then a deliberate re-capture.
-Never re-capture to make a mismatch go away.
+Never re-capture (`--capture`) to make a mismatch go away.
 
 ## Measuring
 
@@ -242,7 +254,7 @@ The prompt cache keeps 1 GiB of conversation snapshots in RAM (512 MiB under a
 `--ram` target, which counts it) and spills to
 `~/.tinytitan/prompt-cache` (8 GiB) only when a snapshot is pushed out of RAM,
 is too large for it, or is still in RAM when the server stops; a snapshot is
-~64 MB plus ~11 KB a token. `--prompt-cache-disk off` makes it RAM-only.
+~64 MB plus 11-14 KB a token. `--prompt-cache-disk off` makes it RAM-only.
 
 ## Publishing
 

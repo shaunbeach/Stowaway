@@ -90,9 +90,8 @@ Record, because each one has burned a release or a conversion before:
   stop tokens by *string* (`<|endoftext|>`, `<|im_end|>`) rather than by number,
   because the numbers move between releases.
 - **Recommended sampling**, including `presence_penalty` and any extra template
-  kwargs (`preserve_thinking`). Note which of them this runtime cannot do — it
-  supports presence penalty `0.0` only — and say so in the docs rather than
-  quietly dropping it.
+  kwargs (`preserve_thinking`). Note any the runtime cannot do, and say so in the
+  docs rather than quietly dropping it.
 
 ## 1. Decide: wiring job or runtime job
 
@@ -274,13 +273,10 @@ verification pending" is the honest state, and it is worth writing down.
 An install receipt is bound to its absolute path. Moving or renaming the
 checkout invalidates **every** install's receipt, with
 `trusted receipt invalid: model directory mismatch` — not corruption, and no
-re-download. Re-issue each in place:
+re-download. Re-issue each in place, which also records it in the model history:
 
 ```bash
-for d in models/*/; do
-  [ -f "$d/verified-install.json" ] || continue
-  swift run -c release TinyTitanRepack --verify-install --input-gturbo "$d"
-done
+tools/model_manager.sh verify <model>
 ```
 
 Never hand-edit `verified-install.json`: the path binding is what detects a

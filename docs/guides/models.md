@@ -90,9 +90,11 @@ tools/install_models.sh qwen36       # install one (4-bit)
 tools/install_models.sh --help       # sources and disk sizes
 ```
 
-It includes Ornith 1.5 and Qwen 3.6 35B-A3B, Qwen3.8-Flash-Next 125B-A6B, and the
-dense Qwen 3.5 2B, 4B and 9B, each at 4-bit and 8-bit. Run it without arguments
-for the full list. The dense models also run on the CPU engine. Qwen3.8-Flash-Next is a
+It includes Ornith 1.5, Qwen 3.6, Qwen-AgentWorld and KAT-Coder V2.5 35B-A3B,
+Qwen3.8-Flash-Next 125B-A6B, the pruned Groot 19B-A3B and 65B-A6B, and the dense
+Qwen 3.5 2B, 4B and 9B, each at 4-bit and 8-bit. Run it without arguments for the
+full list. Those not in the README's table (AgentWorld, KAT-Coder, Groot) come
+from TinyTitan and have not been measured on this project's Mac. The dense models also run on the CPU engine. Qwen3.8-Flash-Next is a
 360 GB download.
 
 ## Notes by model
@@ -146,7 +148,7 @@ shipped:
 
 ```bash
 python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <snapshot>
-TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
+~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
 ```
 
 It wrote about 11 tokens a second with `--hotrod`, averaged over a code prompt
@@ -195,7 +197,7 @@ A Qwen3.5-MoE 35B-A3B in openbmb's own wrapper, converted by hand:
 
 ```bash
 python3 tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <snapshot> --work <dir>
-TinyTitanRepack --input-snapshot <snapshot> --model-id minicpm-v-4.7-35b-a3b-4bit --output <install>
+~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id minicpm-v-4.7-35b-a3b-4bit --output <install>
 ```
 
 KLD is 0.110 against openbmb's Q8_0 GGUF on WikiText, and it writes 18.7–20.3
@@ -209,7 +211,7 @@ LiquidAI's hybrid of short convolutions and attention, converted by hand (needs
 ```bash
 python3 tools/prepare_lfm2.py --source <LFM2.5-24B-A2B-MLX-bf16> --out <snapshot> \
   --experts-bits 4 --rest-bits 8
-TinyTitanRepack --input-snapshot <snapshot> --model-id lfm2.5-24b-a2b --output <install>
+~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id lfm2.5-24b-a2b --output <install>
 ```
 
 It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
@@ -218,7 +220,8 @@ It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
 ## In the tree, not supported
 
 Flint 40B-A2.5B and Maxwell-V1-Flash have converters and engine code, but no
-regression baseline and no published measurements. Treat them as experiments. [flint.md](../studies/flint.md) is Flint's design document.
+regression baseline and no published measurements. Treat them as experiments. [flint.md](../studies/flint.md)
+says what was never checked.
 
 ## Adding a new family
 

@@ -4,6 +4,8 @@ This guide takes you from nothing to a running local model. The
 [README](README.md) explains what Stowaway is and lists the supported models.
 
 You need an Apple Silicon Mac with macOS 26 and about 50 GB of free disk space.
+The model used here is converted from its original weights, which also needs
+Python 3.10 or newer (macOS's own is 3.9); a ready-made GGUF does not.
 
 **Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
 steps below are for a new Mac.
@@ -73,7 +75,7 @@ stowaway --ram 10 --thinking on
 |---|---|
 | port 8081 | `stowaway` uses it by default, keeping off 8080, which llama.cpp-based tools often take (`--port` changes it) |
 | `--ram 10` | Memory target in GB. 10 suits a 16 GB Mac; use 8 if the Mac feels tight |
-| `--thinking on` | Or `off`. **Must match your client's thinking setting** (see step 6) |
+| `--thinking on` | Or `off`: the default for clients that do not say (see step 6) |
 
 It asks a few questions; pressing Return accepts each answer. It's ready when
 it prints the server address. Leave that Terminal window open; Ctrl+C stops it.
@@ -110,9 +112,9 @@ The launcher can also start a coding client against the server: add
 `--client claude` (or `codex`, `qwen`, `opencode`, `zed`), or leave it out and
 it asks.
 
-**Example: Arc.** Arc setup:
-<https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md>. Then add this
-under `providers:` in `~/.arc/models.yml` (two spaces before `stowaway:`):
+**Example: a client configured by a file.** In
+[Arc](https://github.com/shaunbeach/Arc/blob/main/QUICKSTART.md), add this under
+`providers:` in `~/.arc/models.yml` (two spaces before `stowaway:`):
 
 ```yaml
   stowaway:
@@ -130,18 +132,10 @@ under `providers:` in `~/.arc/models.yml` (two spaces before `stowaway:`):
 
 ## 6. Use it
 
-**The one rule:** the client's thinking setting must match how the server was
-started. In Arc (`cd ~/some-project`, then `arc -m Stowaway`):
-
-| Server started with | In Arc use |
-|---|---|
-| `--thinking on` | `/mode thinking` |
-| `--thinking off` | `/mode instruct` |
-
-Other clients have their own reasoning or thinking switch. If they don't
-match it still works, but Stowaway re-reads the whole
-conversation on every message, which is very slow. To switch, stop the
-server (Ctrl+C) and start it again with the other setting.
+**Thinking.** A client can ask for thinking on, off or a level with each message,
+whatever the server was started with. Changing it in the middle of a conversation
+makes the next reply slow, because the conversation is read again once; the
+messages after that are fast.
 
 **One big model at a time.** Don't run Stowaway alongside another large local
 model: together they don't fit in 16 GB, and everything slows to a crawl.
@@ -154,7 +148,7 @@ model: together they don't fit in 16 GB, and everything slows to a crawl.
 |---|---|
 | Start (thinking) | `stowaway --ram 10 --thinking on` |
 | Start (fast answers) | `stowaway --ram 10 --thinking off` |
-| Use it | point your client at `http://127.0.0.1:8081/v1` (Arc: `arc -m Stowaway`) |
+| Use it | point your client at `http://127.0.0.1:8081/v1` |
 | Is it running? | `curl -s localhost:8081/v1/models` |
 | Stop | Ctrl+C in the server's window |
 | Keep the Mac awake on a long job | `caffeinate -ims stowaway …` |

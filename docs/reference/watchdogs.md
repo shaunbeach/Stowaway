@@ -71,8 +71,8 @@ do not, because they are the answer to the call being repeated.
 ## Calibration
 
 Thresholds are measured, not guessed. `benchmark/watchdog_calibrate.py` runs
-the detectors over every reply this project has recorded — 999 replies, 4.4
-MB, sixteen benchmark runs across five models. All of those runs were scored
+the detectors over every reply TinyTitan recorded: 1,012 replies, 4.5 MB, 18
+benchmark runs across five models. All of those runs were scored
 and accepted, so any trip is a false positive except the ones hand-reviewed
 and listed in the script.
 
@@ -160,8 +160,8 @@ programs, and real coding sessions are where the risk lives.
 
 ## Testing
 
-`tests/TinyTitanServer/WatchdogTests.swift` — 39 tests over synthetic streams,
-no model, fully deterministic. Roughly half are false-positive cases,
+`tests/TinyTitanServer/WatchdogTests.swift` runs over synthetic streams,
+with no model, fully deterministic. Roughly half are false-positive cases,
 because that is the half that costs a user an answer.
 
 The stall watchdog reports a hang but cannot stop one. The runner polls for

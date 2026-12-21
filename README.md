@@ -96,12 +96,14 @@ prompt; at 10.5 GB nothing swaps.
 
 ## Quick start
 
-You need an Apple Silicon Mac with macOS 26, Apple's command-line tools
-(`xcode-select --install`) and about 50 GB of free disk space while a model
-installs.
+You need an Apple Silicon Mac with macOS 26, Apple's command-line tools with
+Swift 6.3 or newer (`xcode-select --install`), and about 50 GB of free disk space
+while a model installs. Converting a model from its original weights also needs
+Python 3.10 or newer; macOS's own is 3.9. GGUF files install without it.
 
 ```bash
-# Build and install; this also creates the `stowaway` command
+# Build and install; this also creates the `stowaway` command in ~/.local/bin
+# (add that folder to your PATH if the command is not found)
 git clone https://github.com/shaunbeach/Stowaway.git ~/Documents/Stowaway
 cd ~/Documents/Stowaway && tools/install_optimized.sh
 
@@ -202,7 +204,8 @@ Experiments that did not pay off are written up too, for example
 
 ```bash
 swift build -c release
-swift test --no-parallel      # about 1,900 tests; none loads a model
+swift test --no-parallel      # about 2,000 tests; none loads a model
+tests/run_python.sh           # the scripts' and converters' tests
 tools/lint.sh                 # the gates CI enforces beyond the compiler
 ```
 
@@ -222,10 +225,11 @@ runs four greedy prompts on a real model and compares the output byte for byte.
 | Path | Contents |
 |---|---|
 | `sources/` | Engine, Metal kernels, installer, CLI and server |
-| `tests/` | Tests, mirroring `sources/` |
+| `tests/` | Tests, mirroring `sources/`; `tests/tools/` covers `tools/` |
 | `tools/` | Install, conversion, model management and verification scripts |
-| `benchmark/` | Benchmarks, golden outputs and the converters' Python tests |
-| `docs/` | Reference, design notes and measurements ([index](docs/README.md)) |
+| `ui/` | The web dashboard |
+| `benchmark/` | Golden outputs and measurement scripts ([index](benchmark/README.md)) |
+| `docs/` | Guides, reference and studies ([index](docs/README.md)) |
 
 The programs, settings and folders keep their TinyTitan names
 (`TinyTitanServer`, `TINYTITAN_*`, `~/.tinytitan`) so that existing installs and
