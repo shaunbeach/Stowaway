@@ -158,10 +158,49 @@ the same, which is why code runs faster than the document there.
   measured 0.23 ms in November but changes the summation order (a numerics
   change, not made).
 
-Leads, none built: 4-bit residents (the Qwen4 hybrid's recipe; on Qwen4 it
-cost +0.065 KLD); a 4-bit or two-step output head; the barrier-free
+Leads: 4-bit residents (the Qwen4 hybrid's recipe; on Qwen4 it
+cost +0.065 KLD; tried for Gemma and rejected, below); a 4-bit or two-step output head; the barrier-free
 sliding-window kernel. Each changes output and would need a quality
-comparison first.
+comparison first; the last two are not built.
+
+### 4-bit resident weights, rejected (2026-12-21)
+
+The first lead was tried and rejected. An importer option on branch
+`gemma4-qat-residents` (`TinyTitanRepack --resident-bits 4`, unmerged) writes
+every resident weight but the router at 4 bits, group 64. Two builds: the
+regular UD-Q4_K_XL (R4) and Unsloth's QAT GGUF (`gemma-4-26B-A4B-it-qat-GGUF`,
+every weight Q4_0, regrouped from 32 to 64 values). Both freed room for 16-24
+more slots at `--ram 11.2` and ran 30-45% faster with HotRod off (R4:
+14.4 / 18.7 / 20.0 tok/s cold / warm / code, 80 slots). Chat-turn KLD against
+the Q8_0 rose from 0.053 to 0.611 on prose (R4) and 0.456 (QAT), and R4
+agreed with llama.cpp on 91.9% of top tokens against 98.8%.
+
+R4's next-token log-probability on real code matched the Q8_0, so a task
+test settled it: the six C and Python tasks of the Qwen4 code test, greedy
+plus three seeds at Gemma's sampling defaults, a 4,096-token cap and one fix
+turn with the grader's feedback.
+
+| | UD-Q4_K_XL | R4 |
+|---|---:|---:|
+| Solved first try (of 24) | 14 | 1 |
+| Solved after one fix | 16 | 4 |
+| Hidden tests passed | 315 / 352 | 108 / 352 |
+| First tries that hit the cap | 2 | 22 |
+| Answers with stray words in other scripts | 0 of 34 | 19 of 47 |
+
+The QAT file is also worse than the regular one before any regrouping: run
+with 8-bit residents, its KLD is 0.395 on prose and its code log-probability
+falls (-1.17 against -1.03 on C). The UD-Q4_K_XL with 8-bit residents stays.
+
+### Daily setting
+
+`--ram 11.4 --prompt-cache-ram 0`, HotRod off: **72 slots** (estimate 11.37
+GB; slots come in steps of eight, 0.84 GB each for this model, so 11.2 stops
+at 64). One reply each on the internal SSD: an essay at 16.0 tok/s and a C++
+answer at 16.9 tok/s, 98.1-98.5% expert hit rate; with HotRod 0.02 at 72
+slots, 17.1 and 17.5. Not run through the panel, and not tried with a 32k
+prompt. On the external drive HotRod is worth more (code 6.7 against 9.8
+tok/s at 0.04, 64 slots).
 
 ### Agreement with llama.cpp
 
