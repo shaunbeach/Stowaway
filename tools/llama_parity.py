@@ -20,7 +20,7 @@ Usage (the install must be an import of the same GGUF, e.g. via add_gguf.sh):
 
   tools/llama_parity.py --install <stowaway-install> --gguf <file.gguf> --out <dir>
       [--n 32] [--port 8199] [--bench .build/release/TinyTitanBench]
-      [--prompts benchmark/parity/prompts.json] [--threads 8]
+      [--prompts tools/testdata/parity/prompts.json] [--threads 8]
 
 Standard library only. One model process runs at a time: llama-server is
 stopped before Stowaway loads.
@@ -150,7 +150,7 @@ def main():
     ap.add_argument("--port", type=int, default=8199)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--bench", default=os.path.join(ROOT, ".build/release/TinyTitanBench"))
-    ap.add_argument("--prompts", default=os.path.join(ROOT, "benchmark/parity/prompts.json"))
+    ap.add_argument("--prompts", default=os.path.join(ROOT, "tools/testdata/parity/prompts.json"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 

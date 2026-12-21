@@ -260,7 +260,7 @@ would add on top of UD. Build "C0" (plain rounding in UD's layout) was skipped:
 it would be UD.
 
 ### 5.7 Our calibrated builds
-Built with `benchmark/calibrated_expert_quant.py` (§6), imported, given a
+Built with `tools/calibrated_expert_quant.py` (§6), imported, given a
 one-line sanity prompt (both answered "Paris, a city renowned for its iconic
 landmarks…"), then scored.
 
@@ -489,7 +489,7 @@ install folder.
 | Reference, GGUFs, snapshots, imatrix, wikitext | `$WORK` (external drive) |
 | Raw logs (copied for review) | `benchmark/results/qwen36-kld-2026-10/` at tag `pre-cleanup-2026-12-13` |
 | Scoring mode | `sources/TinyTitanCLI/KLDivergence.swift`, tests in `tests/TinyTitan/CLI/KLDivergenceTests.swift` |
-| Quantizer | `benchmark/calibrated_expert_quant.py` |
+| Quantizer | `tools/calibrated_expert_quant.py` |
 | Build + score driver used for C3/C1 | `benchmark/results/qwen36-kld-2026-10/run_c3_c1.sh` at tag `pre-cleanup-2026-12-13` |
 
 **To reproduce the final model:**
@@ -498,9 +498,9 @@ install folder.
 # WORK: working folder holding bf16-src/, ud-src/, imatrix/ and ref-q8-32.bin
 # LLAMA_CPP_GGUF_PY: <llama.cpp checkout>/gguf-py (not needed if `gguf` is pip-installed)
 D=$WORK
-python3.13 benchmark/calibrated_expert_quant.py check --source $D/bf16-src \
+python3.13 tools/calibrated_expert_quant.py check --source $D/bf16-src \
     --imatrix $D/imatrix/imatrix_unsloth.gguf_file --template $D/ud-src --layer 5
-python3.13 benchmark/calibrated_expert_quant.py build --source $D/bf16-src \
+python3.13 tools/calibrated_expert_quant.py build --source $D/bf16-src \
     --template $D/ud-src --imatrix $D/imatrix/imatrix_unsloth.gguf_file \
     --mode calibrated --out $D/build-C1
 TinyTitanRepack --input-snapshot $D/build-C1 --model-id qwen3.6-35b-a3b-4bit \
@@ -780,7 +780,7 @@ regression.
 
 ### 13.5 Step 2: layout variants
 
-Built with the new `requant` command of `benchmark/calibrated_expert_quant.py`.
+Built with the new `requant` command of `tools/calibrated_expert_quant.py`.
 It takes the C1 snapshot and moves chosen roles from 8-bit to 4-bit,
 re-quantized from BF16 with the importance-weighted search. Unsloth's
 imatrix covers attention and the shared expert, but **not the output head**,

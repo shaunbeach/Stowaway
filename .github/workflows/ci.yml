@@ -44,59 +44,38 @@ jobs:
             grep -E '^[^ ]+\.(swift|metal|c|h|m|mm):[0-9]+:[0-9]+: warning:' /tmp/build.plain.log
             exit 1
           fi
-      - name: Production gates (force-cast, function length)
-        # Checks the compiler cannot express. Runs before the suite so a style
-        # regression fails in seconds rather than after a full test run.
-        run: tools/lint.sh
-      - name: Converter gates (synthetic checkpoint, fault injection)
-        # `tools/prepare_qwen38.py` converts a 360 GB checkpoint. The unit suite
-        # pins its pieces; the end-to-end suite runs `main()` against a
-        # synthetic one served from 127.0.0.1 (real curl downloads, injected
-        # transport failures, a killed process, a table copied across a disk
-        # image) and requires every recovery to produce the clean-run snapshot.
-        # A venv because the runner does not carry the converter's three
-        # dependencies. No real shard is ever fetched.
+      - name: Python for the converters
+        # A venv because the runner does not carry the converters' three
+        # dependencies. Before the lint step: its converter gate skips without them.
         run: |
           python3 -m venv /tmp/tt-converter
           /tmp/tt-converter/bin/pip install --quiet --disable-pip-version-check \
             numpy safetensors ml_dtypes
-          cd benchmark
-          /tmp/tt-converter/bin/python -m unittest test_prepare_qwen38 test_qwen38_resume_e2e test_model_check test_model_manager test_add_model test_install_models test_launcher_client_config
+          echo "TINYTITAN_PYTHON=/tmp/tt-converter/bin/python" >> "$GITHUB_ENV"
+      - name: Production gates (force-cast, function length)
+        # Checks the compiler cannot express. Runs before the suite so a style
+        # regression fails in seconds rather than after a full test run.
+        run: tools/lint.sh
+      - name: Python suites (tools, converters, benchmarks)
+        # Every test_*.py, found rather than listed. The heaviest is the
+        # converter's: `tools/prepare_qwen38.py` converts a 360 GB checkpoint. The unit suite
+        # pins its pieces; the end-to-end suite runs `main()` against a
+        # synthetic one served from 127.0.0.1 (real curl downloads, injected
+        # transport failures, a killed process, a table copied across a disk
+        # image) and requires every recovery to produce the clean-run snapshot.
+        # No real shard is ever fetched.
+        run: tests/run_python.sh
+      - name: Dashboard (tests and type check)
+        working-directory: ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run build
       - name: Run serial tests
         # `swift test` implicitly performs its own DEBUG build, which also
         # produces the `.build/debug/TinyTitanRepack` binary that RepackCLITests
         # spawns — no separate debug build step is needed.
         run: swift test --no-parallel
-      - name: Check Markdown links
-        run: |
-          ruby - <<'RUBY'
-          require 'set'
-          Encoding.default_external = Encoding::UTF_8
-          Encoding.default_internal = Encoding::UTF_8
-          root = ENV.fetch('GITHUB_WORKSPACE', Dir.pwd)
-          failures = 0
-          checked = 0
-          Dir.glob(File.join(root, '**', '*.md')).sort.each do |file|
-            next if file.include?('/.build/') || file.include?('/.qwen/')
-            dir = File.dirname(file)
-            File.readlines(file).each_with_index do |line, index|
-              line.scan(/\[[^\]]*\]\(([^)]+)\)/) do |match|
-                target = match[0].strip
-                next if target.empty?
-                next if target.start_with?('http://', 'https://', '#', 'mailto:')
-                target = target.split('#').first.to_s.gsub('%20', ' ')
-                next if target.empty?
-                path = File.expand_path(target, dir)
-                checked += 1
-                next if File.exist?(path)
-                puts "#{file.delete_prefix(root + '/')}:#{index + 1}: broken link '#{target}'"
-                failures += 1
-              end
-            end
-          end
-          puts "Checked #{checked} local link(s); #{failures} broken."
-          exit(failures.zero? ? 0 : 1)
-          RUBY
 
   # Separate job: the instrumented build plus the ~3.5x slower suite would
   # roughly double the main job's wall time, and its feedback is orthogonal to

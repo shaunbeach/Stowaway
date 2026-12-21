@@ -186,7 +186,7 @@ Against the Q8_0 over 4 × 4,096 tokens, all at about 4-bit size or less:
 | GGUF Q3_K_M (bartowski) | 0.053 |
 | MLX 4-bit | 0.073 |
 
-`benchmark/calibrated_expert_quant.py` makes the calibrated build. The
+`tools/calibrated_expert_quant.py` makes the calibrated build. The
 [quality study](../studies/qwen36-4bit-quality.md) explains how and why.
 
 ### MiniCPM-V 4.7 35B-A3B

@@ -41,6 +41,7 @@ weights/
 # Logs / scratch
 *.log
 benchmark-results/
+benchmark/results/
 scratch/
 tmp/
 
@@ -52,11 +53,6 @@ __pycache__/
 
 .qwen/
 
-# Standalone release binaries
-Binary/
-
-# 72-combo harness mock (test scaffolding)
-benchmark/mock/
 # Persistent agent memory: one journal per project, user data, never committed.
 /memory/
 models/gguf/
@@ -78,4 +74,4 @@ AGENTS.local.md
 # Conversation exports and personal notes saved at the repository root
 /session-*.md
 /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.md
-/Stowaway what to take from upstream TinyTitan.md
+/Stowaway *.md

@@ -7,7 +7,7 @@ import TinyTitanFormat
 @testable import TinyTitanRepackCore
 
 /// The Metal drafter against a CPU reference written from the spec
-/// (docs/studies/qwen4-dflash.md, "The forward pass"; benchmark/dflash_reference.py),
+/// (docs/studies/qwen4-dflash.md, "The forward pass"; benchmark/dflash/dflash_reference.py),
 /// on a toy drafter: hidden 256, one head of 128 per KV head, a window of 16
 /// so the rings wrap, random 8-bit weights. No model is loaded.
 @Suite(.serialized) struct DFlashDrafterTests {

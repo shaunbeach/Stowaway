@@ -302,7 +302,7 @@ enum DenseModelError: Error, CustomStringConvertible {
     /// Held-out text through the CPU forward pass, as mean negative
     /// log-likelihood and perplexity.
     ///
-    /// The twenty-prompt A/B (`benchmark/quant_quality_ab.py`) is a floor: a
+    /// The twenty-prompt A/B (`benchmark/quality/quant_quality_ab.py`) is a floor: a
     /// short answerable prompt is a coarse instrument and a small perplexity
     /// difference sits below it. This is the sharper one. `step` returns the
     /// logits over the whole vocabulary for every position, so scoring a fixed

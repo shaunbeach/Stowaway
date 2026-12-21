@@ -276,7 +276,7 @@ public enum MemoryRanking {
     ///
     /// Both are scaled by the term's inverse document frequency over the
     /// candidates, and a value match is worth two rather than one. Measured on
-    /// the authored recall set (`benchmark/side_engine_recall.py
+    /// the authored recall set (`benchmark/memory/side_engine_recall.py
     /// --baseline`), that is what lifts paraphrase recall@1 from 1 of 4 to 3 of
     /// 4 while the ten questions phrased in the store's own words stay at 10 of
     /// 10. Without it a question naming a *common* word won: "does it ever rain

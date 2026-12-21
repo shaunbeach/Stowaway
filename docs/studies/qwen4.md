@@ -174,14 +174,14 @@ residents buy ~20%. The next ~2.6 ms would be a 4-bit LM head; not tried.
 ```bash
 D=$EXT/LLMs/gguf/qwen4-35b-a3b   # EXT: a folder on the external drive
 # 1. calibrated 4-bit residents (the experts are reused, not quantized again)
-python3.13 benchmark/prepare_qwen4_calibrated.py --source $D/qwen-src --tokenizer $D/config-dir \
+python3.13 tools/prepare_qwen4_calibrated.py --source $D/qwen-src --tokenizer $D/config-dir \
   --ngram-from <install with the table> --imatrix $D/imatrix_unsloth.gguf_file \
   --experts-from $D/snap-c1 --resident-bits 4 --out $D/snap-r4
 # 2. the GGUF as a snapshot, without installing it
 TinyTitanRepack --input-gguf $D/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf \
   --config-dir $D/config-dir --snapshot-only --output $D/snap-gguf
 # 3. merge and install
-python3 benchmark/merge_qwen4_snapshot.py --experts-from $D/snap-gguf --residents-from $D/snap-r4 --out $D/snap-hyb
+python3 tools/merge_qwen4_snapshot.py --experts-from $D/snap-gguf --residents-from $D/snap-r4 --out $D/snap-hyb
 TinyTitanRepack --input-snapshot $D/snap-hyb --model-id qwen4-35b-a3b-ud-q4_k_m_r4 --output <install>
 ```
 

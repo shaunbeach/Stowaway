@@ -208,7 +208,7 @@ A speed change that keeps output byte-identical cannot change quality, and
 that is the bar to aim for. A change that cannot be byte-identical (a different
 reduction order, lower precision) is a numerics change: it needs the user's
 agreement, a quality comparison beyond the hash (e.g.
-`benchmark/quant_perplexity_ab.py`), and only then a deliberate re-capture.
+`benchmark/quality/quant_perplexity_ab.py`), and only then a deliberate re-capture.
 Never re-capture to make a mismatch go away.
 
 ## Measuring

@@ -29,12 +29,6 @@ TINYTITAN_PYTHON_MIN_MINOR=10
 # the Python files cannot drift.
 TINYTITAN_PYTHON_DEPS="import numpy, ml_dtypes, safetensors"
 
-tinytitan_python_note() {
-  # One line, usable in any message, naming this shell's resolved interpreter.
-  # Call it after `tinytitan_resolve_python`.
-  echo "this checkout uses ${TINYTITAN_PYTHON:-python3}; install them for it with \"${TINYTITAN_PYTHON:-python3} -m pip install safetensors numpy ml_dtypes\", or point TINYTITAN_PYTHON at another Python 3"
-}
-
 tinytitan_resolve_python() {
   # Already resolved in this shell.
   if [[ -n "${TINYTITAN_PYTHON:-}" ]]; then

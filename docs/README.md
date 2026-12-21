@@ -69,7 +69,7 @@ release notes, release tooling, paper and other plans were removed on
 is the tree as forked.
 
 - **Handover:** [handover-tinytitan.md](handover-tinytitan.md), upstream's last
-  handover after 5.9 (also part of `benchmark/quant_perplexity_ab.py`'s corpus).
+  handover after 5.9 (also part of `benchmark/quality/quant_perplexity_ab.py`'s corpus).
 - **Engine design and versions:** `v4-core-design.md`, `v4.1-…` through
   `v4.5-ane-prefill.md`, `modularity-refactor.md`.
 - **Qwen3.8-Flash-Next studies and verdicts:** the `qwen38-*.md` files.

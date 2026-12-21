@@ -8,7 +8,7 @@ import Foundation
 /// — and succeeds at one decision at a time (T1, "did the person state this
 /// clause?", measured 92%). Every task here is therefore **one question with a
 /// closed answer set**: YES/NO, or UPDATE/CONFLICT. The prompts are the
-/// measured ones from `benchmark/side_engine_tasks.py`; this file is the
+/// measured ones from `benchmark/memory/side_engine_tasks.py`; this file is the
 /// shipped copy of them, and `SideEngineTests` pins the wording so the two
 /// cannot drift apart silently.
 ///

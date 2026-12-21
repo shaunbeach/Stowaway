@@ -7,11 +7,12 @@
 #
 # Checks:
 #   force-cast          no `as!` / `try!` in sources/ without an audited opt-out
-#   func-length         no NEW function longer than MAX_FUNC_LINES (ratcheted)
-#   unchecked-sendable  new `@unchecked Sendable` must document its invariant
+#   func-length         no function or init longer than MAX_FUNC_LINES (ratcheted)
+#   sendable            new `@unchecked Sendable` must document its invariant
 #   converter           routed experts must land at their own index
 #   arch-path           no hardcoded SwiftPM triple in a build path (see below)
-#   shell-portability   scripts run on the system bash (3.2), not just the dev one
+#   shell               scripts parse on the system bash (3.2) and avoid bash 4 syntax
+#   docs                links, headings and repository paths named in text exist
 #
 # Opting out of force-cast: put `lint:allow-force <reason>` in a comment on
 # the line immediately above. The reason is mandatory and is what a reviewer
@@ -86,9 +87,9 @@ measure_functions() {
       lines = File.readlines(path, chomp: true)
       rel = path.delete_prefix(root + "/")
       lines.each_with_index do |line, i|
-        next unless (m = line.match(/^(\s*)(?:[\w@\(\)]+\s+)*func\s+([A-Za-z_]\w*)/))
+        next unless (m = line.match(/^(\s*)(?:[\w@\(\)]+\s+)*(?:func\s+([A-Za-z_]\w*)|(init)[?!]?\s*[(<])/))
         scanned += 1
-        indent, name = m[1], m[2]
+        indent, name = m[1], m[2] || m[3]
 
         # An inline opt-out in the contiguous comment block above, mirroring
         # lint:allow-force. Preferred over a baseline row for a function that is
@@ -112,7 +113,7 @@ measure_functions() {
         j = i
         while j < lines.length
           text = lines[j].sub(%r{//.*$}, "")
-          if j > i && text =~ /^\s{0,#{indent.length}}(\}|func\s|var\s|let\s|case\s)/
+          if j > i && text =~ /^\s{0,#{indent.length}}(\}|func\s|init[?!(<]|var\s|let\s|case\s)/
             break
           end
           if text.include?("{")
@@ -297,10 +298,11 @@ check_converter_expert_order() {
     return
   fi
   local py out rc
-  py="$(command -v python3.13 || command -v python3)"
+  py="${TINYTITAN_PYTHON:-$(command -v python3.13 || command -v python3)}"
   out="$("$py" - <<'PY' 2>&1
 import sys
-sys.path.insert(0, "tools")
+import os
+sys.path.insert(0, os.path.join(os.environ["ROOT"], "tools"))
 try:
     import numpy as np
     import prepare_agentworld as P
@@ -337,6 +339,11 @@ PY
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "$out" | sed 's/^/  /'
+    status=1
+  elif [ -n "${CI:-}" ] && [ "${out#SKIP}" != "$out" ]; then
+    # On a person's Mac a skip is honest; in CI it would report success
+    # without having looked.
+    echo "  FAIL in CI: $out"
     status=1
   else
     echo "  $(echo "$out" | tail -1)"
@@ -431,7 +438,7 @@ check_shell_portability() {
   done
 
   # lint:allow-shell the rule's own pattern, not a use of the rule
-  local pattern='\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?(\^\^|,,|\^\}|,)\}|\b(mapfile|readarray)\b|declare -A|local -A|declare -n|local -n|&>>|\|&|wait -n|;;&|\[\[ -v |shopt -s globstar'
+  local pattern='\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?[\^,]|\$\{[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?@[A-Za-z]\}|\$\{[A-Za-z_][A-Za-z0-9_]*\[-[0-9]+\]\}|\b(mapfile|readarray)\b|(declare|local|typeset) -g?A|declare -n|local -n|&>>|\|&|wait -n|;;&|\[\[ -v |shopt -s globstar'
   if [ "${#scripts[@]}" -gt 0 ]; then
     while IFS= read -r hit; do
       [ -n "$hit" ] || continue
@@ -492,15 +499,23 @@ check_shell_portability() {
   return $failed
 }
 
+# --- documentation ----------------------------------------------------------
+check_docs() {
+  echo "== docs: links, headings and named paths exist =="
+  python3 "$SCRIPT_DIR/check_docs.py" | sed 's/^/  /'
+  [ "${PIPESTATUS[0]}" -eq 0 ] || status=1
+}
+
 case "$want" in
-  all)         check_force_cast; check_func_length; check_unchecked_sendable; check_converter_expert_order; check_arch_path; check_shell_portability ;;
+  all)         check_force_cast; check_func_length; check_unchecked_sendable; check_converter_expert_order; check_arch_path; check_shell_portability; check_docs ;;
   force-cast)  check_force_cast ;;
   func-length) check_func_length ;;
   sendable)    check_unchecked_sendable ;;
   converter)   check_converter_expert_order ;;
   arch-path)   check_arch_path ;;
   shell)       check_shell_portability ;;
-  *) echo "unknown check: $want (all|force-cast|func-length|sendable|converter|arch-path|shell)" >&2; exit 2 ;;
+  docs)        check_docs ;;
+  *) echo "unknown check: $want (all|force-cast|func-length|sendable|converter|arch-path|shell|docs)" >&2; exit 2 ;;
 esac
 
 exit $status

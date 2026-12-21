@@ -1,12 +1,11 @@
 # ANE prefill: off vs on
 
-One record per sweep, measured with `benchmark/ane_prefill_ab_matrix.py`. The
-question it answers is narrow and worth asking separately from
-[internal speeds](../internal-speeds/README.md): **for each installed model, how
+One record per sweep, measured with `benchmark/ane-prefill/ane_prefill_ab_matrix.py`. The
+question it answers is narrow: **for each installed model, how
 much does routing the full-attention prefill block to the Neural Engine save?**
 
 ```bash
-python3 benchmark/ane_prefill_ab_matrix.py \
+python3 benchmark/ane-prefill/ane_prefill_ab_matrix.py \
   --models qwen3.5_2B_4Bit qwen3.5_4B_4Bit qwen-agentworld_35B_A3B_4Bit \
   --repeats 2 --label v5.6 --record
 ```
@@ -53,12 +52,12 @@ whether the ANE computes the model's attention** — it generates one greedy
 token, and a single token usually agrees even when the attention behind it is
 wrong, so the digests are a determinism check and nothing more.
 
-`benchmark/ane_prefill_correctness.py` is the check that answers it: the same
+`benchmark/ane-prefill/ane_prefill_correctness.py` is the check that answers it: the same
 long prompt, greedy, `--max-new` tokens (default 32) per arm, compared as text
 — how many leading characters agree and where the first divergence is.
 
 ```bash
-python3 benchmark/ane_prefill_correctness.py \
+python3 benchmark/ane-prefill/ane_prefill_correctness.py \
   --models qwen3.8-flash-next_125B_A6B_4Bit --max-new 32 \
   --label v5.6-ane-38 --record
 ```
@@ -116,8 +115,7 @@ layer at chunk 4,096 and sixteen at chunk 1,024, at roughly 0.5 s each. 1,024
 wins where 4,096 cannot run; 4,096 wins above it. 2,048 buys nothing: measured
 against 1,024 at the same prompt it tied (22.73 s → 17.52 s, 1.30×), so the
 narrower width is the one to ship — it wins the same and covers strictly more.
-Both records are kept (`ane-chunk1024-2b-4bit.json`,
-`ane-chunk2048-2b-4bit.json`) so the claim can be re-run.
+The JSON records of these sweeps are at tag `pre-cleanup-2026-12-21`.
 
 Per family, with the bands the same:
 
@@ -191,7 +189,7 @@ fails outright one chunk size up, and it does not help the load either — that
 scales with the score arena, not with package composition. The numbers, the probe
 and the reproduction commands are in
 `docs/ane-gather-graph-sizing.md` (at tag `upstream-5.10`) and
-`benchmark/ane_gather_probe.py`.
+`benchmark/ane-prefill/ane_gather_probe.py`.
 
 **Do not raise that past 8,192 on 3.8.** Its `h12288` variant is accepted by the
 converter and then fails to *load* (`functionName` must be nil unless the model
@@ -211,13 +209,13 @@ Three checks cover the correctness of what was wired:
   moves the reference fails as vacuous (`--min-selection-effect`).
 - the runtime refuses to attend densely: a chunk past the dense-exact window with
   no selection throws rather than quietly dropping the fold.
-- `benchmark/ane_prefill_correctness.py --max-new 32` compares a 32-token greedy
+- `benchmark/ane-prefill/ane_prefill_correctness.py --max-new 32` compares a 32-token greedy
   continuation between the arms, with the causal-only mask as the negative
   control. Run on the 4-bit install (the runtime path is the same on both), the
   folded arm is **textually identical to the GPU arm** — and so is the causal
   control, which is exactly why text alone is not enough here. A **digest at
   `--max-new 1` cannot do this** at all.
-- `benchmark/ane_prefill_layer_diff.py` compares the runtime's own activation
+- `benchmark/ane-prefill/ane_prefill_layer_diff.py` compares the runtime's own activation
   dumps per arm, and it is the check that separates them: the causal control's
   `prefill_logits` differ from the folded arm's by 13.6–17.8 %, so the mask does
   reach the graph. Two related numbers were measured while pinning that down: on

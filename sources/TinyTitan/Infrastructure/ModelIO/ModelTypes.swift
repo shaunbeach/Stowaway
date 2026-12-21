@@ -611,7 +611,7 @@ public struct ArchConfig: Sendable, Equatable {
             seed: 1234),
         routerNormTopK: true,
         // Verified against the pinned artifact's `quantization.group_size`
-        // (benchmark/tinytitan_quant_fidelity.py decodes it correctly at 64).
+        // (benchmark/quality/tinytitan_quant_fidelity.py decodes it correctly at 64).
         // The design record had assumed 32 from the Vontra checkpoints.
         quantGroupSize: 64)
 

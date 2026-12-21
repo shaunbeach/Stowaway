@@ -226,11 +226,7 @@ normalize_level() {
     *) return 1 ;;
   esac
 }
-# The tiers are the sizes a person can reason about, not the runtime's own
-# slot rungs. Defined here, before the positional parse, because the
-# unlabelled RAM value is read there: with the definition further down the
-# file, bash resolved that call to nothing and a positional RAM tier was
-# silently ignored.
+# Defined here because the positional parse below reads an unlabelled RAM value.
 # The tiers are the sizes a person can reason about, not the runtime's own
 # slot rungs. The runtime derives slots from the budget and the model's own
 # expert stride, so the same tier means fewer slots on a wider model.

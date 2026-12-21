@@ -323,7 +323,7 @@ integrity, not quality.
 
 A greedy logit parity against `transformers` is not runnable here -- the bf16
 checkpoint is ~360 GB against 288 GB free -- but the question underneath it is
-answerable directly and cheaply. `benchmark/tinytitan_quant_fidelity.py` pulls the
+answerable directly and cheaply. `benchmark/quality/tinytitan_quant_fidelity.py` pulls the
 same tensors from both repos by HTTP range (no bulk download), dequantizes the
 MLX affine blocks, and compares against the official bf16 values.
 
@@ -441,7 +441,7 @@ Notes worth keeping:
 
 ### How to verify, when it runs
 
-Weight fidelity is settled (`benchmark/tinytitan_quant_fidelity.py`); behaviour is
+Weight fidelity is settled (`benchmark/quality/tinytitan_quant_fidelity.py`); behaviour is
 not. The reference implementation is public
 (`Rocktalk-Holdings/mlx-qwen4exp`), so the honest check is a greedy logit
 comparison against it on a short prefix -- the analogue of the golden baseline
@@ -749,7 +749,7 @@ on dequantising one of these tensors, since everything above assumes they do.
   | 128 | 15.84 GiB | 82.6% | **1.21** | 220.0 |
 
   7,550 prompt tokens, 256 new, greedy, interleaved two runs per point
-  (`benchmark/expert_cache_slots.py`). The hit rate keeps climbing (+6.1 points
+  (`expert_cache_slots.py` at tag `pre-cleanup-2026-12-21`). The hit rate keeps climbing (+6.1 points
   from 96 to 128) and the reads drop 26%, but at 15.8 GiB this 24 GB machine
   falls 3x on decode — the cache no longer fits beside the weights — so the
   shipped 96 slots stay the default and 128 is reachable with

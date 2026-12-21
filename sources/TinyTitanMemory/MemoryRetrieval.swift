@@ -25,7 +25,7 @@ public struct MemoryRetrievalHint: Sendable, Equatable {
     /// This is the caller's half of the measured result: on the authored
     /// recall set, putting the facts T7 says could answer first is recall@1
     /// 4 of 4 against the token ranking's 1 of 4
-    /// (`benchmark/side_engine_recall.py`). A fact the token ranking never
+    /// (`benchmark/memory/side_engine_recall.py`). A fact the token ranking never
     /// returned at all — the semantic miss, no term in common — is fetched by
     /// key here, which is the whole reason the hint exists. The query's own
     /// filters still apply, so a hint cannot return a fact the caller excluded

@@ -116,7 +116,7 @@ public struct SupportedModelSource: Sendable, Equatable {
     /// exists, and this artifact was verified against the official bf16
     /// weights before being pinned -- every 4-bit tensor lands within 1.02x of
     /// an ideal affine g64 round-trip, i.e. as accurate as the format allows
-    /// (`benchmark/tinytitan_quant_fidelity.py`). Group size is 64, matching the
+    /// (`benchmark/quality/tinytitan_quant_fidelity.py`). Group size is 64, matching the
     /// format TinyTitan already uses.
     ///
     /// `approximateDownloadBytes` covers the backbone plus the 102.4 GB fp16

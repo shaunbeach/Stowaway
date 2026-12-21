@@ -39,7 +39,7 @@ is the branch that needs no analysis.
 
 Each is a separate call with its own prompt. `T1` is measured; the rest are
 designed to the same shape and are measured by
-`benchmark/side_engine_tasks.py`.
+`benchmark/memory/side_engine_tasks.py`.
 
 | # | Task | Question | Answer | What it is for |
 | --- | --- | --- | --- | --- |
@@ -166,7 +166,7 @@ user:   QUESTION: {the question}
 
 ## How each one is judged
 
-`benchmark/side_engine_tasks.py` runs every task over labelled cases drawn
+`benchmark/memory/side_engine_tasks.py` runs every task over labelled cases drawn
 from the recorded runs, and reports accuracy split by the answer that was
 correct — because a model that always says NO scores well on a set that is
 mostly NO, and that is exactly the failure mode of a small model with a lazy
@@ -188,9 +188,9 @@ So the shipped prompts were run at all three sizes, the second draft (v2) on the
 4B, and a third draft (v3) — now the shipped T2 and T4 — on the 4B and the 9B:
 
 ```bash
-python3.13 benchmark/side_engine_tasks.py --prepare /tmp/jobs.jsonl
+python3.13 benchmark/memory/side_engine_tasks.py --prepare /tmp/jobs.jsonl
 .build/release/TinyTitanBench cpu35batch models/qwen3.5_4B_4Bit /tmp/jobs.jsonl /tmp/done.jsonl
-python3.13 benchmark/side_engine_tasks.py --score /tmp/done.jsonl
+python3.13 benchmark/memory/side_engine_tasks.py --score /tmp/done.jsonl
 ```
 
 Half A is the answer that says yes to the question (UPDATE for T4); half B is
@@ -253,7 +253,7 @@ works. What the wiring asks is a **new key** that says what an existing one
 already said, and a new key whose value cannot both be true with an existing
 one. That is measured separately, over 8 duplication and 4 contradiction pairs
 built from the book's own facts, by
-`benchmark/side_engine_wired_cases.py`:
+`benchmark/memory/side_engine_wired_cases.py`:
 
 | model | T5 (new key, same fact) | T3 (new key, disagreeing) |
 | --- | --- | --- |
@@ -285,7 +285,7 @@ probe cases, 448 tokens, 58.0 s on the 4B.
 ## Does retrieval rank better than the token match?
 
 T7's only caller is the background hinter, so the question a caller would ask
-first is what the ranking is worth. `benchmark/side_engine_recall.py` compares
+first is what the ranking is worth. `benchmark/memory/side_engine_recall.py` compares
 it against the token ranking `MemoryRanking` uses — a term in the key scores 3,
 in the value 2 (both scaled by inverse document frequency), and a fact sharing
 no term is not returned at all — over authored questions that avoid the
@@ -293,9 +293,9 @@ target's words, name the attribute rather than the holder, or carry the answer
 in the value:
 
 ```bash
-python3.13 benchmark/side_engine_recall.py --prepare /tmp/recall.jsonl
+python3.13 benchmark/memory/side_engine_recall.py --prepare /tmp/recall.jsonl
 .build/release/TinyTitanBench cpu35batch models/qwen3.5_4B_4Bit /tmp/recall.jsonl /tmp/done.jsonl
-python3.13 benchmark/side_engine_recall.py --score /tmp/done.jsonl
+python3.13 benchmark/memory/side_engine_recall.py --score /tmp/done.jsonl
 ```
 
 | ranking | 4B recall@1 | 4B recall@3 | 9B recall@1 | 9B recall@3 |
@@ -383,7 +383,7 @@ Not wired:
 The default judge is a dense 4B on the CPU, chosen for what it does *not* cost:
 no engine time, no eviction of the person's prompt cache, no second resident
 model. But the served model is already loaded and much larger, so the question
-is fair, and it is now a measurement: `benchmark/side_engine_judges.py` runs one
+is fair, and it is now a measurement: `benchmark/memory/side_engine_judges.py` runs one
 prepared case file through either judge — `cpu:<install>` drives the dense CPU
 engine, `server:<url>:<model>` posts to a running server — and scores both with
 `side_engine_tasks.py`'s own scorer. The 60 book-world cases, one run each:
@@ -416,7 +416,7 @@ engine.
 ### Three more worlds, for diversity
 
 `book` and `pong` share a shape — a fixed set in session one, then a handful of
-changes — so three worlds were added (`benchmark/memory_scenarios.py`): `ops`
+changes — so three worlds were added (`benchmark/memory/memory_scenarios.py`): `ops`
 (an infrastructure runbook), `lab` (a protocol with a correction), `contract`
 (clauses and an amendment). They produce 53 one-decision cases across
 T2/T3/T4/T5/T7, all authored, all pinned by `test_memory_scenarios.py`:

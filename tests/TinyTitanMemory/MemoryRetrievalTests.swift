@@ -7,7 +7,7 @@ import Testing
 ///
 /// The engine is a stub, so the cost that makes this a background caller — a
 /// 15.2 s CPU generation per fact — is out of the picture and the wiring is
-/// what is under test. `benchmark/side_engine_recall.py` is where the real
+/// what is under test. `benchmark/memory/side_engine_recall.py` is where the real
 /// model's ranking is measured.
 @Suite struct MemoryRetrievalTests {
     private func configuration(workspace: String = "repo-r") -> MemoryConfiguration {

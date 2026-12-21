@@ -4,7 +4,7 @@ import Testing
 
 /// The resident 2B helper, without a 2B.
 ///
-/// The model itself is checked by `benchmark/side_engine_tasks.py` over a real
+/// The model itself is checked by `benchmark/memory/side_engine_tasks.py` over a real
 /// snapshot, which is a model run. What is here is everything a fake model can
 /// settle: the parser, the prompts' wording against the benchmark that
 /// measured them, and the actor's contract — lazy load, one load, a clean
@@ -80,7 +80,7 @@ import Testing
     // MARK: - the prompts are the measured ones
 
     /// One judgement per task, with the exact user prompt it must produce.
-    /// These are the shapes `benchmark/side_engine_tasks.py` asks; the user
+    /// These are the shapes `benchmark/memory/side_engine_tasks.py` asks; the user
     /// side is pinned here because the benchmark builds it with f-strings.
     static let samples: [(judgement: SideEngineJudgement, user: String)] = [
         (.clauseAttribution(personWrote: "I keep the diary in the drawer.",
@@ -129,7 +129,7 @@ import Testing
         for sample in Self.samples {
             let task = sample.judgement.task.rawValue
             #expect(sample.judgement.systemPrompt == systems[task],
-                    "\(task)'s system prompt has drifted from benchmark/side_engine_tasks.py")
+                    "\(task)'s system prompt has drifted from benchmark/memory/side_engine_tasks.py")
             #expect(sample.judgement.userPrompt == sample.user,
                     "\(task)'s user prompt changed shape")
         }
@@ -149,9 +149,9 @@ import Testing
             .deletingLastPathComponent()   // TinyTitan
             .deletingLastPathComponent()   // tests
             .deletingLastPathComponent()   // <root>
-        let url = root.appendingPathComponent("benchmark/side_engine_tasks.py")
+        let url = root.appendingPathComponent("benchmark/memory/side_engine_tasks.py")
         try #require(FileManager.default.fileExists(atPath: url.path),
-                     "benchmark/side_engine_tasks.py is the source of these prompts")
+                     "benchmark/memory/side_engine_tasks.py is the source of these prompts")
         return url
     }
 

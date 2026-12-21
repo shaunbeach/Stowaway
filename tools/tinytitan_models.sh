@@ -2,14 +2,11 @@
 # Shared model and client catalogue for every launcher and start script.
 #
 # One place decides which installs exist, what they are called and where
-# they live, so the server launcher, the CLI launcher and the eight
-# per-model start scripts cannot drift apart. A launcher that resolved the
-# model itself and a start script that hardcoded a port is exactly how the
-# "-fast" alias and the width-suffixed model id got out of step before.
+# they live, for the server launcher and the model installer.
 #
-# The client list lives here for the same reason: the launcher launches them
-# and the coder benchmark measures them, so both read one list and a test
-# (benchmark/test_coder_clients.py) fails if either drifts from it.
+# The client list lives here for the same reason: a test
+# (tests/tools/test_launcher_clients.py) fails if the launcher's help, menu or
+# checks drift from it.
 #
 # Every model serves on one port. The server switches models on demand by
 # name, one resident at a time, so a port per install only left client
@@ -19,15 +16,12 @@ TINYTITAN_DEFAULT_PORT=8080
 
 # --- Clients ---------------------------------------------------------------
 #
-# Every client this checkout launches or measures, in menu order:
+# Every client the launcher starts, in menu order:
 #
 #   id|label|kind|binaries
 #
-# `coder` clients are the ones a benchmark can ask a question and score; each
-# has a command builder in benchmark/coder_cli_benchmark.py. `editor` clients
-# are configured and opened instead: Zed's CLI has no non-interactive prompt
-# mode (it opens windows, diffs files and pipes stdin), so it can be wired and
-# checked, never prompted.
+# `coder` clients are command-line agents; `editor` clients are configured and
+# opened instead (Zed's CLI has no prompt mode).
 TINYTITAN_CLIENTS=(
   "codex|Codex|coder|codex"
   "claude|Claude Code|coder|claude"
@@ -103,7 +97,6 @@ tinytitan_client_field() {
 }
 
 tinytitan_client_label()    { tinytitan_client_field "$1" 2; }
-tinytitan_client_kind()     { tinytitan_client_field "$1" 3; }
 tinytitan_client_binaries() { tinytitan_client_field "$1" 4; }
 
 # tinytitan_client_ids_csv <separator> -> "codex<sep>claude<sep>…", for help text.
@@ -115,14 +108,6 @@ tinytitan_client_ids_csv() {
     first=0
   done < <(tinytitan_client_ids)
   printf '\n'
-}
-
-# tinytitan_coder_client_ids -> just the clients a benchmark can prompt.
-tinytitan_coder_client_ids() {
-  local id
-  while IFS= read -r id; do
-    [[ "$(tinytitan_client_kind "$id")" == "coder" ]] && printf '%s\n' "$id"
-  done < <(tinytitan_client_ids)
 }
 
 # tinytitan_resolve_model <key> -> TINYTITAN_MODEL_{KEY,STEM,LABEL,ENGINES,THINKING,THINKING_ON,FAMILY}
@@ -238,12 +223,6 @@ tinytitan_resolve_quant() {
     8|8bit) TINYTITAN_QUANT=8bit; TINYTITAN_QUANT_DIR=8Bit ;;
     *) echo "unknown quantization: ${1:-} (4|8)" >&2; return 2 ;;
   esac
-}
-
-# tinytitan_model_port -> the one port every model is served on. Kept as a
-# function because callers and notes still ask for it by name.
-tinytitan_model_port() {
-  echo "$TINYTITAN_DEFAULT_PORT"
 }
 
 # Every model this checkout knows about, for help text and for the fallback

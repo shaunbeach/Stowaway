@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does Stowaway render a chat exactly as transformers does?
 
-Renders every prompt of `benchmark/parity/prompts.json` (or `--prompts`)
+Renders every prompt of `tools/testdata/parity/prompts.json` (or `--prompts`)
 through the install's chat template twice -- by Stowaway
 (`TinyTitanBench parity-tokens`, thinking off) and by Python's jinja2 with
 transformers' settings (`trim_blocks`, `lstrip_blocks`, its `{% generation %}`
@@ -92,7 +92,7 @@ def compare(model, tokens_path, prompts_path, effort):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--install", required=True)
-    ap.add_argument("--prompts", default=os.path.join(ROOT, "benchmark/parity/prompts.json"))
+    ap.add_argument("--prompts", default=os.path.join(ROOT, "tools/testdata/parity/prompts.json"))
     ap.add_argument("--bench", default=os.path.join(ROOT, ".build/release/TinyTitanBench"))
     ap.add_argument("--effort", help="reasoning_effort to render with (Inkling 2: minimal, which is what Stowaway renders for thinking off)")
     args = ap.parse_args()

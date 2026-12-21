@@ -52,7 +52,7 @@ path: `TINYTITAN_DFLASH=<drafter dir>`.
 ## Phase 1: acceptance, offline
 
 Inkling's decode wrote the four taps for every token
-(`TINYTITAN_INKLING_TAP_VISITS`). `benchmark/dflash_reference.py --drafter-hf`
+(`TINYTITAN_INKLING_TAP_VISITS`). `benchmark/dflash/dflash_reference.py --drafter-hf`
 then ran the drafter in numpy over them, and
 `benchmark/inkling_dflash_phase1.sh` runs one arm. The tap check matched
 64/64 positions in every arm.
@@ -209,7 +209,7 @@ comparison.
 ## Files
 
 - **On the branch:**
-  - `benchmark/dflash_hf_to_gguf.py`, `benchmark/dflash_reference.py`
+  - `benchmark/dflash_hf_to_gguf.py`, `benchmark/dflash/dflash_reference.py`
     (Inkling target) and its tests, `benchmark/inkling_dflash_phase1.sh`.
   - `sources/TinyTitan/Runtime/Inference/RealForwardRunner+InklingDFlashPass.swift`.
   - The drafter, shadow and decode changes listed above.

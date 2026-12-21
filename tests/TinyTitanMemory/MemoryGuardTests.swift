@@ -7,7 +7,7 @@ import Testing
 /// one the person asserted.
 ///
 /// Every case here mirrors one the offline replay measures
-/// (`benchmark/memory_sim.py`, policy `guard`), so the Swift rule and the
+/// (`benchmark/memory/memory_sim.py`, policy `guard`), so the Swift rule and the
 /// Python oracle cannot drift apart without a test failing. The replay put
 /// this at 31 repairs against 9 breaks on twelve recorded runs; these are
 /// the shapes those numbers are made of.

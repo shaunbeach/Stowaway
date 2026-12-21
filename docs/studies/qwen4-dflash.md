@@ -322,7 +322,7 @@ hashed; header read.
 - Read SGLang's DFlash2 code for open questions 1, 2, 4 and 7. **Done
   2026-12-12** (the answers are in the questions; question 8 says which
   SGLang).
-- `benchmark/dflash_reference.py`: a numpy drafter that reads the GGUF and
+- `benchmark/dflash/dflash_reference.py`: a numpy drafter that reads the GGUF and
   takes taps from a `TINYTITAN_ACT_DUMP` run. This is the reference the Metal
   drafter is checked against. **Written 2026-12-12, not yet run.** The dump
   it needs (one CLI run, greedy, machine free):
@@ -340,14 +340,14 @@ hashed; header read.
   `L{L}_in` covers full-attention layers only); `ACT_DUMP_LAYERS=36` reaches
   the deepest tap. Each position writes ~40 layers of stage dumps plus a
   0.5 MB `logits.f16` where the head runs, so keep the run to a few hundred
-  tokens. Then `python3 benchmark/dflash_reference.py --dump <dir> --target
+  tokens. Then `python3 benchmark/dflash/dflash_reference.py --dump <dir> --target
   <Qwen4 install> --prompt-tokens <prompt length> --json <out>`: greedy
   acceptance and tokens a pass for k = 1…7, full head vs 64K vs shortlist,
   selector vs plain top-1, split prompt / generated; with `logits.f16`
   present, `p(argmax)` and `Σ min(p, q_T)` at T 0.6 and 1.0;
   `--trace-anchor P` saves one block's intermediates for phase 3.
   Model-free tests: `test_dflash_reference`.
-- `benchmark/route_union.py`: from one `TINYTITAN_ROUTE_TRACE` run (document
+- `benchmark/dflash/route_union.py`: from one `TINYTITAN_ROUTE_TRACE` run (document
   and code prompts), the distinct experts per layer for windows of 2-5 tokens,
   and how many are cached at 80, 88 and 96 slots. This prices verification.
   **Written 2026-12-12, not yet run.** The trace is plain text, `position
@@ -357,7 +357,7 @@ hashed; header read.
   `PreadExpertStreamer.shouldEvictSlot`). `TINYTITAN_PREFETCH_TRACE` records
   real residency before each decode plan; given one, the script checks its
   replay against it (HotRod off: that trace records experts after
-  stand-ins). Run: `python3 benchmark/route_union.py <trace> --manifest
+  stand-ins). Run: `python3 benchmark/dflash/route_union.py <trace> --manifest
   <install>/manifest.json [--emit <tokens a pass>] [--prefetch-trace <f>]
   --json <out>`. Verify passes reuse the real next tokens' routing for every
   row, so `--emit` below N prices rejected rows only approximately.
@@ -494,7 +494,7 @@ contradicts.
 *Phase 3 results (2026-12-12, commits 7891f3ec, ef580be8, 35608a38,
 e069af1a; Qwen4 UD-Q4_K_M, CLI, 256 new tokens, the phase-1 prompts).*
 Files: `.build/dflash-phase1/` (`run_phase3.sh`, `run_ab.sh`, `run_entry.sh`,
-`run_goldens.sh` rerun every arm); projection: `benchmark/dflash_projection.py`.
+`run_goldens.sh` rerun every arm); projection: `benchmark/dflash/dflash_projection.py`.
 
 *The Metal drafter matches the reference.* `TinyTitanBench dflash-replay` on
 the phase-1 dumps (235 code anchors): head top-1 identical at every slot, the

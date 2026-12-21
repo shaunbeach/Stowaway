@@ -153,7 +153,7 @@ load, or a completion the parser refuses all read as "no decision", and the
 deterministic behaviour stands exactly as it did before the engine existed.
 
 **Which model, and which questions, is measured rather than assumed.** Over the
-cases `benchmark/side_engine_tasks.py` can build here: contradiction is good
+cases `benchmark/memory/side_engine_tasks.py` can build here: contradiction is good
 from the smallest model up; duplication and retrieval need a 4B; durability
 needs a 4B and is *worse* on a 9B; the reply check needs a 9B; and supersession
 needs the stored rule supplied with the question, where both installs are exact.
@@ -211,7 +211,7 @@ That is the bible's hard rule about what Marcus may not learn before chapter
 simulator predicted it independently and specifically, putting an unguarded
 store at 61% of the answers on this install and a guarded one at 98%.
 
-`benchmark/guard_source_rate.py` is that measurement. It replays a recorded
+`benchmark/memory/guard_source_rate.py` is that measurement. It replays a recorded
 book run's facts against exactly what the person put in front of the model
 in each session -- the story bible plus the plot events delivered so far,
 which the offline simulator already knows precisely -- and flags any fact

@@ -3,7 +3,7 @@ import Metal
 import TinyTitan
 
 /// `dflash-replay`: the Metal drafter over an activation dump, the same input
-/// `benchmark/dflash_reference.py` reads, so the two can be compared anchor
+/// `benchmark/dflash/dflash_reference.py` reads, so the two can be compared anchor
 /// by anchor (docs/studies/qwen4-dflash.md, phase 3). The target model is loaded only
 /// for its embedding and head; no target layer runs.
 ///

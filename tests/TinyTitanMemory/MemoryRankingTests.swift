@@ -10,7 +10,7 @@ import Testing
 /// weighted by its inverse document frequency over the candidates, and a value
 /// match worth two rather than one — and the ordering it must not change.
 ///
-/// `benchmark/side_engine_recall.py --baseline` mirrors this scorer and measures
+/// `benchmark/memory/side_engine_recall.py --baseline` mirrors this scorer and measures
 /// it: the ten questions phrased in the store's own words stay at 10 of 10, and
 /// the authored paraphrases go from 1 of 4 to 3 of 4 at rank 1. The one that
 /// remains needs a word the fact does not contain at all ("boat" against a

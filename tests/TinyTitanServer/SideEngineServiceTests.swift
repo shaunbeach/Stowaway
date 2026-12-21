@@ -161,7 +161,7 @@ import TinyTitanMemory
     /// defaulting to the shipped 4B (`=qwen3.5_9B_4Bit` for the 9B); run it
     /// with `swift test -c release --no-parallel --filter
     /// theRealInstallAnswersThroughTheFactoryAndTheAdapter`. Both installs
-    /// decide the two pairs below, and `benchmark/side_engine_wired_cases.py`
+    /// decide the two pairs below, and `benchmark/memory/side_engine_wired_cases.py`
     /// has the wider set.
     @Test(.enabled(if: sideEngineEndToEndEnabled()))
     func theRealInstallAnswersThroughTheFactoryAndTheAdapter() async throws {

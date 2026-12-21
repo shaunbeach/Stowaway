@@ -10,7 +10,7 @@ made. Two tools compare it with other implementations instead.
 tools/template_parity.py --install <install-dir> [--effort minimal]
 ```
 
-Renders the 20 prompts of `benchmark/parity/prompts.json` (single-turn,
+Renders the 20 prompts of `tools/testdata/parity/prompts.json` (single-turn,
 system prompt, code, maths, other languages) through the install's chat
 template twice, by Stowaway (`TinyTitanBench parity-tokens`, thinking off)
 and by Python's jinja2 with transformers' settings (`trim_blocks`,
