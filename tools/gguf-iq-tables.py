@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Emit the IQ lookup tables for the GPU decoders (and IQ3_S's for the CPU).
 
-    /opt/anaconda3/bin/python tools/gguf-iq-tables.py
+    python3 tools/gguf-iq-tables.py
 
 Reads the grids from gguf-py (llama.cpp's Python package, which carries
 ggml-common.h's tables), checks the ones the Swift decoders already embed

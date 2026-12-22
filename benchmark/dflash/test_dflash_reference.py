@@ -15,11 +15,15 @@ No model, no GGUF, no built binary.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import os
 import pathlib
 import sys
 import unittest
 import warnings
+from unittest import mock
 
 import numpy as np
 
@@ -302,6 +306,16 @@ class GTurboRowTests(unittest.TestCase):
         for bits in (8, 4):
             target, entry, expected = self._target(5, 128, bits)
             np.testing.assert_allclose(target._rows(entry, 1, 4), expected[1:4], rtol=1e-6)
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_a_drafter_must_be_named(self):
+        said = io.StringIO()
+        with mock.patch.dict(os.environ), contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as stop:
+            os.environ.pop("TINYTITAN_DFLASH_GGUF", None)
+            ref.main(["--dump", "none", "--target", "none"])
+        self.assertEqual(stop.exception.code, 2)
+        self.assertIn("name the drafter", said.getvalue())
 
 
 if __name__ == "__main__":

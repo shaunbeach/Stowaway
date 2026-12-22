@@ -51,7 +51,7 @@ teacher-forced, and the target's own greedy output after it):
 
 Then:
 
-    python3 benchmark/dflash/dflash_reference.py --dump <dir> \\
+    python3 benchmark/dflash/dflash_reference.py --dump <dir> --gguf <drafter GGUF> \\
       --target ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \\
       --prompt-tokens <prompt length> [--json out.json] [--save-drafts d.npz]
 
@@ -67,6 +67,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import pathlib
 import re
 import sys
@@ -75,7 +76,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-DEFAULT_GGUF = pathlib.Path.home() / "Documents/GGUFs/qwen4-35b-a3b/dflash/dflash-Qwen4-35B-A3B-Q8_0.gguf"
 MASK_TOKEN = 248077              # RadixArk config.json dflash_config.mask_token_id
 SHORTLIST_BASE_ROWS = 32768      # coastline-mlx build_draft_shortlist_tiles base_size
 SHORTLIST_SPECIAL_TILES = (15502, 15503, 15504)   # rows 248032..248079
@@ -831,7 +831,8 @@ def parse_list(text, cast):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--dump", required=True, help="TINYTITAN_ACT_DUMP directory")
-    parser.add_argument("--gguf", default=str(DEFAULT_GGUF), help="drafter GGUF (default: the Q8_0 file)")
+    parser.add_argument("--gguf", default=os.environ.get("TINYTITAN_DFLASH_GGUF"),
+                        help="drafter GGUF, such as dflash-Qwen4-35B-A3B-Q8_0.gguf (default: $TINYTITAN_DFLASH_GGUF)")
     parser.add_argument("--drafter-install", help="read an installed drafter directory instead of the GGUF")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--target", help="Stowaway Qwen4 install directory")
@@ -859,6 +860,8 @@ def main(argv=None):
     parser.add_argument("--save-drafts", help="npz of anchors, candidates, logits, lattice rows and drafts")
     parser.add_argument("--json", help="write the summary here")
     args = parser.parse_args(argv)
+    if not (args.gguf or args.drafter_install):
+        parser.error("name the drafter: --gguf (or TINYTITAN_DFLASH_GGUF), or --drafter-install")
 
     cfg, weights = (load_installed_drafter(args.drafter_install) if args.drafter_install
                     else load_gguf_drafter(args.gguf))
@@ -910,7 +913,7 @@ def main(argv=None):
         # all prompt text, or all the target's own output.
         regions["prompt"] = anchors + S < args.prompt_tokens
         regions["generated"] = anchors >= args.prompt_tokens - 1
-    summary = {"dump": str(args.dump), "gguf": str(args.gguf), "block": block,
+    summary = {"dump": str(args.dump), "gguf": str(args.drafter_install or args.gguf), "block": block,
                "block_attention": args.block_attention, "anchors": int(A), "variants": {}}
     saved = {"anchors": anchors}
     temperatures = parse_list(args.temperatures, float)
