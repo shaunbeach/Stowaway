@@ -78,7 +78,7 @@ extension RealForwardRunner {
     ///
     /// So the lever is the verify **path**, not acceptance. **Measured on this
     /// install 2026-09-18** (256 greedy tokens, 86.9% acceptance, 1.869 emitted
-    /// per pass, `tinytitan_mtp_phases.py` at tag `pre-cleanup-2026-12-21`): a pass costs **2.238x** a
+    /// per pass): a pass costs **2.238x** a
     /// scalar token, and the union is not where it goes — `verify_routed_pair`
     /// measured **1.45x** the scalar routed GPU time, at or under the 1.585x
     /// model. The verify backbone alone is **1.946x** a 214.5 ms token, and its

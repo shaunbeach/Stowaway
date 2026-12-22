@@ -115,7 +115,6 @@ layer at chunk 4,096 and sixteen at chunk 1,024, at roughly 0.5 s each. 1,024
 wins where 4,096 cannot run; 4,096 wins above it. 2,048 buys nothing: measured
 against 1,024 at the same prompt it tied (22.73 s → 17.52 s, 1.30×), so the
 narrower width is the one to ship — it wins the same and covers strictly more.
-The JSON records of these sweeps are at tag `pre-cleanup-2026-12-21`.
 
 Per family, with the bands the same:
 
