@@ -34,7 +34,8 @@ directory is the name of the target:
   rest as a library the tests import (in `Core/`, except the CLI's).
   `Package.swift` declares two targets for each.
 - **`StowawayApp`** — the window: `Command/` is the window and its menus, `Core/`
-  hands it the page and the recorded history. It depends on nothing of the
+  hands it the page, the recorded history and the readings of this Mac, and
+  records the samples. It depends on nothing of the
   engine. **`StowawayPage`** reads the built page's files, for the app and the server.
 - **`TinyTitanMemoryTool`, `ContinuityDemo`** — small executables that inspect
   agent memory and the continuity engine's journals.

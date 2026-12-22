@@ -159,6 +159,35 @@ figcaption { display: flex; justify-content: space-between; gap: 12px; }
 .swap.critical h3, .pressure.red .figure span { color: var(--critical); }
 .pressure.green .figure span { color: var(--good); }
 
+.prompt-cache { background: var(--four); }
+.other { background: var(--rest); }
+
+/* This Mac, and charts */
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 20px 2px 8px; }
+.section-head h2 { font-size: 15px; color: var(--ink); }
+.cards.fit { grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+.pair { display: flex; flex-wrap: wrap; gap: 0 22px; }
+.pair i, .chart-tip i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 7px; vertical-align: 2px; }
+.heat.good span { color: var(--good); }
+.heat.warning span { color: var(--warning); }
+.heat.critical span { color: var(--critical); }
+.cards .facts { margin-top: 10px; }
+.chart-plot { position: relative; margin: 10px 0 6px; }
+.chart:not(.compact-chart) .chart-plot { margin: 14px 0 8px 52px; }
+.chart:not(.compact-chart) .range { margin-left: 52px; }
+.chart-plot svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.chart-plot polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.line-one { stroke: var(--one); }
+.line-two { stroke: var(--two); }
+.line-three { stroke: var(--three); }
+.gridline { position: absolute; left: 0; right: 0; border-top: 1px solid var(--line); }
+.gridline em { position: absolute; right: calc(100% + 10px); transform: translateY(-50%); font-size: 11px; font-style: normal; white-space: nowrap; color: var(--ink-2); }
+.point { position: absolute; width: 6px; height: 6px; border-radius: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+.big-point { width: 10px; height: 10px; box-shadow: 0 0 0 2px var(--surface); }
+.chart-tip { position: absolute; z-index: 2; top: 0; margin-left: 12px; padding: 8px 12px; border-radius: 9px; background: var(--ink); color: var(--page); font-size: 12px; white-space: nowrap; pointer-events: none; box-shadow: 0 6px 24px #0005; }
+.chart-tip.left { transform: translateX(-100%); margin-left: -12px; }
+.chart-tip p:first-child { opacity: 0.75; }
+
 /* Layers */
 .layers-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 14px; }
 .layers-head .legend { margin-left: auto; }

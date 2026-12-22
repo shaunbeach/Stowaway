@@ -5,9 +5,12 @@ import AppKit
 enum AppMenu {
     static func build(target: AppDelegate) -> NSMenu {
         let bar = NSMenu()
+        let record = item("Record Memory and Temperature", #selector(AppDelegate.toggleSamples(_:)))
+        record.target = target
+        record.state = target.recordsSamples ? .on : .off
         add(to: bar, "Stowaway", [
             item("About Stowaway", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
-            .separator(),
+            .separator(), record, .separator(),
             item("Hide Stowaway", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             .separator(),

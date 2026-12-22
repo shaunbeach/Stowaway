@@ -49,7 +49,7 @@ export function App() {
         server={server} onServerChange={changeServer} />
       <main className={connection === 'connected' ? undefined : 'stale'}>
         <div className="page" hidden={page !== 'live'}>
-          <LivePage shown={page === 'live'} feed={feed} connection={connection} writing={writing}
+          <LivePage shown={page === 'live'} streamURL={streamURL} feed={feed} connection={connection} writing={writing}
             recording={{ start: startRecording, stop: stopRecording, discard: discardRecording }} onReset={reset}
             prompt={inApp ? null : { elsewhere: new URL(streamURL, location.href).origin !== location.origin }}
             onHistory={hasHistory ? () => show('requests') : null} />

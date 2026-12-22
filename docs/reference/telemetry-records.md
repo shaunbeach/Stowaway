@@ -47,7 +47,7 @@ means "not measured"**, never zero. A field that is missing means the same as `n
 | --- | --- | --- |
 | `run` | the server | each server start with a loaded model; repeated in every file that has one of its requests |
 | `request` | the server | each generation, finished, failed or cancelled |
-| `sample` | Stowaway Monitor, `samples.jsonl` | each server every 5 s while the monitor runs |
+| `sample` | [the app](../guides/app.md) (or Stowaway Monitor), `samples.jsonl` | each server every 5 s while the app is open |
 
 `run_id` joins them. Unloading an idle model and loading it again with the same
 settings goes on with the run. `/metrics` has the current one as `server.run_id`.
@@ -80,6 +80,21 @@ settings goes on with the run. `/metrics` has the current one as `server.run_id`
 | `layers` | the same counts for each layer, as arrays |
 | `memory`, `host` | the process and the Mac at the end; time at each thermal pressure level, power source, Low Power Mode |
 | `shared_engine` | another request ran at the same time (`--concurrency` above 1), so the engine's counts hold parts of both |
+
+### `sample`
+
+| Field | Meaning |
+| --- | --- |
+| `port`, `model_id`, `running`, `queued`, `live_tok_s` | the server, and what it was doing |
+| `footprint_bytes`, `target_bytes`, then `weights_bytes` … `other_bytes` | the process, its `--ram` target, and what the memory is for |
+| `mac_used_bytes`, `mac_available_bytes`, `swap_used_bytes`, `pressure`, `pressure_percent` | all programs together |
+| `cpu_temp_c`, `gpu_temp_c`, `cpu_power_w`, `gpu_power_w` | from `macmon`; missing without it |
+| `thermal_level` | macOS's thermal pressure: `nominal`, `moderate`, `heavy`, `trapping` or `sleeping` |
+
+`samples.jsonl` is renamed at 32 MiB, and the oldest are deleted to stay under
+256 MiB. Only one program writes it at a time.
+
+## What the figures leave out
 
 The entropy and churn are the router's own choice, before HotRod replaces any of it.
 They are null with `--concurrency` above 1. A request turned away before it reached a

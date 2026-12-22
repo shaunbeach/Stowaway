@@ -49,7 +49,8 @@ struct PageSchemeHandlerTests {
         let folder = try Self.makeResources()
         defer { try? FileManager.default.removeItem(at: folder) }
         let resources = try #require(AppResources(bundled: folder, executable: nil))
-        let handler = PageSchemeHandler(resources: resources)
+        let handler = PageSchemeHandler(
+            resources: resources, watch: MacWatch(recording: false, folder: nil, macmon: nil))
         let home = await handler.response(to: try #require(PageSchemeHandler.home))
         #expect(home == .init(status: 200, contentType: "text/html; charset=utf-8", body: Data("<p>page</p>".utf8)))
         #expect(await handler.response(to: try Self.url("/assets/index-abc.js")).status == 200)
@@ -63,6 +64,11 @@ struct PageSchemeHandlerTests {
         #expect(missing.status == 500)
         #expect(try JSONDecoder().decode([String: String].self, from: missing.body) == ["error": "none"])
         #expect(await handler.response(to: try Self.url("/history/sql")).status == 400)
+
+        let mac = await handler.response(to: try Self.url("/mac?port=8081"))
+        let fields = try #require(try JSONSerialization.jsonObject(with: mac.body) as? [String: Any])
+        #expect(fields["recording"] as? String == "off")
+        #expect((fields["ram_bytes"] as? Int ?? 0) > 0)
     }
 
     @Test func aMissingPythonIsSaid() async {

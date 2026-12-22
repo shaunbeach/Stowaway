@@ -1,4 +1,5 @@
 import { gb, mb } from './format.ts'
+import { extraParts, type ServerReading } from './mac.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 
 const PRESSURE = {
@@ -7,8 +8,10 @@ const PRESSURE = {
   red: { icon: '✕', label: 'Critical' },
 }
 
-export function MemoryPanel({ init, tick, firstSwap }: {
+export function MemoryPanel({ init, tick, firstSwap, server }: {
   init: TelemetryInit; tick: TelemetryTick; firstSwap: number
+  /** What only the app knows of: null in a browser. */
+  server: ServerReading | null
 }) {
   const { memory } = tick
   const { total_ram_bytes: ram, wired_limit_bytes: ceiling } = init.hardware
@@ -16,6 +19,7 @@ export function MemoryPanel({ init, tick, firstSwap }: {
     { id: 'pinned', name: 'Always loaded', size: memory.pinned_non_experts_bytes },
     { id: 'experts', name: 'Expert cache', size: memory.expert_cache_bytes },
     { id: 'kv', name: 'Conversation', size: memory.kv_cache_bytes },
+    ...(server ? extraParts(server) : []),
   ]
   const sum = parts.reduce((total, part) => total + part.size, 0)
   // The parts leave out scratch memory and the prompt cache, which the
@@ -55,6 +59,7 @@ export function MemoryPanel({ init, tick, firstSwap }: {
             <li key={part.id}><i className={part.id} />{part.name} <b>{gb(part.size)}</b></li>
           ))}
           <li><span aria-hidden="true">▲</span> Process total <b>{gb(memory.footprint_bytes)}</b></li>
+          {!!server?.target_bytes && <li>Memory target <b>{gb(server.target_bytes)}</b></li>}
           <li className={room < 0 ? 'alert' : undefined}>
             {room < 0 ? '✕ Over the ceiling by' : 'Room to the ceiling'} <b>{gb(Math.abs(room))}</b>
           </li>

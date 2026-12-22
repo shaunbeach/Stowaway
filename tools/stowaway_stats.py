@@ -113,7 +113,7 @@ requests  one per request; join runs USING(run_id)
   thermal_start thermal_worst(nominal|moderate|heavy|trapping) power_source low_power_mode
 layers    one per request and layer: request_id layer exact_hits hotrod_standins misses
   demand_read_bytes prefetch_read_bytes active_slots distinct_experts usage_entropy_bits churn
-samples   every 5 s from the monitor: run_id time model_id running live_tok_s footprint_bytes
+samples   every 5 s from the app or the monitor: run_id time model_id running live_tok_s footprint_bytes
   swap_used_bytes pressure cpu_temp_c gpu_temp_c cpu_power_w gpu_power_w thermal_level
 
 backfilled=1: rebuilt from old logs, so many columns are NULL.

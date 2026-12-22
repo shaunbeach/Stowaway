@@ -2,8 +2,8 @@ import Foundation
 import StowawayPage
 import WebKit
 
-/// Answers the window's page at `stowaway://app/`: the page's own files, and
-/// the history under `/history/`. Nothing listens on the network for this, so
+/// Answers the window's page at `stowaway://app/`: the page's own files, the
+/// history under `/history/`, and this Mac's readings at `/mac`. Nothing listens on the network for this, so
 /// no other program or web page can ask.
 @MainActor
 public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
@@ -12,10 +12,12 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private let page: DashboardFiles
     private let history: HistoryTool
+    private let watch: MacWatch
     /// The questions still wanted: WebKit forbids answering a stopped one.
     private var waiting: Set<ObjectIdentifier> = []
 
-    public init(resources: AppResources) {
+    public init(resources: AppResources, watch: MacWatch) {
+        self.watch = watch
         page = resources.page
         history = HistoryTool(script: resources.historyScript)
     }
@@ -48,6 +50,13 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     func response(to url: URL) async -> Response {
+        if url.path == "/mac" {
+            let port = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "port" }?.value.flatMap(Int.init)
+            let answer = await watch.answer(following: port)
+            return Response(status: 200, contentType: "application/json",
+                            body: (try? JSONEncoder().encode(answer)) ?? Data("{}".utf8))
+        }
         guard url.path.hasPrefix("/history/") else {
             guard let file = page.file(at: url.path.isEmpty ? "/" : url.path) else {
                 return Response(status: 404, contentType: "text/plain", body: Data())

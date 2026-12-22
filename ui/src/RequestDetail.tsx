@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { LayerMap, MetricChoice } from './LayerMap.tsx'
 import { ShareBar } from './ShareBar.tsx'
-import { fixed, gb, mb, percent, whole } from './format.ts'
+import { celsius, fixed, gb, mb, percent, whole } from './format.ts'
 import {
   againstUsual, askRequest, clock, dayName, duration, expertParts, outcome, shortModel, timeParts,
   type LayerRow, type RequestInFull,
@@ -37,7 +37,7 @@ function Facts({ title, facts }: { title: string; facts: Fact[] }) {
   )
 }
 
-function Detail({ full: { request, run, layers, usual } }: { full: RequestInFull }) {
+function Detail({ full: { request, run, layers, usual, heat } }: { full: RequestInFull }) {
   const { label, tone } = outcome(request)
   const date = new Date(request.ts_ms)
   const time = timeParts(request)
@@ -98,6 +98,8 @@ function Detail({ full: { request, run, layers, usual } }: { full: RequestInFull
         request.footprint_bytes !== null && ['Memory in use', gb(request.footprint_bytes)],
         request.swap_used_bytes !== null && ['Swap', mb(request.swap_used_bytes)],
         request.thermal_worst !== null && ['Heat, at worst', capital(request.thermal_worst)],
+        !!heat?.gpu_temp_c && ['GPU, at its hottest', celsius(heat.gpu_temp_c)],
+        !!heat?.cpu_temp_c && ['CPU, at its hottest', celsius(heat.cpu_temp_c)],
         request.power_source !== null && ['Power', request.power_source === 'ac' ? 'Mains' : capital(request.power_source)],
         !!request.low_power_mode && ['Low Power Mode', 'On'],
       ]} />

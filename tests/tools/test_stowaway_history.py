@@ -73,6 +73,16 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(one["usual"], {"decode_tok_s": 15.5, "ttft_ms": 500, "replies": 12})
         self.assertIsNone(self.ask("request", "--id", "req-003")["usual"])
 
+    def test_heat_is_of_the_seconds_it_ran(self):
+        self.write(request(1, ts_ms=NOW + 60_000, total_ms=30_000), request(2, ts_ms=NOW + 900_000, total_ms=1_000))
+        samples = [(20, 99.0), (29, 60.0), (45, 71.5), (62, 65.0), (70, 98.0)]
+        with open(os.path.join(self.folder, "samples.jsonl"), "w") as handle:
+            handle.writelines(json.dumps({"record": "sample", "ts_ms": NOW + second * 1000, "gpu_temp_c": degrees,
+                                          "gpu_power_w": 8.0}) + "\n" for second, degrees in samples)
+        self.assertEqual(self.ask("request", "--id", "req-001")["heat"],
+                         {"cpu_temp_c": None, "gpu_temp_c": 71.5, "gpu_power_w": 8.0})
+        self.assertIsNone(self.ask("request", "--id", "req-002")["heat"])
+
     def test_what_is_missing_is_said(self):
         self.assertIn("no telemetry records", self.ask("requests", status=1)["error"])
         self.write(request(1))

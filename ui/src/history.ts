@@ -91,6 +91,8 @@ export interface RequestInFull {
   request: FullRequest
   run: RunFacts | null
   layers: LayerRow[]
+  /** From the samples taken while it ran; null without any. */
+  heat: { cpu_temp_c: Measured; gpu_temp_c: Measured; gpu_power_w: Measured } | null
   /** The middle of the replies like it before it; null when there are few. */
   usual: { decode_tok_s: Measured; ttft_ms: Measured; replies: number } | null
 }

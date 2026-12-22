@@ -11,13 +11,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         (name: "requests", title: "Requests")]
 
     private static let themeKey = "theme"
+    private static let recordKey = "recordSamples"
 
     private let web: WKWebView
     private let handler: PageSchemeHandler
+    private let watch: MacWatch
+    /// Keeps the readings coming while the window is behind others.
+    private var activity: (any NSObjectProtocol)?
     private var window: NSWindow?
 
     init(resources: AppResources) {
-        handler = PageSchemeHandler(resources: resources)
+        UserDefaults.standard.register(defaults: [Self.recordKey: true])
+        watch = MacWatch(recording: UserDefaults.standard.bool(forKey: Self.recordKey))
+        handler = PageSchemeHandler(resources: resources, watch: watch)
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
         web = WKWebView(frame: .zero, configuration: configuration)
@@ -49,9 +55,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         load()
         NSApp.activate()
+        activity = ProcessInfo.processInfo.beginActivity(
+            options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching the model server")
+        Task { await watch.start() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationWillTerminate(_ notification: Notification) { watch.stop() }
+
+    var recordsSamples: Bool { UserDefaults.standard.bool(forKey: Self.recordKey) }
+
+    @objc func toggleSamples(_ sender: NSMenuItem) {
+        let record = !recordsSamples
+        UserDefaults.standard.set(record, forKey: Self.recordKey)
+        sender.state = record ? .on : .off
+        Task { await watch.record(record) }
+    }
 
     @objc func reload(_ sender: Any?) { load() }
 

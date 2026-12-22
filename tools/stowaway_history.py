@@ -24,6 +24,8 @@ LISTED = ("request_id", "ts_ms", "model_id", "status", "finish_reason", "backfil
           "standin_rate", "miss_rate", "thermal_worst")
 # How many like replies the usual speed is taken from, and the fewest that make one.
 USUAL_FROM, USUAL_LEAST = 200, 10
+# Samples come every five seconds: this far off one still tells of a short request.
+SAMPLE_MS = 2500
 
 
 def rows(connection, sql, parameters=()):
@@ -69,8 +71,20 @@ def request(connection, options):
     one["stages_ms"] = json.loads(one["stages_ms"]) if one["stages_ms"] else None
     run = rows(connection, "SELECT * FROM runs WHERE run_id = ? LIMIT 1", [one["run_id"]])
     layers = rows(connection, "SELECT * FROM layers WHERE request_id = ? ORDER BY layer", [options.id])
-    return {"request": one, "run": run[0] if run else None, "layers": layers,
+    return {"request": one, "run": run[0] if run else None, "layers": layers, "heat": heat(connection, one),
             "usual": usual(connection, one, run[0] if run else {})}
+
+
+def heat(connection, one):
+    """The hottest the chip was while the request ran, and its mean power, from
+    the samples of those seconds; None without any."""
+    if one["ts_ms"] is None or one["total_ms"] is None:
+        return None
+    found = rows(connection, """
+        SELECT max(cpu_temp_c) AS cpu_temp_c, max(gpu_temp_c) AS gpu_temp_c, avg(gpu_power_w) AS gpu_power_w
+        FROM samples WHERE ts_ms BETWEEN ? AND ?""",
+                 [one["ts_ms"] - one["total_ms"] - SAMPLE_MS, one["ts_ms"] + SAMPLE_MS])[0]
+    return None if found["cpu_temp_c"] is None and found["gpu_temp_c"] is None else found
 
 
 def usual(connection, one, run):

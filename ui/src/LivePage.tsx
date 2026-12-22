@@ -1,4 +1,5 @@
 import { useState, type ReactNode, type RefObject } from 'react'
+import { MacCards, useMac } from './MacCards.tsx'
 import { MemoryPanel } from './MemoryPanel.tsx'
 import { NoServer } from './NoServer.tsx'
 import { PromptPanel } from './PromptPanel.tsx'
@@ -7,12 +8,14 @@ import { ShareBar } from './ShareBar.tsx'
 import { Sparkline } from './Sparkline.tsx'
 import { fixed, inGB, inMB, percent, whole } from './format.ts'
 import { shortModel } from './history.ts'
+import { localPort } from './mac.ts'
 import { ssdBytesPerSecond, ssdBytesTotal, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import { allLayers, lookupsOf, writingSpeed } from './totals.ts'
 import type { Connection } from './useTelemetry.ts'
 
-export function LivePage({ shown, feed, connection, writing, recording: actions, onReset, prompt, onHistory }: {
+export function LivePage({ shown, streamURL, feed, connection, writing, recording: actions, onReset, prompt, onHistory }: {
   shown: boolean
+  streamURL: string
   feed: Feed
   connection: Connection
   /** Set while a reply to the prompt box is being written. */
@@ -25,6 +28,9 @@ export function LivePage({ shown, feed, connection, writing, recording: actions,
 }) {
   const { init, ticks, firstSwap, recording } = feed
   const tick = ticks.at(-1)
+  const port = localPort(streamURL)
+  const mac = useMac(shown, port)
+  const server = mac?.servers.find((server) => server.port === port) ?? null
   const [resets, setResets] = useState(0)
   const reset = () => {
     onReset(writing.current)
@@ -56,9 +62,11 @@ export function LivePage({ shown, feed, connection, writing, recording: actions,
         <div className="readings">
           <Graphs feed={feed} />
           <Figures feed={feed} init={init} tick={tick} />
-          <MemoryPanel init={init} tick={tick} firstSwap={firstSwap ?? 0} />
+          <MemoryPanel init={init} tick={tick} firstSwap={firstSwap ?? 0}
+            server={server} />
         </div>
-      ) : <NoServer feed={feed} connection={connection} onHistory={onHistory} />}
+      ) : <NoServer feed={feed} connection={connection} onHistory={onHistory} tooOld={server !== null} />}
+      {shown && mac && <MacCards mac={mac} withSwap={!tick} />}
       {/* Last: the readings are what the page is for, and a growing reply moves none of them. */}
       {prompt && (
         <PromptPanel model={init?.model.name ?? ''} resets={resets} writing={writing} elsewhere={prompt.elsewhere} />
