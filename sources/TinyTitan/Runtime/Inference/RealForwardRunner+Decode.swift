@@ -1460,6 +1460,7 @@ extension RealForwardRunner {
         totalRouterReadbackNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - readbackStarted
         var experts = decodeExpertsScratch
         recordRouteTrace(layer: L, position: position, experts: experts)
+        routeUsage.note(layer: L, position: position, experts: experts)
 
         let routedOffsets = try model.routedExpertOffsets(layer: L)
         let topK = UInt32(cfg.topKExperts)

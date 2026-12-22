@@ -1,10 +1,10 @@
 import { memo, useEffect, useMemo, useState } from 'react'
-import { fixed, gb, mb, percent, whole } from './format.ts'
+import { fixed, gb, inGB, inMB, mb, percent, whole } from './format.ts'
 import {
   fileStem, layersCSV, layerTotals, readingsCSV, recordingJSON, seconds, totalsCSV, type Recording,
 } from './recording.ts'
-import type { TelemetryTick } from './telemetry.ts'
-import { allLayers, hitRate, summarize } from './totals.ts'
+import { ssdBytesPerSecond, type TelemetryTick } from './telemetry.ts'
+import { allLayers, exactHitRate, summarize } from './totals.ts'
 import { TotalsTable } from './TotalsTable.tsx'
 
 const clock = (total: number) =>
@@ -101,15 +101,15 @@ export const RecordingPanel = memo(function RecordingPanel({ recording, onDiscar
 
 function SummaryFigures({ ticks, all }: { ticks: TelemetryTick[]; all: ReturnType<typeof allLayers> }) {
   const run = summarize(ticks)
-  const rate = hitRate(all)
+  const rate = exactHitRate(all)
   const figures = [
     ['Writing, average', run.tokensPerSecond === null ? '–' : `${fixed(run.tokensPerSecond, 1)} tok/s`],
     ['Writing, fastest', `${fixed(run.fastest, 1)} tok/s`],
-    ['SSD read', mb(run.ssdReadMB)],
-    ['SSD read, fastest', `${mb(run.ssdPeakMBs)}/s`],
-    ['Peak process memory', gb(run.peakGB)],
-    ['Swap change', `${run.swapChangeMB >= 0.5 ? '+' : ''}${mb(run.swapChangeMB)}`],
-    ['Hit rate', rate === null ? '–' : percent(rate)],
+    ['SSD read', mb(run.ssdBytes)],
+    ['SSD read, fastest', `${mb(run.ssdPeakBytesPerSecond)}/s`],
+    ['Peak process memory', gb(run.peakFootprint)],
+    ['Swap change', `${run.swapChange >= 524_288 ? '+' : ''}${mb(run.swapChange)}`],
+    ['Exact hit rate', rate === null ? '–' : percent(rate)],
     ['SSD misses', whole(all.misses)],
     ['HotRod stand-ins', whole(all.standIns)],
   ]
@@ -141,9 +141,9 @@ function Readings({ ticks }: { ticks: TelemetryTick[] }) {
               <tr key={tick.ts_ms}>
                 <td>{fixed((tick.ts_ms - start) / 1000, 1)}</td><td>{tick.state}</td>
                 <td>{fixed(tick.perf.tok_per_sec, 1)}</td><td>{fixed(tick.perf.prompt_tok_per_sec, 1)}</td>
-                <td>{whole(tick.perf.context_used)}</td><td>{whole(tick.perf.ssd_read_mb_s)}</td>
-                <td>{fixed(tick.memory.wired_gb, 2)}</td><td>{whole(tick.memory.swap_used_mb)}</td>
-                <td>{whole(sum(tick.layers.ssd_misses))}</td><td>{whole(sum(tick.layers.hotrod_standins))}</td>
+                <td>{whole(tick.perf.context_used)}</td><td>{whole(inMB(ssdBytesPerSecond(tick)))}</td>
+                <td>{fixed(inGB(tick.memory.footprint_bytes), 2)}</td><td>{whole(inMB(tick.memory.swap_used_bytes))}</td>
+                <td>{whole(sum(tick.layers.misses))}</td><td>{whole(sum(tick.layers.hotrod_standins))}</td>
               </tr>
             ))}
           </tbody>

@@ -21,7 +21,7 @@ struct LiveTelemetrySource: TelemetrySource {
             return TelemetryInit(
                 model: .init(name: modelID ?? "", architecture: "unknown", numLayers: 0,
                              numExperts: 0, activeExperts: 0, layerTypes: []),
-                config: .init(hotrodBudget: nil, elasticSlots: false, ramCapGB: nil,
+                config: .init(hotrodBudget: nil, elasticSlots: false, ramCapBytes: nil,
                               maxContext: maximumContext, slotsPerLayer: []),
                 hardware: hardware)
         }
@@ -71,8 +71,8 @@ struct LiveTelemetrySampler: TelemetrySampler {
         }
         let seconds = max(RequestTimings.seconds(lastTick.duration(to: now)), 0.001)
         lastTick = now
-        let (layers, bytesRead, totalBytes) = traffic.advance(
-            to: counters?.layers.map(\.snapshot) ?? [])
+        let read = traffic.advance(to: counters?.layers.map(\.snapshot) ?? [])
+        func perSecond(_ bytes: UInt64) -> Int { Int((Double(bytes) / seconds).rounded()) }
         let kvBytes = counters?.kvBytes ?? 0
         return TelemetryTick(
             tsMs: Int64((Date().timeIntervalSince1970 * 1000).rounded()),
@@ -81,62 +81,53 @@ struct LiveTelemetrySampler: TelemetrySampler {
                 tokPerSec: rates.tokensPerSecond(running, now: now).telemetryRounded(2),
                 promptTokPerSec: (running.last?.promptTokensPerSecond ?? 0).telemetryRounded(1),
                 contextUsed: running.last.map(\.contextTokens) ?? counters?.contextTokens ?? 0,
-                ssdReadMBPerSec: (Double(bytesRead) / 1_048_576 / seconds).telemetryRounded(1),
-                ssdReadTotalMB: (Double(totalBytes) / 1_048_576).telemetryRounded(1)),
+                ssdDemandBytesPerSec: perSecond(read.demandBytes),
+                ssdPrefetchBytesPerSec: perSecond(read.prefetchBytes),
+                ssdDemandBytesTotal: read.totalDemandBytes,
+                ssdPrefetchBytesTotal: read.totalPrefetchBytes),
             memory: .init(
-                wiredGB: (max(0, ProcessMemory.physFootprintMiB()) / 1024).telemetryRounded(2),
-                pinnedNonExpertsGB: counters == nil ? 0 : telemetryGiB(loaded?.pinnedBytes ?? 0),
-                expertCacheGB: telemetryGiB(counters?.expertCacheBytes ?? 0),
-                kvCacheGB: telemetryGiB(kvBytes),
-                swapUsedMB: HostTelemetry.swapUsedMiB().telemetryRounded(1),
+                footprintBytes: Int(max(0, ProcessMemory.physFootprintMiB()) * 1_048_576),
+                pinnedNonExpertsBytes: counters == nil ? 0 : loaded?.pinnedBytes ?? 0,
+                expertCacheBytes: counters?.expertCacheBytes ?? 0,
+                kvCacheBytes: kvBytes,
+                swapUsedBytes: HostTelemetry.swapUsedBytes(),
                 pressure: HostTelemetry.pressure()),
-            layers: layers)
+            layers: read.layers)
     }
 }
 
 /// Turns the running per-layer totals into what happened since the last tick.
 struct ExpertTrafficDeltas {
+    struct Reading {
+        var layers = TelemetryTick.Layers()
+        var demandBytes: UInt64 = 0
+        var prefetchBytes: UInt64 = 0
+        var totalDemandBytes: UInt64 = 0
+        var totalPrefetchBytes: UInt64 = 0
+    }
+
     private var previous: [LayerTelemetrySnapshot]
-    private var hitRate: [Double]
 
-    init(from baseline: [LayerTelemetrySnapshot]) {
-        previous = baseline
-        hitRate = baseline.map { Self.rate(hits: $0.hits, misses: $0.misses) ?? 0 }
-    }
+    init(from baseline: [LayerTelemetrySnapshot]) { previous = baseline }
 
-    private static func rate(hits: UInt64, misses: UInt64) -> Double? {
-        let lookups = hits &+ misses
-        return lookups == 0 ? nil : (Double(hits) / Double(lookups)).telemetryRounded(4)
-    }
-
-    /// A layer with no lookups since the last tick keeps its last hit rate:
-    /// 0 would read as every lookup missing.
-    mutating func advance(to current: [LayerTelemetrySnapshot])
-        -> (layers: TelemetryTick.Layers, bytesRead: UInt64, totalBytes: UInt64) {
+    mutating func advance(to current: [LayerTelemetrySnapshot]) -> Reading {
         if previous.count != current.count {
             previous = [LayerTelemetrySnapshot](repeating: .init(), count: current.count)
-            hitRate = [Double](repeating: 0, count: current.count)
         }
-        var layers = TelemetryTick.Layers()
-        var bytesRead: UInt64 = 0
-        var totalBytes: UInt64 = 0
-        for (index, now) in current.enumerated() {
-            let before = previous[index]
-            let misses = now.misses &- before.misses
-            let hits = now.hits &- before.hits
-            if let rate = Self.rate(hits: hits, misses: misses) {
-                hitRate[index] = rate
-            }
-            layers.lookups.append(Int(clamping: hits &+ misses))
-            layers.activeSlots.append(now.activeSlots)
-            layers.ssdMisses.append(Int(clamping: misses))
-            layers.hotrodStandins.append(Int(clamping: now.standIns &- before.standIns))
-            bytesRead &+= now.bytesRead &- before.bytesRead
-            totalBytes &+= now.bytesRead
+        var reading = Reading()
+        for (now, before) in zip(current, previous) {
+            let since = now.subtracting(before)
+            reading.layers.activeSlots.append(now.activeSlots)
+            reading.layers.exactHits.append(Int(clamping: since.exactHits))
+            reading.layers.hotrodStandins.append(Int(clamping: since.standIns))
+            reading.layers.misses.append(Int(clamping: since.misses))
+            reading.demandBytes &+= since.demandBytesRead
+            reading.prefetchBytes &+= since.prefetchBytesRead
+            reading.totalDemandBytes &+= now.demandBytesRead
+            reading.totalPrefetchBytes &+= now.prefetchBytesRead
         }
-        layers.hitRate = hitRate
         previous = current
-        return (layers, bytesRead, totalBytes)
+        return reading
     }
 }
 

@@ -16,8 +16,11 @@ public final class LayerTelemetry: Sendable {
     private let misses = Atomic<UInt64>(0)
     /// Lookups HotRod served with a resident stand-in.
     private let standIns = Atomic<UInt64>(0)
-    /// Expert bytes read from the SSD: misses, staging and prefetches.
-    private let bytesRead = Atomic<UInt64>(0)
+    /// Expert bytes read from the SSD because a step asked for them: cache
+    /// misses, and what a long prefill chunk stages.
+    private let demandBytesRead = Atomic<UInt64>(0)
+    /// Expert bytes read ahead, on a guess that a step will ask for them.
+    private let prefetchBytesRead = Atomic<UInt64>(0)
     /// Cache slots that hold memory now; falls and rises with elastic slots.
     private let activeSlots: Atomic<Int>
     /// Bytes one slot takes in this layer.
@@ -40,8 +43,11 @@ public final class LayerTelemetry: Sendable {
     }
 
     @inline(__always)
-    func noteBytesRead(_ count: UInt64) {
-        bytesRead.wrappingAdd(count, ordering: .relaxed)
+    func noteBytesRead(_ count: UInt64, for purpose: ExpertReadPurpose) {
+        switch purpose {
+        case .demand: demandBytesRead.wrappingAdd(count, ordering: .relaxed)
+        case .prefetch: prefetchBytesRead.wrappingAdd(count, ordering: .relaxed)
+        }
     }
 
     func setActiveSlots(_ count: Int) {
@@ -52,7 +58,8 @@ public final class LayerTelemetry: Sendable {
         LayerTelemetrySnapshot(hits: hits.load(ordering: .relaxed),
                                misses: misses.load(ordering: .relaxed),
                                standIns: standIns.load(ordering: .relaxed),
-                               bytesRead: bytesRead.load(ordering: .relaxed),
+                               demandBytesRead: demandBytesRead.load(ordering: .relaxed),
+                               prefetchBytesRead: prefetchBytesRead.load(ordering: .relaxed),
                                activeSlots: activeSlots.load(ordering: .relaxed))
     }
 }
@@ -63,17 +70,42 @@ public struct LayerTelemetrySnapshot: Sendable, Equatable {
     public var hits: UInt64 = 0
     public var misses: UInt64 = 0
     public var standIns: UInt64 = 0
-    public var bytesRead: UInt64 = 0
+    public var demandBytesRead: UInt64 = 0
+    public var prefetchBytesRead: UInt64 = 0
     public var activeSlots = 0
 
+    /// Lookups answered with the very expert the router chose. The counters
+    /// are read one after the other, so stand-ins can be a step ahead of hits.
+    public var exactHits: UInt64 { hits - min(standIns, hits) }
+
     public init(hits: UInt64 = 0, misses: UInt64 = 0, standIns: UInt64 = 0,
-                bytesRead: UInt64 = 0, activeSlots: Int = 0) {
+                demandBytesRead: UInt64 = 0, prefetchBytesRead: UInt64 = 0,
+                activeSlots: Int = 0) {
         self.hits = hits
         self.misses = misses
         self.standIns = standIns
-        self.bytesRead = bytesRead
+        self.demandBytesRead = demandBytesRead
+        self.prefetchBytesRead = prefetchBytesRead
         self.activeSlots = activeSlots
     }
+
+    /// What happened since `baseline`; the slots are the ones held now.
+    public func subtracting(_ baseline: LayerTelemetrySnapshot) -> LayerTelemetrySnapshot {
+        LayerTelemetrySnapshot(hits: hits &- baseline.hits,
+                               misses: misses &- baseline.misses,
+                               standIns: standIns &- baseline.standIns,
+                               demandBytesRead: demandBytesRead &- baseline.demandBytesRead,
+                               prefetchBytesRead: prefetchBytesRead &- baseline.prefetchBytesRead,
+                               activeSlots: activeSlots)
+    }
+}
+
+/// Why expert bytes were read from the SSD.
+public enum ExpertReadPurpose: Sendable {
+    /// A step needs them: a cache miss or prefill staging.
+    case demand
+    /// Read ahead of the step that may need them.
+    case prefetch
 }
 
 /// A loaded model's counters for `GET /v1/telemetry`. Owned by the `Model`, so
@@ -135,6 +167,9 @@ extension RealForwardRunner {
         }
         adjustElasticExpertSlots()
     }
+
+    /// The loaded model's per-layer counters.
+    public var telemetry: ModelTelemetry { model.telemetry }
 
     /// HotRod's stand-in budget in force; nil when HotRod is off.
     public var activeHotRodBudget: Float? { hotrodMode ? hotrodBudget : nil }

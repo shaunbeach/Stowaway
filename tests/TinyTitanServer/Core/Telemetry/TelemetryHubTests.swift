@@ -190,9 +190,9 @@ struct TelemetryHTTPTests {
         for event in events.dropFirst() {
             let tick = try JSONDecoder().decode(TelemetryTick.self, from: event.data)
             #expect(tick.layers.activeSlots.count == opening.model.numLayers)
-            #expect(tick.layers.hitRate.count == opening.model.numLayers)
-            #expect(tick.layers.lookups.count == opening.model.numLayers)
-            #expect(tick.layers.ssdMisses.count == opening.model.numLayers)
+            #expect(tick.layers.exactHits.count == opening.model.numLayers)
+            #expect(tick.layers.misses.count == opening.model.numLayers)
+            #expect(tick.layers.misses.count == opening.model.numLayers)
             #expect(tick.layers.hotrodStandins.count == opening.model.numLayers)
         }
         #expect(server.telemetry.connectedClients == 1)

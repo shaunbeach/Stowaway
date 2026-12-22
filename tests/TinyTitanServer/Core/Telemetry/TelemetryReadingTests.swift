@@ -20,55 +20,56 @@ struct TelemetryReadingTests {
     @Test func theEventsHaveTheAgreedKeys() throws {
         var sample = MockTelemetrySource().makeInit()
         sample.config.hotrodBudget = nil
-        sample.config.ramCapGB = nil
+        sample.config.ramCapBytes = nil
         let opening = try object("init", sample)
         #expect(Set(opening.keys) == ["schema_version", "model", "config", "hardware"])
-        #expect(opening["schema_version"] as? Int == 1)
+        #expect(opening["schema_version"] as? Int == 2)
         let model = try #require(opening["model"] as? [String: Any])
         #expect(Set(model.keys) == ["name", "architecture", "num_layers", "num_experts",
                                     "active_experts", "layer_types"])
         let config = try #require(opening["config"] as? [String: Any])
-        #expect(Set(config.keys) == ["hotrod_budget", "elastic_slots", "ram_cap_gb",
+        #expect(Set(config.keys) == ["hotrod_budget", "elastic_slots", "ram_cap_bytes",
                                      "max_context", "slots_per_layer"])
         #expect(config["hotrod_budget"] is NSNull)
-        #expect(config["ram_cap_gb"] is NSNull)
+        #expect(config["ram_cap_bytes"] is NSNull)
         #expect(Set(try #require(opening["hardware"] as? [String: Any]).keys)
-            == ["total_ram_gb", "wired_limit_gb"])
+            == ["total_ram_bytes", "wired_limit_bytes"])
 
         let tick = try object("tick", TelemetryTick(tsMs: 1_766_234_400_250, state: .prefill))
         #expect(Set(tick.keys) == ["ts_ms", "state", "perf", "memory", "layers"])
         #expect(tick["ts_ms"] as? Int == 1_766_234_400_250)
         #expect(tick["state"] as? String == "prefill")
         #expect(Set(try #require(tick["perf"] as? [String: Any]).keys)
-            == ["tok_per_sec", "prompt_tok_per_sec", "context_used", "ssd_read_mb_s", "ssd_read_total_mb"])
+            == ["tok_per_sec", "prompt_tok_per_sec", "context_used",
+                "ssd_demand_bytes_per_sec", "ssd_prefetch_bytes_per_sec",
+                "ssd_demand_bytes_total", "ssd_prefetch_bytes_total"])
         #expect(Set(try #require(tick["memory"] as? [String: Any]).keys)
-            == ["wired_gb", "pinned_non_experts_gb", "expert_cache_gb", "kv_cache_gb",
-                "swap_used_mb", "pressure"])
+            == ["footprint_bytes", "pinned_non_experts_bytes", "expert_cache_bytes", "kv_cache_bytes",
+                "swap_used_bytes", "pressure"])
         #expect(Set(try #require(tick["layers"] as? [String: Any]).keys)
-            == ["active_slots", "hit_rate", "lookups", "ssd_misses", "hotrod_standins"])
+            == ["active_slots", "exact_hits", "hotrod_standins", "misses"])
     }
 
     @Test func countsAreSinceTheLastTick() {
-        var deltas = ExpertTrafficDeltas(from: [.init(hits: 100, misses: 100, standIns: 5, bytesRead: 1_000)])
-        var (layers, read, total) = deltas.advance(
-            to: [.init(hits: 109, misses: 101, standIns: 8, bytesRead: 1_500, activeSlots: 96)])
-        #expect(layers.hitRate == [0.9])
-        #expect(layers.lookups == [10])
-        #expect(layers.ssdMisses == [1])
-        #expect(layers.hotrodStandins == [3])
-        #expect(layers.activeSlots == [96])
-        #expect(read == 500 && total == 1_500)
-        // No lookups: the counts are 0 and the rate stays what it was.
-        (layers, read, total) = deltas.advance(
-            to: [.init(hits: 109, misses: 101, standIns: 8, bytesRead: 1_500, activeSlots: 93)])
-        #expect(layers.hitRate == [0.9])
-        #expect(layers.lookups == [0])
-        #expect(layers.ssdMisses == [0] && layers.hotrodStandins == [0])
-        #expect(layers.activeSlots == [93])
-        #expect(read == 0 && total == 1_500)
+        var deltas = ExpertTrafficDeltas(from: [.init(hits: 100, misses: 100, standIns: 5,
+                                                      demandBytesRead: 1_000, prefetchBytesRead: 40)])
+        let later = LayerTelemetrySnapshot(hits: 109, misses: 101, standIns: 8,
+                                           demandBytesRead: 1_500, prefetchBytesRead: 100, activeSlots: 96)
+        var reading = deltas.advance(to: [later])
+        // Nine lookups were answered from memory, three of them by a stand-in.
+        #expect(reading.layers.exactHits == [6])
+        #expect(reading.layers.hotrodStandins == [3])
+        #expect(reading.layers.misses == [1])
+        #expect(reading.layers.activeSlots == [96])
+        #expect(reading.demandBytes == 500 && reading.totalDemandBytes == 1_500)
+        #expect(reading.prefetchBytes == 60 && reading.totalPrefetchBytes == 100)
+        // Nothing since.
+        reading = deltas.advance(to: [later])
+        #expect(reading.layers.exactHits == [0] && reading.layers.misses == [0])
+        #expect(reading.demandBytes == 0 && reading.totalDemandBytes == 1_500)
         // The model was released.
-        (layers, read, total) = deltas.advance(to: [])
-        #expect(layers == .init() && read == 0 && total == 0)
+        reading = deltas.advance(to: [])
+        #expect(reading.layers == .init() && reading.demandBytes == 0 && reading.totalDemandBytes == 0)
     }
 
     @Test func progressGivesTheReadingSpeedAndContext() {
@@ -127,12 +128,12 @@ struct TelemetryReadingTests {
                                          maximumContext: 4_096)
         let opening = source.makeInit()
         #expect(opening.model.name == "m")
-        #expect(opening.hardware.totalRAMGB > 0)
+        #expect(opening.hardware.totalRAMBytes > 0)
         var sampler = source.makeSampler(now: .now)
         let tick = sampler.tick(now: .now)
         #expect(tick.state == .idle)
-        #expect(tick.memory.wiredGB > 0)
-        #expect(tick.memory.swapUsedMB >= 0)
+        #expect(tick.memory.footprintBytes > 0)
+        #expect(tick.memory.swapUsedBytes >= 0)
     }
 
     @Test func pressureLevels() {
@@ -156,9 +157,9 @@ struct TelemetryReadingTests {
         let slots = ticks.map { $0.layers.activeSlots[0] }
         #expect(slots.first == 96 && slots.min()! < 93)
         #expect(zip(slots, slots.dropFirst()).contains { $0 < $1 })
-        #expect(ticks.allSatisfy { $0.layers.hitRate.allSatisfy((0...1).contains) })
-        #expect(ticks.allSatisfy { zip($0.layers.ssdMisses, $0.layers.lookups).allSatisfy { (0...$1).contains($0) } })
-        #expect(ticks.allSatisfy { $0.layers.hotrodStandins.allSatisfy { $0 >= 0 } })
+        #expect(ticks.allSatisfy { tick in
+            (tick.layers.exactHits + tick.layers.hotrodStandins + tick.layers.misses).allSatisfy { $0 >= 0 }
+        })
         #expect(run() == ticks)
     }
 

@@ -1,6 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { fixed, mb, whole } from './format.ts'
-import { telemetryURL, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
+import { fixed, inMB, whole } from './format.ts'
+import { ssdBytesTotal, telemetryURL, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import { writingSpeed } from './totals.ts'
 import type { Connection } from './useTelemetry.ts'
 
@@ -49,7 +49,7 @@ export function StatusBar({ feed, connection, server, onServerChange, children }
 }
 
 function Readings({ feed, init, tick }: { feed: Feed; init: TelemetryInit; tick: TelemetryTick }) {
-  const { reply, contextCleared, ssdFromMB } = feed
+  const { reply, contextCleared, ssdFrom } = feed
   const { perf, state } = tick
   // An idle server frees the model, and then has no layers to read.
   const unloaded = state === 'idle' && init.model.num_layers > 0 && tick.layers.active_slots.length === 0
@@ -57,7 +57,7 @@ function Readings({ feed, init, tick }: { feed: Feed; init: TelemetryInit; tick:
   const writing = state === 'decoding' ? perf.tok_per_sec
     : state === 'idle' && reply ? writingSpeed(reply) : null
   const reading = state === 'idle' ? reply?.promptPerSecond ?? null : perf.prompt_tok_per_sec || null
-  const ssdTotal = perf.ssd_read_total_mb - (ssdFromMB ?? 0)
+  const ssdTotal = ssdBytesTotal(tick) - (ssdFrom ?? 0)
   const average = state === 'idle' && reply ? ', average' : ''
   const context = init.config.max_context > 0 && !contextCleared ? perf.context_used / init.config.max_context : 0
   return (
@@ -83,9 +83,11 @@ function Readings({ feed, init, tick }: { feed: Feed; init: TelemetryInit; tick:
           </span>
         </dd>
       </div>
-      <Reading label="SSD read" value={whole(perf.ssd_read_mb_s)} unit="MB/s"
-        quiet={perf.ssd_read_mb_s === 0} />
-      <Reading label={`SSD total since ${ssdFromMB === null ? 'load' : 'reset'}`} value={mb(ssdTotal).replace(' MB', '')}
+      <Reading label="SSD on demand" value={whole(inMB(perf.ssd_demand_bytes_per_sec))} unit="MB/s"
+        quiet={perf.ssd_demand_bytes_per_sec === 0} />
+      <Reading label="SSD read ahead" value={whole(inMB(perf.ssd_prefetch_bytes_per_sec))} unit="MB/s"
+        quiet={perf.ssd_prefetch_bytes_per_sec === 0} />
+      <Reading label={`SSD total since ${ssdFrom === null ? 'load' : 'reset'}`} value={whole(inMB(ssdTotal))}
         unit="MB" quiet={ssdTotal === 0} />
     </dl>
   )

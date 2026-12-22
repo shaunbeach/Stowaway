@@ -113,6 +113,13 @@ public struct ExpertStreamingStatistics: Sendable, Equatable {
         return UInt64.max
     }
 
+    /// The same estimate, or nil when there is none to give: no load was
+    /// timed, or the percentile lies in the histogram's open last bucket.
+    public func boundedLoadLatency(_ percentile: Double) -> UInt64? {
+        let nanos = loadLatencyPercentile(percentile)
+        return loadBatches == 0 || nanos == .max ? nil : nanos
+    }
+
     public static let zero = ExpertStreamingStatistics(
         plans: 0, requestedExperts: 0, hits: 0, misses: 0,
         bytesRead: 0, readOperations: 0, evictions: 0, reloads: 0,

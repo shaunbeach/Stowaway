@@ -557,6 +557,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
     }
     public internal(set) var totalHotRodSubstitutions: UInt64 = 0
+    /// Which experts the router chose while writing, for telemetry.
+    public internal(set) var routeUsage = RouteUsage(layers: 0, experts: 0)
     /// The stores' resize counters when `noteStoresReserved` last published
     /// their size.
     var telemetryKVSignature: (kv: Int, indexer: Int) = (-1, -1)

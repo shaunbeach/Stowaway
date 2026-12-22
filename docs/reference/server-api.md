@@ -382,7 +382,7 @@ TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loade
 - `event: init` comes first: `schema_version`, `model`, `config`, `hardware`. It
   comes again if another model is loaded while the client is connected, since the
   arrays then change length. With `--lazy-load` the first one has `num_layers` 0.
-  `hotrod_budget` is `null` with HotRod off, `ram_cap_gb` without `--ram-budget`.
+  `hotrod_budget` is `null` with HotRod off, `ram_cap_bytes` without `--ram-budget`.
 - `event: tick` follows every 0.4 s while reading or writing, every 2 s while
   idle, and at once when `state` changes. A request still being prepared, or
   waiting for a model to load, is `prefill`.
@@ -391,22 +391,23 @@ TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loade
 With nobody connected nothing is sampled: there is no timer, system call or JSON.
 The forward pass always adds to its per-layer counters, which are relaxed atomics.
 
-`_gb` is GiB and `_mb` is MiB. The fields that need a word:
+This is `schema_version` 2: sizes are bytes and times milliseconds. The fields that
+need a word:
 
 | Field | Meaning |
 | --- | --- |
 | `tok_per_sec` | writing speed over about the last 2 s |
 | `prompt_tok_per_sec` | this request's reading speed so far, without cached tokens; 0 until its first prefill chunk is done |
-| `ssd_read_mb_s`, `ssd_read_total_mb` | expert reads, prefetches and prefill staging included; the total counts from model load. `/metrics` counts cache misses only |
-| `wired_gb` | the process's memory footprint (`task_vm_info`); macOS gives no wired figure per process there |
-| `pinned_non_experts_gb` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `wired_gb` only, so the parts add up to less |
+| `ssd_demand_bytes_per_sec`, `ssd_demand_bytes_total` | expert reads a step was waiting for: cache misses and prefill staging. The total counts from model load. `/metrics` counts cache misses only |
+| `ssd_prefetch_bytes_per_sec`, `ssd_prefetch_bytes_total` | expert reads made ahead, on a guess |
+| `footprint_bytes` | the process's memory footprint (`task_vm_info`); macOS gives no wired figure per process there |
+| `pinned_non_experts_bytes` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `footprint_bytes` only, so the parts add up to less |
 | `pressure` | the kernel's level: normal, warning, critical |
-| `hit_rate` | since the last tick, HotRod stand-ins counted as hits; a layer without lookups keeps its last value |
-| `lookups` | experts asked for since the last tick, which `hit_rate` is a share of. Over several ticks the rate is 1 − misses ÷ lookups, each added up |
-| `ssd_misses` | lookups that needed an SSD read since the last tick, prefill staging included |
-| `hotrod_standins` | stand-ins since the last tick |
+| `exact_hits` | lookups since the last tick that found the expert the router chose in RAM |
+| `hotrod_standins` | lookups HotRod answered with another expert that was in RAM |
+| `misses` | lookups that needed an SSD read, prefill staging included. The three add up to all lookups, so ticks can be summed and any rate worked out from the sums |
 
-`wired_limit_gb` is `iogpu.wired_limit_mb`, or Metal's recommended limit when that
+`wired_limit_bytes` is `iogpu.wired_limit_mb`, or Metal's recommended limit when that
 is 0 (not set). `layer_types` is `deltanet` / `qsa` for Qwen4 and Qwen3.8,
 `sliding` / `global` for Gemma 4, `unique` / `looped` / `mxfp8_tail` for Inkling 2
 (the tail being the layers its checkpoint ships as MXFP8, whatever the install

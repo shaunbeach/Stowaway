@@ -7,7 +7,7 @@ enum TelemetryState: String, Codable, Sendable {
 
 /// `event: init`: the model, its settings and the Mac. Sent to each client as
 /// it connects, and again if another model is loaded while it is connected.
-/// Every `_gb` is GiB and every `_mb` MiB, as in the rest of the server.
+/// Sizes are bytes and times milliseconds, as in the telemetry records.
 struct TelemetryInit: Codable, Sendable, Equatable {
     struct Model: Codable, Sendable, Equatable {
         var name: String
@@ -31,14 +31,14 @@ struct TelemetryInit: Codable, Sendable, Equatable {
         var hotrodBudget: Double?
         var elasticSlots: Bool
         /// Nil, and `null` on the wire, without a `--ram-budget` target.
-        var ramCapGB: Double?
+        var ramCapBytes: Int?
         var maxContext: Int
         var slotsPerLayer: [Int]
 
         enum CodingKeys: String, CodingKey {
             case hotrodBudget = "hotrod_budget"
             case elasticSlots = "elastic_slots"
-            case ramCapGB = "ram_cap_gb"
+            case ramCapBytes = "ram_cap_bytes"
             case maxContext = "max_context"
             case slotsPerLayer = "slots_per_layer"
         }
@@ -49,23 +49,25 @@ struct TelemetryInit: Codable, Sendable, Equatable {
             var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(hotrodBudget, forKey: .hotrodBudget)
             try container.encode(elasticSlots, forKey: .elasticSlots)
-            try container.encode(ramCapGB, forKey: .ramCapGB)
+            try container.encode(ramCapBytes, forKey: .ramCapBytes)
             try container.encode(maxContext, forKey: .maxContext)
             try container.encode(slotsPerLayer, forKey: .slotsPerLayer)
         }
     }
 
     struct Hardware: Codable, Sendable, Equatable {
-        var totalRAMGB: Double
-        var wiredLimitGB: Double
+        var totalRAMBytes: Int
+        var wiredLimitBytes: Int
 
         enum CodingKeys: String, CodingKey {
-            case totalRAMGB = "total_ram_gb"
-            case wiredLimitGB = "wired_limit_gb"
+            case totalRAMBytes = "total_ram_bytes"
+            case wiredLimitBytes = "wired_limit_bytes"
         }
     }
 
-    var schemaVersion = 1
+    /// 2: bytes instead of GiB and MiB, demand and prefetch reads apart, exact
+    /// hits instead of a hit rate, and the footprint under its own name.
+    var schemaVersion = 2
     var model: Model
     var config: Config
     var hardware: Hardware
@@ -86,51 +88,56 @@ struct TelemetryTick: Codable, Sendable, Equatable {
         var tokPerSec = 0.0
         var promptTokPerSec = 0.0
         var contextUsed = 0
-        var ssdReadMBPerSec = 0.0
-        var ssdReadTotalMB = 0.0
+        /// Since the tick before, a second.
+        var ssdDemandBytesPerSec = 0
+        var ssdPrefetchBytesPerSec = 0
+        /// Since the model was loaded.
+        var ssdDemandBytesTotal: UInt64 = 0
+        var ssdPrefetchBytesTotal: UInt64 = 0
 
         enum CodingKeys: String, CodingKey {
             case tokPerSec = "tok_per_sec"
             case promptTokPerSec = "prompt_tok_per_sec"
             case contextUsed = "context_used"
-            case ssdReadMBPerSec = "ssd_read_mb_s"
-            case ssdReadTotalMB = "ssd_read_total_mb"
+            case ssdDemandBytesPerSec = "ssd_demand_bytes_per_sec"
+            case ssdPrefetchBytesPerSec = "ssd_prefetch_bytes_per_sec"
+            case ssdDemandBytesTotal = "ssd_demand_bytes_total"
+            case ssdPrefetchBytesTotal = "ssd_prefetch_bytes_total"
         }
     }
 
     struct Memory: Codable, Sendable, Equatable {
-        var wiredGB = 0.0
-        var pinnedNonExpertsGB = 0.0
-        var expertCacheGB = 0.0
-        var kvCacheGB = 0.0
-        var swapUsedMB = 0.0
+        /// The process's memory footprint, the figure Activity Monitor shows.
+        var footprintBytes = 0
+        var pinnedNonExpertsBytes = 0
+        var expertCacheBytes = 0
+        var kvCacheBytes = 0
+        var swapUsedBytes = 0
         var pressure = Pressure.green
 
         enum CodingKeys: String, CodingKey {
-            case wiredGB = "wired_gb"
-            case pinnedNonExpertsGB = "pinned_non_experts_gb"
-            case expertCacheGB = "expert_cache_gb"
-            case kvCacheGB = "kv_cache_gb"
-            case swapUsedMB = "swap_used_mb"
+            case footprintBytes = "footprint_bytes"
+            case pinnedNonExpertsBytes = "pinned_non_experts_bytes"
+            case expertCacheBytes = "expert_cache_bytes"
+            case kvCacheBytes = "kv_cache_bytes"
+            case swapUsedBytes = "swap_used_bytes"
             case pressure
         }
     }
 
     struct Layers: Codable, Sendable, Equatable {
         var activeSlots: [Int] = []
-        var hitRate: [Double] = []
-        /// What `hitRate` is a share of. With it ticks can be added up: the
-        /// rate over several is 1 - misses / lookups, each summed.
-        var lookups: [Int] = []
-        var ssdMisses: [Int] = []
+        /// Every lookup is one of these three, so ticks can be added up and any
+        /// rate worked out from the sums.
+        var exactHits: [Int] = []
         var hotrodStandins: [Int] = []
+        var misses: [Int] = []
 
         enum CodingKeys: String, CodingKey {
             case activeSlots = "active_slots"
-            case hitRate = "hit_rate"
-            case lookups
-            case ssdMisses = "ssd_misses"
+            case exactHits = "exact_hits"
             case hotrodStandins = "hotrod_standins"
+            case misses
         }
     }
 
@@ -171,8 +178,4 @@ extension Double {
         let scaled = (self * scale).rounded()
         return scaled.isFinite ? scaled / scale : self
     }
-}
-
-func telemetryGiB(_ bytes: Int) -> Double {
-    (Double(bytes) / 1_073_741_824).telemetryRounded(2)
 }

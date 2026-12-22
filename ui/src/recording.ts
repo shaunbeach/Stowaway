@@ -1,7 +1,7 @@
 // A recording is every reading between Record and Stop, kept in this tab only,
 // and the files it can be saved as.
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
-import { addReading, hitRate, noTotals, type LayerTotal } from './totals.ts'
+import { addReading, exactHitRate, noTotals, type LayerTotal } from './totals.ts'
 
 export interface Recording {
   init: TelemetryInit
@@ -74,26 +74,28 @@ export function readingsCSV(recording: Recording): string {
     tok_per_sec: tick.perf.tok_per_sec,
     prompt_tok_per_sec: tick.perf.prompt_tok_per_sec,
     context_used: tick.perf.context_used,
-    ssd_read_mb_s: tick.perf.ssd_read_mb_s,
-    ssd_read_total_mb: tick.perf.ssd_read_total_mb,
-    wired_gb: tick.memory.wired_gb,
-    pinned_non_experts_gb: tick.memory.pinned_non_experts_gb,
-    expert_cache_gb: tick.memory.expert_cache_gb,
-    kv_cache_gb: tick.memory.kv_cache_gb,
-    swap_used_mb: tick.memory.swap_used_mb,
+    ssd_demand_bytes_per_sec: tick.perf.ssd_demand_bytes_per_sec,
+    ssd_prefetch_bytes_per_sec: tick.perf.ssd_prefetch_bytes_per_sec,
+    ssd_demand_bytes_total: tick.perf.ssd_demand_bytes_total,
+    ssd_prefetch_bytes_total: tick.perf.ssd_prefetch_bytes_total,
+    footprint_bytes: tick.memory.footprint_bytes,
+    pinned_non_experts_bytes: tick.memory.pinned_non_experts_bytes,
+    expert_cache_bytes: tick.memory.expert_cache_bytes,
+    kv_cache_bytes: tick.memory.kv_cache_bytes,
+    swap_used_bytes: tick.memory.swap_used_bytes,
     pressure: tick.memory.pressure,
-    lookups: tick.layers.lookups && sum(tick.layers.lookups),
-    ssd_misses: sum(tick.layers.ssd_misses),
+    exact_hits: sum(tick.layers.exact_hits),
     hotrod_standins: sum(tick.layers.hotrod_standins),
+    misses: sum(tick.layers.misses),
     active_slots: sum(tick.layers.active_slots),
     model: model.name,
     architecture: model.architecture,
     hotrod_budget: config.hotrod_budget ?? 'off',
     elastic_slots: config.elastic_slots,
-    ram_cap_gb: config.ram_cap_gb,
+    ram_cap_bytes: config.ram_cap_bytes,
     max_context: config.max_context,
-    wired_limit_gb: hardware.wired_limit_gb,
-    total_ram_gb: hardware.total_ram_gb,
+    wired_limit_bytes: hardware.wired_limit_bytes,
+    total_ram_bytes: hardware.total_ram_bytes,
   })))
 }
 
@@ -106,10 +108,9 @@ export function layersCSV(recording: Recording): string {
       ...time,
       layer,
       layer_type: model.layer_types[layer],
-      hit_rate: tick.layers.hit_rate[layer],
-      lookups: tick.layers.lookups?.[layer],
-      ssd_misses: tick.layers.ssd_misses[layer],
+      exact_hits: tick.layers.exact_hits[layer],
       hotrod_standins: tick.layers.hotrod_standins[layer],
+      misses: tick.layers.misses[layer],
       active_slots: tick.layers.active_slots[layer],
       slots_at_start: config.slots_per_layer[layer],
       model: model.name,
@@ -127,10 +128,10 @@ export function totalsCSV(recording: Recording): string {
   return csv(layerTotals(recording).map((total, layer) => ({
     layer,
     layer_type: model.layer_types[layer],
-    hit_rate: hitRate(total)?.toFixed(6),
-    lookups: total.lookups,
-    ssd_misses: total.misses,
+    exact_hit_rate: exactHitRate(total)?.toFixed(6),
+    exact_hits: total.exactHits,
     hotrod_standins: total.standIns,
+    misses: total.misses,
     fewest_active_slots: total.fewestSlots,
     slots_at_start: config.slots_per_layer[layer],
     seconds: seconds(recording),

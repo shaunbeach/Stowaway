@@ -6,7 +6,7 @@ import { RecordButton, RecordingPanel } from './Recorder.tsx'
 import { Sparkline } from './Sparkline.tsx'
 import { StatusBar } from './StatusBar.tsx'
 import { fixed, gb, mb } from './format.ts'
-import { telemetryURL } from './telemetry.ts'
+import { ssdBytesPerSecond, telemetryURL } from './telemetry.ts'
 import { useTelemetry } from './useTelemetry.ts'
 
 const SERVER_KEY = 'stowaway.server'
@@ -16,7 +16,7 @@ export function App() {
   const streamURL = telemetryURL(server) ?? '/v1/telemetry'
   const { feed, connection, startRecording, stopRecording, discardRecording, reset } =
     useTelemetry(streamURL)
-  const { init, ticks, firstSwapMB, recording, reply } = feed
+  const { init, ticks, firstSwap, recording, reply } = feed
   const tick = ticks.at(-1)
   const [resets, setResets] = useState(0)
   const writing = useRef(false)
@@ -47,12 +47,14 @@ export function App() {
       )}
       {init && tick ? (
         <>
-          <MemoryPanel init={init} tick={tick} firstSwapMB={firstSwapMB ?? 0} />
+          <MemoryPanel init={init} tick={tick} firstSwap={firstSwap ?? 0} />
           <LayerHeatmap init={init} ticks={ticks} reply={reply} />
         </>
       ) : (
         <section className="panel empty">
-          <p>{connection === 'offline' ? 'No Stowaway server answers here.' : 'Waiting for the first reading…'}</p>
+          <p>{feed.otherVersion !== null
+            ? `This server sends its live readings in version ${feed.otherVersion}, which this page cannot show. Open the dashboard that server has itself.`
+            : connection === 'offline' ? 'No Stowaway server answers here.' : 'Waiting for the first reading…'}</p>
           <p className="muted">
             Start one with <code>stowaway</code>, or <code>TinyTitanServer --mock-telemetry</code> for
             a simulated run. This page keeps trying.
@@ -64,9 +66,9 @@ export function App() {
           <Sparkline title="Writing speed" ticks={ticks}
             value={(t) => t.perf.tok_per_sec} format={(v) => `${fixed(v, 1)} tok/s`} />
           <Sparkline title="SSD read" ticks={ticks}
-            value={(t) => t.perf.ssd_read_mb_s} format={(v) => `${mb(v)}/s`} />
-          <Sparkline title="Process memory (wired_gb)" ticks={ticks} leastSpan={0.5}
-            value={(t) => t.memory.wired_gb} format={gb} />
+            value={ssdBytesPerSecond} format={(v) => `${mb(v)}/s`} />
+          <Sparkline title="Process memory" ticks={ticks} leastSpan={536_870_912}
+            value={(t) => t.memory.footprint_bytes} format={gb} />
         </section>
       )}
       {/* Last: the readings are what the page is for, and a growing reply moves none of them. */}

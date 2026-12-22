@@ -1334,7 +1334,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// kept until the read has finished.
     public func beginPrefetch(experts: [Int],
                               destinations: [UnsafeMutableRawPointer],
-                              owners: [any MTLBuffer] = []) throws
+                              owners: [any MTLBuffer] = [],
+                              purpose: ExpertReadPurpose = .prefetch) throws
         -> ExpertLoadOperation {
         guard experts.count == destinations.count else {
             throw ModelError.internalInconsistency(
@@ -1359,7 +1360,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      count: Int(layout.expertStride))
                     }
                 }
-                telemetry?.noteBytesRead(UInt64(offsets.count) * layout.expertStride)
+                telemetry?.noteBytesRead(UInt64(offsets.count) * layout.expertStride, for: purpose)
                 operation.finish(.success(()))
             } catch {
                 operation.finish(.failure(error))
@@ -1465,7 +1466,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private func recordSuccessfulLoadsUnlocked(experts: [Int], elapsedNanos: UInt64) {
         guard !experts.isEmpty else { return }
         statisticsBytesRead &+= UInt64(experts.count) * layout.expertStride
-        telemetry?.noteBytesRead(UInt64(experts.count) * layout.expertStride)
+        telemetry?.noteBytesRead(UInt64(experts.count) * layout.expertStride, for: .demand)
         statisticsReadOperations &+= UInt64(experts.count)
         statisticsLoadBatches &+= 1
         statisticsTotalLoadNanos &+= elapsedNanos

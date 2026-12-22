@@ -5,12 +5,12 @@ import Metal
 /// What the Mac itself reports: swap, memory pressure and the GPU's memory
 /// limit. Each call is one `sysctl`.
 enum HostTelemetry {
-    /// Swap in use across the whole system, in MiB (`vm.swapusage`).
-    static func swapUsedMiB() -> Double {
+    /// Swap in use across the whole system, in bytes (`vm.swapusage`).
+    static func swapUsedBytes() -> Int {
         var usage = xsw_usage()
         var size = MemoryLayout<xsw_usage>.size
         guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return 0 }
-        return Double(usage.xsu_used) / 1_048_576
+        return Int(clamping: usage.xsu_used)
     }
 
     /// The kernel's own memory-pressure level, the one Activity Monitor
@@ -37,8 +37,8 @@ enum HostTelemetry {
 
     static func hardware() -> TelemetryInit.Hardware {
         TelemetryInit.Hardware(
-            totalRAMGB: telemetryGiB(Int(ProcessInfo.processInfo.physicalMemory)),
-            wiredLimitGB: telemetryGiB(wiredLimitBytes()))
+            totalRAMBytes: Int(ProcessInfo.processInfo.physicalMemory),
+            wiredLimitBytes: wiredLimitBytes())
     }
 
     /// A 32-bit integer `sysctl`, or nil where it does not exist.

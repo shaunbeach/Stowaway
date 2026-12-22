@@ -76,6 +76,18 @@ extension Model {
         }
     }
 
+    /// Per layer, the number format its routed experts are stored in, as the
+    /// manifest names it (`nvfp4`, a GGUF type), or `affine4` and the like.
+    public func routedExpertFormatNames() -> [String] {
+        let schemes = manifest.quantOverrideSchemes ?? [:]
+        let projections = schemes.filter { $0.key.contains(".mlp.switch_mlp.") }
+        return (0..<config.numLayers).map { layer in
+            let names = Set(projections.filter { $0.key.contains(".layers.\(layer).") }.values)
+            return names.isEmpty ? "affine\(routedExpertWeightBits)"
+                : names.sorted().joined(separator: "+")
+        }
+    }
+
     /// Per layer, the GGUF block formats its routed experts are kept in, or
     /// nil for affine/NVFP4 layers. Validated at load
     /// (`Model.ggufExpertLayers`).
@@ -244,13 +256,15 @@ extension Model {
 
     public func beginRoutedExpertPrefetch(layer: Int,
                                            experts: [Int],
-                                           into buffers: [MTLBuffer]) throws
+                                           into buffers: [MTLBuffer],
+                                           purpose: ExpertReadPurpose = .prefetch) throws
         -> ExpertLoadOperation {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
         return try streamer.beginPrefetch(experts: experts,
                                           destinations: buffers.map { $0.contents() },
-                                          owners: buffers)
+                                          owners: buffers,
+                                          purpose: purpose)
     }
 
     func pinRoutedExperts(for plan: RoutedExpertFetchPlan) throws -> RoutedExpertLease {

@@ -122,7 +122,8 @@ final class PrefillExpertStager {
             let end = min(chosen.count, start + Self.batchSize)
             let batch = Array(chosen[start..<end])
             let operation = try model.beginRoutedExpertPrefetch(
-                layer: layer, experts: batch, into: Array(buffers[start..<end]))
+                layer: layer, experts: batch, into: Array(buffers[start..<end]),
+                purpose: .demand)
             for (offset, expert) in batch.enumerated() {
                 staged[expert] = (start + offset, operations.count)
             }

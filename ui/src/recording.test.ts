@@ -7,16 +7,16 @@ import {
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 
 const init: TelemetryInit = {
-  schema_version: 1,
+  schema_version: 2,
   model: { name: 'a, "b"/c', architecture: 'qwen4_moe', num_layers: 2, num_experts: 256, active_experts: 8, layer_types: ['deltanet', 'qsa'] },
-  config: { hotrod_budget: null, elastic_slots: true, ram_cap_gb: null, max_context: 4096, slots_per_layer: [96, 96] },
-  hardware: { total_ram_gb: 16, wired_limit_gb: 11.84 },
+  config: { hotrod_budget: null, elastic_slots: true, ram_cap_bytes: null, max_context: 4096, slots_per_layer: [96, 96] },
+  hardware: { total_ram_bytes: 1600, wired_limit_bytes: 1184 },
 }
 const tick = (ts_ms: number): TelemetryTick => ({
   ts_ms, state: 'decoding',
-  perf: { tok_per_sec: 16.5, prompt_tok_per_sec: 200, context_used: 10, ssd_read_mb_s: 800, ssd_read_total_mb: 900 },
-  memory: { wired_gb: 10.9, pinned_non_experts_gb: 2.3, expert_cache_gb: 7, kv_cache_gb: 0.1, swap_used_mb: 5, pressure: 'green' },
-  layers: { active_slots: [96, 90], hit_rate: [1, 0.5], lookups: [20, 8], ssd_misses: [0, 4], hotrod_standins: [2, 3] },
+  perf: { tok_per_sec: 16.5, prompt_tok_per_sec: 200, context_used: 10, ssd_demand_bytes_per_sec: 800, ssd_prefetch_bytes_per_sec: 50, ssd_demand_bytes_total: 900, ssd_prefetch_bytes_total: 60 },
+  memory: { footprint_bytes: 1090, pinned_non_experts_bytes: 230, expert_cache_bytes: 700, kv_cache_bytes: 10, swap_used_bytes: 5, pressure: 'green' },
+  layers: { active_slots: [96, 90], exact_hits: [18, 1], hotrod_standins: [2, 3], misses: [0, 4] },
 })
 const two = [tick(1_797_776_000_000), tick(1_797_776_000_400)].reduce(recordTick, startRecording(init))
 
@@ -41,28 +41,29 @@ test('a forgotten recording stops at its longest length and keeps every reading'
 test('the readings file has a row a reading, with the settings', () => {
   const [head, first, second, end] = readingsCSV(two).split('\r\n')
   assert.equal(end, '')
-  assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_read_mb_s,'
-    + 'ssd_read_total_mb,wired_gb,pinned_non_experts_gb,expert_cache_gb,kv_cache_gb,swap_used_mb,pressure,'
-    + 'lookups,ssd_misses,hotrod_standins,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_gb,'
-    + 'max_context,wired_limit_gb,total_ram_gb')
-  assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,900,10.9,2.3,7,0.1,5,green,`
-    + '28,4,5,186,"a, ""b""/c",qwen4_moe,off,true,,4096,11.84,16')
+  assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_demand_bytes_per_sec,'
+    + 'ssd_prefetch_bytes_per_sec,ssd_demand_bytes_total,ssd_prefetch_bytes_total,footprint_bytes,'
+    + 'pinned_non_experts_bytes,expert_cache_bytes,kv_cache_bytes,swap_used_bytes,pressure,'
+    + 'exact_hits,hotrod_standins,misses,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_bytes,'
+    + 'max_context,wired_limit_bytes,total_ram_bytes')
+  assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,50,900,60,1090,230,700,10,5,green,`
+    + '19,5,4,186,"a, ""b""/c",qwen4_moe,off,true,,4096,1184,1600')
   assert.ok(second!.includes(',0.4,decoding,'))
 })
 
 test('the layers file has a row a layer for every reading', () => {
   const lines = layersCSV(two).trimEnd().split('\r\n')
   assert.equal(lines.length, 1 + 2 * 2)
-  assert.ok(lines[2]!.includes(',decoding,1,qsa,0.5,8,4,3,90,96,'))
+  assert.ok(lines[2]!.includes(',decoding,1,qsa,1,3,4,90,96,'))
   assert.equal(readingsCSV(startRecording(init)), '')
 })
 
 test('the totals file adds up the whole recording for each layer', () => {
   const lines = totalsCSV(two).trimEnd().split('\r\n')
   assert.deepEqual(lines, [
-    'layer,layer_type,hit_rate,lookups,ssd_misses,hotrod_standins,fewest_active_slots,slots_at_start,seconds,model,hotrod_budget',
-    '0,deltanet,1.000000,40,0,4,96,96,0.4,"a, ""b""/c",off',
-    '1,qsa,0.500000,16,8,6,90,96,0.4,"a, ""b""/c",off',
+    'layer,layer_type,exact_hit_rate,exact_hits,hotrod_standins,misses,fewest_active_slots,slots_at_start,seconds,model,hotrod_budget',
+    '0,deltanet,0.900000,36,4,0,96,96,0.4,"a, ""b""/c",off',
+    '1,qsa,0.125000,2,6,8,90,96,0.4,"a, ""b""/c",off',
   ])
 })
 

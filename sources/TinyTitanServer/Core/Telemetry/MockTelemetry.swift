@@ -1,5 +1,7 @@
 import Foundation
 
+private func bytes(_ mebibytes: Double) -> Int { Int(max(0, mebibytes) * 1_048_576) }
+
 /// `--mock-telemetry`: a simulated 40-layer Qwen4 35B-A3B chat, so a dashboard
 /// can be built without loading a model. Nothing here reads the engine or the
 /// Mac; the numbers are shaped after runs on the 16 GB reference machine. The
@@ -16,11 +18,12 @@ struct MockTelemetrySource: TelemetrySource {
                          layerTypes: (0..<MockTelemetrySampler.layerCount).map {
                              ($0 + 1).isMultiple(of: 4) ? "qsa" : "deltanet"
                          }),
-            config: .init(hotrodBudget: 0.04, elasticSlots: true, ramCapGB: 11.2,
+            config: .init(hotrodBudget: 0.04, elasticSlots: true, ramCapBytes: bytes(11.2 * 1_024),
                           maxContext: 262_144,
                           slotsPerLayer: [Int](repeating: MockTelemetrySampler.slots,
                                                count: MockTelemetrySampler.layerCount)),
-            hardware: .init(totalRAMGB: 16, wiredLimitGB: 11.25))
+            hardware: .init(totalRAMBytes: bytes(16 * 1_024),
+                            wiredLimitBytes: bytes(11.25 * 1_024)))
     }
 
     func makeSampler(now: ContinuousClock.Instant) -> any TelemetrySampler {
@@ -56,14 +59,12 @@ struct MockTelemetrySampler: TelemetrySampler {
     private var decodeRate = 0.0
     private var swapMiB = 0.0
     private var totalReadMiB = 0.0
-    private var hitRate: [Double]
     private var clock: ContinuousClock.Instant
     private var lastTick: ContinuousClock.Instant
 
     init(now: ContinuousClock.Instant) {
         clock = now
         lastTick = now
-        hitRate = (0..<Self.layerCount).map { Self.usualHitRate($0).telemetryRounded(4) }
     }
 
     /// The middle layers miss the most, as on the real model.
@@ -129,9 +130,9 @@ struct MockTelemetrySampler: TelemetrySampler {
         let readMiB = Double(missed) * Self.expertMiB
         totalReadMiB += readMiB
         let active = Self.slots - retiredSlots
-        let pinned = 2.95
-        let cache = Double(active) * Self.slotMiB / 1024
-        let kv = Self.kvMiB(context) / 1024
+        let pinned = 3_020.0
+        let cache = Double(active) * Self.slotMiB
+        let kv = Self.kvMiB(context)
         return TelemetryTick(
             tsMs: Int64((Date().timeIntervalSince1970 * 1000).rounded()),
             state: state,
@@ -140,14 +141,17 @@ struct MockTelemetrySampler: TelemetrySampler {
                     ? (decodeRate * (1 + jitter(0.04))).telemetryRounded(2) : 0,
                 promptTokPerSec: state == .idle ? 0 : prefillRate.telemetryRounded(1),
                 contextUsed: Int(context),
-                ssdReadMBPerSec: (readMiB / seconds).telemetryRounded(1),
-                ssdReadTotalMB: totalReadMiB.telemetryRounded(1)),
+                // A quarter of what is read is read ahead.
+                ssdDemandBytesPerSec: bytes(readMiB * 0.75 / seconds),
+                ssdPrefetchBytesPerSec: bytes(readMiB * 0.25 / seconds),
+                ssdDemandBytesTotal: UInt64(bytes(totalReadMiB * 0.75)),
+                ssdPrefetchBytesTotal: UInt64(bytes(totalReadMiB * 0.25))),
             memory: .init(
-                wiredGB: (pinned + cache + kv).telemetryRounded(2),
-                pinnedNonExpertsGB: pinned,
-                expertCacheGB: cache.telemetryRounded(2),
-                kvCacheGB: kv.telemetryRounded(2),
-                swapUsedMB: swapMiB.telemetryRounded(1),
+                footprintBytes: bytes(pinned + cache + kv),
+                pinnedNonExpertsBytes: bytes(pinned),
+                expertCacheBytes: bytes(cache),
+                kvCacheBytes: bytes(kv),
+                swapUsedBytes: bytes(swapMiB),
                 pressure: swapMiB > 350 ? .red : swapMiB > 60 ? .yellow : .green),
             layers: layers)
     }
@@ -184,13 +188,10 @@ struct MockTelemetrySampler: TelemetrySampler {
             }
             let asked = Int(lookups.rounded())
             let misses = min(asked, Int((lookups * missRate).rounded()))
-            if asked > 0 {
-                hitRate[layer] = (1 - Double(misses) / Double(asked)).telemetryRounded(4)
-            }
-            layers.lookups.append(asked)
-            layers.hitRate.append(hitRate[layer])
-            layers.ssdMisses.append(misses)
-            layers.hotrodStandins.append(Int((lookups * standInShare).rounded()))
+            let standIns = min(asked - misses, Int((lookups * standInShare).rounded()))
+            layers.exactHits.append(asked - misses - standIns)
+            layers.hotrodStandins.append(standIns)
+            layers.misses.append(misses)
             missed += misses
         }
         return (layers, missed)

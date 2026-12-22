@@ -47,7 +47,7 @@ final class LoadedModelTelemetry: Sendable {
                 // 0.03999999910593033.
                 hotrodBudget: runner.activeHotRodBudget.flatMap { Double("\($0)") },
                 elasticSlots: runner.elasticExpertSlotsEnabled,
-                ramCapGB: ledger.targetBytes.map(telemetryGiB),
+                ramCapBytes: ledger.targetBytes,
                 maxContext: maxContext,
                 slotsPerLayer: slotsPerLayer),
             pinnedBytes: ledger.residentWeightBytes + ledger.visionBytes,

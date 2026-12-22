@@ -16,7 +16,7 @@ const TYPE_MARK: Record<string, string> = {
 export function LayerHeatmap({ init, ticks, reply }: {
   init: TelemetryInit; ticks: TelemetryTick[]; reply: Reply | null
 }) {
-  const [metric, setMetric] = useState<Metric>('hit_rate')
+  const [metric, setMetric] = useState<Metric>('exact_hit_rate')
   const [hovered, setHovered] = useState<{ index: number; x: number; y: number } | null>(null)
   const layers = layersOf(init, ticks.at(-1), reply)
   const most = highestCount(ticks, reply, metric)
@@ -105,13 +105,13 @@ const describe = (layer: Layer) =>
 
 function Scale({ metric, most, reply }: { metric: Metric; most: number; reply: Reply | null }) {
   const note = reply === null ? 'no reply yet: the next message fills the map' : reply.running ? {
-    hit_rate: 'live: of expert lookups since the last reading, stand-ins counted as hits',
-    ssd_misses: 'live: lookups that went to the SSD since the last reading',
+    exact_hit_rate: 'live: lookups since the last reading that found the expert the router chose',
+    misses: 'live: lookups that went to the SSD since the last reading',
     hotrod_standins: 'live: experts HotRod replaced since the last reading',
     active_slots: 'live: of the slots the layer started with',
   }[metric] : {
-    hit_rate: 'average over the whole reply, stand-ins counted as hits',
-    ssd_misses: 'total of the whole reply: lookups that went to the SSD',
+    exact_hit_rate: 'whole reply: lookups that found the expert the router chose',
+    misses: 'total of the whole reply: lookups that went to the SSD',
     hotrod_standins: 'total of the whole reply: experts HotRod replaced',
     active_slots: 'the fewest during the reply, of the slots the layer started with',
   }[metric]

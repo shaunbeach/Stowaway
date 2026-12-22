@@ -1,41 +1,47 @@
 // Readings hold what happened since the one before. This adds them up.
-import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
+import { ssdBytesPerSecond, ssdBytesTotal, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 
-export interface LayerTotal {
-  lookups: number
-  misses: number
+/** Every expert the router asked for ended as one of these. */
+export interface Lookups {
+  exactHits: number
   standIns: number
+  misses: number
+}
+
+export interface LayerTotal extends Lookups {
   /** Null until a reading of a loaded model has come. */
   fewestSlots: number | null
 }
 
 export const noTotals = (layers: number): LayerTotal[] =>
-  Array.from({ length: layers }, () => ({ lookups: 0, misses: 0, standIns: 0, fewestSlots: null }))
+  Array.from({ length: layers }, () => ({ exactHits: 0, standIns: 0, misses: 0, fewestSlots: null }))
 
 export function addReading(totals: LayerTotal[], { layers }: TelemetryTick): LayerTotal[] {
   return totals.map((total, i) => {
     const slots = layers.active_slots[i]
     return {
-      lookups: total.lookups + (layers.lookups?.[i] ?? 0),
-      misses: total.misses + (layers.ssd_misses[i] ?? 0),
+      exactHits: total.exactHits + (layers.exact_hits[i] ?? 0),
       standIns: total.standIns + (layers.hotrod_standins[i] ?? 0),
+      misses: total.misses + (layers.misses[i] ?? 0),
       fewestSlots: slots === undefined ? total.fewestSlots : Math.min(slots, total.fewestSlots ?? slots),
     }
   })
 }
 
-/** Null without lookups: nothing was asked, or the server is too old to say. */
-export const hitRate = ({ lookups, misses }: { lookups: number; misses: number }) =>
-  lookups === 0 ? null : 1 - misses / lookups
+export const lookupsOf = ({ exactHits, standIns, misses }: Lookups) => exactHits + standIns + misses
 
-export const allLayers = (totals: LayerTotal[]) =>
+/** The share answered with the very expert the router chose; null without lookups. */
+export const exactHitRate = (counts: Lookups) =>
+  lookupsOf(counts) === 0 ? null : counts.exactHits / lookupsOf(counts)
+
+export const allLayers = (totals: LayerTotal[]): Lookups =>
   totals.reduce(
     (all, total) => ({
-      lookups: all.lookups + total.lookups,
-      misses: all.misses + total.misses,
+      exactHits: all.exactHits + total.exactHits,
       standIns: all.standIns + total.standIns,
+      misses: all.misses + total.misses,
     }),
-    { lookups: 0, misses: 0, standIns: 0 },
+    { exactHits: 0, standIns: 0, misses: 0 },
   )
 
 /**
@@ -93,15 +99,15 @@ export interface Summary {
   /** Tokens written over the time spent writing them; null if none were. */
   tokensPerSecond: number | null
   fastest: number
-  ssdReadMB: number
-  ssdPeakMBs: number
-  peakGB: number
-  swapChangeMB: number
+  ssdBytes: number
+  ssdPeakBytesPerSecond: number
+  peakFootprint: number
+  swapChange: number
 }
 
 export function summarize(ticks: TelemetryTick[]): Summary {
   const all = { tokens: 0, ms: 0 }
-  let ssdReadMB = 0
+  let ssdBytes = 0
   ticks.forEach((tick, i) => {
     const before = ticks[i - 1]
     if (!before) return
@@ -109,17 +115,17 @@ export function summarize(ticks: TelemetryTick[]): Summary {
     all.tokens += more.tokens
     all.ms += more.ms
     // The total starts over when the model is loaded again.
-    const read = tick.perf.ssd_read_total_mb - before.perf.ssd_read_total_mb
-    ssdReadMB += read >= 0 ? read : tick.perf.ssd_read_total_mb
+    const read = ssdBytesTotal(tick) - ssdBytesTotal(before)
+    ssdBytes += read >= 0 ? read : ssdBytesTotal(tick)
   })
   const highest = (value: (tick: TelemetryTick) => number) =>
     ticks.reduce((most, tick) => Math.max(most, value(tick)), 0)
   return {
     tokensPerSecond: perSecond(all),
     fastest: highest((tick) => tick.perf.tok_per_sec),
-    ssdReadMB,
-    ssdPeakMBs: highest((tick) => tick.perf.ssd_read_mb_s),
-    peakGB: highest((tick) => tick.memory.wired_gb),
-    swapChangeMB: (ticks.at(-1)?.memory.swap_used_mb ?? 0) - (ticks[0]?.memory.swap_used_mb ?? 0),
+    ssdBytes,
+    ssdPeakBytesPerSecond: highest(ssdBytesPerSecond),
+    peakFootprint: highest((tick) => tick.memory.footprint_bytes),
+    swapChange: (ticks.at(-1)?.memory.swap_used_bytes ?? 0) - (ticks[0]?.memory.swap_used_bytes ?? 0),
   }
 }

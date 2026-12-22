@@ -1,12 +1,12 @@
 import { useState } from 'react'
 import { percent, whole } from './format.ts'
 import type { TelemetryInit } from './telemetry.ts'
-import { allLayers, hitRate, type LayerTotal } from './totals.ts'
+import { allLayers, exactHitRate, lookupsOf, type LayerTotal } from './totals.ts'
 
 const COLUMNS = [
   { id: 'layer', label: 'Layer' },
   { id: 'type', label: 'Type' },
-  { id: 'rate', label: 'Hit Rate' },
+  { id: 'rate', label: 'Exact Hit Rate' },
   { id: 'misses', label: 'SSD Misses' },
   { id: 'standIns', label: 'HotRod Stand-ins' },
   { id: 'lookups', label: 'Lookups' },
@@ -24,10 +24,10 @@ export function TotalsTable({ init, totals }: { init: TelemetryInit; totals: Lay
   const rows = totals.map((total, layer) => ({
     layer,
     type: init.model.layer_types[layer] ?? 'moe',
-    rate: hitRate(total),
+    rate: exactHitRate(total),
     misses: total.misses,
     standIns: total.standIns,
-    lookups: total.lookups,
+    lookups: lookupsOf(total),
     fewest: total.fewestSlots,
     start: init.config.slots_per_layer[layer] ?? 0,
   }))
@@ -39,7 +39,7 @@ export function TotalsTable({ init, totals }: { init: TelemetryInit; totals: Lay
   })
   const all = allLayers(totals)
   // Numbers are first wanted highest first, except the order of the layers
-  // and the hit rate, whose lowest is the layer to look at.
+  // and the exact hit rate, whose lowest is the layer to look at.
   const choose = (by: Column) => setSort((now) => now.by === by
     ? { by, down: !now.down }
     : { by, down: !['layer', 'type', 'rate', 'fewest'].includes(by) })
@@ -67,8 +67,8 @@ export function TotalsTable({ init, totals }: { init: TelemetryInit; totals: Lay
         </tbody>
         <tfoot>
           <tr>
-            <td>All</td><td /><td>{rateText(hitRate(all))}</td>
-            <td>{whole(all.misses)}</td><td>{whole(all.standIns)}</td><td>{whole(all.lookups)}</td><td /><td />
+            <td>All</td><td /><td>{rateText(exactHitRate(all))}</td>
+            <td>{whole(all.misses)}</td><td>{whole(all.standIns)}</td><td>{whole(lookupsOf(all))}</td><td /><td />
           </tr>
         </tfoot>
       </table>
