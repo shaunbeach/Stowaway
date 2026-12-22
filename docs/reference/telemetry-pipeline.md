@@ -15,7 +15,7 @@ flowchart LR
     APP2 --> S["samples.jsonl<br/>sample"]
     R --> DB["stowaway-stats<br/>read-only SQLite"]
     S --> DB
-    DB --> H["Stowaway.app<br/>Requests, Trends, Compare"]
+    DB --> H["Stowaway.app<br/>Requests, Trends, Compare, Explore"]
     DB --> Q["You, or the model"]
 ```
 
@@ -48,8 +48,8 @@ write that fails is reported once and dropped.
    [`macmon`](https://github.com/vladkens/macmon) if it is installed in
    `/opt/homebrew/bin` or `/usr/local/bin`. That is one `sample` record for each
    server.
-3. **The records.** Requests, Trends and Compare run `tools/stowaway_history.py`, a
-   copy of which is inside the app, with `/usr/bin/python3`. It uses the same code and
+3. **The records.** Requests, Trends, Compare and Explore run
+   `tools/stowaway_history.py`, a copy of which is inside the app, with `/usr/bin/python3`. It uses the same code and
    the same rules as `stowaway-stats`, and answers in JSON.
 
 The window is WebKit around the page in `ui/`, at `stowaway://app/`. Only that window
