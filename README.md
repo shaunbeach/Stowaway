@@ -167,6 +167,9 @@ stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod-budget 0.04
 
 [QUICKSTART.md](QUICKSTART.md) covers connecting a client and troubleshooting.
 
+`Stowaway.app`, a macOS monitoring app, shows [live readings and every past request](QUICKSTART.md#7-see-what-it-did).
+`stowaway-stats` queries the same [local records](docs/reference/telemetry-records.md), which never hold prompts or replies.
+
 ## Supported models
 
 | Model | Install from | Images | Install size | Smallest `--ram` |
