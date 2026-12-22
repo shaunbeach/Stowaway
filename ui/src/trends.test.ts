@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { firstPair, headline, promptsDiffer, settingText, setupName, slowerText, verdict, type Measure, type Setup } from './trends.ts'
+import { daysApart, firstPair, headline, promptsDiffer, settingText, setupName, slowerText, verdict, type Measure, type Setup } from './trends.ts'
 
 const setup = (fields: Partial<Setup>): Setup => ({
   id: 'x', kind: 'set', model_id: 'qwen4_4-Bit', replies: 100, decode_tok_s: 14, first_ms: 0, last_ms: 0, ...fields,
@@ -39,6 +39,16 @@ test('the headline claims no more than was measured', () => {
   assert.equal(headline([speed(10, 10.2, false)], side, side), 'B writes about as fast as A.')
   assert.equal(headline([speed(10, 15, null)], side, side), 'Too few replies on one side to tell a difference from chance.')
   assert.equal(headline([], side, { ...side, replies: 0 }), 'One side has no replies with prompts of this size.')
+})
+
+test('a difference between other days is not put down to the settings', () => {
+  assert.equal(daysApart({ days: 3, a: 0.98, b: 0.7 }), null)
+  assert.equal(daysApart(null), null)
+  assert.match(daysApart({ days: 0, a: 0, b: 0 }) ?? '', /^A and B never ran on the same day\. Stowaway itself/)
+  assert.match(daysApart({ days: 1, a: 0.79, b: 0.025 }) ?? '', /^A and B ran on the same day only once: 3% of B's replies are from that day\./)
+  assert.match(daysApart({ days: 2, a: 0.2, b: 0.9 }) ?? '', /only 2 times: 20% of A's replies are from those days\./)
+  assert.equal(headline([speed(10, 15)], side, side, { days: 0, a: 0, b: 0 }), 'B wrote 50% faster than A, on other days.')
+  assert.equal(headline([speed(10, 15)], side, side, { days: 1, a: 0.2, b: 1 }), 'B writes 50% faster than A.')
 })
 
 test('prompts of other sizes are pointed out', () => {

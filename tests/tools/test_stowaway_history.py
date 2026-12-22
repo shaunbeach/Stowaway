@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import stowaway_history as history
 
 NOW = 1_797_800_000_000
+DAY = 86_400_000
 
 
 def request(number, **fields):
@@ -99,6 +100,98 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((same["settings"], [m["clear"] for m in same["measures"]].count(True)), ([], 0))
         empty = self.ask("compare", "--a=set~qwen4~-~0.04~-", "--b=set~qwen4~1~0.08~88", "--prompt=long")
         self.assertEqual((empty["a"]["replies"], empty["a"]["speeds"], empty["measures"]), (0, None, []))
+
+    def test_a_comparison_says_whether_the_days_were_the_same(self):
+        self.write_two_setups()
+        pair = ("compare", "--a=set~qwen4~-~0.04~-", "--b=set~qwen4~1~0.08~88")
+        self.assertEqual(self.ask(*pair)["together"], {"days": 0, "a": 0, "b": 0})
+        # Four more of the first setup, on the second one's day.
+        with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
+            handle.writelines(json.dumps(request(n, ts_ms=NOW + 3 * DAY + n)) + "\n" for n in range(300, 304))
+        self.assertEqual(self.ask(*pair)["together"], {"days": 1, "a": 4 / 16, "b": 12 / 13})
+        self.assertIsNone(self.ask(*pair, "--prompt=long")["together"])
+
+    def test_requests_of_one_setup(self):
+        self.write_two_setups()
+        page = self.ask("requests", "--setup=set~qwen4~1~0.08~88", "--limit", "5")
+        self.assertEqual((page["total"], page["requests"][0]["request_id"], len(page["requests"])), (13, "req-200", 5))
+        rest = self.ask("requests", "--setup=set~qwen4~1~0.08~88", "--before=" + page["next"])
+        self.assertEqual([r["request_id"] for r in rest["requests"]], ["req-%03d" % n for n in range(107, 99, -1)])
+        self.assertIn("no setup", self.ask("requests", "--setup=x", status=1)["error"])
+
+    def write_budgets(self, *requests):
+        """Runs with HotRod off (run-off-N) and at 0.05 (run-hot-N)."""
+        runs = [{"record": "run", "run_id": "run-%s-%d" % (name, n), "ts_ms": NOW, "model_id": "qwen4",
+                 "hotrod": budget is not None, "hotrod_budget": budget, "expert_slots": 88}
+                for name, budget in (("off", None), ("hot", 0.05)) for n in range(4)]
+        self.write(*requests)
+        with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
+            handle.writelines(json.dumps(record) + "\n" for record in runs)
+
+    def test_heat_is_not_credited_with_what_hotrod_does(self):
+        # HotRod doubles the speed and mostly runs hot; heat itself takes a tenth.
+        found, number = [], 0
+        for name, level, speed, count in (("off", "nominal", 10.0, 90), ("off", "heavy", 9.0, 30),
+                                          ("hot", "nominal", 20.0, 30), ("hot", "heavy", 18.0, 90)):
+            for n in range(count):
+                number += 1
+                found.append(request(number, run_id="run-%s-%d" % (name, n % 4), decode_tok_s=speed,
+                                     host={"thermal_start": level}))
+        self.write_budgets(*found, request(900, run_id="run-off-0", host={"thermal_start": "moderate"}))
+        heat = self.ask("explore", "--model", "qwen4")["heat"]
+        # One reply on a warm Mac is no level.
+        self.assertEqual([(one["level"], one["replies"], one["decode_tok_s"], one["off"]) for one in heat["levels"]],
+                         [("nominal", 120, 10.0, 0.75), ("heavy", 120, 18.0, 0.25)])
+        self.assertAlmostEqual(heat["together"]["change"], 0.8)
+        self.assertAlmostEqual(heat["held"]["change"], -0.1)
+        self.assertTrue(heat["held"]["low"] <= -0.1 + 1e-9 and heat["held"]["high"] >= -0.1 - 1e-9)
+        self.assertEqual([(one["hotrod_budget"], one["levels"][1]["decode_tok_s"]) for one in heat["settings"]],
+                         [(None, 9.0), (0.05, 18.0)])
+        self.assertEqual(self.ask("explore", "--model", "qwen4")["heat"], heat)
+
+    def test_a_setting_without_both_ends_is_left_out_of_the_held_difference(self):
+        found = [request(n, run_id="run-off-%d" % (n % 4), decode_tok_s=10.0, host={"thermal_start": "nominal"})
+                 for n in range(40)]
+        found += [request(n, run_id="run-hot-%d" % (n % 4), decode_tok_s=20.0, host={"thermal_start": "heavy"})
+                  for n in range(100, 140)]
+        self.write_budgets(*found)
+        heat = self.ask("explore", "--model", "qwen4")["heat"]
+        self.assertAlmostEqual(heat["together"]["change"], 1.0)
+        self.assertIsNone(heat["held"])
+        self.assertIsNone(heat["settings"][0]["levels"][1]["decode_tok_s"])
+
+    def test_a_setup_knows_whether_it_ran_beside_hotrod_off(self):
+        self.write_budgets(
+            *[request(n, run_id="run-off-0", decode_tok_s=7.0 + n % 3, experts={"standin_rate": 0.0}) for n in range(12)],
+            *[request(n, run_id="run-hot-0", decode_tok_s=14.0, experts={"standin_rate": 0.15},
+                      ts_ms=NOW + (n % 4 == 0) * 5 * DAY + n) for n in range(100, 112)])
+        off, hot = self.ask("explore", "--model", "qwen4")["setups"]
+        self.assertEqual((off["id"], off["decode_tok_s"], off["quarters"], off["beside_off"]),
+                         ("set~qwen4~0~-~88", 8.0, [7.0, 9.0], 1))
+        self.assertEqual((hot["hotrod_budget"], hot["standin_rate"], hot["beside_off"]), (0.05, 0.15, 0.75))
+        # Its id asks for its requests.
+        self.assertEqual(self.ask("requests", "--setup=" + hot["id"])["total"], 12)
+
+    def test_waits_go_with_what_had_to_be_read(self):
+        self.write(*[request(n, prompt_tokens=20_000, prefill_tokens=50, ttft_ms=1000 + n) for n in range(100)],
+                   *[request(n, prompt_tokens=20_000, prefill_tokens=18_000, ttft_ms=300_000) for n in range(200, 205)],
+                   request(300, prefill_tokens=50, ttft_ms=9, status="failed"))
+        waits = self.ask("explore", "--model", "qwen4")["waits"]
+        short, long = waits["read"]
+        self.assertEqual((short["from"], short["to"], short["replies"], short["p50_ms"], short["p95_ms"], short["p99_ms"]),
+                         (0, 64, 100, 1049.5, 1094, 1098))
+        # Five replies have no slowest 5%.
+        self.assertEqual((long["from"], long["to"], long["p50_ms"], long["p95_ms"], long["p99_ms"]),
+                         (16384, None, 300_000, None, None))
+        self.assertAlmostEqual(long["of_replies"], 5 / 105)
+        self.assertAlmostEqual(long["of_waiting"], 1_500_000 / 1_604_950)
+        self.assertEqual([(one["from"], one["replies"]) for one in waits["prompt"]], [(16384, 105)])
+
+    def test_exploring_a_model_without_replies(self):
+        self.write(request(1))
+        self.assertEqual(self.ask("explore", "--model", "none"),
+                         {"setups": [], "heat": {"levels": [], "settings": [], "together": None, "held": None},
+                          "waits": {"prompt": [], "read": []}})
 
     def test_an_unknown_setup_is_an_error_in_words(self):
         self.write_two_setups()

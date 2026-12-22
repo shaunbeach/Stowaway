@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """The recorded requests, as JSON for the Stowaway app's pages.
 
-    stowaway_history.py requests [--limit N] [--model ID] [--status S] [--before CURSOR]
+    stowaway_history.py requests [--limit N] [--model ID] [--status S] [--setup ID] [--before CURSOR]
     stowaway_history.py request --id REQUEST_ID
     stowaway_history.py setups
     stowaway_history.py trends --model ID [--setup ID] [--prompt SIZE] [--days N]
     stowaway_history.py compare --a SETUP --b SETUP [--prompt SIZE]
+    stowaway_history.py explore --model ID [--prompt SIZE]
 
 A setup is a model with its HotRod budget and expert slots, or with the commit
 Stowaway was built from: the things a speed depends on.
@@ -18,7 +19,9 @@ which a page has no need of. `ui/src/history.ts` describes the answers.
 import argparse
 import contextlib
 import json
+import math
 import os
+import random
 import sys
 
 import stowaway_stats as stats
@@ -37,6 +40,15 @@ SETUP_LEAST, DAY_LEAST = 10, 3
 PROMPTS = {"short": "q.prompt_tokens < 8192", "medium": "q.prompt_tokens >= 8192 AND q.prompt_tokens < 32768",
            "long": "q.prompt_tokens >= 32768"}
 DAY_MS = 86_400_000
+# macOS's thermal pressure, coolest first, and the fewest replies that show a level's speed.
+HEAT, HEAT_LEAST = ("nominal", "moderate", "heavy", "trapping", "sleeping"), 30
+# Redrawing whole runs this often shows how far chance alone moves a difference.
+REDRAWS = 400
+# Where the groups of "how long until the first token" end, in tokens; the last has no end.
+PROMPT_ENDS = (8192, 16384, 32768, 65536, None)
+READ_ENDS = (64, 256, 1024, 4096, 16384, None)
+# Of fewer replies the slowest 5% or 1% is one of them, or none.
+P95_LEAST, P99_LEAST = 20, 100
 # A read of a few tokens says little about how fast a prompt is read.
 READING = "CASE WHEN q.prefill_tokens >= 512 THEN q.prefill_tok_s END"
 
@@ -52,20 +64,25 @@ def cursor(text):
 
 
 def requests(connection, options):
-    where, parameters = ["ts_ms IS NOT NULL"], []
+    where, parameters = ["q.ts_ms IS NOT NULL"], []
     if options.model:
-        where.append("model_id = ?")
+        where.append("q.model_id = ?")
         parameters.append(options.model)
     if options.status:
-        where.append("status = ?")
+        where.append("q.status = ?")
         parameters.append(options.status)
-    total = rows(connection, "SELECT count(*) AS n FROM requests WHERE " + " AND ".join(where), parameters)[0]["n"]
+    if options.setup:
+        condition, values = setup_where(options.setup)
+        where, parameters = where + [condition], parameters + values
+    source = "FROM requests q LEFT JOIN runs r USING(run_id) WHERE "
+    total = rows(connection, "SELECT count(*) AS n " + source + " AND ".join(where), parameters)[0]["n"]
     if options.before:
         time, name = options.before
-        where.append("(ts_ms < ? OR (ts_ms = ? AND request_id < ?))")
+        where.append("(q.ts_ms < ? OR (q.ts_ms = ? AND q.request_id < ?))")
         parameters += [time, time, name]
-    found = rows(connection, "SELECT %s FROM requests WHERE %s ORDER BY ts_ms DESC, request_id DESC LIMIT ?"
-                 % (", ".join(LISTED), " AND ".join(where)), parameters + [options.limit + 1])
+    found = rows(connection, "SELECT %s %s %s ORDER BY q.ts_ms DESC, q.request_id DESC LIMIT ?"
+                 % (", ".join("q." + name for name in LISTED), source, " AND ".join(where)),
+                 parameters + [options.limit + 1])
     shown = found[:options.limit]
     last = shown[-1] if len(found) > options.limit else None
     return {
@@ -191,7 +208,7 @@ def compare(connection, options):
     for text in (options.a, options.b):
         condition, parameters = setup_where(text)
         condition = " AND ".join([condition] + ([PROMPTS[options.prompt]] if options.prompt else []))
-        sides.append(rows(connection, "SELECT %s, q.ts_ms %s AND %s" % (
+        sides.append(rows(connection, "SELECT %s, q.ts_ms, date(q.time) AS day %s AND %s" % (
             ", ".join("%s AS %s" % (READING if name == "prefill_tok_s" else sql, name)
                       for name, _, sql in stats.METRICS), REPLIES, condition), parameters))
         settings.append(rows(connection, "SELECT * FROM runs WHERE run_id IN (SELECT q.run_id %s AND %s)"
@@ -206,6 +223,7 @@ def compare(connection, options):
                 "clear": stats.clearly_apart(a, b) if min(len(a), len(b)) >= SETUP_LEAST else None})
     return {
         "a": side_facts(sides[0]), "b": side_facts(sides[1]), "measures": measures,
+        "together": together(*([row["day"] for row in side] for side in sides)),
         "settings": stats.differing(*settings) if all(settings) else []}
 
 
@@ -216,6 +234,140 @@ def side_facts(side):
     times = [row["ts_ms"] for row in side if row["ts_ms"] is not None]
     return {"replies": len(side), "first_ms": min(times, default=None), "last_ms": max(times, default=None),
             "speeds": [stats.percentile(speeds, share) for share in (0.1, 0.25, 0.5, 0.75, 0.9)] if speeds else None}
+
+
+def together(a, b):
+    """On how many days both sides ran, and the share of each side's replies
+    from those days. What changed from day to day, Stowaway itself among it,
+    counts against a side that ran on other days. None where a side is empty."""
+    both = set(a) & set(b)
+    return {"days": len(both), "a": sum(day in both for day in a) / len(a),
+            "b": sum(day in both for day in b) / len(b)} if a and b else None
+
+
+def explore(connection, options):
+    where, parameters = "q.model_id = ?", [options.model]
+    if options.prompt:
+        where += " AND " + PROMPTS[options.prompt]
+    replies = rows(connection, """
+        SELECT q.run_id, q.decode_tok_s, q.standin_rate, q.thermal_start AS level, date(q.time) AS day,
+               (q.demand_read_bytes + ifnull(q.prefetch_read_bytes, 0)) * 1.0 / q.completion_tokens
+                   AS read_bytes_per_token,
+               r.hotrod, r.hotrod_budget, r.expert_slots
+        %s AND %s""" % (REPLIES, where), parameters)
+    waited = rows(connection, """
+        SELECT q.ttft_ms, q.prompt_tokens, q.prefill_tokens FROM requests q
+        WHERE q.status = 'completed' AND q.ttft_ms IS NOT NULL AND q.prompt_tokens IS NOT NULL
+          AND q.prefill_tokens IS NOT NULL AND %s""" % where, parameters)
+    return {"setups": tradeoff(options.model, replies), "heat": by_heat(replies),
+            "waits": {"prompt": waits(waited, "prompt_tokens", PROMPT_ENDS),
+                      "read": waits(waited, "prefill_tokens", READ_ENDS)}}
+
+
+def grouped(found, *names):
+    groups = {}
+    for row in found:
+        groups.setdefault(tuple(row[name] for name in names), []).append(row)
+    return groups
+
+
+def middle(found, name):
+    return stats.percentile([row[name] for row in found if row[name] is not None], 0.5)
+
+
+def tradeoff(model, replies):
+    """What each setup's middle reply gains in speed, and gives up in stand-ins."""
+    off_days = {row["day"] for row in replies if row["hotrod"] == 0}
+    found = []
+    for (hotrod, budget, slots), mine in grouped(replies, "hotrod", "hotrod_budget", "expert_slots").items():
+        if len(mine) < SETUP_LEAST:
+            continue
+        speeds = [row["decode_tok_s"] for row in mine]
+        found.append({
+            "id": setup_id("set", model, hotrod, budget, slots), "model_id": model, "hotrod": hotrod,
+            "hotrod_budget": budget, "expert_slots": slots, "replies": len(mine),
+            "decode_tok_s": stats.percentile(speeds, 0.5),
+            "quarters": [stats.percentile(speeds, 0.25), stats.percentile(speeds, 0.75)],
+            "standin_rate": middle(mine, "standin_rate"),
+            "read_bytes_per_token": middle(mine, "read_bytes_per_token"),
+            # The share of its replies from days HotRod off ran too; None without any such day to go by.
+            "beside_off": sum(row["day"] in off_days for row in mine) / len(mine) if off_days else None})
+    return sorted(found, key=lambda one: (one["hotrod"] != 0, one["hotrod_budget"] or 0, one["expert_slots"] or 0))
+
+
+def by_heat(replies):
+    """Writing speed by how hot the Mac was when the reply began: of all replies
+    together, and of each HotRod setting alone. A Mac runs hotter with HotRod,
+    so together they show HotRod's speed as if it were the heat's."""
+    known = [row for row in replies if row["level"] in HEAT]
+    levels = [level for level in HEAT if sum(row["level"] == level for row in known) >= HEAT_LEAST]
+
+    def speeds(found):
+        mine = {level: [row["decode_tok_s"] for row in found if row["level"] == level] for level in levels}
+        return [{"level": level, "replies": len(of), "decode_tok_s":
+                 stats.percentile(of, 0.5) if len(of) >= HEAT_LEAST else None} for level, of in mine.items()]
+
+    settings = sorted(grouped(known, "hotrod", "hotrod_budget").items(),
+                      key=lambda one: (one[0][0] != 0, one[0][1] or 0))
+    return {
+        "levels": [dict(one, off=sum(row["hotrod"] == 0 for row in known if row["level"] == one["level"])
+                        / one["replies"]) for one in speeds(known)],
+        "settings": [{"hotrod": hotrod, "hotrod_budget": budget, "levels": speeds(mine)}
+                     for (hotrod, budget), mine in settings],
+        "together": difference(known, levels, ()),
+        "held": difference(known, levels, ("hotrod", "hotrod_budget"))}
+
+
+def difference(replies, levels, held):
+    """How much faster the middle reply is at the hottest level than at the
+    coolest, between replies alike in what is `held`, as a share; and the range
+    19 of 20 redraws fall in. Whole runs are redrawn: replies of one run are
+    alike, so each says less than a reply of its own would."""
+    if len(levels) < 2:
+        return None
+    ends = levels[0], levels[-1]
+    cells = {}
+    for row in replies:
+        if row["level"] in ends:
+            alike = tuple(row[name] for name in held)
+            cells.setdefault(alike, ({}, {}))[ends.index(row["level"])].setdefault(
+                row["run_id"], []).append(row["decode_tok_s"])
+    cells = [pair for pair in cells.values() if min(sum(map(len, end.values())) for end in pair) >= HEAT_LEAST]
+    if not cells:
+        return None
+
+    def change(drawn):
+        total = weights = 0
+        for pair in cells:
+            cool, hot = ([speed for run in drawn for speed in end.get(run, ())] for end in pair)
+            if cool and hot:
+                weight = len(cool) * len(hot) / (len(cool) + len(hot))
+                total += weight * math.log(stats.percentile(hot, 0.5) / stats.percentile(cool, 0.5))
+                weights += weight
+        return math.exp(total / weights) - 1 if weights else None
+
+    runs = sorted({run for pair in cells for end in pair for run in end}, key=str)
+    # The same records give the same answer.
+    draw = random.Random(0)
+    drawn = sorted(one for one in (change(draw.choices(runs, k=len(runs))) for _ in range(REDRAWS)) if one is not None)
+    return {"change": change(runs), "low": stats.percentile(drawn, 0.025), "high": stats.percentile(drawn, 0.975),
+            "replies": sum(len(speeds) for pair in cells for end in pair for speeds in end.values())}
+
+
+def waits(replies, name, ends):
+    """The wait for the first token, in groups by a number of tokens."""
+    waited = sum(row["ttft_ms"] for row in replies)
+    found, start = [], 0
+    for end in ends:
+        mine = [row["ttft_ms"] for row in replies if row[name] >= start and (end is None or row[name] < end)]
+        if mine:
+            found.append({
+                "from": start, "to": end, "replies": len(mine), "p50_ms": stats.percentile(mine, 0.5),
+                "p95_ms": stats.percentile(mine, 0.95) if len(mine) >= P95_LEAST else None,
+                "p99_ms": stats.percentile(mine, 0.99) if len(mine) >= P99_LEAST else None,
+                "of_replies": len(mine) / len(replies), "of_waiting": sum(mine) / waited if waited else 0})
+        start = end
+    return found
 
 
 def limit(text):
@@ -233,6 +385,7 @@ def parse(argv):
     several.add_argument("--limit", type=limit, default=100)
     several.add_argument("--model")
     several.add_argument("--status", choices=STATUSES)
+    several.add_argument("--setup")
     several.add_argument("--before", type=cursor, help="the `next` of the page before")
     several.set_defaults(action=requests)
     single = commands.add_parser("request")
@@ -248,7 +401,10 @@ def parse(argv):
     pair.add_argument("--a", required=True, help="a setup's id")
     pair.add_argument("--b", required=True)
     pair.set_defaults(action=compare)
-    for command in (over_time, pair):
+    open_ended = commands.add_parser("explore")
+    open_ended.add_argument("--model", required=True)
+    open_ended.set_defaults(action=explore)
+    for command in (over_time, pair, open_ended):
         command.add_argument("--prompt", choices=PROMPTS)
     options = parser.parse_args(argv)
     place = options.dir or os.environ.get("TINYTITAN_TELEMETRY_RECORDS")
