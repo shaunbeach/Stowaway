@@ -71,7 +71,7 @@ settings goes on with the run. `/metrics` has the current one as `server.run_id`
 | `experts` | `exact_hits`, `hotrod_standins` and `misses` add up to all lookups, reading the prompt included; the three rates are their shares. `decode_lookups` counts those of writing alone. `reloads` are experts read again after an eviction. `prefetch_used` of `prefetch_issued` were wanted |
 | `experts.usage_entropy_bits` | how widely the router spread its choices while writing, the mean over layers: 0 when one expert is always chosen, 8 when 256 are chosen equally |
 | `experts.churn` | the share of a token's experts that the token before did not use |
-| `ssd` | `demand_read_bytes` (a step was waiting: misses and prefill staging) apart from `prefetch_read_bytes` (read ahead). The load percentiles are upper bounds within a factor of two. `load_exposed_ms`, the load time nothing else hid, needs `TINYTITAN_RUNNER_STATS=1` |
+| `ssd` | `demand_read_bytes` (a step was waiting: misses and prefill staging) apart from `prefetch_read_bytes` (read ahead). Reading a long prompt, staging also fetches experts no step then uses, so the bytes can be more than the misses account for. The `load_` figures are of cache misses only; the percentiles are upper bounds within a factor of two. `load_exposed_ms`, the load time nothing else hid, needs `TINYTITAN_RUNNER_STATS=1` |
 | `stages_ms` | where the engine's time went. The stages overlap: do not add them up |
 | `layers` | the same counts for each layer, as arrays |
 | `memory`, `host` | the process and the Mac at the end; time at each thermal pressure level, power source, Low Power Mode |
