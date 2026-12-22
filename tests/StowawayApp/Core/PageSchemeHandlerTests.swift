@@ -36,6 +36,8 @@ struct PageSchemeHandlerTests {
             == ["requests", "--limit=100", "--model=a b", "--before=17.5~id"])
         #expect(try ask("/history/compare?a=set~m~1~0.04~88&b=build~m~1a2b&prompt=long")
             == ["compare", "--a=set~m~1~0.04~88", "--b=build~m~1a2b", "--prompt=long"])
+        #expect(try ask("/history/requests?limit=100&setup=set~m~0~-~88") == ["requests", "--limit=100", "--setup=set~m~0~-~88"])
+        #expect(try ask("/history/explore?model=m&prompt=long") == ["explore", "--model=m", "--prompt=long"])
         // A value cannot become an option of its own.
         #expect(try ask("/history/request?id=--dir%3D%2Fetc") == ["request", "--id=--dir=/etc"])
     }

@@ -7,11 +7,12 @@ import Foundation
 public struct HistoryTool: Sendable {
     /// What the page may ask, and the options each question takes.
     static let questions: [String: Set<String>] = [
-        "requests": ["limit", "model", "status", "before"],
+        "requests": ["limit", "model", "status", "setup", "before"],
         "request": ["id"],
         "setups": [],
         "trends": ["model", "setup", "prompt", "days"],
         "compare": ["a", "b", "prompt"],
+        "explore": ["model", "prompt"],
     ]
     static let longestAnswer: TimeInterval = 30
 

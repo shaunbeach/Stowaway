@@ -6,6 +6,7 @@ import {
   askRequests, byDay, cachedShare, clock, duration, outcome, shortModel,
   type Filter, type RequestList, type RequestRow,
 } from './history.ts'
+import { setupName, type SetupFacts } from './trends.ts'
 
 const STATUSES: { id: Filter['status']; label: string }[] = [
   { id: '', label: 'All' }, { id: 'completed', label: 'Finished' },
@@ -13,12 +14,14 @@ const STATUSES: { id: Filter['status']; label: string }[] = [
 ]
 
 /** Every recorded request, newest first; one of them in full beside the list. */
-export function RequestsPage({ news, shown }: {
+export function RequestsPage({ news, shown, of }: {
   /** Goes up when there may be something new. */
   news: number
   shown: boolean
+  /** Only the requests of this setup, to begin with. */
+  of: SetupFacts | null
 }) {
-  const [filter, setFilter] = useState<Filter>({ model: '', status: '' })
+  const [filter, setFilter] = useState<Filter>({ model: of?.model_id ?? '', status: '', setup: of })
   const [list, setList] = useState<RequestList | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [chosen, setChosen] = useState<string | null>(null)
@@ -77,7 +80,7 @@ export function RequestsPage({ news, shown }: {
       <header className="page-head">
         <h1>Requests</h1>
         <div className="filters">
-          <select value={filter.model} onChange={(event) => choose({ model: event.target.value })} aria-label="Model">
+          <select value={filter.model} onChange={(event) => choose({ model: event.target.value, setup: null })} aria-label="Model">
             <option value="">All models</option>
             {list?.models.map(({ model_id, requests }) => (
               <option key={model_id} value={model_id}>{shortModel(model_id)} ({whole(requests)})</option>
@@ -88,6 +91,11 @@ export function RequestsPage({ news, shown }: {
               <button key={id} aria-pressed={filter.status === id} onClick={() => choose({ status: id })}>{label}</button>
             ))}
           </div>
+          {filter.setup && (
+            <button className="chosen" onClick={() => choose({ setup: null })} title="Show every setup again">
+              {setupName(filter.setup)} <span aria-hidden="true">✕</span>
+            </button>
+          )}
           {list && <span className="note">{whole(list.total)} {list.total === 1 ? 'request' : 'requests'}</span>}
         </div>
       </header>

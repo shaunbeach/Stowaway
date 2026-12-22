@@ -1,6 +1,8 @@
 // The answers of tools/stowaway_history.py, and how the Requests page words them.
 // Sizes are bytes, times milliseconds, and null means "not measured".
 
+import type { SetupFacts } from './trends.ts'
+
 type Measured = number | null
 
 export type Status = 'completed' | 'cancelled' | 'failed'
@@ -97,7 +99,7 @@ export interface RequestInFull {
   usual: { decode_tok_s: Measured; ttft_ms: Measured; replies: number } | null
 }
 
-export interface Filter { model: string; status: '' | Status }
+export interface Filter { model: string; status: '' | Status; setup: SetupFacts | null }
 
 export async function ask<Answer>(question: string, options: Record<string, string>, signal: AbortSignal): Promise<Answer> {
   const response = await fetch(`/history/${question}?${new URLSearchParams(options)}`, { signal })
@@ -106,9 +108,9 @@ export async function ask<Answer>(question: string, options: Record<string, stri
   return answer
 }
 
-export const askRequests = ({ model, status }: Filter, before: string | null, signal: AbortSignal) =>
+export const askRequests = ({ model, status, setup }: Filter, before: string | null, signal: AbortSignal) =>
   ask<RequestList>('requests', {
-    limit: '100', ...(model && { model }), ...(status && { status }), ...(before && { before }),
+    limit: '100', ...(model && { model }), ...(status && { status }), ...(setup && { setup: setup.id }), ...(before && { before }),
   }, signal)
 
 export const askRequest = (id: string, signal: AbortSignal) => ask<RequestInFull>('request', { id }, signal)

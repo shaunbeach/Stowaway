@@ -59,7 +59,16 @@ export interface Measure {
   /** False where the difference may be chance; null with too few replies to say. */
   clear: boolean | null
 }
-export interface Comparison { a: Side; b: Side; measures: Measure[]; settings: { setting: string; A: string; B: string }[] }
+/** The days both sides ran, and the share of each side's replies from them. */
+export interface Together { days: number; a: number; b: number }
+export interface Comparison {
+  a: Side
+  b: Side
+  /** Null where a side has no replies. */
+  together: Together | null
+  measures: Measure[]
+  settings: { setting: string; A: string; B: string }[]
+}
 
 export type PromptSize = '' | 'short' | 'medium' | 'long'
 export const PROMPT_SIZES: { id: PromptSize; label: string }[] = [
@@ -78,8 +87,11 @@ export const askTrends = (chosen: { model: string; setup: string; prompt: Prompt
 export const askComparison = (a: string, b: string, prompt: PromptSize, signal: AbortSignal) =>
   ask<Comparison>('compare', { a, b, ...(prompt && { prompt }) }, signal)
 
+/** What a setup's name is made of. */
+export type SetupFacts = Pick<Setup, 'id' | 'model_id' | 'hotrod' | 'hotrod_budget' | 'expert_slots' | 'git_sha'> & { kind?: Setup['kind'] }
+
 /** What sets a setup apart from the model's others. */
-export function setupName(setup: Setup): string {
+export function setupName(setup: SetupFacts): string {
   if (setup.kind === 'build') return `Build ${(setup.git_sha ?? '').slice(0, 8)}`
   const { hotrod, hotrod_budget: budget, expert_slots: slots } = setup
   const known = [
@@ -141,15 +153,30 @@ const signed = (value: number, places = 1) => {
   return Number(text) === 0 ? text : `${value < 0 ? '−' : '+'}${text}`
 }
 
+/** Under half of a side's replies come from days the other side ran too. */
+export const mostlyApart = (share: number) => share < 0.5
+
+/** Why a difference may not be the settings' doing: the sides ran on other days. */
+export function daysApart(together: Together | null): string | null {
+  if (!together || !(mostlyApart(together.a) || mostlyApart(together.b))) return null
+  const { days, a, b } = together
+  const met = days === 0 ? 'A and B never ran on the same day.'
+    : `A and B ran on the same day only ${days === 1 ? 'once' : `${days} times`}: ${
+      a <= b ? `${Math.round(a * 100)}% of A's` : `${Math.round(b * 100)}% of B's`} replies are from ${days === 1 ? 'that day' : 'those days'}.`
+  return `${met} Stowaway itself, or what was asked, may have made the difference. To be sure, run both on one day.`
+}
+
 /** The one sentence at the top of a comparison. */
-export function headline(measures: Measure[], a: Side, b: Side): string {
+export function headline(measures: Measure[], a: Side, b: Side, together: Together | null = null): string {
   if (a.replies === 0 || b.replies === 0) return 'One side has no replies with prompts of this size.'
   const speed = measures.find(({ name }) => name === 'decode_tok_s')
   if (!speed?.a || !speed.b) return 'Writing speed was not measured on both sides.'
   if (speed.clear === null) return 'Too few replies on one side to tell a difference from chance.'
   const change = Math.round((speed.b / speed.a - 1) * 100)
   if (!speed.clear || change === 0) return 'B writes about as fast as A.'
-  return `B writes ${Math.abs(change)}% ${change > 0 ? 'faster' : 'slower'} than A.`
+  const found = `${Math.abs(change)}% ${change > 0 ? 'faster' : 'slower'} than A`
+  // What was seen on other days is no statement about the setups.
+  return together?.days === 0 ? `B wrote ${found}, on other days.` : `B writes ${found}.`
 }
 
 /** Prompts of other sizes change speed by themselves. */

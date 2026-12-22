@@ -31,3 +31,22 @@ export function scale(low: number, high: number, leastSpan: number, fromZero: bo
   to = from + 2 * step
   return [from, to]
 }
+
+/** The same heights, moved as little as it takes to be `gap` apart. */
+export function spreadOut(heights: number[], gap: number): number[] {
+  const order = heights.map((_, i) => i).sort((a, b) => heights[a]! - heights[b]!)
+  const moved = [...heights]
+  // Neighbours that touch move as one, about the middle of where they belong.
+  const groups: { of: number[]; middle: number }[] = []
+  for (const i of order) {
+    let next = { of: [i], middle: heights[i]! }
+    for (let last = groups.at(-1); last && next.middle - last.middle < ((last.of.length + next.of.length) / 2) * gap; last = groups.at(-1)) {
+      const of = [...last.of, ...next.of]
+      next = { of, middle: of.reduce((sum, one) => sum + heights[one]!, 0) / of.length }
+      groups.pop()
+    }
+    groups.push(next)
+  }
+  for (const { of, middle } of groups) of.forEach((i, nth) => { moved[i] = middle + (nth - (of.length - 1) / 2) * gap })
+  return moved
+}

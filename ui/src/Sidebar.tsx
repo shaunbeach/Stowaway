@@ -4,7 +4,7 @@ import { applyTheme, savedTheme, THEMES, type Theme } from './theme.ts'
 import { telemetryURL, type Feed } from './telemetry.ts'
 import type { Connection } from './useTelemetry.ts'
 
-export type PageName = 'live' | 'layers' | 'requests' | 'trends' | 'compare'
+export type PageName = 'live' | 'layers' | 'requests' | 'trends' | 'compare' | 'explore'
 
 const icon = (path: ReactNode) => (
   <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"
@@ -23,6 +23,7 @@ const ENTRIES: Record<PageName, { label: string; icon: ReactNode }> = {
   },
   trends: { label: 'Trends', icon: icon(<><path d="M3 3.5v13h14" /><path d="m6 12.5 3.2-3.6 2.6 2.2L16.5 6" /></>) },
   compare: { label: 'Compare', icon: icon(<path d="M4.5 16.5v-6M8 16.5V7M12 16.5v-4M15.5 16.5v-13" />) },
+  explore: { label: 'Explore', icon: icon(<><circle cx="10" cy="10" r="7" /><path d="m13 7-1.8 4.2L7 13l1.8-4.2z" /></>) },
 }
 
 const CONNECTION = {

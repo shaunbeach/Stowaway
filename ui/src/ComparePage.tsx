@@ -4,7 +4,7 @@ import { ReadingHistory } from './NoServer.tsx'
 import { fixed, whole } from './format.ts'
 import { shortModel } from './history.ts'
 import {
-  askComparison, askSetups, dates, firstPair, headline, MEASURES, modelsOf, promptsDiffer, PROMPT_SIZES, settingName,
+  askComparison, askSetups, dates, daysApart, firstPair, headline, MEASURES, modelsOf, promptsDiffer, PROMPT_SIZES, settingName,
   settingText, setupName, setupTitle, verdict, type Comparison, type PromptSize, type Setup, type Side,
 } from './trends.ts'
 import { useAnswer } from './useAnswer.ts'
@@ -69,14 +69,16 @@ function Choice({ side, setups, value, onChoose }: {
 }
 
 function Result({ answer, a, b }: { answer: Comparison; a: Setup; b: Setup }) {
-  const { measures, settings } = answer
+  const { measures, settings, together } = answer
+  const apart = daysApart(together)
   // The table and the chart hold what was asked for; the rest of the reader's
   // measures are for programs.
   const shown = Object.keys(MEASURES).flatMap((name) => measures.find((measure) => measure.name === name) ?? [])
   return (
     <div className="readings">
+      {apart && <p className="notice" role="note"><span aria-hidden="true">▲</span> {apart}</p>}
       <section className="card">
-        <p className="figure headline">{headline(measures, answer.a, answer.b)}</p>
+        <p className="figure headline">{headline(measures, answer.a, answer.b, together)}</p>
         {promptsDiffer(measures) && (
           <p className="note caution"><span aria-hidden="true">▲</span> The prompts differ in size, which alone changes speed. Choose one size above for a fairer comparison.</p>
         )}

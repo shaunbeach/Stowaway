@@ -17,19 +17,27 @@ drag it to the Dock to keep it there. It needs no Node.js and no browser.
 | **Requests** (⌘3) | Every recorded request, newest first, by model and outcome. The chosen one in full: where its time went, how it compares with earlier replies like it, gaps between tokens, each layer, SSD reads, heat and temperature, and how the server was set up |
 | **Trends** (⌘4) | One model day by day: writing and reading speed, the wait for the first token, where the experts were, how hot the GPU got. Above them, whether anything got slower in the last week |
 | **Compare** (⌘5) | Two setups side by side, over every reply recorded with them: a model with its HotRod budget and slot count, or a build of Stowaway |
+| **Explore** (⌘6) | What a model's speed depends on: what each HotRod budget gains and how many stand-ins it uses, whether heat slows the writing, and what makes the first token late. Click a setup to see its requests |
 
-- **Requests**, **Trends** and **Compare** work with no model running. They read the
+- **Requests**, **Trends**, **Compare** and **Explore** work with no model running. They read the
   [telemetry records](../reference/telemetry-records.md) that every server writes,
   and changes none. What was not measured is left out: requests brought in from an
   old log have no token gaps and no figures for each layer.
 - **Usual** speed is the middle of up to 200 earlier replies of the same model and
   HotRod budget whose prompt was between half and twice as long.
-- **Trends** and **Compare** count finished replies of at least 32 tokens, and show the
+- **Trends**, **Compare** and **Explore** count finished replies of at least 32 tokens, and show the
   middle one, which a few odd replies do not move. A day needs three of them and a
   setup ten. Prompt length changes speed by itself, so both can be held to one size.
 - **Compare** says "may be chance" where the two differ by less than twice what
   chance alone would make them. It compares daily use, not a controlled test: for
-  that, see [Measuring](../../AGENTS.md#measuring).
+  that, see [Measuring](../../AGENTS.md#measuring). It warns where fewer than half of a
+  side's replies are from days the other side ran too: Stowaway itself may have
+  changed in between.
+- **Explore** draws such a setup hollow, measured against HotRod off. Its heat chart can
+  **hold HotRod constant**: a Mac runs hotter with HotRod, so all replies together show
+  HotRod's speed as if it were the heat's. A point there needs 30 replies. "Likely
+  between" is the range that 19 of 20 redraws of the recorded server runs fall in.
+  The waits count every finished reply, however short.
 - **Temperatures and power** need [macmon](https://github.com/vladkens/macmon)
   (`brew install macmon`), which reads the sensors without a password. Without it
   they are left out; the heat level is macOS's own and is always there.

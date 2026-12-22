@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { ComparePage } from './ComparePage.tsx'
+import { ExplorePage } from './ExplorePage.tsx'
 import { LayersPage } from './LayersPage.tsx'
 import { LivePage } from './LivePage.tsx'
 import { RequestsPage } from './RequestsPage.tsx'
 import { TrendsPage } from './TrendsPage.tsx'
 import { Sidebar, type PageName } from './Sidebar.tsx'
 import { DEFAULT_SERVER, hasHistory, inApp } from './place.ts'
+import type { SetupFacts } from './trends.ts'
 import { telemetryURL } from './telemetry.ts'
 import { useTelemetry } from './useTelemetry.ts'
 
 const SERVER_KEY = 'stowaway.server'
 const PAGE_KEY = 'stowaway.page'
-const PAGES: PageName[] = hasHistory ? ['live', 'layers', 'requests', 'trends', 'compare'] : ['live', 'layers']
+/** The pages of live readings. The others show records, which need no server. */
+const LIVE_PAGES: PageName[] = ['live', 'layers']
+const PAGES: PageName[] = hasHistory ? [...LIVE_PAGES, 'requests', 'trends', 'compare', 'explore'] : LIVE_PAGES
 
 const known = (name: string | null) => PAGES.find((page) => page === name) ?? 'live'
 
@@ -25,6 +29,9 @@ export function App() {
   const running = feed.reply?.running ?? false
   const [replies, setReplies] = useState(0)
   useEffect(() => { if (!running) setReplies((count) => count + 1) }, [running])
+
+  // Each time Explore sends someone to a setup's requests, that page starts afresh.
+  const [sent, setSent] = useState<{ to: SetupFacts | null; times: number }>({ to: null, times: 0 })
 
   const show = (name: PageName) => {
     localStorage.setItem(PAGE_KEY, name)
@@ -49,7 +56,7 @@ export function App() {
     <div className="shell">
       <Sidebar pages={PAGES} page={page} onShow={show} feed={feed} connection={connection}
         server={server} onServerChange={changeServer} />
-      <main className={connection === 'connected' ? undefined : 'stale'}>
+      <main className={connection === 'connected' || !LIVE_PAGES.includes(page) ? undefined : 'stale'}>
         <div className="page" hidden={page !== 'live'}>
           <LivePage shown={page === 'live'} streamURL={streamURL} feed={feed} connection={connection} writing={writing}
             recording={{ start: startRecording, stop: stopRecording, discard: discardRecording }} onReset={reset}
@@ -61,7 +68,7 @@ export function App() {
         </div>
         {hasHistory && (
           <div className="page" hidden={page !== 'requests'}>
-            <RequestsPage news={replies} shown={page === 'requests'} />
+            <RequestsPage key={sent.times} of={sent.to} news={replies} shown={page === 'requests'} />
           </div>
         )}
         {hasHistory && (
@@ -69,6 +76,12 @@ export function App() {
         )}
         {hasHistory && (
           <div className="page" hidden={page !== 'compare'}><ComparePage news={replies} shown={page === 'compare'} /></div>
+        )}
+        {hasHistory && (
+          <div className="page" hidden={page !== 'explore'}>
+            <ExplorePage news={replies} shown={page === 'explore'}
+              onSetup={(to) => { setSent(({ times }) => ({ to, times: times + 1 })); show('requests') }} />
+          </div>
         )}
       </main>
     </div>
