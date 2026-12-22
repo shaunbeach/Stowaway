@@ -76,7 +76,7 @@ export function valueText(layer: Layer, metric: Metric): string {
 
 /** One hue, dark to light: more is brighter. Level 0 is "nothing". */
 export const LEVELS = 6
-const HIT_RATE_STEPS = [0.5, 0.8, 0.9, 0.95, 0.98]
+const HIT_RATE_STEPS = [0.5, 0.6, 0.7, 0.8, 0.9]
 const SLOT_STEPS = [0.5, 0.7, 0.8, 0.9, 1]
 
 const step = (value: number, steps: number[]) =>
@@ -114,7 +114,7 @@ export function highestCount(ticks: TelemetryTick[], reply: Reply | null, metric
   return ticks.filter((tick) => tick.state === state).reduce((most, tick) => Math.max(most, ...tick.layers[metric]), 0)
 }
 
-const RATE_LABELS = ['<50%', '50', '80', '90', '95', '98%+']
+const RATE_LABELS = ['<50%', '50', '60', '70', '80', '90%+']
 const SLOT_LABELS = ['<50%', '50', '70', '80', '90', 'all']
 
 /** The legend: each level in use, and what it stands for. */

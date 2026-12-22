@@ -65,7 +65,7 @@ test('the map is live during a reply and shows all of it afterwards', () => {
   const live = layersOf(init('a', 3), now, reply(true, [[0, 0], [90, 4], [0, 7]], 0))
   assert.deepEqual(live.map((l) => l.exactHitRate), [null, 0.75, 0])
   assert.deepEqual(live.map((l) => [l.misses, l.slots]), [[0, 96], [2, 90], [7, 96]])
-  assert.deepEqual(live.map((l) => level(l, 'exact_hit_rate', 0)), [0, 2, 1])
+  assert.deepEqual(live.map((l) => level(l, 'exact_hit_rate', 0)), [0, 4, 1])
   assert.deepEqual(live.map((l) => level(l, 'active_slots', 0)), [6, 5, 6])
 
   // A reading without lookups keeps the reply's own rate.
