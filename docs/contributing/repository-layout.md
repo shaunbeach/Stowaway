@@ -11,7 +11,7 @@ has to follow.
 | `tests/` | Test targets, mirroring `sources/` path for path | yes |
 | `docs/` | `guides/`, `reference/`, `contributing/` and `studies/` ([index](../README.md)) | yes |
 | `tools/` | Build, install, verification and conversion drivers (`*.sh`, `*.py`) | yes |
-| `ui/` | The web dashboard (React, TypeScript, Vite). `ui/dist` and `ui/node_modules` are generated and ignored | yes |
+| `ui/` | The screens of the dashboard and the app (React, TypeScript, Vite). `ui/dist` is generated and committed, so that a clone needs no Node; CI checks that it is current. `ui/node_modules` is ignored | yes |
 | `benchmark/` | The golden outputs, and measurement scripts by subject ([index](../../benchmark/README.md)) | yes |
 | `.build/`, `models/` | SwiftPM's build directory, and models installed into the checkout | **no** — ignored, and never a source of truth |
 
@@ -33,6 +33,9 @@ directory is the name of the target:
   installer and the command line. Each has its entry point in `Command/` and the
   rest as a library the tests import (in `Core/`, except the CLI's).
   `Package.swift` declares two targets for each.
+- **`StowawayApp`** — the window: `Command/` is the window and its menus, `Core/`
+  hands it the page and the recorded history. It depends on nothing of the
+  engine. **`StowawayPage`** reads the built page's files, for the app and the server.
 - **`TinyTitanMemoryTool`, `ContinuityDemo`** — small executables that inspect
   agent memory and the continuity engine's journals.
 - **`TinyTitanFormat`, `TinyTitanMemory`, `ContinuityCore`** — the `.gturbo` and

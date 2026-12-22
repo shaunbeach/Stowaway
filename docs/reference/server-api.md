@@ -418,29 +418,28 @@ stores), and `moe` for the rest.
 
 ## Web dashboard
 
-`ui/` is a page that shows the telemetry stream: speed and context, memory
-against the GPU's wired limit, swap, every layer's hit rate, SSD misses, HotRod
-stand-ins and slots, and the last 60 readings. Build it once, with Node
-(tested with 26), and the server offers it at `/`:
+The server shows its telemetry stream as a page at `/`: **Live** has speed and
+context, memory against the GPU's wired limit, swap and the last 60 readings;
+**Layers** has every layer's hit rate, SSD misses, HotRod stand-ins and slots.
+[The Stowaway app](../guides/app.md) shows the same page in a window of its own.
 
 ```bash
-cd ui && npm install && npm run build
 open http://127.0.0.1:8081/          # a running `stowaway`
 ```
 
 - The server reads `ui/dist` from the checkout it was built in. The launcher
   passes the folder to the installed server as `TINYTITAN_UI_DIR`, which can
-  also name another one. Without a built page `/` is a 404, as before.
+  also name another one. Without a built page `/` is a 404.
 - It is served after every API route, and never under `/v1/`.
-- The address field in the header points the page at another Stowaway. It is
-  kept in the browser; empty means the server the page came from.
+- The server's name at the bottom left opens a field that points the page at
+  another Stowaway. The address is kept in the browser; empty means the server the page came from.
 - The two speeds and the layer map are live during a reply. After it the speeds
   are its averages, and the map shows the whole reply:
   each layer's average hit rate, its total misses and stand-ins, and its fewest
   slots. That stays, also once the model is unloaded, until the next request or
   a reset. A client's tool loop sends a request per step, so the map is then of
-  the last step (steps with no idle reading between them count as one). "Each
-  layer over the last reply" has the same figures as a table.
+  the last step (steps with no idle reading between them count as one). The table
+  below the map has the same figures.
 - **Reset** clears what the page shows of the past: the graphs, the layer map, the
   averages, the context of the last request, and the swap and SSD totals, which
   then count from the reset. It also clears the prompt box, and stops a reply to
@@ -460,8 +459,10 @@ open http://127.0.0.1:8081/          # a running `stowaway`
   server has no authentication, and a proxy for the page would expose the whole
   API with it.
 
-To work on the page, `npm run dev` in `ui/` reloads it as it changes and passes
-`/v1` to port 8081, or to `STOWAWAY_URL`. `npm test` runs its unit tests.
+To work on the page (with Node; tested with 26), run `npm ci` in `ui/`. `npm run dev`
+reloads it as it changes, passes `/v1` to port 8081 or to `STOWAWAY_URL`, and
+answers the app's questions about past requests. `npm test` runs its unit tests.
+`npm run build` writes `ui/dist`, which is committed with the change.
 
 ## Differences from TinyTitan's server
 

@@ -102,8 +102,8 @@ while a model installs. Converting a model from its original weights also needs
 Python 3.10 or newer; macOS's own is 3.9. GGUF files install without it.
 
 ```bash
-# Build and install; this also creates the `stowaway` command in ~/.local/bin
-# (add that folder to your PATH if the command is not found)
+# Build and install; this also creates the `stowaway` and `stowaway-app` commands
+# in ~/.local/bin (add that folder to your PATH if the command is not found)
 git clone https://github.com/shaunbeach/Stowaway.git ~/Documents/Stowaway
 cd ~/Documents/Stowaway && tools/install_optimized.sh
 
@@ -119,6 +119,7 @@ Then, from another terminal:
 
 ```bash
 curl -s localhost:8081/v1/models        # the ids to use as "model"
+stowaway-app                            # a window to watch it work
 ```
 
 [QUICKSTART.md](QUICKSTART.md) is the full walkthrough, including connecting a
@@ -160,7 +161,7 @@ stowaway --help                     # every option
 | **Features** | Streaming, tool calls, schema-enforced JSON output, images, reasoning levels and a thinking budget |
 | **Prompt cache** | Conversations resume from RAM or SSD instead of being read again |
 | **Memory** | `--ram` sets a target for the whole process; the model unloads after five idle minutes |
-| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, a [web dashboard](docs/reference/server-api.md#web-dashboard) for them, llama.cpp-style `timings` on Chat Completions, and [records](docs/reference/telemetry-records.md) of past runs and requests (never their text) that `stowaway-stats` answers questions about |
+| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, [an app](docs/guides/app.md) that shows them and every past request, the live part as a [web dashboard](docs/reference/server-api.md#web-dashboard), llama.cpp-style `timings` on Chat Completions, and [records](docs/reference/telemetry-records.md) of past runs and requests (never their text) that `stowaway-stats` answers questions about |
 
 The server listens on `127.0.0.1` only and has no authentication. Do not expose
 it to a network.
@@ -227,7 +228,7 @@ runs four greedy prompts on a real model and compares the output byte for byte.
 | `sources/` | Engine, Metal kernels, installer, CLI and server |
 | `tests/` | Tests, mirroring `sources/`; `tests/tools/` covers `tools/` |
 | `tools/` | Install, conversion, model management and verification scripts |
-| `ui/` | The web dashboard |
+| `ui/` | The screens of the app and the web dashboard |
 | `benchmark/` | Golden outputs and measurement scripts ([index](benchmark/README.md)) |
 | `docs/` | Guides, reference and studies ([index](docs/README.md)) |
 

@@ -90,9 +90,11 @@ keep greedy output bit-identical.
 
 **Scope: an LLM engine and its local server, and nothing else.** The supported
 way to use a model is the loopback server with a client the user already has
-(Zed, Codex, Claude Code, `curl`). The one page the server has is the dashboard
-in `ui/`, which shows its readings and has a prompt box to test with. Do not add
-a desktop app or turn the dashboard into a chat client.
+(Zed, Codex, Claude Code, `curl`). `ui/` is the one set of screens: the server
+offers it at `/` as a dashboard, with a prompt box to test with, and
+`Stowaway.app` (`sources/StowawayApp`) shows it in a window with the recorded
+history. The app watches; it sends a model nothing. Do not add another app, or
+turn either into a chat client.
 
 ## Layout and commands
 
@@ -104,8 +106,8 @@ and `sources/TinyTitanServer/` hold the installer, CLI and loopback server.
 memory, `sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the
 benchmark driver and the validation/reference target. `tests/` mirrors
 `sources/` path for path and never loads a model; `tests/tools/` covers `tools/`.
-`ui/` is the dashboard (`npm ci && npm run build` there; the server serves
-`ui/dist`). `docs/contributing/repository-layout.md` has the conventions.
+`ui/` holds the screens (`npm ci && npm run build` there). **`ui/dist` is
+committed**, so that a clone needs no Node: commit it with every change to `ui/`. `docs/contributing/repository-layout.md` has the conventions.
 
 `docs/` has four folders: `guides/` (how to use it), `reference/` (how it
 behaves), `contributing/` (how to change it) and `studies/` (what was measured).
@@ -116,7 +118,7 @@ tree. Losing code goes to a branch tagged `archive/<name>`, not into `main`.
 
 ```bash
 swift build -c release                     # build everything
-tools/install_optimized.sh                 # build + install all four programs into ~/.tinytitan/bin
+tools/install_optimized.sh                 # build + install the programs and the app into ~/.tinytitan/bin
 .build/release/TinyTitanCLI --model ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \
   --prompt "The capital of France is" --max-new 64
 ```
