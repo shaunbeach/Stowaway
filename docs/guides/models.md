@@ -217,6 +217,33 @@ python3 tools/prepare_lfm2.py --source <LFM2.5-24B-A2B-MLX-bf16> --out <snapshot
 It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
 8B-A1B.
 
+## Three models side by side
+
+Each from the internal SSD and measured the same
+way: the server, the same 1,800-token document (cache warm) and short code
+prompt, 256 tokens, two interleaved rounds with cool-downs. Loss is measured
+against each model's own 8-bit reference, but not by one method (footnotes),
+so compare it within a model, not across them.
+
+| Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
+|---|---|---:|---:|---:|
+| Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 80 | 0.0069¹ | 12.0–12.2 tok/s | 5.7–5.9 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.04 | 11.2 GB, 88 | 0.0133¹ | 17.5 tok/s | 15.2 tok/s |
+| Inkling 2 Mini NVFP4, HotRod 1 | 11 GB, 64 | 0.0093² | 13.3 tok/s | 11.0 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 10.5 GB, 48 | 0.063³ | 13.9–14.5 tok/s | 13.0–13.9 tok/s |
+
+¹ Against Unsloth's Q8_0 (llama.cpp's logits), 4 × 4,096 tokens of C and
+Python, December 2026. ² Against llama.cpp's UD-Q4_K_XL of the same release
+(Inkling ships no 8-bit model), the same kind of code text, 6 December 2026.
+³ Against Unsloth's Q8_0 imported here, inside a chat turn, 2 × 1,024 code
+positions, 20 December 2026; noisy (± about 0.01). At 11.2 GB, Gemma pushes
+0.35–0.6 GB of other apps into swap the first time it reads a 32,000-token
+prompt; at 10.5 GB nothing swaps.
+[All Gemma 4 measurements](../studies/gemma4.md) ·
+[Inkling 2 Mini](../studies/inkling-2-mini.md)
+
 ## In the tree, not supported
 
 Flint 40B-A2.5B and Maxwell-V1-Flash have converters and engine code, but no

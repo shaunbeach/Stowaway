@@ -1,27 +1,101 @@
 # Stowaway
 
-**Run 35B mixture-of-experts models on a 16 GB Mac.**
+**A self-profiling local AI inference lab for Apple Silicon.**
 
-Stowaway is a Swift and Metal inference engine for Apple Silicon that runs
-language models larger than the machine's memory. The weights every token needs
-stay in RAM; the rest, the routed experts, are streamed from the SSD as the
-model asks for them. It includes a local server that speaks the OpenAI and
-Anthropic APIs, so Claude Code, Codex, Zed, OpenCode, Qwen Code and `curl` work
-with it as they are.
+Run a 35B mixture-of-experts model on a 16 GB Mac, see where every token's time
+goes, and then ask that same model why it was slow.
 
-On a fanless 16 GB MacBook Air M4, Qwen4 35B-A3B (a 32 GB install) writes
-15–17 tokens a second within an 11.2 GB memory target, using the optional
-[HotRod](#performance) mode.
+- **Models larger than memory.** Stowaway keeps the weights every token needs in
+  RAM and streams the rest, the routed experts, from the SSD. On a fanless 16 GB
+  MacBook Air M4, Qwen4 35B-A3B (a 32 GB install) writes 15–17 tokens a second
+  within an 11.2 GB memory target, using the optional [HotRod](#performance) mode.
+- **A native window on it.** `Stowaway.app` shows speed, memory, SSD reads, heat and
+  every layer's expert cache while the model works, and its whole history after. The
+  installer builds it with the rest; it needs no Node.js.
+- **One telemetry pipeline.** Every run and request leaves a record of its settings,
+  timings and counters on your Mac, and never its text. The app, the command line
+  and your own scripts all read it.
+- **Answers a model can use.** `stowaway-stats` turns those records into short tables
+  sized for a local model's context: profile the model you just ran, then have it
+  look for its own bottlenecks.
+
+It serves the OpenAI and Anthropic APIs on `127.0.0.1`, so Claude Code, Codex, Zed,
+OpenCode, Qwen Code and `curl` work with it as they are.
+
+![The Live tab of Stowaway.app: writing speed, SSD reads, memory, context and where the experts came from](docs/images/app-live.png)
+
+*The Live tab. The model's figures here are from the built-in simulated run
+(`--mock-telemetry`), not a measurement.*
 
 Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10
 by André Borchert. [What Stowaway adds](#what-stowaway-adds) separates the work
 done here from what it inherits.
 
+## Quick start
+
+You need an Apple Silicon Mac with macOS 26, Apple's command-line tools with
+Swift 6.3 or newer (`xcode-select --install`), and about 50 GB of free disk space
+while a model installs. Converting a model from its original weights also needs
+Python 3.10 or newer; macOS's own is 3.9. GGUF files install without it.
+
+```bash
+git clone https://github.com/shaunbeach/Stowaway.git
+cd Stowaway && tools/install_optimized.sh
+
+# Add a model (about 70 GB downloaded, 20 GB kept).
+# Name it ornith-1.5-35b-a3b when asked, so it gets its tuned settings.
+stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
+
+# Start the server on http://127.0.0.1:8081
+stowaway --ram 10 --thinking on
+```
+
+The installer builds everything and creates three commands in `~/.local/bin` (it
+says so if that folder is not on your `PATH`):
+
+| Command | What it does |
+|---|---|
+| `stowaway` | starts the server, alone or with a coding client |
+| `stowaway-app` | opens the window |
+| `stowaway-stats` | answers questions about past runs |
+
+[QUICKSTART.md](QUICKSTART.md) is the full walkthrough, including connecting a
+client and troubleshooting.
+
+## Profile it, then ask it why
+
+Use the model as you normally would, then look at what it did:
+
+```bash
+stowaway-app                      # live, layer by layer, and the history
+stowaway-stats recent             # the last requests: speed, waits, cache misses
+stowaway-stats regressions        # what got slower in the last week
+stowaway-stats hotrod-summary     # speed against approximation, for each budget
+```
+
+Or let the model do the looking. Start it with a client that can run commands:
+
+```bash
+stowaway --client claude --mode full
+```
+
+and ask:
+
+> Run `stowaway-stats schema`, then use `stowaway-stats` to find what limited the
+> speed of my last 20 replies: SSD misses, prompt re-reading, heat, or memory
+> pressure. Quote the figures you used, and suggest one setting to try.
+
+`stowaway-stats` only reads. An answer is never longer than about 5,000 tokens, and
+it holds no prompt or reply text. The figures are measured; the diagnosis is the
+model's opinion, so ask for the numbers behind it.
+[Profiling a model](docs/guides/profiling.md) has the questions worth asking and
+what to change for each answer.
+
 ## How it works
 
 A mixture-of-experts model holds many small networks ("experts", often 128 or
-256) in each layer and uses only a few of them for each token. Stowaway keeps a cache of
-experts in memory and reads the missing ones from disk:
+256) in each layer and uses only a few of them for each token. Stowaway keeps a
+cache of experts in memory and reads the missing ones from disk:
 
 ```mermaid
 flowchart LR
@@ -37,6 +111,14 @@ flowchart LR
 Most of the engineering is in keeping the GPU busy despite that: predicting
 which experts come next, overlapping reads with computation, and Metal kernels
 written for each weight format.
+
+The engine counts each of those steps for every layer. The live readings and the
+records on disk come from the same counters, so the app and `stowaway-stats` are
+looking at one set of figures.
+
+[How the telemetry fits together](docs/reference/telemetry-pipeline.md) ·
+[Every recorded field](docs/reference/telemetry-records.md) ·
+[The app](docs/guides/app.md)
 
 ## Performance
 
@@ -69,61 +151,8 @@ document speeds are with a warm cache.
 [How HotRod works](docs/guides/hotrod.md) ·
 [All Qwen4 measurements](docs/studies/qwen4.md)
 
-**Three models side by side**, each from the internal SSD and measured the same
-way: the server, the same 1,800-token document (cache warm) and short code
-prompt, 256 tokens, two interleaved rounds with cool-downs. Loss is measured
-against each model's own 8-bit reference, but not by one method (footnotes),
-so compare it within a model, not across them.
-
-| Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
-|---|---|---:|---:|---:|
-| Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 80 | 0.0069¹ | 12.0–12.2 tok/s | 5.7–5.9 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.04 | 11.2 GB, 88 | 0.0133¹ | 17.5 tok/s | 15.2 tok/s |
-| Inkling 2 Mini NVFP4, HotRod 1 | 11 GB, 64 | 0.0093² | 13.3 tok/s | 11.0 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 10.5 GB, 48 | 0.063³ | 13.9–14.5 tok/s | 13.0–13.9 tok/s |
-
-¹ Against Unsloth's Q8_0 (llama.cpp's logits), 4 × 4,096 tokens of C and
-Python, December 2026. ² Against llama.cpp's UD-Q4_K_XL of the same release
-(Inkling ships no 8-bit model), the same kind of code text, 6 December 2026.
-³ Against Unsloth's Q8_0 imported here, inside a chat turn, 2 × 1,024 code
-positions, 20 December 2026; noisy (± about 0.01). At 11.2 GB, Gemma pushes
-0.35–0.6 GB of other apps into swap the first time it reads a 32,000-token
-prompt; at 10.5 GB nothing swaps.
-[All Gemma 4 measurements](docs/studies/gemma4.md) ·
-[Inkling 2 Mini](docs/studies/inkling-2-mini.md)
-
-## Quick start
-
-You need an Apple Silicon Mac with macOS 26, Apple's command-line tools with
-Swift 6.3 or newer (`xcode-select --install`), and about 50 GB of free disk space
-while a model installs. Converting a model from its original weights also needs
-Python 3.10 or newer; macOS's own is 3.9. GGUF files install without it.
-
-```bash
-# Build and install; this also creates the `stowaway` and `stowaway-app` commands
-# in ~/.local/bin (add that folder to your PATH if the command is not found)
-git clone https://github.com/shaunbeach/Stowaway.git ~/Documents/Stowaway
-cd ~/Documents/Stowaway && tools/install_optimized.sh
-
-# Add a model (about 70 GB downloaded, 20 GB kept).
-# Name it ornith-1.5-35b-a3b when asked, so it gets its tuned settings.
-stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
-
-# Start the server on http://127.0.0.1:8081
-stowaway --ram 10 --thinking on
-```
-
-Then, from another terminal:
-
-```bash
-curl -s localhost:8081/v1/models        # the ids to use as "model"
-stowaway-app                            # a window to watch it work
-```
-
-[QUICKSTART.md](QUICKSTART.md) is the full walkthrough, including connecting a
-client and troubleshooting.
+[Three models side by side](docs/guides/models.md#three-models-side-by-side) compares
+Qwen4, Inkling 2 Mini and Gemma 4 on the same work.
 
 ## Supported models
 
@@ -161,7 +190,7 @@ stowaway --help                     # every option
 | **Features** | Streaming, tool calls, schema-enforced JSON output, images, reasoning levels and a thinking budget |
 | **Prompt cache** | Conversations resume from RAM or SSD instead of being read again |
 | **Memory** | `--ram` sets a target for the whole process; the model unloads after five idle minutes |
-| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, [an app](docs/guides/app.md) that shows them, every past request, trends and comparisons, the live part as a [web dashboard](docs/reference/server-api.md#web-dashboard), llama.cpp-style `timings` on Chat Completions, and [records](docs/reference/telemetry-records.md) of past runs and requests (never their text) that `stowaway-stats` answers questions about |
+| **Monitoring** | [The app](docs/guides/app.md), `stowaway-stats`, `GET /metrics`, live readings on `GET /v1/telemetry`, llama.cpp-style `timings` on Chat Completions, and the app's live part as a page at `http://127.0.0.1:8081/` |
 
 The server listens on `127.0.0.1` only and has no authentication. Do not expose
 it to a network.
@@ -191,6 +220,8 @@ the server. Built on top of it here:
 - **Fuller memory accounting.** TinyTitan's `--ram` target now also counts the
   K/V cache, the prompt cache and the vision encoder, and each model has its own
   minimum instead of a fixed 4 GB.
+- **Telemetry and the app.** Per-layer counters, a record of every run and request,
+  `Stowaway.app` and `stowaway-stats`.
 - **Quality tooling.** KL-divergence scoring against llama.cpp, and a calibrated
   4-bit Qwen 3.6 four times closer to the original than the standard 4-bit
   build ([study](docs/studies/qwen36-4bit-quality.md)).
@@ -210,32 +241,22 @@ tests/run_python.sh           # the scripts' and converters' tests
 tools/lint.sh                 # the gates CI enforces beyond the compiler
 ```
 
-With only the command-line tools installed (no Xcode), `swift test` also needs
-the path to the testing plugin:
-
-```bash
-swift test --no-parallel -Xswiftc -plugin-path \
-  -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
-```
-
-CI requires a warning-free release build, the lint gates, the Swift and Python
-suites, valid documentation links and a ThreadSanitizer run. Engine changes must
-also pass the golden check (`tools/golden-baseline.sh --check <target>`), which
-runs four greedy prompts on a real model and compares the output byte for byte.
+Without Xcode, `swift test` also needs the path to the testing plugin, and engine
+changes must pass the golden check on a real model: both are in
+[AGENTS.md](AGENTS.md), the working rules for contributors and coding agents.
 
 | Path | Contents |
 |---|---|
-| `sources/` | Engine, Metal kernels, installer, CLI and server |
+| `sources/` | Engine, Metal kernels, installer, CLI, server and app |
 | `tests/` | Tests, mirroring `sources/`; `tests/tools/` covers `tools/` |
 | `tools/` | Install, conversion, model management and verification scripts |
-| `ui/` | The screens of the app and the web dashboard |
+| `ui/` | The app's screens. The built copy is committed: Node is only needed to change them |
 | `benchmark/` | Golden outputs and measurement scripts ([index](benchmark/README.md)) |
 | `docs/` | Guides, reference and studies ([index](docs/README.md)) |
 
 The programs, settings and folders keep their TinyTitan names
 (`TinyTitanServer`, `TINYTITAN_*`, `~/.tinytitan`) so that existing installs and
-scripts keep working. [AGENTS.md](AGENTS.md) holds the working rules for coding
-agents and contributors.
+scripts keep working.
 
 ## Limitations
 

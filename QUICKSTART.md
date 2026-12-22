@@ -18,23 +18,24 @@ You need Apple's developer tools. If `swift --version` doesn't work, run
 `xcode-select --install`.
 
 ```bash
-cd ~/Documents
 git clone https://github.com/shaunbeach/Stowaway.git
 ```
+
+Anywhere will do; keep the folder, since the `stowaway` command runs from it.
 
 ## 2. Install it
 
 ```bash
-cd ~/Documents/Stowaway
+cd Stowaway
 tools/install_optimized.sh
 ```
 
 This builds Stowaway (a few minutes the first time) and installs its
-programs (the server, `TinyTitanCLI`, `TinyTitanRepack` and `TinyTitanBench`)
-into `~/.tinytitan/bin` with their GPU code. It ends with
-`Installed Stowaway (<commit>)` and creates the `stowaway` command in
-`~/.local/bin` (it tells you if that folder needs adding to your `PATH`). No
-backup copies are kept: to go back to an older version, check out that commit
+programs (the server, `TinyTitanCLI`, `TinyTitanRepack`, `TinyTitanBench` and
+`Stowaway.app`) into `~/.tinytitan/bin` with their GPU code. It prints
+`Installed Stowaway (<commit>)` and creates the commands `stowaway`,
+`stowaway-app` and `stowaway-stats` in `~/.local/bin` (it tells you if that
+folder needs adding to your `PATH`). Node.js is not needed. No backup copies are kept: to go back to an older version, check out that commit
 and run it again.
 
 The `~/.tinytitan` folder name comes from
@@ -140,6 +141,17 @@ messages after that are fast.
 **One big model at a time.** Don't run Stowaway alongside another large local
 model: together they don't fit in 16 GB, and everything slows to a crawl.
 
+## 7. See what it did
+
+```bash
+stowaway-app                 # a window: live readings, then every past request
+stowaway-stats recent        # the last requests as a table
+```
+
+Both work from records the server keeps on your Mac, which never hold your prompts
+or the replies. [Profiling a model](docs/guides/profiling.md) shows what to look for,
+and how to have the model find its own bottleneck.
+
 ---
 
 ## Everyday use
@@ -149,6 +161,7 @@ model: together they don't fit in 16 GB, and everything slows to a crawl.
 | Start (thinking) | `stowaway --ram 10 --thinking on` |
 | Start (fast answers) | `stowaway --ram 10 --thinking off` |
 | Use it | point your client at `http://127.0.0.1:8081/v1` |
+| Watch it | `stowaway-app` |
 | Is it running? | `curl -s localhost:8081/v1/models` |
 | Stop | Ctrl+C in the server's window |
 | Keep the Mac awake on a long job | `caffeinate -ims stowaway …` |
@@ -167,7 +180,7 @@ More: [memory targets](docs/guides/memory-targets.md), [images](docs/guides/imag
 ## Updating after a change
 
 ```bash
-cd ~/Documents/Stowaway
+cd Stowaway          # wherever you cloned it
 git pull
 tools/install_optimized.sh
 ```
