@@ -53,9 +53,8 @@ the other project is meant, say "upstream TinyTitan".
 
 **Upstream** is the git remote `upstream` (fetch only; pushing to it is
 disabled and must stay disabled). What was removed from the tree is in git: tag
-`upstream-5.10` is the tree as forked, `pre-cleanup-2026-12-13` the tree before
-upstream's release tooling and plans went, and `pre-cleanup-2026-12-21` the tree
-before its unused benchmarks went and the studies were condensed.
+`upstream-5.10` is the tree as forked, and `pre-cleanup-2026-12-13` the tree
+before upstream's release tooling and plans went.
 
 ## The machine
 
