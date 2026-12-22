@@ -252,7 +252,7 @@ no slot is given up, and the speed is the same.
 
 ## Tried and dropped
 
-The `archive/` tags named here are in the maintainer's checkout and were not published.
+The `archive/` tags named here were not published.
 
 | What | Result | Why |
 |---|---|---|

@@ -1,6 +1,6 @@
 # Agent memory
 
-TinyTitan can give a model memory that outlives a conversation: durable facts it
+Stowaway can give a model memory that outlives a conversation: durable facts it
 writes in one session and reads in another, scoped to the repository being
 worked on. It is off by default, it is not the KV cache, and the serving path
 does not depend on it.
@@ -38,9 +38,9 @@ and the memory tool definitions, and on the way out it services the memory
 tool calls the model made and asks the inner backend to continue. With memory
 disabled the decorator is never constructed.
 
-**Why the engine runs these tools when it runs no others.** TinyTitan returns tool
+**Why the engine runs these tools when it runs no others.** Stowaway returns tool
 calls to the client, which executes them. That is right for the client's own
-tools and useless for memory: no coding CLI knows about TinyTitan memory, so a
+tools and useless for memory: no coding CLI knows about Stowaway's memory, so a
 memory tool the client would have to run is a memory tool nothing runs. Memory
 tools are therefore the one kind the engine answers itself. Client tools still
 pass through untouched, and a turn that calls one ends the memory loop rather
@@ -120,7 +120,7 @@ Environment variables, which is how the start scripts pass them:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `TINYTITAN_MEMORY` | `0` | `1` enables memory |
-| `TINYTITAN_MEMORY_DIR` | `<TinyTitan>/memory` | Directory holding the project files (the binary alone falls back to `~/.tinytitan/memory`) |
+| `TINYTITAN_MEMORY_DIR` | `memory/` in the checkout | Directory holding the project files (the binary alone falls back to `~/.tinytitan/memory`) |
 | `TINYTITAN_MEMORY_RETENTION_DAYS` | `30` | Delete a project file untouched this long; `0` keeps all |
 | `TINYTITAN_MEMORY_MAX_WORKSPACES` | `100` | Keep at most this many project files, oldest first out; `0` is no cap |
 | `TINYTITAN_MEMORY_FSYNC` | `0` | `1` forces every append to disk |
@@ -138,7 +138,7 @@ Environment variables, which is how the start scripts pass them:
 | `TINYTITAN_MEMORY_CONSOLIDATION_IDLE_SECONDS` | `30` | Quiet time after a turn before a session is distilled |
 | `TINYTITAN_MEMORY_LOCAL_FALLBACK` | `1` | `0` disables memory instead of degrading |
 | `TINYTITAN_MEMORY_GUARD` | `1` | Stops a model-derived fact from silently superseding one the person asserted. `0` turns it off; see below for what it is worth. |
-| `TINYTITAN_SIDE_ENGINE` | `qwen3.5_4B_4Bit` under the models directory | The resident CPU model the judgements run on: a directory, an install name under `--models-directory`, or `0` to leave it out. The weights load on the first judgement, never at boot. |
+| `TINYTITAN_SIDE_ENGINE` | `qwen3.5_4B_4Bit` under the models directory | The resident CPU model the judgements run on: a directory, an install name under `--models-dir`, or `0` to leave it out. The weights load on the first judgement, never at boot. |
 
 ### The side-engine
 
@@ -333,7 +333,7 @@ TINYTITAN_MEMORY=1 TINYTITAN_MEMORY_DIR=/var/lib/tinytitan \
 ```
 
 State lives in one file per project,
-`<TinyTitan>/memory/<namespace>/<user>/<workspace>.ndjson`, created owner-readable
+`memory/<namespace>/<user>/<workspace>.ndjson` in the checkout, created owner-readable
 only inside an owner-only directory, with a `.lock` sidecar beside it. Sessions
 are records inside that file, not files of their own. Deleting a project's
 memory is deleting its file, and backing it up is copying it.
@@ -557,7 +557,7 @@ section; reversions flagged as disputed instead of overwritten; the
 extraction shown every key by name and values only for keys the session
 touches; consolidation after thirty seconds of quiet instead of two minutes;
 no RAM ceiling by default; thirty-day retention and a cap on project files;
-the store under `<TinyTitan>/memory`; and "memory tools" named as such
+the store under `memory/` in the checkout; and "memory tools" named as such
 everywhere. The measurements against v1 are in
 `docs/memory-database-v2-comparison-2026-09-07.md` at tag `pre-cleanup-2026-12-13`.
 

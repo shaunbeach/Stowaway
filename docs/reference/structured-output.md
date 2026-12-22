@@ -1,6 +1,6 @@
 # Structured output
 
-A request may ask TinyTitan for JSON, and get JSON. The server does not prompt for
+A request may ask Stowaway for JSON, and get JSON. The server does not prompt for
 it, or hope for it, or parse it out afterwards: it compiles the request into a
 byte-level grammar and masks the sampler with it, so every token the model draws
 is one the document can still contain. The result is a value the schema allows,

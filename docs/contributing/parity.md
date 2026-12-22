@@ -59,8 +59,7 @@ Inside a chat turn the two agree:
 | Gemma 4 26B-A4B UD-Q4_K_XL (20 December) | 606 | 98.84% | 0.0019 / 0.0000 / 0.028 |
 | Qwen4 35B-A3B UD-Q4_K_M | 593 | 97.64% | 0.0189 / 0.0001 / 0.374 |
 
-The six disagreements are at llama.cpp margins of 0.05-0.25 nats. Results and
-logs: `<external drive>/LLMs/parity-2026-11-30` on the maintainer's drive.
+The six disagreements are at llama.cpp margins of 0.05-0.25 nats.
 
 ### Qwen4
 
@@ -95,7 +94,3 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   0.0553 (`docs/studies/qwen4.md`). Stowaway's arithmetic adds no measurable loss
   against the reference, so the untried items above would have nothing to
   recover in KLD.
-
-Logs: `<external drive>/LLMs/gguf/qwen4-35b-a3b/{kld,parity}` on the maintainer's
-drive.
-

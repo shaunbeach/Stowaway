@@ -217,7 +217,4 @@ comparison.
   - Unit tests in `tests/TinyTitanRepack/Core/GGUF/GGUFDFlashImportTests.swift`:
     the families from the vocabulary, the softcap from the GGUF, and manifest
     validation.
-- **Installed:** `~/.tinytitan/models/inkling-2-mini-dflash2` (526 MB). Its
-  source download, the model log entries and the benchmark logs (both phases,
-  with `arm.sh` and `kmax.sh` for phase 2) are kept outside the tree, on the
-  maintainer's machine.
+- The installed drafter was 526 MB. The benchmark logs were not published.

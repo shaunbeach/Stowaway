@@ -11,7 +11,7 @@ has to follow.
 | `tests/` | Test targets, mirroring `sources/` path for path | yes |
 | `docs/` | `guides/`, `reference/`, `contributing/` and `studies/` ([index](../README.md)) | yes |
 | `tools/` | Build, install, verification and conversion drivers (`*.sh`, `*.py`) | yes |
-| `ui/` | The screens of the dashboard and the app (React, TypeScript, Vite). `ui/dist` is generated and committed, so that a clone needs no Node; CI checks that it is current. `ui/node_modules` is ignored | yes |
+| `ui/` | The app's screens, which the server also offers a browser (React, TypeScript, Vite). `ui/dist` is generated and committed, so that a clone needs no Node; CI checks that it is current. `ui/node_modules` is ignored | yes |
 | `benchmark/` | The golden outputs, and measurement scripts by subject ([index](../../benchmark/README.md)) | yes |
 | `.build/`, `models/` | SwiftPM's build directory, and models installed into the checkout | **no** — ignored, and never a source of truth |
 
@@ -54,7 +54,7 @@ Two naming conventions follow from this:
    compiling when a second file joins the target.
 2. **Feature files are named for the type or the axis they extend**:
    `Model.swift` + `Model+Loading.swift`, `HTTPServerHandler.swift` +
-   `HTTPServerHandler+{Routes,Chat,Responses,Anthropic,Compact,Metrics,Plumbing}.swift`. A
+   `HTTPServerHandler+{Routes,Chat,Responses,Anthropic,Compact,Metrics,Telemetry,Dashboard,Plumbing}.swift`. A
    `+` name means "another file's type, one concern".
 
 ## Tests mirror sources

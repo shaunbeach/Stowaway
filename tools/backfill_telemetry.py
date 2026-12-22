@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Turns old server logs and Stowaway Monitor CSVs into telemetry records.
 
-    tools/backfill_telemetry.py --monitor <its logs folder>    # write ~/.tinytitan/telemetry/backfill.jsonl
-    tools/backfill_telemetry.py --dry-run                      # only count
+    tools/backfill_telemetry.py --log <server log> --dry-run    # only count
+    tools/backfill_telemetry.py --log <server log> --monitor <its logs folder>
 
-Servers before telemetry records left a text log (Arc's
-~/.arc/logs/llama-server.log) and, while Stowaway Monitor ran, CSV files. This
+It writes ~/.tinytitan/telemetry/backfill.jsonl. Either source may be left out.
+
+Servers before telemetry records left a text log, kept by whatever started them,
+and, while Stowaway Monitor ran, CSV files. This
 reads both, joins them by request id and writes `run`, `request` and `sample`
 records in the format of docs/reference/telemetry-records.md, each with
 `"backfilled": true` and null for whatever was never written down.
@@ -34,7 +36,6 @@ from datetime import datetime, timedelta, timezone
 SCHEMA_VERSION = 1
 MIB = 1 << 20
 GIB = 1 << 30
-DEFAULT_LOG = "~/.arc/logs/llama-server.log"
 DEFAULT_OUT = "~/.tinytitan/telemetry"
 # Ids are made from this and the log's own text, so they never change.
 NAMESPACE = uuid.UUID("6f0c8f0e-52b4-4d6c-9d0c-0a4f6a5f2b11")
@@ -562,16 +563,18 @@ def backfill(log, monitor, out, dry_run=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--log", default=DEFAULT_LOG, help="the server log (default %(default)s)")
-    parser.add_argument("--monitor", help="the monitor's logs folder (default: only the server log is read)")
+    parser.add_argument("--log", help="a server log")
+    parser.add_argument("--monitor", help="the monitor's logs folder")
     parser.add_argument("--out", default=DEFAULT_OUT, help="the records folder (default %(default)s)")
     parser.add_argument("--dry-run", action="store_true", help="count, and write nothing")
     options = parser.parse_args(argv)
+    if not (options.log or options.monitor):
+        parser.error("name a server log (--log), the monitor's logs folder (--monitor), or both")
     log, monitor, out = (p and os.path.expanduser(p) for p in (options.log, options.monitor, options.out))
     for path in (log, monitor):
         if path and not os.path.exists(path):
             print("not found, going on without it: " + path, file=sys.stderr)
-    counts = backfill(log if os.path.exists(log) else None,
+    counts = backfill(log if log and os.path.exists(log) else None,
                       monitor if monitor and os.path.isdir(monitor) else None, out, options.dry_run)
     for name, count in counts.items():
         print("%8d  %s" % (count, name))
