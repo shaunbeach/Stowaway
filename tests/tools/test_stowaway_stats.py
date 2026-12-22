@@ -109,6 +109,36 @@ class StatsTests(unittest.TestCase):
             handle.write(whole[40:] + "\n")
         self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
 
+    def test_no_damaged_line_costs_a_good_one(self):
+        good = json.dumps(request(2)).encode()
+        damaged = [
+            b'{"record":"request","request_id":"req-9","mod',                       # cut off
+            good[:200] + good,                                                      # two writers at once
+            b"\x00" * 64, b"\xff\xfe not text \x80", b"", b"null", b"17", b'"text"', b"{}",
+            b"[" * 200_000,                                                         # nested too deeply
+            b'{"record":["request"]}', b'{"record":"other","run_id":"x"}',
+        ]
+        # A record by its shape, with values no server writes: kept, and harmless.
+        odd = [request(5, prompt_tokens=10 ** 30, decode_tok_s="fast", ts_ms="late", model_id="\ud800",
+                       itl=[1], experts="none", host=None, layers={"misses": [10 ** 30, {"a": 1}], "churn": 3}),
+               run(None, flags=7, env=None, ts_ms=10 ** 40)]
+        with open(os.path.join(self.folder, "server.jsonl"), "wb") as handle:
+            handle.write(b"\n".join([json.dumps(run("run-a")).encode(), json.dumps(request(1)).encode()]
+                                    + damaged + [json.dumps(record).encode() for record in odd]
+                                    + [good]) + b"\n" + good[:50])
+        self.assertEqual([row["request_id"] for row in self.rows("SELECT request_id FROM requests ORDER BY 1")],
+                         ["req-1", "req-2", "req-5"])
+        self.assertEqual(self.rows("SELECT prompt_tokens, itl_p95_ms FROM requests WHERE request_id = 'req-5'"),
+                         [{"prompt_tokens": None, "itl_p95_ms": None}])
+        self.assertTrue(stats.TEXTS <= set(stats.RUNS) | set(stats.REQUESTS) | set(stats.SAMPLES))
+        for arguments in (("recent",), ("regressions",), ("hotrod-summary",), ("compare", "run-a", "run-a"),
+                          ("sql", "SELECT * FROM requests"), ("sql", "SELECT * FROM layers"),
+                          ("sql", "SELECT * FROM runs")):
+            for form in ((), ("--json",)):
+                status, out, err = self.call(*arguments, *form)
+                self.assertEqual((status, err), (0, ""), arguments)
+                self.assertTrue(out, arguments)
+
     def test_a_damaged_or_older_cache_is_built_again(self):
         self.write("server.jsonl", [run("run-a"), request(1)])
         cache = os.path.join(self.folder, stats.CACHE)
@@ -135,13 +165,39 @@ class StatsTests(unittest.TestCase):
         elsewhere = os.path.join(self.folder, "stolen.db")
         for sql in ("DELETE FROM requests", "DELETE FROM requests_read", "DROP VIEW runs",
                     "UPDATE runs_read SET model_id = 'x'", "ATTACH '%s' AS other" % elsewhere,
-                    "PRAGMA query_only = OFF", "VACUUM INTO '%s'" % elsewhere,
+                    "PRAGMA query_only = OFF", "SELECT * FROM pragma_table_list",
+                    "ATTACH 'file:%s?mode=rwc' AS other" % elsewhere, "BEGIN IMMEDIATE",
+                    "WITH x AS (SELECT 1) INSERT INTO runs_read (run_id) SELECT 1", "SELECT load_extension('x')",
+                    "VACUUM INTO '%s'" % elsewhere,
                     "SELECT 1; DELETE FROM requests_read", "CREATE TABLE t (a)", "SELECT nonsense FROM runs", ""):
             status, out, err = self.call("sql", sql)
             self.assertEqual((status, out), (1, ""), sql)
             self.assertTrue(err.startswith("error: ") and err.count("\n") == 1, err)
         self.assertFalse(os.path.exists(elsewhere))
         self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+
+    def test_the_database_itself_is_opened_for_reading_only(self):
+        """Without the authorizer and query_only, SQLite still refuses to write."""
+        self.folder = os.path.join(self.folder, "a folder?mode=rwc#100%")
+        os.mkdir(self.folder)
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        records = os.path.join(self.folder, "server.jsonl")
+        with open(records, "rb") as handle:
+            before = handle.read()
+        with contextlib.closing(stats.open_database(self.folder)) as connection:
+            with self.assertRaises(sqlite3.DatabaseError):
+                connection.execute("ATTACH ':memory:' AS other")
+            with self.assertRaises(sqlite3.DatabaseError):
+                connection.execute("PRAGMA query_only")
+            connection.set_authorizer(lambda *_: sqlite3.SQLITE_OK)
+            self.assertEqual(connection.execute("PRAGMA query_only").fetchone(), (1,))
+            connection.execute("PRAGMA query_only = OFF")
+            for sql in ("DELETE FROM requests_read", "CREATE TABLE t (a)", "DROP VIEW runs"):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                    connection.execute(sql)
+        self.assertEqual(sorted(os.listdir(self.folder)), [stats.CACHE, "server.jsonl"])
+        with open(records, "rb") as handle:
+            self.assertEqual(handle.read(), before)
 
     def test_fifty_rows_unless_asked(self):
         self.write("server.jsonl", [run("run-a")] + [request(n) for n in range(80)])

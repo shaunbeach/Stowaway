@@ -24,10 +24,11 @@ import os
 import sqlite3
 import sys
 import time
+import urllib.parse
 
 DEFAULT_DIR = "~/.tinytitan/telemetry"
 CACHE = ".stats.sqlite"
-CACHE_VERSION = 1            # raise it when a table below changes
+CACHE_VERSION = 2            # raise it when a table below changes
 DEFAULT_LIMIT = 50
 MOST_ROWS = 1000
 CELL_WIDTH = 120
@@ -129,6 +130,16 @@ Speed: use status='completed' AND completion_tokens >= 32, and compare like prom
    WHERE model_id LIKE 'qwen4%' GROUP BY thermal_worst"""
 
 
+# The columns that hold text; in any other, text is damage and reads as NULL.
+TEXTS = {
+    "run_id", "request_id", "time", "source", "model_id", "quant", "manifest_sha256", "app_version",
+    "git_sha", "build_uuid", "thinking", "reasoning_effort", "prompt_cache_mode", "macos_version",
+    "hardware_model", "chip", "flags", "env", "endpoint", "status", "finish_reason", "error_code",
+    "error_phase", "cache_tier", "stages_ms", "pressure", "thermal_start", "thermal_worst",
+    "thermal_level", "power_source",
+}
+
+
 class StatsError(Exception):
     """Something the caller can put right; printed as one line."""
 
@@ -204,9 +215,23 @@ def field(record, path):
     value = record
     for part in path.split("."):
         value = value.get(part) if isinstance(value, dict) else None
+    return cell(value)
+
+
+def cell(value):
+    """`value` as SQLite can hold it, so one damaged line costs no other."""
     if isinstance(value, (dict, list)):
         return json.dumps(value, separators=(",", ":"), sort_keys=True)
+    if isinstance(value, int) and not -2 ** 63 <= value < 2 ** 63:
+        return None
+    if isinstance(value, str) and not value.isascii():
+        return value.encode("utf-8", "replace").decode("utf-8")    # half a surrogate pair
     return value
+
+
+def number(value):
+    """The answers count with every column that is not text."""
+    return value if isinstance(value, (int, float)) else None
 
 
 def local_time(ts_ms):
@@ -217,8 +242,9 @@ def local_time(ts_ms):
 
 
 def row_of(record, columns, file):
-    return [file] + [local_time(record.get("ts_ms")) if path is None else field(record, path)
-                     for path in columns.values()]
+    return [file] + [local_time(record.get("ts_ms")) if path is None
+                     else field(record, path) if name in TEXTS else number(field(record, path))
+                     for name, path in columns.items()]
 
 
 def layer_rows(record, file):
@@ -228,7 +254,7 @@ def layer_rows(record, file):
     columns = [layers.get(name) if isinstance(layers.get(name), list) else [] for name in LAYERS]
     for index in range(max(map(len, columns))):
         yield [file, record.get("request_id"), index] + [
-            values[index] if index < len(values) else None for values in columns]
+            number(cell(values[index])) if index < len(values) else None for values in columns]
 
 
 def load_file(connection, file, path, start):
@@ -251,8 +277,8 @@ def load_file(connection, file, path, start):
             try:
                 record = json.loads(line)
                 kind = record.get("record")
-            except (ValueError, AttributeError):
-                continue    # half a line of a server that was killed
+            except (ValueError, AttributeError, RecursionError):
+                continue    # half a line of a server that was killed, or no record at all
             if kind == "run":
                 rows["runs_read"].append(row_of(record, RUNS, file))
             elif kind == "request":
@@ -306,40 +332,52 @@ def cached_version(path):
 
 def open_database(folder):
     """The records as a read-only database. Kept in the folder; built in memory
-    where that cannot be written, which is slower and gives the same answers."""
+    where that cannot be written, which is slower and gives the same answers.
+
+    The connection that adds new records is closed before a query is run. The
+    query gets one of its own that SQLite itself opened for reading only."""
     if not glob.glob(os.path.join(folder, "*.jsonl")):
         raise StatsError("no telemetry records in %s; a Stowaway server writes them unless "
                          "it runs with --telemetry-records off" % folder)
-    path, connection = os.path.join(folder, CACHE), None
-    for attempt in range(2):
-        try:
-            if cached_version(path) not in (None, 0, CACHE_VERSION):
-                os.unlink(path)
-            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
-            connection = sqlite3.connect(path, timeout=30, isolation_level=None)
-            # Only a copy of the records: a lost one is built again.
-            connection.execute("PRAGMA synchronous = OFF")
-            connection.execute("BEGIN IMMEDIATE")
-            refresh(connection, folder)
-            connection.execute("COMMIT")
-            break
-        except sqlite3.DatabaseError as error:
-            connection.close()
-            connection = None
-            if attempt == 0 and ("not a database" in str(error) or "malformed" in str(error)):
-                os.unlink(path)
-                continue
-            break
-        except OSError:
-            connection = None
-            break
-    if connection is None:
+    path = os.path.join(folder, CACHE)
+    if update_cache(path, folder):
+        connection = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(path)),
+                                     uri=True, timeout=30, isolation_level=None)
+    else:
         connection = sqlite3.connect(":memory:", isolation_level=None)
         refresh(connection, folder)
     add_functions(connection)
     connection.execute("PRAGMA query_only = ON")
     connection.set_authorizer(only_reading)
     return connection
+
+
+def update_cache(path, folder):
+    """Whether the file at `path` now holds what the folder's records say."""
+    for attempt in range(2):
+        try:
+            if cached_version(path) not in (None, 0, CACHE_VERSION):
+                os.unlink(path)
+            os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
+        except OSError:
+            return False
+        try:
+            connection = sqlite3.connect(path, timeout=30, isolation_level=None)
+            # Only a copy of the records: a lost one is built again.
+            connection.execute("PRAGMA synchronous = OFF")
+            connection.execute("BEGIN IMMEDIATE")
+            refresh(connection, folder)
+            connection.execute("COMMIT")
+            return True
+        except sqlite3.DatabaseError as error:
+            if attempt or not ("not a database" in str(error) or "malformed" in str(error)):
+                return False
+            os.unlink(path)
+        except OSError:
+            return False
+        finally:
+            connection.close()
+    return False
 
 
 def only_reading(action, first, second, database, trigger):

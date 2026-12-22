@@ -15,6 +15,10 @@ stowaway-stats hotrod-summary              # speed and stand-ins at each budget
 stowaway-stats sql "SELECT ..."            # read-only, 50 rows unless --limit says more
 ```
 
+SQLite opens the database for queries read-only (`mode=ro`, with `query_only` on),
+and only `SELECT` is let through: no `ATTACH`, `PRAGMA` or write. A damaged line in
+a record file is passed over and costs no other line.
+
 `tools/install_optimized.sh` writes that command; `tools/stowaway_stats.py` is the
 same program. It is made for a local model to call: short Markdown tables, `--json`
 for data, an answer never longer than about 5,000 tokens, and no way to change a
