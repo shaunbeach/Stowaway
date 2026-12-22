@@ -204,5 +204,3 @@ than the original (0.0746).
 
 The raw logs are at the git tag `pre-cleanup-2026-12-13`, under
 `benchmark/results/qwen36-kld-2026-10/`.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/qwen36-4bit-quality-study.md`.

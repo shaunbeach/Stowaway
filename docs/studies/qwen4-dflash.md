@@ -318,5 +318,3 @@ rows, while the pass runs attention row by row unless staging is on.
 
 [Inkling 2 Mini's DFlash2 study](inkling-dflash2.md) tried the same pass on
 another model.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/plan-dflash.md`.

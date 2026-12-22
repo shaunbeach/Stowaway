@@ -82,5 +82,3 @@ done
 
 Use `tsx` or Bun: Node alone cannot resolve the suite's imports. For
 `image-input`, serve a model with a vision encoder and pass its ID.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/openresponses-conformance.md`.

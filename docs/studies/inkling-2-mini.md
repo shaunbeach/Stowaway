@@ -276,5 +276,3 @@ The prefetch stays at one read, one visit ahead.
   presentation: the server returns the thinking as reasoning, the CLI prints it.
 - Reproducible HotRod output (stand-ins chosen only from the cache as it stood
   when the layer began).
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/inkling-2-mini.md`.

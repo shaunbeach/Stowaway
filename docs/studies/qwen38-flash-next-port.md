@@ -244,5 +244,3 @@ their 10 experts.
 - **Speed on a 16 GB Mac** is not recorded here.
 - **The converter's own MTP route** (`tools/prepare_qwen38_mtp.py`) had never produced a
   build when these notes were written.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/qwen38-flash-next-port.md`.

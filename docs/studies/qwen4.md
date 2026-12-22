@@ -303,5 +303,3 @@ calibrated and hybrid builds.
   which caused the one sample over target. Freeing slots first is not built.
 - **6-bit for some tensors only**, or rounded with an importance matrix, was not
   tried.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/qwen4.md`.

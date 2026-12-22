@@ -82,5 +82,3 @@ All on UD-Q4_K_M at commit aff4b880:
 
 It would be worth another look only if an add-on is trained on 4-bit weights, or
 shows gains on held-out text.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/qwen4-looping-plan.md`.

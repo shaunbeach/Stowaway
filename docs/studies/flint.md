@@ -71,5 +71,3 @@ chat-template text, which matches transformers
 
 To support Flint, start with a KL-divergence run against a reference, then the
 two missing kernel tests, then a baseline.
-
-The full dated notebook, with every intermediate measurement, is in git: `git show pre-cleanup-2026-12-21:docs/plan-flint.md`.
