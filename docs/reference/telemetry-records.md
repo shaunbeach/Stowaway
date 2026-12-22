@@ -6,93 +6,156 @@ in `~/.tinytitan/telemetry`, readable by the owner only. **No record holds promp
 reply text**: they carry sizes, times, counts, settings and names from fixed sets.
 Nothing is sent anywhere.
 
-```bash
-stowaway-stats schema                      # tables, columns, units, example queries
-stowaway-stats recent                      # the last requests
-stowaway-stats compare 1a2b3c4 5d6e7f8     # two commits, runs or models
-stowaway-stats regressions                 # what got slower in the last week
-stowaway-stats hotrod-summary              # speed and stand-ins at each budget
-stowaway-stats sql "SELECT ..."            # read-only, 50 rows unless --limit says more
-```
+`stowaway-stats` answers questions about them ([profiling](../guides/profiling.md)), and
+[the app](../guides/app.md) shows them.
+[How the telemetry fits together](telemetry-pipeline.md) has the whole picture.
 
-SQLite opens the database for queries read-only (`mode=ro`, with `query_only` on),
-and only `SELECT` is let through: no `ATTACH`, `PRAGMA` or write. A damaged line in
-a record file is passed over and costs no other line.
+## The files
 
-`tools/install_optimized.sh` writes that command; `tools/stowaway_stats.py` is the
-same program. It is made for a local model to call: short Markdown tables, `--json`
-for data, an answer never longer than about 5,000 tokens, and no way to change a
-record.
+| File in `~/.tinytitan/telemetry` | Holds | Written by |
+| --- | --- | --- |
+| `server.jsonl`, `server-<time>.jsonl` | `run` and `request` | every server |
+| `samples.jsonl`, `samples-<time>.jsonl` | `sample` | the app, or Stowaway Monitor |
+| `backfill.jsonl` | all three, from [old logs](#old-logs) | `tools/backfill_telemetry.py` |
+| `.stats.sqlite` | a copy of the above for queries, rebuilt when missing | `stowaway-stats` and the app |
+
+`server.jsonl` is renamed at a quarter of the cap or 32 MiB, whichever is less, and the
+oldest are deleted to stay under the cap. Several servers can write to one folder. A
+write that fails is reported once in the server's log and does not disturb the reply.
+`samples.jsonl` is renamed at 32 MiB and kept under 256 MiB; only one program writes it
+at a time.
 
 ## Turning it off, moving it, capping it
 
-| Flag | Environment | Meaning |
-| --- | --- | --- |
-| `--telemetry-records off` | `TINYTITAN_TELEMETRY_RECORDS=off` | write none |
-| `--telemetry-records <dir>` | `TINYTITAN_TELEMETRY_RECORDS=<dir>` | write them there; `stowaway-stats` reads the variable too |
-| `--telemetry-records-mib <MiB>` | | the cap, 256 by default |
+| Setting | Meaning |
+| --- | --- |
+| `TINYTITAN_TELEMETRY_RECORDS=off` | write none |
+| `TINYTITAN_TELEMETRY_RECORDS=<folder>` | keep them there. The server, the app and `stowaway-stats` all read it |
 
-A flag beats the variable. `server.jsonl` is renamed to `server-<time>.jsonl` at a
-quarter of the cap or 32 MiB, whichever is less, and the oldest are deleted to stay
-under the cap. Several servers can write to one folder. A write that fails is
-reported once in the server's log and does not disturb the reply.
+```bash
+TINYTITAN_TELEMETRY_RECORDS=off stowaway
+```
+
+`TinyTitanServer` also has these as flags, which beat the variable. The `stowaway`
+launcher does not take them:
+
+| Flag | Meaning |
+| --- | --- |
+| `--telemetry-records <folder\|off>` | the same as the variable |
+| `--telemetry-records-mib <MiB>` | the cap for the server's files, 8 to 65536, 256 by default |
+
+The app's samples have their own switch: **Stowaway > Record Memory and Temperature**.
 
 ## The format
 
-One JSON object a line, with `record`, `schema_version` (1), `source`, `backfilled`,
-`ts_ms` and `run_id`. **Sizes are bytes, times milliseconds, rates 0 to 1, and `null`
+One JSON object a line. **Sizes are bytes, times milliseconds, rates 0 to 1, and `null`
 means "not measured"**, never zero. A field that is missing means the same as `null`.
 
-| `record` | Written by | One for |
-| --- | --- | --- |
-| `run` | the server | each server start with a loaded model; repeated in every file that has one of its requests |
-| `request` | the server | each generation, finished, failed or cancelled |
-| `sample` | [the app](../guides/app.md) (or Stowaway Monitor), `samples.jsonl` | each server every 5 s while the app is open |
+| In every record | Meaning |
+| --- | --- |
+| `record` | `run`, `request` or `sample` |
+| `schema_version` | 1 |
+| `source` | `server`, `app`, `monitor` or `monitor-csv` |
+| `backfilled` | true if rebuilt from an old log |
+| `ts_ms` | when it was written, in milliseconds since 1970 |
+| `run_id` | joins the three. `/metrics` has the current one as `server.run_id` |
 
-`run_id` joins them. Unloading an idle model and loading it again with the same
-settings goes on with the run. `/metrics` has the current one as `server.run_id`.
+A shortened example of each:
+
+```json
+{"record":"run","run_id":"6f…","model_id":"qwen4-35b-a3b-ud-q4_k_m_4-Bit","git_sha":"1a2b3c4d…","hotrod":true,"hotrod_budget":0.04,"expert_slots":88,"ram_target_bytes":12025908428}
+{"record":"request","run_id":"6f…","request_id":"chatcmpl-…","status":"completed","prompt_tokens":9000,"cached_tokens":8000,"completion_tokens":400,"ttft_ms":5200,"decode_tok_s":14.5,"experts":{"exact_hit_rate":0.81,"standin_rate":0.14,"miss_rate":0.05}}
+{"record":"sample","run_id":"6f…","port":8081,"running":1,"live_tok_s":14.4,"footprint_bytes":11500000000,"gpu_temp_c":88.1,"thermal_level":"nominal"}
+```
 
 ### `run`
+
+One for each server start with a loaded model, repeated in every file that has one of
+its requests. Unloading an idle model and loading it again with the same settings goes
+on with the run.
 
 | Field | Meaning |
 | --- | --- |
 | `git_sha`, `git_dirty` | the commit it was built from, and whether the sources or the package manifest had been edited. Null in a build without git |
+| `app_version`, `upstream_base` | Stowaway's version, and the TinyTitan release it is from |
 | `built_ts_ms`, `build_uuid` | when it was linked, and the linker's id: two builds of one commit differ in it |
-| `manifest_sha256` | SHA-256 of the model's `manifest.json`, as in the model history |
-| `quant`, `expert_formats` | how the routed experts are stored: summed up, and per layer |
+| `server_id`, `server_started_ts_ms`, `port` | the server process |
 | `flags`, `env` | the server's flags and `TINYTITAN_*` settings. The home folder is written `~`, wording such as `--reasoning-budget-message` as its length, and anything named like a secret as `<hidden>` |
-| `expert_slots`, `slots_per_layer`, `hotrod_budget`, `ram_target_bytes`, `max_context`, `kv_bits` | what the load came to, after every default |
-| `macos_version`, `macos_build`, `hardware_model`, `chip`, `ram_bytes` | the Mac |
+| `model_id`, `model_family`, `architecture` | the model |
+| `manifest_sha256`, `source_snapshot_hash` | SHA-256 of its `manifest.json`, as in the model history, and what it was converted from |
+| `quant`, `expert_formats` | how the routed experts are stored: summed up, and per layer |
+| `num_layers`, `layer_types`, `num_experts`, `active_experts` | its shape |
+| `expert_slots`, `slots_per_layer`, `elastic_slots` | the expert cache: the most slots any layer has, each layer's, and whether they shrink as the conversation grows |
+| `hotrod`, `hotrod_budget`, `hotrod_min_rank` | [HotRod](../guides/hotrod.md); the budget is null when it is off |
+| `ram_target_bytes`, `max_context`, `kv_bits`, `prompt_cache_mode`, `sequences` | what the load came to, after every default. `sequences` is how many requests can run at once |
+| `thinking`, `reasoning_effort` | the server's default; a request can ask for another |
+| `macos_version`, `macos_build`, `hardware_model`, `chip`, `ram_bytes`, `wired_limit_bytes` | the Mac |
 
 ### `request`
 
+One for each generation, finished, failed or cancelled.
+
 | Field | Meaning |
 | --- | --- |
-| `status` | `completed`, `failed` or `cancelled`; then `finish_reason`, or `error_phase`, `error_code` and `http_status`. An error's message is left out, since it can quote the request |
+| `request_id`, `endpoint`, `model_id`, `streaming`, `started_ts_ms` | the request. The id is the one in the response |
+| `status` | `completed`, `failed` or `cancelled` |
+| `finish_reason`, `error_phase`, `error_code`, `http_status` | how it ended. An error's message is left out, since it can quote the request |
 | `prompt_tokens`, `cached_tokens`, `prefill_tokens` | all of the prompt, what a cached state covered, and what was read |
-| `queue_ms` … `total_ms` | as in [`timings`](server-api.md#timings-and-metrics); `ttft_ms` runs from arrival |
-| `itl` | gaps between tokens: exact percentiles, `max_ms`, `stalls` (500 ms or more) and a histogram with fixed edges, which can be added up over requests |
-| `experts` | `exact_hits`, `hotrod_standins` and `misses` add up to all lookups, reading the prompt included; the three rates are their shares. `decode_lookups` counts those of writing alone. `reloads` are experts read again after an eviction. `prefetch_used` of `prefetch_issued` were wanted |
-| `experts.usage_entropy_bits` | how widely the router spread its choices while writing, the mean over layers: 0 when one expert is always chosen, 8 when 256 are chosen equally |
-| `experts.churn` | the share of a token's experts that the token before did not use |
-| `ssd` | `demand_read_bytes` (a step was waiting: misses and prefill staging) apart from `prefetch_read_bytes` (read ahead). Reading a long prompt, staging also fetches experts no step then uses, so the bytes can be more than the misses account for. The `load_` figures are of cache misses only; the percentiles are upper bounds within a factor of two. `load_exposed_ms`, the load time nothing else hid, needs `TINYTITAN_RUNNER_STATS=1` |
+| `completion_tokens`, `reasoning_tokens`, `tool_calls` | what was written |
+| `cache_tier` | where the cached state came from: `live`, `ram`, `disk` or `none` |
+| `queue_ms`, `load_ms`, `prepare_ms`, `cache_lookup_ms`, `vision_ms`, `prefill_ms`, `decode_ms`, `total_ms` | as in [`timings`](server-api.md#timings-and-metrics) |
+| `ttft_ms`, `first_content_ms` | from arrival to the first token, and to the first one after any thinking |
+| `prefill_tok_s`, `decode_tok_s` | reading and writing speed |
+| `draft_tokens`, `draft_accepted_tokens` | speculative drafts, when a draft model ran |
+| `itl` | the gaps between tokens; see below |
+| `experts`, `ssd`, `layers` | the expert cache and the SSD; see below |
 | `stages_ms` | where the engine's time went. The stages overlap: do not add them up |
-| `layers` | the same counts for each layer, as arrays |
-| `memory`, `host` | the process and the Mac at the end; time at each thermal pressure level, power source, Low Power Mode |
+| `memory` | the process and swap at the end: `footprint_bytes`, `kv_bytes`, `expert_cache_bytes`, `swap_used_bytes`, `pressure` |
+| `host` | `thermal_start`, `thermal_worst`, `thermal_ms` (time at each level), `power_source_start`, `power_source_end` (`ac` or `battery`), `low_power_mode` |
 | `shared_engine` | another request ran at the same time (`--concurrency` above 1), so the engine's counts hold parts of both |
 
+`itl` has `count`, `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`, `stalls` (gaps of
+`stall_threshold_ms`, 500, or more), and a histogram: `bucket_counts` with the fixed
+`bucket_edges_ms`, which can be added up over requests.
+
+`experts`:
+
+| Field | Meaning |
+| --- | --- |
+| `exact_hits`, `hotrod_standins`, `misses` | they add up to all lookups, reading the prompt included |
+| `exact_hit_rate`, `standin_rate`, `miss_rate` | their shares |
+| `decode_lookups` | the lookups of writing alone |
+| `evictions`, `reloads` | experts pushed out, and those read again after it |
+| `prefetch_issued`, `prefetch_used` | experts read ahead, and how many of them were wanted |
+| `usage_entropy_bits` | how widely the router spread its choices while writing, the mean over layers: 0 when one expert is always chosen, 8 when 256 are chosen equally |
+| `churn` | the share of a token's experts that the token before did not use |
+
+`ssd`:
+
+| Field | Meaning |
+| --- | --- |
+| `demand_read_bytes` | a step was waiting for these: misses and prefill staging. Reading a long prompt, staging also fetches experts no step then uses, so the bytes can be more than the misses account for |
+| `prefetch_read_bytes` | read ahead |
+| `load_batches`, `load_total_ms`, `load_p50_ms`, `load_p95_ms`, `load_p99_ms` | cache misses only. The percentiles are upper bounds within a factor of two |
+| `load_exposed_ms` | the load time nothing else hid. Needs `TINYTITAN_RUNNER_STATS=1` |
+
+`layers` has arrays with a value for each layer: `exact_hits`, `hotrod_standins`,
+`misses`, `demand_read_bytes`, `prefetch_read_bytes`, `active_slots`,
+`distinct_experts`, `usage_entropy_bits` and `churn`.
+
 ### `sample`
+
+One for each server every five seconds, while [the app](../guides/app.md) is open.
 
 | Field | Meaning |
 | --- | --- |
 | `port`, `model_id`, `running`, `queued`, `live_tok_s` | the server, and what it was doing |
-| `footprint_bytes`, `target_bytes`, then `weights_bytes` … `other_bytes` | the process, its `--ram` target, and what the memory is for |
-| `mac_used_bytes`, `mac_available_bytes`, `swap_used_bytes`, `pressure`, `pressure_percent` | all programs together |
+| `footprint_bytes`, `target_bytes` | the process, and its `--ram` target |
+| `weights_bytes`, `expert_cache_bytes`, `kv_bytes`, `prompt_cache_bytes`, `vision_bytes`, `other_bytes` | what that memory is for |
+| `mac_used_bytes`, `mac_available_bytes`, `swap_used_bytes` | all programs together |
+| `pressure`, `pressure_percent` | `normal`, `warning` or `critical`; and 0 to 100 |
 | `cpu_temp_c`, `gpu_temp_c`, `cpu_power_w`, `gpu_power_w` | from `macmon`; missing without it |
 | `thermal_level` | macOS's thermal pressure: `nominal`, `moderate`, `heavy`, `trapping` or `sleeping` |
-
-`samples.jsonl` is renamed at 32 MiB, and the oldest are deleted to stay under
-256 MiB. Only one program writes it at a time.
 
 ## What the figures leave out
 
@@ -107,9 +170,16 @@ when asked for: `TINYTITAN_ROUTE_TRACE=<file>`.
 
 ## Old logs
 
-`tools/backfill_telemetry.py` turns a server log and Stowaway Monitor's CSV files
-from before these records into `backfill.jsonl`, marked `"backfilled": true`. It can
-be run again at any time and gives the same file. What to know about those rows:
+`tools/backfill_telemetry.py` turns a server log, the CSV files of Stowaway Monitor (an
+earlier, separate program), or both into `backfill.jsonl`, marked `"backfilled": true`.
+It can be run again at any time and gives the same file.
+
+```bash
+tools/backfill_telemetry.py --log <server log> --dry-run      # only count
+tools/backfill_telemetry.py --log <server log> --monitor <its logs folder>
+```
+
+What to know about those rows:
 
 - The commit, the manifest and anything per layer were never logged, and are null.
 - `hotrod` is null where neither a flag nor a request's stand-ins showed it.
