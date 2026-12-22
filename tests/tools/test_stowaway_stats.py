@@ -1,0 +1,253 @@
+"""stowaway-stats: loading records, staying read-only and staying short."""
+
+import contextlib
+import io
+import json
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
+import stowaway_stats as stats
+
+DAY = 86_400_000
+NOW = 1_797_800_000_000
+
+
+def run(run_id, **fields):
+    record = {"record": "run", "schema_version": 1, "run_id": run_id, "ts_ms": NOW, "source": "server",
+              "backfilled": False, "model_id": "qwen4", "git_sha": "ab12" + "0" * 36,
+              "hotrod": True, "hotrod_budget": 0.04, "expert_slots": 96, "env": {"TINYTITAN_X": "1"},
+              "flags": ["--hotrod"]}
+    record.update(fields)
+    return record
+
+
+def request(number, run_id="run-a", **fields):
+    record = {"record": "request", "schema_version": 1, "request_id": "req-%d" % number, "run_id": run_id,
+              "ts_ms": NOW + number, "source": "server", "backfilled": False, "model_id": "qwen4",
+              "status": "completed", "finish_reason": "stop", "prompt_tokens": 1000, "cached_tokens": 0,
+              "prefill_tokens": 1000, "completion_tokens": 100, "decode_tok_s": 20.0,
+              "prefill_tok_s": 200.0, "ttft_ms": 5000.0, "total_ms": 10000.0,
+              "itl": {"p50_ms": 50, "p95_ms": 80, "p99_ms": 90, "max_ms": 600, "stalls": 1},
+              "experts": {"exact_hits": 90, "hotrod_standins": 6, "misses": 4, "exact_hit_rate": 0.9,
+                          "standin_rate": 0.06, "miss_rate": 0.04},
+              "ssd": {"demand_read_bytes": 4000, "prefetch_read_bytes": 1000},
+              "layers": {"exact_hits": [50, 40], "misses": [1, 3], "churn": [0.5, None]},
+              "host": {"thermal_worst": "nominal", "low_power_mode": False}}
+    record.update(fields)
+    return record
+
+
+class StatsTests(unittest.TestCase):
+    def setUp(self):
+        self.place = tempfile.TemporaryDirectory()
+        self.addCleanup(self.place.cleanup)
+        self.folder = self.place.name
+
+    def write(self, name, records, mode="w"):
+        with open(os.path.join(self.folder, name), mode) as handle:
+            handle.writelines(json.dumps(record) + "\n" for record in records)
+
+    def call(self, *arguments):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = stats.main(["--dir", self.folder] + list(arguments))
+        return status, out.getvalue(), err.getvalue()
+
+    def rows(self, sql, *arguments):
+        status, out, err = self.call("sql", sql, "--json", *arguments)
+        self.assertEqual(status, 0, out + err)
+        return json.loads(out)["rows"]
+
+    # Loading
+
+    def test_records_become_columns_and_layers_rows(self):
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        self.assertEqual(self.rows("SELECT itl_p95_ms, standin_rate, demand_read_bytes, thermal_worst, "
+                                   "low_power_mode, hotrod_budget FROM requests JOIN runs USING(run_id)"),
+                         [{"itl_p95_ms": 80, "standin_rate": 0.06, "demand_read_bytes": 4000,
+                           "thermal_worst": "nominal", "low_power_mode": 0, "hotrod_budget": 0.04}])
+        self.assertEqual(self.rows("SELECT layer, exact_hits, misses, churn, active_slots FROM layers"),
+                         [{"layer": 0, "exact_hits": 50, "misses": 1, "churn": 0.5, "active_slots": None},
+                          {"layer": 1, "exact_hits": 40, "misses": 3, "churn": None, "active_slots": None}])
+
+    def test_only_what_is_new_is_added(self):
+        count = "SELECT (SELECT count(*) FROM requests) AS q, (SELECT count(*) FROM runs) AS r"
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        self.assertEqual(self.rows(count), [{"q": 1, "r": 1}])
+        self.write("server.jsonl", [request(2)], "a")
+        self.assertEqual(self.rows(count), [{"q": 2, "r": 1}])
+        # Full: renamed, and a new file that starts with the run again.
+        os.rename(os.path.join(self.folder, "server.jsonl"),
+                  os.path.join(self.folder, "server-20261221T000000Z.jsonl"))
+        self.write("server.jsonl", [run("run-a"), request(3)])
+        self.assertEqual(self.rows(count), [{"q": 3, "r": 1}])
+        # The oldest file is deleted, and its rows with it.
+        os.unlink(os.path.join(self.folder, "server-20261221T000000Z.jsonl"))
+        self.assertEqual(self.rows(count), [{"q": 1, "r": 1}])
+
+    def test_a_replaced_backfill_is_read_again(self):
+        self.write("backfill.jsonl", [run("run-a"), request(1), request(2)])
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 2)
+        self.write("new", [run("run-a"), request(7, backfilled=True)])
+        os.replace(os.path.join(self.folder, "new"), os.path.join(self.folder, "backfill.jsonl"))
+        self.assertEqual(self.rows("SELECT request_id, backfilled FROM requests"),
+                         [{"request_id": "req-7", "backfilled": 1}])
+
+    def test_half_a_line_waits_and_a_broken_one_is_passed_over(self):
+        self.write("server.jsonl", [run("run-a")])
+        path = os.path.join(self.folder, "server.jsonl")
+        whole = json.dumps(request(1))
+        with open(path, "a") as handle:
+            handle.write('{"record":"requ\n[1]\n' + whole[:40])
+        self.assertEqual(self.rows("SELECT * FROM requests"), [])
+        with open(path, "a") as handle:
+            handle.write(whole[40:] + "\n")
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+
+    def test_a_damaged_or_older_cache_is_built_again(self):
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        cache = os.path.join(self.folder, stats.CACHE)
+        with open(cache, "w") as handle:
+            handle.write("no database " * 50)
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+        os.unlink(cache)
+        with contextlib.closing(sqlite3.connect(cache)) as connection:
+            connection.execute("CREATE TABLE runs (old)")
+            connection.execute("PRAGMA user_version = 9999")
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+        self.assertEqual(os.stat(cache).st_mode & 0o777, 0o600)
+
+    def test_a_folder_that_cannot_be_written_still_answers(self):
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        os.chmod(self.folder, 0o500)
+        self.addCleanup(os.chmod, self.folder, 0o700)
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+
+    # Raw queries
+
+    def test_queries_only_read(self):
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        elsewhere = os.path.join(self.folder, "stolen.db")
+        for sql in ("DELETE FROM requests", "DELETE FROM requests_read", "DROP VIEW runs",
+                    "UPDATE runs_read SET model_id = 'x'", "ATTACH '%s' AS other" % elsewhere,
+                    "PRAGMA query_only = OFF", "VACUUM INTO '%s'" % elsewhere,
+                    "SELECT 1; DELETE FROM requests_read", "CREATE TABLE t (a)", "SELECT nonsense FROM runs", ""):
+            status, out, err = self.call("sql", sql)
+            self.assertEqual((status, out), (1, ""), sql)
+            self.assertTrue(err.startswith("error: ") and err.count("\n") == 1, err)
+        self.assertFalse(os.path.exists(elsewhere))
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+
+    def test_fifty_rows_unless_asked(self):
+        self.write("server.jsonl", [run("run-a")] + [request(n) for n in range(80)])
+        _, out, _ = self.call("sql", "SELECT request_id FROM requests")
+        self.assertEqual(out.count("| req-"), 50)
+        self.assertIn("there are more rows", out)
+        _, out, _ = self.call("sql", "SELECT request_id FROM requests", "--limit", "80")
+        self.assertEqual(out.count("| req-"), 80)
+        self.assertNotIn("more rows", out)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            stats.main(["sql", "SELECT 1", "--limit", "100000"])
+
+    def test_an_answer_never_fills_a_context(self):
+        self.write("server.jsonl", [run("run-a", model_id="m" * 5000)] + [request(n) for n in range(900)])
+        for arguments in (("SELECT * FROM requests", "--limit", "900"),
+                          ("SELECT * FROM requests", "--limit", "900", "--json"),
+                          ("SELECT model_id FROM runs",)):
+            _, out, _ = self.call("sql", *arguments)
+            self.assertLess(len(out), stats.MOST_CHARACTERS * 1.5)
+        self.assertIn("…", out)
+
+    def test_an_endless_query_is_stopped(self):
+        self.write("server.jsonl", [run("run-a")])
+        before, stats.QUERY_SECONDS = stats.QUERY_SECONDS, 0.2
+        self.addCleanup(setattr, stats, "QUERY_SECONDS", before)
+        status, _, err = self.call("sql", "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) "
+                                          "SELECT sum(i) FROM n")
+        self.assertEqual(status, 1)
+        self.assertIn("narrow the query", err)
+
+    def test_percentiles(self):
+        self.write("server.jsonl", [run("run-a")] + [request(n, decode_tok_s=float(n)) for n in range(1, 101)])
+        self.assertEqual(self.rows("SELECT median(decode_tok_s) AS a, p95(decode_tok_s) AS b, "
+                                   "p99(decode_tok_s) AS c, median(churn) AS d FROM requests"),
+                         [{"a": 50.5, "b": 95, "c": 99, "d": None}])
+
+    # The questions
+
+    def test_schema_is_short_and_true(self):
+        text = stats.SCHEMA
+        self.assertLess(len(text.splitlines()), 50)
+        examples = re.findall(r"^\d\. (.*?)(?=^\d\. |\Z)", text, re.M | re.S)
+        self.assertEqual(len(examples), 5)
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        for sql in examples:
+            self.assertTrue(self.rows(sql), sql)
+        # Every column it names is there.
+        connection = stats.open_database(self.folder)
+        self.addCleanup(connection.close)
+        body = text.split("\nruns ", 1)[1].split("\nbackfilled=1", 1)[0]
+        body = re.sub(r"\([^)]*\)", " ", body)
+        columns = {name for view in ("runs", "requests", "layers", "samples") for name in
+                   [c[0] for c in connection.execute("SELECT * FROM " + view).description]}
+        named = set(re.findall(r"\b[a-z]+[0-9]*(?:_[a-z0-9]+)+\b", body))
+        self.assertGreater(len(named), 50)
+        self.assertEqual(named - columns, set())
+
+    def test_recent_shows_the_newest_first(self):
+        self.write("server.jsonl", [run("run-a"), request(1), request(2, status="cancelled", finish_reason=None),
+                                    request(3, model_id="gemma")])
+        _, out, _ = self.call("recent", "--json", "--limit", "2")
+        self.assertEqual([row["result"] for row in json.loads(out)["rows"]], ["stop", "cancelled"])
+        _, out, _ = self.call("--json", "recent", "--model", "gem")
+        self.assertEqual([row["model"] for row in json.loads(out)["rows"]], ["gemma"])
+
+    def test_compare_names_what_differs(self):
+        self.write("server.jsonl", [run("run-a"), run("run-b", git_sha="cd34" + "0" * 36, hotrod_budget=0.02)]
+                   + [request(n) for n in range(30)]
+                   + [request(100 + n, "run-b", decode_tok_s=15.0) for n in range(30)])
+        for names in (("run-a", "run-b"), ("ab12", "cd34")):
+            _, out, _ = self.call("compare", *names, "--json")
+            result = json.loads(out)
+            self.assertEqual({row["setting"] for row in result["settings that differ"]},
+                             {"git_sha", "hotrod_budget"})
+            speed = next(row for row in result["requests"] if row["median of"] == "decode_tok_s")
+            self.assertEqual((speed["A"], speed["B"], speed["change"]), (20.0, 15.0, "-25.0%"))
+        status, _, err = self.call("compare", "run-a", "nothing%")
+        self.assertEqual(status, 1)
+        self.assertIn("no run, commit or model matches", err)
+
+    def test_regressions_need_like_requests_and_a_real_difference(self):
+        def day(age, first, speed, **fields):
+            return [request(first + n, ts_ms=NOW - age * DAY + n, decode_tok_s=speed + n % 3 * 0.1, **fields)
+                    for n in range(30)]
+        self.write("server.jsonl", [run("run-a")] + day(20, 0, 20.0) + day(1, 100, 16.0)
+                   # Longer prompts are slower, and are not held against it.
+                   + day(20, 200, 12.0, prompt_tokens=20000) + day(1, 300, 12.0, prompt_tokens=20000))
+        _, out, _ = self.call("regressions", "--json")
+        rows = json.loads(out)["rows"]
+        self.assertEqual([(row["measure"], row["prompt"], row["change"]) for row in rows],
+                         [("decode_tok_s", "<8k", "-19.9%")])
+
+    def test_hotrod_summary_groups_by_budget(self):
+        self.write("server.jsonl", [run("run-a"), run("run-b", hotrod=False, hotrod_budget=None)]
+                   + [request(n) for n in range(6)]
+                   + [request(50 + n, "run-b", decode_tok_s=9.0) for n in range(6)])
+        _, out, _ = self.call("hotrod-summary", "--json")
+        self.assertEqual([(row["hotrod"], row["tok_s"], row["read_bytes_per_token"])
+                          for row in json.loads(out)["rows"]], [("off", 9.0, 50.0), (0.04, 20.0, 50.0)])
+
+    def test_no_records_is_said_plainly(self):
+        status, out, err = self.call("recent")
+        self.assertEqual((status, out), (1, ""))
+        self.assertIn("no telemetry records in", err)
+        self.assertEqual(os.listdir(self.folder), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

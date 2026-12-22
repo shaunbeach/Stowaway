@@ -160,7 +160,7 @@ stowaway --help                     # every option
 | **Features** | Streaming, tool calls, schema-enforced JSON output, images, reasoning levels and a thinking budget |
 | **Prompt cache** | Conversations resume from RAM or SSD instead of being read again |
 | **Memory** | `--ram` sets a target for the whole process; the model unloads after five idle minutes |
-| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, a [web dashboard](docs/reference/server-api.md#web-dashboard) for them, and llama.cpp-style `timings` on Chat Completions |
+| **Monitoring** | `GET /metrics`, live readings on `GET /v1/telemetry`, a [web dashboard](docs/reference/server-api.md#web-dashboard) for them, llama.cpp-style `timings` on Chat Completions, and [records](docs/reference/telemetry-records.md) of past runs and requests (never their text) that `stowaway-stats` answers questions about |
 
 The server listens on `127.0.0.1` only and has no authentication. Do not expose
 it to a network.

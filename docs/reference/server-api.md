@@ -364,6 +364,9 @@ match the response ids.
 curl -s 127.0.0.1:8081/metrics | jq '.averages, .last_request.timings'
 ```
 
+`server.run_id` names the run in the [telemetry records](telemetry-records.md),
+which keep the same figures and more after the server has stopped.
+
 The log's `request … completed` line ends with the same figures:
 `queue= ttft= prefill=N@tok/s decode=N@tok/s cache= ssd=`.
 

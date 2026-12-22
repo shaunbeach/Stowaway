@@ -33,7 +33,8 @@ done
 mkdir -p "$bin"
 # Copy then rename, so a server that is running keeps its old file intact.
 for product in $products; do
-  cp "$built/$product" "$bin/.$product.new"
+  # -p: the file's time is when it was built, which telemetry records.
+  cp -p "$built/$product" "$bin/.$product.new"
   mv "$bin/.$product.new" "$bin/$product"
 done
 for bundle in "$built"/*.bundle; do
@@ -77,4 +78,19 @@ EOF
   esac
 else
   echo "Left your own $command_path as it is."
+fi
+
+# The `stowaway-stats` command, beside it: questions about the telemetry records.
+stats_path="$(dirname "$command_path")/stowaway-stats"
+if [ ! -e "$stats_path" ] || grep -qF "$marker" "$stats_path" 2>/dev/null; then
+  cat > "$stats_path.new" <<EOF
+#!/bin/sh
+$marker Run it again to update.
+exec python3 "$repo/tools/stowaway_stats.py" "\$@"
+EOF
+  chmod +x "$stats_path.new"
+  mv "$stats_path.new" "$stats_path"
+  echo "Ask about past runs with: stowaway-stats --help"
+else
+  echo "Left your own $stats_path as it is."
 fi

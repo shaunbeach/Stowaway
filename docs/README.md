@@ -28,6 +28,7 @@ four folders:
 | Document | What |
 |---|---|
 | [server-api](reference/server-api.md) | The OpenAI and Anthropic APIs, the dashboard, timings and metrics |
+| [telemetry-records](reference/telemetry-records.md) | The record kept of every run and request, and `stowaway-stats` to ask it questions |
 | [structured-output](reference/structured-output.md) | Grammar-constrained (JSON) output |
 | [openresponses-conformance](reference/openresponses-conformance.md) | How `/v1/responses` scores on the Open Responses suite |
 | [gturbo-format](reference/gturbo-format.md) | The `.gturbo` install format |

@@ -243,6 +243,12 @@ The protocol that gives repeatable numbers on this fanless Air:
 Report the commit, the exact command, exit code, the counters, and every
 deviation from this protocol.
 
+Every server run also leaves records of its settings and requests in
+`~/.tinytitan/telemetry` (no prompt or reply text). `stowaway-stats schema`, or
+`python3 tools/stowaway_stats.py schema`, says how to query them; they show what
+daily use did, and do not replace a measured A/B run. A new field goes into
+`docs/reference/telemetry-records.md` too.
+
 ## Local server
 
 Keep the server on `127.0.0.1`; it has no authentication or TLS, so do not
