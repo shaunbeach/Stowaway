@@ -81,7 +81,8 @@ fan, on macOS 26.
 a prompt of about 70 tokens. Each figure is the mean of two interleaved rounds of
 256 tokens at temperature 0, with 75-second cool-downs, in December 2026. The HotRod
 budget is 0.04, or 1 for Inkling, whose scale differs. Inkling ran with an opt-in
-8-bit K/V cache.
+8-bit K/V cache. All three ran with `--prompt-cache-ram 0`, and Qwen4 and Gemma with
+`--no-mmproj` (text only); without those flags the same `--ram` gives fewer slots.
 
 *Loss* is mean KL divergence from a higher-precision build of the same model; lower
 is better. Each model has its own reference and test, so compare it within a row
