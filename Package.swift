@@ -150,7 +150,13 @@ let package = Package(
                 .product(name: "NIOHTTP1", package: "swift-nio"),
             ],
             path: "sources/TinyTitanServer/Core",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: tinytitanLanguageStandard,
+            plugins: ["BuildStamp"]
+        ),
+        .plugin(
+            name: "BuildStamp",
+            capability: .buildTool(),
+            path: "plugins/BuildStamp"
         ),
         .executableTarget(
             name: "TinyTitanServer",
