@@ -89,6 +89,7 @@ extension ServerHTTPHandler {
                                     streamState: StreamState,
                                     surface: APISurface,
                                     requestID: String? = nil,
+                                    arrivedAt: ContinuousClock.Instant? = nil,
                                     failureFrames: (@Sendable (OpenAIErrorEnvelope) -> [Data])? = nil) {
         let envelope: OpenAIErrorEnvelope
         let status: HTTPResponseStatus
@@ -107,6 +108,7 @@ extension ServerHTTPHandler {
         }
         metrics.recordFailed(id: id, endpoint: Self.metricsEndpoint(surface),
                              model: responseModelID, streaming: stream,
+                             arrivedAt: arrivedAt,
                              phase: phase, status: status.code,
                              code: envelope.error.code,
                              cancelled: error is CancellationError)

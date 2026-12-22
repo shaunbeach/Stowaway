@@ -13,9 +13,12 @@ final class LoadedModelTelemetry: Sendable {
     /// Weak, so telemetry never keeps a released model's counters and can tell
     /// that it has gone.
     weak let counters: ModelTelemetry?
+    /// What only a telemetry record needs.
+    let details: LoadedModelDetails?
 
     init(model: TelemetryInit.Model, config: TelemetryInit.Config, pinnedBytes: Int,
-         counters: ModelTelemetry) {
+         counters: ModelTelemetry, details: LoadedModelDetails? = nil) {
+        self.details = details
         self.model = model
         self.config = config
         self.pinnedBytes = pinnedBytes
@@ -33,7 +36,7 @@ final class LoadedModelTelemetry: Sendable {
 
     static func publish(name: String, arch: ArchConfig, slotsPerLayer: [Int], maxContext: Int,
                         runner: RealForwardRunner, ledger: ServerMemoryLedger,
-                        counters: ModelTelemetry) {
+                        counters: ModelTelemetry, details: LoadedModelDetails) {
         publish(LoadedModelTelemetry(
             model: TelemetryInit.Model(
                 name: name,
@@ -51,7 +54,8 @@ final class LoadedModelTelemetry: Sendable {
                 maxContext: maxContext,
                 slotsPerLayer: slotsPerLayer),
             pinnedBytes: ledger.residentWeightBytes + ledger.visionBytes,
-            counters: counters))
+            counters: counters,
+            details: details))
     }
 }
 

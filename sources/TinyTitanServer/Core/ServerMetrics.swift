@@ -64,10 +64,19 @@ public final class ServerMetrics: Sendable {
     private let startedAt = Date()
     private let startedInstant = ContinuousClock.now
 
-    public init() {}
+    /// Keeps each request on disk as well; nil where records are off.
+    let recorder: TelemetryRecorder?
+
+    public init(recorder: TelemetryRecorder? = nil) { self.recorder = recorder }
 
     func recordCompleted(id: String, endpoint: String, model: String, streaming: Bool,
+                         arrivedAt: ContinuousClock.Instant? = nil,
                          completion: ServerCompletion, timings: RequestTimings) {
+        let progress = inFlight.takeEnded(id: id)
+        recorder?.record(RequestOutcome(id: id, endpoint: endpoint, model: model,
+                                        streaming: streaming, arrivedAt: arrivedAt,
+                                        ending: .completed(completion, timings)),
+                         progress: progress)
         let record = Record(
             id: id, endpoint: endpoint, model: model, streaming: streaming,
             finishedAt: Date(),
@@ -105,7 +114,14 @@ public final class ServerMetrics: Sendable {
     }
 
     func recordFailed(id: String, endpoint: String, model: String, streaming: Bool,
+                      arrivedAt: ContinuousClock.Instant? = nil,
                       phase: String, status: UInt, code: String, cancelled: Bool) {
+        let progress = inFlight.takeEnded(id: id)
+        recorder?.record(RequestOutcome(id: id, endpoint: endpoint, model: model,
+                                        streaming: streaming, arrivedAt: arrivedAt,
+                                        ending: cancelled ? .cancelled(phase: phase)
+                                            : .failed(phase: phase, status: status, code: code)),
+                         progress: progress)
         let record = Record(
             id: id, endpoint: endpoint, model: model, streaming: streaming,
             finishedAt: Date(),
@@ -147,6 +163,8 @@ public final class ServerMetrics: Sendable {
                 "version": ServerVersion.current,
                 "upstream_base": ServerVersion.upstreamBase,
                 "pid": Int(ProcessInfo.processInfo.processIdentifier),
+                // The run in the telemetry records; null where they are off.
+                "run_id": orNull(recorder?.currentRunID),
                 "started_at": Self.iso8601(startedAt),
                 "uptime_s": (uptime * 10).rounded() / 10,
             ] as [String: Any],
@@ -194,7 +212,8 @@ public final class ServerMetrics: Sendable {
                 "misses": t.expertMisses,
                 "hit_rate": lookups == 0 ? 0
                     : (Double(t.expertHits) / Double(lookups) * 10000).rounded() / 10000,
-                // HotRod stand-ins are resident, so `hit_rate` includes them.
+                "exact_hits": t.expertHits - t.expertStandIns,
+                // HotRod stand-ins are resident, so `hits` and `hit_rate` include them.
                 "stand_ins": t.expertStandIns,
                 "exact_hit_rate": lookups == 0 ? 0
                     : (Double(t.expertHits - t.expertStandIns) / Double(lookups) * 10000).rounded() / 10000,

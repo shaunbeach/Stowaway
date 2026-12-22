@@ -87,13 +87,14 @@ public actor TinyTitanHTTPServer {
                 coordinator: ServerCoordinator? = nil,
                 maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
                 imageInput: Bool = false,
-                dashboard: DashboardFiles? = nil) {
+                dashboard: DashboardFiles? = nil,
+                recorder: TelemetryRecorder? = nil) {
         self.init(modelID: modelID, queueLimit: queueLimit,
                   maxConcurrentSequences: maxConcurrentSequences, backend: backend,
                   heartbeatInterval: heartbeatInterval, reasoningProfile: reasoningProfile,
                   group: group, router: router, coordinator: coordinator,
                   maximumBodyBytes: maximumBodyBytes, imageInput: imageInput, telemetry: nil,
-                  dashboard: dashboard)
+                  dashboard: dashboard, recorder: recorder)
     }
 
     /// With telemetry from somewhere else than this engine: the simulation
@@ -110,8 +111,9 @@ public actor TinyTitanHTTPServer {
          maximumBodyBytes: Int = TinyTitanHTTPServer.maximumBodyBytes,
          imageInput: Bool = false,
          telemetry: TelemetryHub?,
-         dashboard: DashboardFiles? = nil) {
-        let metrics = ServerMetrics()
+         dashboard: DashboardFiles? = nil,
+         recorder: TelemetryRecorder? = nil) {
+        let metrics = ServerMetrics(recorder: recorder)
         self.metrics = metrics
         self.telemetry = telemetry ?? TelemetryHub(source: LiveTelemetrySource(
             inFlight: metrics.inFlight,

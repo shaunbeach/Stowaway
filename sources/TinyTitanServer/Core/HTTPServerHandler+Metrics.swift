@@ -38,6 +38,7 @@ extension ServerHTTPHandler {
                             completion: completion, timings: timings)
         metrics.recordCompleted(id: id, endpoint: Self.metricsEndpoint(surface),
                                 model: responseModelID, streaming: streaming,
+                                arrivedAt: arrivedAt,
                                 completion: completion, timings: timings)
         return timings
     }
@@ -48,6 +49,7 @@ extension ServerHTTPHandler {
     func trackingProgress<T>(id: String,
                              _ generation: () async throws -> T) async throws -> T {
         let progress = metrics.inFlight.begin(id: id, model: responseModelID)
+        if metrics.recorder != nil { progress.notePowerSource(HostPower.source()) }
         defer { metrics.inFlight.end(progress) }
         return try await GenerationProgress.$current.withValue(progress) {
             try await generation()

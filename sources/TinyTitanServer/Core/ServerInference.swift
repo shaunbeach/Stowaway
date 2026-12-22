@@ -340,6 +340,8 @@ private struct RunnerCounterSnapshot {
     let gpuAllHitLayers: UInt64
     let expertStreaming: ExpertStreamingStatistics
     let hotRodSubstitutions: UInt64
+    let layers: [LayerTelemetrySnapshot]
+    let loaded: LoadedModelTelemetry?
 }
 
 /// Per-generation decode state that `runRawCompletion`'s progress closure
@@ -946,6 +948,18 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                       sourceSnapshotHash: warmIdentity.hash,
                                       layerCount: model.config.numLayers)
         }
+        // Read before the session takes the model over.
+        let details = LoadedModelDetails(
+            manifestSHA256: LoadedModelDetails.manifestDigest(modelDirectory: modelDirectory),
+            sourceSnapshotHash: model.sourceSnapshotHash,
+            family: model.config.family.rawValue,
+            expertFormats: model.config.numExperts == 0 ? [] : model.routedExpertFormatNames(),
+            kvBits: runtime.kvCachePrecision.rawValue,
+            promptCacheMode: effectivePromptCacheMode.rawValue,
+            thinking: thinkingMode.rawValue,
+            reasoningEffort: reasoningEffort?.rawValue,
+            hotrodMinRank: hotrodMinRank,
+            sequences: effectiveSlots)
         let session = ServerModelSession(context: context,
                                   model: model,
                                   tokenizer: tokenizer,
@@ -1012,7 +1026,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         LoadedModelTelemetry.publish(
             name: session.defaultModelID, arch: model.config,
             slotsPerLayer: model.telemetry.layers.map(\.snapshot.activeSlots),
-            maxContext: maxContext, runner: runner, ledger: ledger, counters: model.telemetry)
+            maxContext: maxContext, runner: runner, ledger: ledger, counters: model.telemetry,
+            details: details)
         return session
     }
 
@@ -1611,10 +1626,18 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             gpuClassifiedMisses: runner.totalGPUClassifiedMisses,
             gpuAllHitLayers: runner.totalGPUResidencyAllHitLayers,
             expertStreaming: runner.expertStreamingStatistics(),
-            hotRodSubstitutions: runner.totalHotRodSubstitutions)
+            hotRodSubstitutions: runner.totalHotRodSubstitutions,
+            layers: runner.telemetry.layers.map(\.snapshot),
+            loaded: LoadedModelTelemetry.current.loaded)
         runner.resetKernelGPUTimings()
+        if slots == 1 { runner.resetRouteUsage() }
+        // Read here, on the request's task: the token callback runs inside the
+        // nonisolated completion call and captures the object itself.
+        let progress = GenerationProgress.current
         var completed = false
         defer {
+            // However the request ends: a failed one cost the engine too.
+            progress?.noteEngine(engineUsage(since: runnerSnapshot))
             if !completed {
                 if promptCacheMode == .singlePrefix {
                     promptCache.invalidate()
@@ -1783,9 +1806,6 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             cacheRequest: cacheRequest,
             hasImages: !request.images.isEmpty)
         let generationStartedAt = ContinuousClock.now
-        // Read here, on the request's task: the token callback runs inside the
-        // nonisolated completion call and captures the object itself.
-        let progress = GenerationProgress.current
         if case .resume(let cached) = activeStart {
             progress?.beginPrefill(cached: cached)
         } else {
@@ -2575,6 +2595,44 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         if ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
             emitKernelDiagnostics(result: result)
         }
+    }
+
+    /// What the engine did since `snapshot`, for the request's telemetry record.
+    private func engineUsage(since snapshot: RunnerCounterSnapshot) -> EngineUsage {
+        func ms(_ now: UInt64, _ before: UInt64) -> Double {
+            RequestTimings.ms(Double(now >= before ? now - before : 0) / 1e9)
+        }
+        let telemetry = runner.telemetry
+        return EngineUsage(
+            loaded: snapshot.loaded,
+            layers: zip(telemetry.layers, snapshot.layers).map { $0.snapshot.subtracting($1) },
+            routes: slots == 1 ? runner.routeUsage.layers : nil,
+            streaming: runner.expertStreamingStatistics().subtracting(snapshot.expertStreaming),
+            prefetchIssued: runner.totalPrefetchIssued &- snapshot.prefetchIssued,
+            prefetchUsed: runner.totalPrefetchAdopted &- snapshot.prefetchAdopted,
+            stageMilliseconds: [
+                "layer_body": ms(runner.totalBodyNanos, snapshot.body),
+                "attention_encode": ms(runner.totalCb1Nanos, snapshot.cb1),
+                "router_wait": ms(runner.totalWaitNanos, snapshot.wait),
+                "router_readback": ms(runner.totalRouterReadbackNanos, snapshot.routerReadback),
+                "cache_plan": ms(runner.totalCachePlanNanos, snapshot.cachePlan),
+                "ssd_queue": ms(runner.totalIOQueueNanos, snapshot.ioQueue),
+                "ssd_load": ms(runner.totalMissIoNanos, snapshot.missIo),
+                "experts_encode": ms(runner.totalCb2Nanos, snapshot.cb2),
+                "head": ms(runner.totalHeadNanos, snapshot.head),
+                "head_fused": ms(runner.totalHeadFusedNanos, snapshot.headFused),
+                "step_setup": ms(runner.totalPreambleNanos, snapshot.preamble),
+                "embed": ms(runner.totalEmbedNanos, snapshot.embed),
+                "ngram_gather": ms(runner.totalGatherNanos, snapshot.gather),
+                "sampling": ms(runner.totalLoopSampleNanos, snapshot.loopSample),
+                "token_callback": ms(runner.totalLoopProgressNanos, snapshot.loopProgress),
+                "loop_other": ms(runner.totalLoopOtherNanos, snapshot.loopOther),
+            ],
+            // Only this switch times what the GPU left uncovered.
+            exposedLoadMilliseconds: ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] == nil
+                ? nil : ms(runner.totalExposedIoNanos, snapshot.exposedIo),
+            kvBytes: telemetry.kvBytes,
+            expertCacheBytes: telemetry.expertCacheBytes)
     }
 
     private func emitRunnerDiagnostics(

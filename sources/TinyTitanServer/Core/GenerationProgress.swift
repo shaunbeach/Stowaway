@@ -30,6 +30,7 @@ final class GenerationProgress: Sendable {
     /// The generation as it stands at one moment, for `/v1/telemetry`.
     struct Snapshot: Sendable {
         let id: String
+        let startedAt: ContinuousClock.Instant
         /// Where this request's own prefill began: what the prompt cache
         /// already held, and when.
         var prefillStart: (done: Int, at: ContinuousClock.Instant)?
@@ -54,39 +55,59 @@ final class GenerationProgress: Sendable {
         }
     }
 
-    private let state: Mutex<Snapshot>
+    /// What a telemetry record needs of the request once it has ended,
+    /// finished or not.
+    struct Observations: Sendable {
+        var snapshot: Snapshot
+        var latency = TokenLatency()
+        var engine: EngineUsage?
+        var powerSource: String?
+        /// Another generation ran at some point during this one, so the
+        /// engine's counters hold parts of both.
+        var overlapped = false
+    }
+
+    private let state: Mutex<Observations>
 
     init(id: String, model: String, startedAt: ContinuousClock.Instant = .now) {
         self.id = id
         self.model = model
         self.startedAt = startedAt
-        state = Mutex(Snapshot(id: id))
+        state = Mutex(Observations(snapshot: Snapshot(id: id, startedAt: startedAt)))
     }
 
-    var snapshot: Snapshot { state.withLock { $0 } }
+    var snapshot: Snapshot { state.withLock { $0.snapshot } }
+    var observations: Observations { state.withLock { $0 } }
+
+    /// What the engine did for this request; the session says so as it ends,
+    /// also when it throws.
+    func noteEngine(_ usage: EngineUsage) { state.withLock { $0.engine = usage } }
+    func notePowerSource(_ source: String?) { state.withLock { $0.powerSource = source } }
+    func noteOverlap() { state.withLock { $0.overlapped = true } }
 
     /// Prefill is about to start, `cached` tokens into the prompt.
     func beginPrefill(cached: Int, at now: ContinuousClock.Instant = .now) {
-        state.withLock { $0.prefillStart = (cached, now) }
+        state.withLock { $0.snapshot.prefillStart = (cached, now) }
     }
 
     /// Prefill has reached position `done` of the prompt's `total` tokens. A
     /// prefix restored from the prompt cache counts as done.
     func notePrefill(done: Int, total: Int, at now: ContinuousClock.Instant = .now) {
         state.withLock {
-            $0.prefillDone = done
-            $0.prefillTotal = total
-            $0.prefillDoneAt = now
+            $0.snapshot.prefillDone = done
+            $0.snapshot.prefillTotal = total
+            $0.snapshot.prefillDoneAt = now
         }
     }
 
     /// One sampled token; `reasoning` when it landed in the thought channel.
     func noteToken(reasoning: Bool, at now: ContinuousClock.Instant = .now) {
         state.withLock {
-            $0.generated += 1
-            if reasoning { $0.reasoning += 1 }
-            if $0.firstTokenAt == nil { $0.firstTokenAt = now }
-            $0.lastTokenAt = now
+            $0.snapshot.generated += 1
+            if reasoning { $0.snapshot.reasoning += 1 }
+            if $0.snapshot.firstTokenAt == nil { $0.snapshot.firstTokenAt = now }
+            if let last = $0.snapshot.lastTokenAt { $0.latency.note(from: last, to: now) }
+            $0.snapshot.lastTokenAt = now
         }
     }
 
@@ -94,7 +115,7 @@ final class GenerationProgress: Sendable {
     /// over the time since it, the way a finished request's decode speed is
     /// measured, so the live figure and the final one agree.
     func jsonObject(now: ContinuousClock.Instant = .now) -> [String: Any] {
-        let s = state.withLock { $0 }
+        let s = snapshot
         var object: [String: Any] = [
             "id": id,
             "model": model,
@@ -118,15 +139,37 @@ final class GenerationProgress: Sendable {
 /// The server's generations in progress, oldest first.
 final class InFlightGenerations: Sendable {
     private let entries = Mutex([GenerationProgress]())
+    /// Ended, and not yet recorded. The request's handler takes each one right
+    /// after; the limit only bounds what a missed one could keep.
+    private let ended = Mutex([GenerationProgress]())
+    private static let endedLimit = 64
 
     func begin(id: String, model: String) -> GenerationProgress {
         let progress = GenerationProgress(id: id, model: model)
-        entries.withLock { $0.append(progress) }
+        entries.withLock { list in
+            if !list.isEmpty {
+                progress.noteOverlap()
+                for other in list { other.noteOverlap() }
+            }
+            list.append(progress)
+        }
         return progress
     }
 
     func end(_ progress: GenerationProgress) {
         entries.withLock { list in list.removeAll { $0 === progress } }
+        ended.withLock { list in
+            list.append(progress)
+            if list.count > Self.endedLimit { list.removeFirst() }
+        }
+    }
+
+    /// The progress of a request that has ended, once.
+    func takeEnded(id: String) -> GenerationProgress? {
+        ended.withLock { list in
+            guard let index = list.lastIndex(where: { $0.id == id }) else { return nil }
+            return list.remove(at: index)
+        }
     }
 
     func snapshots() -> [GenerationProgress.Snapshot] {

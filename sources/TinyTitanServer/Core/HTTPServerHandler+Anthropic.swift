@@ -181,7 +181,7 @@ extension ServerHTTPHandler {
                         error, context: contextBox.value, id: messageID,
                         phase: phaseState.value, stream: request.stream, outbox: outbox,
                         streamState: streamState,
-                        surface: .anthropic, requestID: requestID)
+                        surface: .anthropic, requestID: requestID, arrivedAt: started)
                 }
                 if let drainer {
                     await Self.awaitDrainer(drainer)

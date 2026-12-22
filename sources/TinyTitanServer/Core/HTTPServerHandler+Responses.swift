@@ -154,7 +154,7 @@ extension ServerHTTPHandler {
                         error, context: contextBox.value, id: responseID,
                         phase: phaseState.value, stream: request.stream, outbox: outbox,
                         streamState: streamState,
-                        surface: .responses,
+                        surface: .responses, arrivedAt: started,
                         failureFrames: self.responsesFailureFrames(
                             id: responseID, created: created, echo: echo, itemState: itemState))
                 }

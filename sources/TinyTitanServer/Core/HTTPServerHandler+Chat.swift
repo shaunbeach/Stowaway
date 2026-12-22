@@ -106,7 +106,8 @@ extension ServerHTTPHandler {
                                             stream: request.stream,
                                             outbox: outbox,
                                             streamState: streamState,
-                                            surface: .chat)
+                                            surface: .chat,
+                                            arrivedAt: started)
                 }
                 if let drainer {
                     await Self.awaitDrainer(drainer)

@@ -97,6 +97,9 @@ public struct ServerArguments: Equatable, Sendable {
     public let catalogOnly: Bool
     /// Serve a simulated `/v1/telemetry` without loading a model.
     public var mockTelemetry = false
+    /// Where telemetry records go; nil writes none.
+    public var telemetryRecordsDirectory: String?
+    public var telemetryRecordsLimitMiB = RecordStore.defaultTotalLimit / 1_048_576
     public let hotrod: Bool
     public let hotrodMinRank: Int?
     public let hotrodBudget: Float?
@@ -296,6 +299,15 @@ public struct ServerArguments: Equatable, Sendable {
                              instead of faulting the snapshot in at startup.
                              Only worth it on a machine too small to hold the
                              model, where the alternative is swapping.
+      --telemetry-records <dir|off>
+                             Where a record of each run and request is kept, as
+                             JSON lines: speeds, sizes, counts and settings,
+                             never a prompt or a reply. Default
+                             ~/.tinytitan/telemetry; TINYTITAN_TELEMETRY_RECORDS
+                             sets the same.
+      --telemetry-records-mib <MiB>
+                             Size cap, 8...65536 (default 256); the oldest
+                             records are deleted first.
       --mock-telemetry       Load no model: GET /v1/telemetry streams a
                              simulated 40-layer run, for building a dashboard.
                              Needs no --model; generation requests get an error.
@@ -307,6 +319,7 @@ public struct ServerArguments: Equatable, Sendable {
     /// spills to `defaultPromptCacheDiskDirectory` instead of being dropped
     /// and re-read from scratch; `--prompt-cache-disk off` keeps it RAM-only.
     public static let defaultPromptCacheMemoryMiB = 1_024
+    public static let defaultTelemetryRecordsDirectory = NSHomeDirectory() + "/.tinytitan/telemetry"
     /// The prompt cache's RAM tier under `--ram-budget` when no size is
     /// given: the target counts it, and snapshots that do not fit go to the
     /// SSD tier instead, so half the usual tier leaves more for the experts.
@@ -363,6 +376,9 @@ public struct ServerArguments: Equatable, Sendable {
         var modelsDirectory: String?
         var catalogOnly = false
         var mockTelemetry = false
+        var telemetryRecords = environment["TINYTITAN_TELEMETRY_RECORDS"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? defaultTelemetryRecordsDirectory
+        var telemetryRecordsLimitMiB = RecordStore.defaultTotalLimit / 1_048_576
         var hotrod = false
         var hotrodMinRank: Int?
         var hotrodBudget: Float?
@@ -524,6 +540,17 @@ public struct ServerArguments: Equatable, Sendable {
                         "--prompt-cache-disk must not be empty")
                 }
                 promptCacheDiskDirectory = value == "off" ? nil : value
+            case "--telemetry-records":
+                guard !value.isEmpty else {
+                    throw ServerArgumentError.invalid("--telemetry-records must not be empty")
+                }
+                telemetryRecords = value
+            case "--telemetry-records-mib":
+                guard let parsed = Int(value), (8...65_536).contains(parsed) else {
+                    throw ServerArgumentError.invalid(
+                        "--telemetry-records-mib must be between 8 and 65536")
+                }
+                telemetryRecordsLimitMiB = parsed
             case "--prompt-cache-disk-mib":
                 guard let parsed = Int(value), (0...65_536).contains(parsed) else {
                     throw ServerArgumentError.invalid(
@@ -726,6 +753,10 @@ public struct ServerArguments: Equatable, Sendable {
                                hotrodBudget: hotrodBudget,
                                reasoningLevel: reasoningLevel)
         arguments.mockTelemetry = mockTelemetry
+        // "0" as well: it is how the other TINYTITAN_ switches are turned off.
+        arguments.telemetryRecordsDirectory = ["off", "0"].contains(telemetryRecords)
+            ? nil : NSString(string: telemetryRecords).expandingTildeInPath
+        arguments.telemetryRecordsLimitMiB = telemetryRecordsLimitMiB
         if expertCacheBudgetBytes != nil, maxContextWasSet {
             arguments.ramCoveredContext = maxContext
         }

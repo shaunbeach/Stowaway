@@ -266,6 +266,12 @@ do {
         modelsDirectory: arguments.modelsDirectory,
         isClientGenerating: { coordinator.generating.isBusy })
 
+    let recorder = arguments.telemetryRecordsDirectory.map {
+        TelemetryRecorder(directory: URL(fileURLWithPath: $0),
+                          limitBytes: arguments.telemetryRecordsLimitMiB * 1_048_576,
+                          port: arguments.port,
+                          arguments: Array(CommandLine.arguments.dropFirst()))
+    }
     let server = TinyTitanHTTPServer(
         modelID: facts.modelID,
         queueLimit: arguments.queueLimit,
@@ -280,8 +286,10 @@ do {
         // A loaded session knows; a lazily loaded one is judged by whether a
         // vision tower could be found for it.
         imageInput: (backend as? ServerModelSession)?.acceptsImages ?? visionPossible(arguments),
-        dashboard: dashboard)
+        dashboard: dashboard,
+        recorder: recorder)
     _ = try await server.start(port: arguments.port)
+    recorder?.recordRun()
     let diskCache = facts.promptCacheMode == .off
         ? "off" : arguments.promptCacheDiskDirectory ?? "off"
     let cacheMemoryMiB = facts.promptCacheMode == .off
@@ -302,6 +310,7 @@ do {
         print("Stowaway \(ServerVersion.current) (\(ServerVersion.upstreamBase)) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")\(arguments.mmprojPath.map { " mmproj=\($0)" } ?? "")")
     }
     announceDashboard(dashboard, port: arguments.port)
+    print("Stowaway telemetry_records \(arguments.telemetryRecordsDirectory ?? "off")")
     WatchdogConfiguration.shared.announce()
     if arguments.unloadDiscardsWarmCache {
         StandardError.write(Data(
@@ -321,6 +330,7 @@ do {
         }
     }
     try await server.shutdown()
+    recorder?.flush()
     // After the server, so nothing is still writing: this flushes memory that
     // has not reached a session boundary and releases the workspace lock.
     if let memory = servingBackend as? MemoryBackend {
