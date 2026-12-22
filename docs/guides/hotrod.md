@@ -51,15 +51,16 @@ the most accuracy: on Qwen 3.6 it raised the KL divergence from the 8-bit model
 from 0.018 to 0.082 on the calibrated build, and from 0.073 to 0.167 on the plain
 4-bit one (23 November 2026).
 
-On Qwen4 35B-A3B UD-Q4_K_M, with 88 expert slots a layer, measured against the
-8-bit model:
+On Qwen4 35B-A3B UD-Q4_K_M, measured against the 8-bit model. The 96-slot rows are
+from 21 December 2026 and the 88-slot rows from 13 December, so compare rows with the
+same slots first:
 
-| Budget | KLD, code | KLD, WikiText | tok/s, short code prompt |
-|---|---:|---:|---:|
-| off (80 slots) | 0.0069 | 0.037 | 5.7–5.9 |
-| 0.03 | 0.0122 | 0.063 | 13.8 |
-| 0.04 | 0.0133 | 0.071 | 15.2 |
-| 0.05 | 0.0146 | 0.075 | 15.8 |
+| Budget | Slots a layer | KLD, code | KLD, WikiText | tok/s, short code prompt |
+|---|---:|---:|---:|---:|
+| off | 96 | 0.0069 | 0.037 | 7.1 |
+| 0.04 | 96 | 0.0134 | 0.067 | 15.7 |
+| 0.03 | 88 | 0.0122 | 0.063 | 13.8 |
+| 0.05 | 88 | 0.0146 | 0.075 | 15.8 |
 
 A larger expert cache also lowers the loss, because fewer experts are missing in
 the first place: at budget 0.05, WikiText KLD went from 0.093 at 64 slots to 0.081

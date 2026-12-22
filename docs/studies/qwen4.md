@@ -37,7 +37,7 @@ option. [Looping the middle layers](qwen4-looping.md) gave no gain.
 
 The GGUF comes in two files. The first holds the weights. The second holds the
 n-gram embedding table (11.5 GB, IQ4_NL), which stays on disk. Naming the first
-file is enough, and the installer finds the second. The install is 32.4 GB.
+file is enough, and the installer finds the second. The install is 32.4 GiB (34.8 GB).
 
 - **Experts** keep Unsloth's formats: IQ4_XS, Q4_K or Q5_K for gate and up, Q5_K or
   Q6_K for down. That is about 5.0 bits a weight.
@@ -58,19 +58,20 @@ leaves fewer missing experts to replace. So every row names its slots.
 
 | HotRod budget | Slots | KLD, code | Same top token | KLD, WikiText | Same top token | Measured |
 |---|---|---|---|---|---|---|
-| off | any | **0.0069** | 98.4% | **0.0367** | 92.5% | 2026-12-05/06 |
+| off | any | **0.0069** | 98.4% | **0.0367** | 92.5% | 2026-12-05/06, again 2026-12-21 |
 | 0.01 | 80 | | | 0.0459 | 91.7% | 2026-12-05 |
 | 0.02 | 80 | 0.0115 | 97.9% | 0.0581 | 91.2% | 2026-12-05/06 |
 | 0.03 | 88 | 0.0122 | 97.8% | 0.0631 | 90.3% | 2026-12-13 |
-| **0.04** (current budget) | 88 | 0.0133 | 97.9% | 0.0706 | 90.0% | 2026-12-13 |
+| **0.04** (current setup) | 96 | 0.0134 | 97.9% | 0.0670 | 90.2% | 2026-12-21 |
+| 0.04 | 88 | 0.0133 | 97.9% | 0.0706 | 90.0% | 2026-12-13 |
 | 0.05 (default with `--hotrod`) | 88 | 0.0146 | 97.8% | 0.0754 | 90.3% | 2026-12-13 |
 | 0.05 | 80 | 0.0143 | 97.8% | 0.0805 | 89.7% | 2026-12-05/06 |
 | 0.05 | 72 | | | 0.0846 | 89.3% | 2026-12-05 |
 | 0.05 | 64 | | | 0.0927 to 0.0938 | | 2026-12-04/05 |
 | unbounded | 64 | | | 0.170 | 85.1% | 2026-12-04 |
 
-- **The current setup has 96 slots, and no HotRod KLD at 96 is recorded here.** The
-  88-slot rows are the closest.
+- **Going from 88 to 96 slots left the loss on code unchanged** at budget 0.04. On
+  WikiText it measured 5% lower.
 - **Each 0.01 step down from 0.05 lowers KLD by about 8%.** 0.04 is within 2-4% of
   0.05's speed. 0.03 is 13% slower on the code prompt.
 - **There is no best point.** Between off and 0.05 the code prompt gains about 2.5%
@@ -107,8 +108,13 @@ buffer. With one answer each, that is a hint and not a measurement.
 
 | Setup | Cold / warm / code, tok/s |
 |---|---|
+| **HotRod 0.04, 96 slots, the current setup** (2026-12-21) | 15.69 / 18.24 / 15.65 |
+| HotRod off, 96 slots (2026-12-21) | 11.41 / 14.44 / 7.08 |
 | HotRod 0.04, elastic slots, 88 slots (2026-12-15, 4 rounds) | 15.53 / 18.20 / 13.76 |
 | HotRod off, 88 slots (2026-12-15) | 10.54 / 13.61 / 6.34 |
+
+HotRod 0.04 writes 2.2× as fast as exact mode from the code prompt, 1.4× after a cold
+document and 1.3× after a warm one (2026-12-21, both modes in one session).
 
 With 96 slots instead of 88, replies in the same chats went from 17.00 to 17.21
 tok/s, with identical output (2026-12-16). After a 37,025-token prompt, replies run
@@ -290,7 +296,6 @@ calibrated and hybrid builds.
 
 ## Open
 
-- **HotRod's KLD at 96 slots** is not recorded here.
 - **A slow state.** On 2026-12-04/05 a few requests (4 of 36 on the newest build, 2 of
   36 on the older one) ran with GPU kernels and CPU encoding about twice as slow,
   start to finish. There was no swapping, and the cause was not found. Check for it

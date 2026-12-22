@@ -106,31 +106,32 @@ stowaway add-model unsloth/Qwen4-35B-A3B-GGUF \
   --gguf-file Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --to <location> --yes
 ```
 
-The download is 35.2 GB in two parts, the install is 32.4 GB, and about 110 GB
-must be free while it installs. The second part is an 11.5 GB n-gram embedding
+The download is 35.2 GB in two parts, the install is 32.4 GiB (34.8 GB), and about
+110 GB must be free while it installs. The second part is an 11.5 GB n-gram embedding
 table, which stays on disk and is read a few rows per token. Reasoning levels
 are off, low, high (the default for "on") and xhigh.
 
-Measured on 13 December 2026 with UD-Q4_K_M at
-`--ram 11.2 --prompt-cache-ram 0 --no-mmproj` (88 expert slots a layer), 8-bit
-K/V, 256 tokens at temperature 0. KLD is against Unsloth's Q8_0 over 4 × 4,096
-tokens each of code and WikiText. Speed is for a 1,800-token document read with a
-cold and then a warm expert cache, and for a short code prompt:
+Measured in December 2026 with UD-Q4_K_M at
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj`, 8-bit K/V, 256 tokens at temperature
+0. KLD is against Unsloth's Q8_0 over 4 × 4,096 tokens each of code and WikiText.
+Speed is for a 1,800-token document read with a cold and then a warm expert cache,
+and for a short code prompt:
 
-| HotRod | KLD, code | KLD, WikiText | tok/s cold / warm / code |
-|---|---:|---:|---|
-| off (80 slots, 5–8 December) | 0.0069 | 0.037 | 9.8–10.1 / 12.0–12.2 / 5.7–5.9 |
-| `--hotrod-budget 0.03` | 0.0122 | 0.063 | 14.7 / 17.2 / 13.8 |
-| `--hotrod-budget 0.04` | 0.0133 | 0.071 | 15.3 / 17.5 / 15.2 |
-| `--hotrod-budget 0.05` (default with `--hotrod`) | 0.0146 | 0.075 | 15.7 / 17.5 / 15.8 |
+| HotRod | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
+|---|---:|---:|---:|---|---|
+| off | 96 | 0.0069 | 0.037 | 11.4 / 14.4 / 7.1 | 21 December |
+| `--hotrod-budget 0.04` | 96 | 0.0134 | 0.067 | 15.7 / 18.2 / 15.7 | 21 December |
+| `--hotrod-budget 0.03` | 88 | 0.0122 | 0.063 | 14.7 / 17.2 / 13.8 | 13 December |
+| `--hotrod-budget 0.05` (default with `--hotrod`) | 88 | 0.0146 | 0.075 | 15.7 / 17.5 / 15.8 | 13 December |
+
+From a short code prompt, budget 0.04 writes 2.2× as fast as exact mode; after a
+warm document, 1.3×. The same arguments have given 96 slots instead of 88 since
+16 December, when the token-embedding table moved to disk, where it is read a row
+at a time. Compare rows of the same date first.
 
 On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
 0.0335 against the Q8_0 and llama.cpp 0.0345: the engine adds no measurable loss
 of its own. [qwen4.md](../studies/qwen4.md) has every build and measurement.
-
-Since 16 December 2026 the same arguments give 96 slots: the token-embedding
-table is read from disk a row at a time instead of being held in memory. Replies
-gained about 1%; the table above was measured before that.
 
 **DFlash speculative decoding (experimental, off by default).** With the DFlash2
 drafter installed beside the model, `TINYTITAN_DFLASH=1` drafts several tokens
@@ -227,8 +228,8 @@ so compare it within a model, not across them.
 
 | Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
 |---|---|---:|---:|---:|
-| Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 80 | 0.0069¹ | 12.0–12.2 tok/s | 5.7–5.9 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.04 | 11.2 GB, 88 | 0.0133¹ | 17.5 tok/s | 15.2 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 96 | 0.0069¹ | 14.4 tok/s | 7.1 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.04 | 11.2 GB, 96 | 0.0134¹ | 18.2 tok/s | 15.7 tok/s |
 | Inkling 2 Mini NVFP4, HotRod 1 | 11 GB, 64 | 0.0093² | 13.3 tok/s | 11.0 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
