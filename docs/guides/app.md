@@ -8,7 +8,7 @@ stowaway-app        # opens the window
 ```
 
 `tools/install_optimized.sh` installs both. The app is `~/.tinytitan/bin/Stowaway.app`;
-drag it to the Dock to keep it there. It needs nothing the installer did not.
+drag it to the Dock to keep it there. It needs no Node.js and no browser.
 
 | Tab | What it shows |
 | --- | --- |
@@ -36,7 +36,7 @@ drag it to the Dock to keep it there. It needs nothing the installer did not.
 - While the app is open it records a sample every five seconds of each server on
   ports 8081 to 8083, and of the one it follows: memory, temperature, power and
   speed, no text. Turn that off with **Stowaway > Record Memory and Temperature**.
-  While another program, such as Stowaway Monitor, records them, the app does not.
+  While another program writes them, the app does not.
 - **Live** and **Layers** follow the server on port 8081. Click the server's name at
   the bottom left to follow another, such as `127.0.0.1:8082`.
 - The three small buttons above the server's name choose the appearance: like the Mac,
@@ -45,14 +45,10 @@ drag it to the Dock to keep it there. It needs nothing the installer did not.
 - Closing the window ends the app and leaves the model server running. The app
   sends a model nothing and starts no server.
 
-The history and this Mac's readings are only in the app. In a browser, `http://127.0.0.1:8081/` has
-**Live** and **Layers**, and a box to test a prompt with
-([the dashboard](../reference/server-api.md#web-dashboard)).
+The history and this Mac's readings are only in the app. A browser shows Live and
+Layers at `http://127.0.0.1:8081/`, with a box to test a prompt with
+([the page in a browser](../reference/server-api.md#web-dashboard)).
 
-## How it is put together
-
-`sources/StowawayApp` is a WebKit window around the page in `ui/`. It answers the
-page at `stowaway://app/`, an address only that window has: the page's files from
-inside the app, `/mac` with its own readings, and `/history/…` from `tools/stowaway_history.py`, which reads the
-records with the same code as `stowaway-stats`. Nothing listens on the network.
-`tools/build_app.sh <folder>` puts the app together from a finished build.
+To ask your own questions of the same records, or have the model ask them, see
+[profiling](profiling.md). How the app reaches the server, and where each figure comes
+from, is in [how the telemetry fits together](../reference/telemetry-pipeline.md).

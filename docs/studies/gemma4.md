@@ -213,9 +213,3 @@ near-ties: llama.cpp's own top-1 margin is 0.06-0.26 nats at six of them and
 answers agree for 12 tokens and then pick a different near-tie. The typo seen
 in the first German answer ("Gasmolekküle") is the model's at this
 quantization, not a Stowaway fault: nothing here separates the engines.
-
-### Files
-
-Scripts, logs and per-run JSON: `~/Documents/stowaway-bench/gemma4-q4kxl-2026-12-20`
-on the maintainer's Mac; the reference and test dumps, and the GGUF itself,
-under `<external drive>/LLMs/kld-gemma4-q4kxl-2026-12-20`.

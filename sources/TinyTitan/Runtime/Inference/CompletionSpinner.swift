@@ -77,8 +77,7 @@ final class CompletionSpinner {
     /// standalone probe on the M4 Air: with a single buffer in flight while the
     /// CPU plans, the GPU stays in its lowest performance state and the same
     /// work runs at half speed; a queued buffer waiting on an event lifts it,
-    /// and one without the wait does not
-    /// (`stowaway-bench/gpu-spin-phase0-2026-12-07`).
+    /// and one without the wait does not (2026-12-07).
     ///
     /// It orders nothing: no buffer waits for it, and its kernel writes only
     /// its own untracked scratch word, which nothing reads, so output cannot

@@ -1,6 +1,8 @@
 """The backfill: old log lines and monitor CSVs into telemetry records."""
 
+import contextlib
 import csv
+import io
 import json
 import os
 import sys
@@ -11,7 +13,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 import backfill_telemetry as backfill
 
-START = ("=== 2026-12-08T14:36:17.867Z env TINYTITAN_ELASTIC_SLOTS=1 stowaway-dev --ram 11.2 "
+START = ("=== 2026-12-08T14:36:17.867Z env TINYTITAN_ELASTIC_SLOTS=1 stowaway --ram 11.2 "
          "--hotrod-budget 0.05 --reasoning-budget-message Okay, stop thinking now. --no-mmproj "
          "--client server --model qwen4 --thinking high --concurrency 1 --port 8081")
 FULL = ("[2026-12-08T14:40:00Z] request chatcmpl-full completed in 21.760s prompt=58347 cached=58138 "
@@ -208,6 +210,13 @@ class BackfillTests(unittest.TestCase):
         self.log(START, FULL)
         counts, _ = self.run_it(dry_run=True)
         self.assertEqual(counts["written: request"], 1)
+        self.assertFalse(os.path.exists(self.out))
+
+
+    def test_nothing_to_read_is_an_error_that_writes_nothing(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:
+            backfill.main(["--out", self.out])
+        self.assertIn("--log", said.getvalue())
         self.assertFalse(os.path.exists(self.out))
 
 

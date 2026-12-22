@@ -214,9 +214,6 @@ IQ4_XS is 15-16% under the MLX install there (cold and warm), Q4_K_S 35-38%:
 with misses cheaper, the 8-bit resident weights' extra bytes a token show
 fully, and Q4_K_S still pays for its 48 slots.
 
-Files: `<external drive>/LLMs/kld-gemma4-gguf-2026-11-30` on the maintainer's drive
-(the llama.cpp reference, the chat text, the dumps and logs).
-
 ## Open
 
 - **Qwen3.8-Flash-Next (`qwen4exp`).** Written before Qwen4's import, which

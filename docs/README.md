@@ -21,6 +21,7 @@ four folders:
 | [images](guides/images.md) | Setting up image input, resolution, cost and limits |
 | [hotrod](guides/hotrod.md) | HotRod, the faster approximate mode: how it works and how to tune it |
 | [app](guides/app.md) | The Stowaway app: live readings, layers, every past request, trends and comparisons |
+| [profiling](guides/profiling.md) | `stowaway-stats`: finding what limits a model's speed, and asking the model itself |
 | [reasoning-budget](guides/reasoning-budget.md) | Capping how long a model thinks |
 | [add-model-errors](guides/add-model-errors.md) | Every `add-model` error code and its fix |
 
@@ -28,8 +29,9 @@ four folders:
 
 | Document | What |
 |---|---|
-| [server-api](reference/server-api.md) | The OpenAI and Anthropic APIs, the dashboard, timings and metrics |
-| [telemetry-records](reference/telemetry-records.md) | The record kept of every run and request, and `stowaway-stats` to ask it questions |
+| [server-api](reference/server-api.md) | The OpenAI and Anthropic APIs, timings, metrics and live readings |
+| [telemetry-pipeline](reference/telemetry-pipeline.md) | How the telemetry fits together, and how the app connects to the server |
+| [telemetry-records](reference/telemetry-records.md) | The record kept of every run, request and sample: every field |
 | [structured-output](reference/structured-output.md) | Grammar-constrained (JSON) output |
 | [openresponses-conformance](reference/openresponses-conformance.md) | How `/v1/responses` scores on the Open Responses suite |
 | [gturbo-format](reference/gturbo-format.md) | The `.gturbo` install format |

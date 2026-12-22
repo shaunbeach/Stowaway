@@ -1,6 +1,6 @@
 # The server's APIs
 
-TinyTitanServer speaks three client protocols over one generation path. A request
+Stowaway's server speaks three client protocols over one generation path. A request
 on any of them becomes the same validated chat request, runs through the same
 queue, prompt cache, memory decorator and decoder, and is answered in the
 protocol's own object and event shapes. What the model can do is identical on
@@ -12,7 +12,7 @@ all three; what differs is the wire format.
 | OpenAI Responses | `POST /v1/responses`, `GET/DELETE /v1/responses/{id}`, `POST /v1/responses/{id}/cancel`, `GET /v1/responses/{id}/input_items`, `POST /v1/responses/compact` | Codex CLI, the OpenAI SDKs' `responses` namespace |
 | Anthropic Messages | `POST /v1/messages`, `POST /v1/messages/count_tokens` | Claude Code, the Anthropic SDKs |
 
-Shared: `GET /health`, `GET /metrics`, `GET /v1/telemetry`, `GET /` ([dashboard](#web-dashboard)), `GET /v1/models`, `GET /v1/models/{id}` (in the
+Shared: `GET /health`, `GET /metrics`, `GET /v1/telemetry`, `GET /` ([a page](#web-dashboard)), `GET /v1/models`, `GET /v1/models/{id}` (in the
 Anthropic list shape when the request carries `anthropic-version`),
 `POST /v1/models/unload`.
 
@@ -372,14 +372,15 @@ The log's `request … completed` line ends with the same figures:
 
 ## Live telemetry
 
-**`GET /v1/telemetry`** streams readings as server-sent events, for a dashboard.
+**`GET /v1/telemetry`** streams readings as server-sent events. [The app](../guides/app.md) and
+the page at `/` show them ([how it fits together](telemetry-pipeline.md)).
 It is read-only and the one route with `Access-Control-Allow-Origin: *`: any page
 open in a browser on this Mac can read it. It carries speeds, sizes and the
 model's name, never a prompt or a reply.
 
 ```bash
 curl -N 127.0.0.1:8081/v1/telemetry
-TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loaded
+~/.tinytitan/bin/TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loaded
 ```
 
 - `event: init` comes first: `schema_version`, `model`, `config`, `hardware`. It
@@ -418,10 +419,11 @@ stores), and `moe` for the rest.
 
 ## Web dashboard
 
-The server shows its telemetry stream as a page at `/`: **Live** has speed and
+[The Stowaway app](../guides/app.md) is the main way to watch the server. For a browser, the
+server offers the live part of it as a page at `/`: **Live** has speed and
 context, memory against the GPU's wired limit, swap and the last 60 readings;
-**Layers** has every layer's hit rate, SSD misses, HotRod stand-ins and slots.
-[The Stowaway app](../guides/app.md) shows the same page in a window of its own.
+**Layers** has every layer's hit rate, SSD misses, HotRod stand-ins and slots. The
+page is built already: this needs no Node.js.
 
 ```bash
 open http://127.0.0.1:8081/          # a running `stowaway`
@@ -459,7 +461,7 @@ open http://127.0.0.1:8081/          # a running `stowaway`
   server has no authentication, and a proxy for the page would expose the whole
   API with it.
 
-To work on the page (with Node; tested with 26), run `npm ci` in `ui/`. `npm run dev`
+Only changing the page needs Node (tested with 26). For that, run `npm ci` in `ui/`. `npm run dev`
 reloads it as it changes, passes `/v1` to port 8081 or to `STOWAWAY_URL`, and
 answers the app's questions about past requests. `npm test` runs its unit tests.
 `npm run build` writes `ui/dist`, which is committed with the change.
