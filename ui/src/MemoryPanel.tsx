@@ -13,9 +13,9 @@ export function MemoryPanel({ init, tick, firstSwap }: {
   const { memory } = tick
   const { total_ram_bytes: ram, wired_limit_bytes: ceiling } = init.hardware
   const parts = [
-    { id: 'pinned', name: 'Pinned non-experts', size: memory.pinned_non_experts_bytes },
+    { id: 'pinned', name: 'Always loaded', size: memory.pinned_non_experts_bytes },
     { id: 'experts', name: 'Expert cache', size: memory.expert_cache_bytes },
-    { id: 'kv', name: 'KV cache', size: memory.kv_cache_bytes },
+    { id: 'kv', name: 'Conversation', size: memory.kv_cache_bytes },
   ]
   const sum = parts.reduce((total, part) => total + part.size, 0)
   // The parts leave out scratch memory and the prompt cache, which the
@@ -29,7 +29,7 @@ export function MemoryPanel({ init, tick, firstSwap }: {
   const pressure = PRESSURE[memory.pressure]
 
   return (
-    <section className="panel memory" aria-label="Memory and swap">
+    <section className="card memory" aria-label="Memory and swap">
       <div className="memory-bar">
         <h2>Memory</h2>
         <div className="plot" role="img"
@@ -61,16 +61,16 @@ export function MemoryPanel({ init, tick, firstSwap }: {
         </ul>
       </div>
       <div className={`swap ${swapping ? (memory.pressure === 'red' ? 'critical' : 'warning') : ''}`}>
-        <h2>{swapping ? '▲ Swap in use' : 'Swap used'}</h2>
+        <h3>{swapping ? '▲ Swap in use' : 'Swap used'}</h3>
         <p className="figure">{mb(memory.swap_used_bytes)}</p>
-        <p className="muted">
+        <p className="note">
           Whole Mac{Math.abs(addedSwap) >= 1_048_576 && `, ${addedSwap > 0 ? '+' : '−'}${mb(Math.abs(addedSwap))} since opened or reset`}
         </p>
       </div>
       <div className={`pressure ${memory.pressure}`}>
-        <h2>Memory pressure</h2>
+        <h3>Memory pressure</h3>
         <p className="figure"><span aria-hidden="true">{pressure.icon}</span> {pressure.label}</p>
-        <p className="muted">{memory.pressure}</p>
+        <p className="note">Whole Mac</p>
       </div>
     </section>
   )

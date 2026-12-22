@@ -4,6 +4,7 @@ import { HISTORY_TICKS, type TelemetryTick } from './telemetry.ts'
 
 interface Props {
   title: string
+  unit: string
   ticks: TelemetryTick[]
   value: (tick: TelemetryTick) => number
   format: (value: number) => string
@@ -13,10 +14,12 @@ interface Props {
    * that rounding does not look like a drop.
    */
   leastSpan?: number
+  /** Stands for the newest reading where that says less, such as 0 when idle. */
+  headline?: { value: number; note: string }
 }
 
 /** The last 60 readings, newest at the right edge. */
-export function Sparkline({ title, ticks, value, format, leastSpan }: Props) {
+export function Sparkline({ title, unit, ticks, value, format, leastSpan, headline }: Props) {
   const [hover, setHover] = useState<number | null>(null)
   const values = ticks.map(value)
   const high = Math.max(...values)
@@ -40,13 +43,14 @@ export function Sparkline({ title, ticks, value, format, leastSpan }: Props) {
   }
 
   return (
-    <figure className="panel sparkline">
+    <figure className="card sparkline">
       <figcaption>
         <h2>{title}</h2>
-        <span><b>{format(shownValue)}</b> <span className="muted">{age > 0 ? `${fixed(age, 1)} s ago` : 'now'}</span></span>
+        <span className="note">{age > 0 ? `${fixed(age, 1)} s ago` : headline?.note ?? 'now'}</span>
       </figcaption>
+      <p className="figure">{format(age > 0 || !headline ? shownValue : headline.value)} <small>{unit}</small></p>
       <div className="plot" onPointerMove={track} onPointerLeave={() => setHover(null)} role="img"
-        aria-label={`${title}, last ${values.length} readings: now ${format(values[last] ?? 0)}, lowest ${format(low)}, highest ${format(high)}`}>
+        aria-label={`${title}, last ${values.length} readings: now ${format(values[last] ?? 0)}, lowest ${format(low)}, highest ${format(high)} ${unit}`}>
         <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
           {fromZero && <polygon points={`${x(0)},100 ${line} ${x(last)},100`} />}
           <polyline points={line} />
@@ -54,7 +58,7 @@ export function Sparkline({ title, ticks, value, format, leastSpan }: Props) {
         {hover !== null && <span className="crosshair" style={{ left: `${x(shown)}%` }} />}
         <span className="dot" style={{ left: `${x(shown)}%`, top: `${y(shownValue)}%` }} />
       </div>
-      <p className="range muted"><span>low {format(low)}</span><span>high {format(high)}</span></p>
+      <p className="range note"><span>Low {format(low)}</span><span>High {format(high)}</span></p>
     </figure>
   )
 }

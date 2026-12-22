@@ -71,6 +71,8 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           npm run build
+          # ui/dist is committed, so that nobody needs Node to use it.
+          git status --porcelain dist | tee /dev/stderr | (! grep -q .)
       - name: Run serial tests
         # `swift test` implicitly performs its own DEBUG build, which also
         # produces the `.build/debug/TinyTitanRepack` binary that RepackCLITests

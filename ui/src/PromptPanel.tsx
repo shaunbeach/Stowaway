@@ -52,7 +52,7 @@ export const PromptPanel = memo(function PromptPanel({ model, elsewhere, resets,
   }
 
   return (
-    <section className="panel prompt" aria-label="Prompt">
+    <section className="card prompt" aria-label="Prompt">
       <form onSubmit={submit}>
         <textarea rows={1} value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={keyDown}
           disabled={elsewhere} aria-label="Prompt"

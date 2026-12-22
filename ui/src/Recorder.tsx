@@ -62,7 +62,7 @@ export const RecordingPanel = memo(function RecordingPanel({ recording, onDiscar
     setSaved(true)
   }
   return (
-    <section className="panel recording" aria-label="Recording">
+    <section className="card recording" aria-label="Recording">
       <div className="recording-head">
         <p>
           <b>Recording: {whole(ticks.length)} readings</b> over {clock(seconds(recording))}
