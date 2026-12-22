@@ -15,7 +15,7 @@ Nothing is sent anywhere.
 | File in `~/.tinytitan/telemetry` | Holds | Written by |
 | --- | --- | --- |
 | `server.jsonl`, `server-<time>.jsonl` | `run` and `request` | every server |
-| `samples.jsonl`, `samples-<time>.jsonl` | `sample` | the app, or Stowaway Monitor |
+| `samples.jsonl`, `samples-<time>.jsonl` | `sample` | the app, or [Stowaway Monitor](#old-logs) |
 | `backfill.jsonl` | all three, from [old logs](#old-logs) | `tools/backfill_telemetry.py` |
 | `.stats.sqlite` | a copy of the above for queries, rebuilt when missing | `stowaway-stats` and the app |
 
@@ -170,9 +170,13 @@ when asked for: `TINYTITAN_ROUTE_TRACE=<file>`.
 
 ## Old logs
 
-`tools/backfill_telemetry.py` turns a server log, the CSV files of Stowaway Monitor (an
-earlier, separate program), or both into `backfill.jsonl`, marked `"backfilled": true`.
-It can be run again at any time and gives the same file.
+`tools/backfill_telemetry.py` turns a server log, the CSV files of Stowaway Monitor, or both into
+`backfill.jsonl`, marked `"backfilled": true`. It can be run again at any time and gives
+the same file.
+
+**Stowaway Monitor** was a separate program that recorded the server's memory and the
+Mac's temperature before `Stowaway.app` did. It is not part of this repository and nothing here
+needs it; without its files, leave `--monitor` out.
 
 ```bash
 tools/backfill_telemetry.py --log <server log> --dry-run      # only count
