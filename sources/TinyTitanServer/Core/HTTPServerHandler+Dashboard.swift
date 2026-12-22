@@ -8,6 +8,7 @@
 import Foundation
 import NIOCore
 import NIOHTTP1
+import StowawayPage
 import TinyTitan
 
 extension ServerHTTPHandler {

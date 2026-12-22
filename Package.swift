@@ -29,6 +29,7 @@ let package = Package(
         .executable(name: "TinyTitanServer", targets: ["TinyTitanServer"]),
         .executable(name: "TinyTitanBench", targets: ["TinyTitanBench"]),
         .executable(name: "ContinuityDemo", targets: ["ContinuityDemo"]),
+        .executable(name: "StowawayApp", targets: ["StowawayApp"]),
         .executable(name: "tinytitan-memory", targets: ["TinyTitanMemoryTool"]),
     ],
     dependencies: [
@@ -140,9 +141,32 @@ let package = Package(
             path: "sources/TinyTitanMemoryTool",
             swiftSettings: tinytitanLanguageStandard
         ),
+        // The files of the built page, for the two that show it: the server
+        // at `/`, and the app in its window.
+        .target(
+            name: "StowawayPage",
+            path: "sources/StowawayPage",
+            swiftSettings: tinytitanLanguageStandard
+        ),
+        // The app: a window around the page, and the recorded history. It
+        // talks to a server over loopback like any client, so it depends on
+        // nothing of the engine.
+        .target(
+            name: "StowawayAppCore",
+            dependencies: ["StowawayPage"],
+            path: "sources/StowawayApp/Core",
+            swiftSettings: tinytitanLanguageStandard
+        ),
+        .executableTarget(
+            name: "StowawayApp",
+            dependencies: ["StowawayAppCore"],
+            path: "sources/StowawayApp/Command",
+            swiftSettings: tinytitanLanguageStandard
+        ),
         .target(
             name: "TinyTitanServerCore",
             dependencies: [
+                "StowawayPage",
                 "TinyTitan",
                 "TinyTitanMemory",
                 .product(name: "NIOCore", package: "swift-nio"),
@@ -160,7 +184,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "TinyTitanServer",
-            dependencies: ["TinyTitanServerCore"],
+            dependencies: ["StowawayPage", "TinyTitanServerCore"],
             path: "sources/TinyTitanServer/Command",
             swiftSettings: tinytitanLanguageStandard
         ),
@@ -208,8 +232,15 @@ let package = Package(
             swiftSettings: tinytitanLanguageStandard
         ),
         .testTarget(
+            name: "StowawayAppTests",
+            dependencies: ["StowawayAppCore", "StowawayPage"],
+            path: "tests/StowawayApp",
+            swiftSettings: tinytitanLanguageStandard
+        ),
+        .testTarget(
             name: "TinyTitanServerTests",
             dependencies: [
+                "StowawayPage",
                 "TinyTitanServerCore",
                 "TinyTitanMemory",
                 // `GenerationDefaults.Sampling`, so the mapper tests can pin

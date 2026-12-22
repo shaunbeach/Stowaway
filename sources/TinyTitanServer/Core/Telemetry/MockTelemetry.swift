@@ -1,4 +1,5 @@
 import Foundation
+import StowawayPage
 
 private func bytes(_ mebibytes: Double) -> Int { Int(max(0, mebibytes) * 1_048_576) }
 

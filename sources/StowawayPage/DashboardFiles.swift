@@ -1,6 +1,7 @@
 import Foundation
 
-/// The built web dashboard (`ui/dist`), which the server offers at `/`.
+/// The built page (`ui/dist`), which the server offers at `/` and the Stowaway
+/// app shows in its window.
 ///
 /// Files are read when asked for, so a page rebuilt while the server runs is
 /// the one served. Only regular files inside the folder are ever returned.
@@ -10,7 +11,7 @@ public struct DashboardFiles: Sendable {
     public static let environmentKey = "TINYTITAN_UI_DIR"
 
     /// The folder with every symbolic link resolved.
-    let root: URL
+    public let root: URL
 
     /// Nil unless `directory` holds a built page.
     public init?(directory: URL) {
@@ -44,15 +45,15 @@ public struct DashboardFiles: Sendable {
         return nil
     }
 
-    struct File: Equatable {
-        var data: Data
-        var contentType: String
-        var cacheControl: String
+    public struct File: Equatable, Sendable {
+        public var data: Data
+        public var contentType: String
+        public var cacheControl: String
     }
 
     /// The file a request path names, `/` being the page itself. Nil for
     /// anything that is not a plain file of a known type inside the folder.
-    func file(at path: String) -> File? {
+    public func file(at path: String) -> File? {
         guard path.hasPrefix("/"), let decoded = path.removingPercentEncoding,
               !decoded.utf8.contains(0) else { return nil }
         let names = decoded == "/" ? ["index.html"] : decoded.dropFirst().components(separatedBy: "/")

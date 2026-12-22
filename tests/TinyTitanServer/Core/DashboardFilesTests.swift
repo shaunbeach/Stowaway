@@ -1,5 +1,6 @@
 import Foundation
 import NIOCore
+import StowawayPage
 import Testing
 
 @testable import TinyTitan

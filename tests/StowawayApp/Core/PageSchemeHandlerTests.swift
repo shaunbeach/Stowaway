@@ -1,0 +1,89 @@
+import Foundation
+import StowawayPage
+import Testing
+
+@testable import StowawayAppCore
+
+@Suite("Stowaway app")
+struct PageSchemeHandlerTests {
+    /// An app's folder of resources, with a history program that repeats what
+    /// it was asked, as JSON.
+    private static func makeResources() throws -> URL {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent("stowaway-app-\(UUID().uuidString)")
+        for name in ["page/assets", "tools"] {
+            try files.createDirectory(at: folder.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        try Data("<p>page</p>".utf8).write(to: folder.appendingPathComponent("page/index.html"))
+        try Data("let a".utf8).write(to: folder.appendingPathComponent("page/assets/index-abc.js"))
+        try Data("""
+            import json, sys
+            if sys.argv[1] == "request":
+                print(json.dumps({"error": "none"})); sys.exit(1)
+            print(json.dumps(sys.argv[1:]))
+            """.utf8).write(to: folder.appendingPathComponent("tools/stowaway_history.py"))
+        return folder
+    }
+
+    private static func url(_ text: String) throws -> URL {
+        try #require(URL(string: "stowaway://app" + text))
+    }
+
+    @Test func aQuestionBecomesArguments() throws {
+        let ask = { (text: String) in HistoryTool.arguments(for: try Self.url(text)) }
+        #expect(try ask("/history/requests") == ["requests"])
+        #expect(try ask("/history/requests?limit=100&model=a%20b&before=17.5~id")
+            == ["requests", "--limit=100", "--model=a b", "--before=17.5~id"])
+        // A value cannot become an option of its own.
+        #expect(try ask("/history/request?id=--dir%3D%2Fetc") == ["request", "--id=--dir=/etc"])
+    }
+
+    @Test func nothingElseCanBeAsked() throws {
+        for text in ["/history/", "/history/sql?query=x", "/history/requests/x", "/history/requests?dir=/etc",
+                     "/history/request?limit=1", "/history/requests?limit", "/history/request?id=a%00b", "/other"] {
+            #expect(HistoryTool.arguments(for: try Self.url(text)) == nil, "\(text)")
+        }
+    }
+
+    @Test @MainActor func answersWithThePageAndTheHistory() async throws {
+        let folder = try Self.makeResources()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resources = try #require(AppResources(bundled: folder, executable: nil))
+        let handler = PageSchemeHandler(resources: resources)
+        let home = await handler.response(to: try #require(PageSchemeHandler.home))
+        #expect(home == .init(status: 200, contentType: "text/html; charset=utf-8", body: Data("<p>page</p>".utf8)))
+        #expect(await handler.response(to: try Self.url("/assets/index-abc.js")).status == 200)
+        #expect(await handler.response(to: try Self.url("/../tools/stowaway_history.py")).status == 404)
+
+        let list = await handler.response(to: try Self.url("/history/requests?limit=2"))
+        #expect(list.status == 200)
+        #expect(try JSONDecoder().decode([String].self, from: list.body) == ["requests", "--limit=2"])
+        // The program's own words about a failure reach the page.
+        let missing = await handler.response(to: try Self.url("/history/request?id=x"))
+        #expect(missing.status == 500)
+        #expect(try JSONDecoder().decode([String: String].self, from: missing.body) == ["error": "none"])
+        #expect(await handler.response(to: try Self.url("/history/sql")).status == 400)
+    }
+
+    @Test func aMissingPythonIsSaid() async {
+        let nowhere = URL(fileURLWithPath: "/nowhere/python3")
+        let answer = await HistoryTool(script: nowhere, python: nowhere).answer(["requests"])
+        #expect(!answer.succeeded)
+        #expect(String(decoding: answer.json, as: UTF8.self).contains("Python could not be started"))
+    }
+
+    @Test func anInstalledAppUsesItsOwnFilesAndACheckoutItsOwn() throws {
+        let folder = try Self.makeResources()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resources = try #require(AppResources(bundled: folder, executable: nil))
+        #expect(resources.historyScript.path == folder.appendingPathComponent("tools/stowaway_history.py").path)
+        // The same files, laid out as in a checkout and found from a program built in it.
+        let files = FileManager.default
+        try files.createDirectory(at: folder.appendingPathComponent("ui"), withIntermediateDirectories: true)
+        try files.moveItem(at: folder.appendingPathComponent("page"), to: folder.appendingPathComponent("ui/dist"))
+        try Data().write(to: folder.appendingPathComponent("Package.swift"))
+        let program = folder.appendingPathComponent(".build/release/StowawayApp")
+        #expect(AppResources(bundled: folder, executable: program)?.page.file(at: "/") != nil)
+        #expect(AppResources(bundled: nil, executable: URL(fileURLWithPath: "/usr/bin/true")) == nil)
+    }
+}

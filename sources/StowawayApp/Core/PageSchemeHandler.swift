@@ -1,0 +1,64 @@
+import Foundation
+import StowawayPage
+import WebKit
+
+/// Answers the window's page at `stowaway://app/`: the page's own files, and
+/// the history under `/history/`. Nothing listens on the network for this, so
+/// no other program or web page can ask.
+@MainActor
+public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
+    public static let scheme = "stowaway"
+    public static let home = URL(string: "stowaway://app/")
+
+    private let page: DashboardFiles
+    private let history: HistoryTool
+    /// The questions still wanted: WebKit forbids answering a stopped one.
+    private var waiting: Set<ObjectIdentifier> = []
+
+    public init(resources: AppResources) {
+        page = resources.page
+        history = HistoryTool(script: resources.historyScript)
+    }
+
+    struct Response: Equatable, Sendable {
+        var status: Int
+        var contentType: String
+        var body: Data
+    }
+
+    public func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        let id = ObjectIdentifier(task)
+        waiting.insert(id)
+        Task {
+            let response = await response(to: url)
+            guard waiting.remove(id) != nil,
+                  let head = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": response.contentType,
+                                                            "Content-Length": String(response.body.count),
+                                                            "Cache-Control": "no-store"]) else { return }
+            task.didReceive(head)
+            task.didReceive(response.body)
+            task.didFinish()
+        }
+    }
+
+    public func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        waiting.remove(ObjectIdentifier(task))
+    }
+
+    func response(to url: URL) async -> Response {
+        guard url.path.hasPrefix("/history/") else {
+            guard let file = page.file(at: url.path.isEmpty ? "/" : url.path) else {
+                return Response(status: 404, contentType: "text/plain", body: Data())
+            }
+            return Response(status: 200, contentType: file.contentType, body: file.data)
+        }
+        guard let arguments = HistoryTool.arguments(for: url) else {
+            return Response(status: 400, contentType: "application/json",
+                            body: HistoryTool.Answer.failure("No such question.").json)
+        }
+        let answer = await history.answer(arguments)
+        return Response(status: answer.succeeded ? 200 : 500, contentType: "application/json", body: answer.json)
+    }
+}
