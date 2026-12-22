@@ -3,9 +3,9 @@
 This guide takes you from nothing to a running local model. The
 [README](README.md) explains what Stowaway is and lists the supported models.
 
-You need an Apple Silicon Mac with macOS 26 and about 50 GB of free disk space.
-The model used here is converted from its original weights, which also needs
-Python 3.10 or newer (macOS's own is 3.9); a ready-made GGUF does not.
+You need an Apple Silicon Mac with macOS 26, and free disk space for a model:
+56 GB while Gemma 4 installs, or 110 GB for Qwen4. Once installed they take 17 GB
+and 35 GB.
 
 **Already set up on this Mac?** Start at [Everyday use](#everyday-use). The
 steps below are for a new Mac.
@@ -46,25 +46,36 @@ back.
 
 ## 3. Add a model
 
+Start with one of these two. Both are ready-made GGUF files, so nothing has to be
+converted.
+
+| | Gemma 4 26B-A4B | Qwen4 35B-A3B |
+|---|---|---|
+| Good for | The smaller install, and quick without approximation | The larger model; short code prompts are slow without [HotRod](docs/guides/hotrod.md) |
+| Download | 17 GB | 35 GB |
+| Free space while installing | 56 GB | 110 GB |
+| Kept on disk | 17 GB | 35 GB |
+
 ```bash
-stowaway add-model https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B
+# Gemma 4 26B-A4B
+stowaway add-model unsloth/gemma-4-26B-A4B-it-GGUF \
+  --gguf-file gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
+
+# Qwen4 35B-A3B (the second part is found by itself)
+stowaway add-model unsloth/Qwen4-35B-A3B-GGUF \
+  --gguf-file Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
 ```
 
-It checks that Stowaway can run the model and asks three things:
+It reads the file's header to check that Stowaway can run it, then asks:
 
-- **Name:** type `ornith-1.5-35b-a3b`. The suggested name has the publisher in
-  front (`ornith-ai-…`), and an install under that name misses Ornith's measured
-  speed settings.
-- **Width:** **4-bit**, about 20 GB.
+- **Name:** press Return. The suggested name starts with the model's own, which is
+  how the install gets that model's measured speed settings.
 - **Drive:** the internal one (`~/.tinytitan/models`) unless it is short of space.
 
-It then downloads (about 70 GB, one piece at a time), converts, installs and
-verifies the model in `~/.tinytitan/models`. The first run also sets up the
-Python packages the converter needs, in `~/.tinytitan/converter-venv`.
-Converting needs about 50 GB free while it runs.
+After you confirm, it downloads, installs and verifies the model. At the end it
+offers to delete the downloaded file; say yes, since the install does not need it.
 
-Other models, including ready-made GGUF files that skip the conversion, are in
-[docs/guides/models.md](docs/guides/models.md).
+Other models are in [docs/guides/models.md](docs/guides/models.md).
 
 ## 4. Start the server
 
@@ -80,6 +91,21 @@ stowaway --ram 10 --thinking on
 
 It asks a few questions; pressing Return accepts each answer. It's ready when
 it prints the server address. Leave that Terminal window open; Ctrl+C stops it.
+
+At `--ram 10`, Gemma 4 writes about 11 tokens a second. With little else running on
+the Mac, these are faster. They use more memory than the launcher recommends, and
+it says so:
+
+```bash
+# Gemma 4: 14.4 tokens a second after a document, 13.6 on code
+stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
+
+# Qwen4 with HotRod: 18.2 and 15.7 (14.4 and 7.1 without it)
+stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod-budget 0.04
+```
+
+`--no-mmproj` means text only. `--prompt-cache-ram 0` keeps saved conversations on
+the SSD instead of in memory. HotRod trades a little accuracy for the speed.
 
 You don't need to stop it to get your memory back: after 5 minutes with no
 requests it unloads the model (the server drops to about 0.3 GB) and reloads
@@ -149,8 +175,7 @@ stowaway-stats recent        # the last requests as a table
 ```
 
 Both work from records the server keeps on your Mac, which never hold your prompts
-or the replies. [Profiling a model](docs/guides/profiling.md) shows what to look for,
-and how to have the model find its own bottleneck.
+or the replies. [Profiling a model](docs/guides/profiling.md) shows what to look for.
 
 ---
 
@@ -169,8 +194,8 @@ and how to have the model find its own bottleneck.
 To keep your usual flags, write a small script of your own. If you put it at
 `~/.local/bin/stowaway`, `install_optimized.sh` leaves it alone.
 
-The first message of a long conversation takes the longest (a 10,000-token
-prompt takes about a minute with Ornith on an M4 Air). Later messages are much
+The first message of a long conversation takes the longest (an 8,000-token
+prompt takes about 40 seconds with Qwen4 on an M4 Air). Later messages are much
 faster, because the server reuses what it has already read.
 
 More: [memory targets](docs/guides/memory-targets.md), [images](docs/guides/images.md),
