@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds Stowaway and installs every program it ships -- TinyTitanServer,
-# TinyTitanCLI, TinyTitanRepack, TinyTitanBench -- with their resource bundles
-# into ~/.tinytitan/bin, where the `stowaway` command and the model tools look
-# for them. The server compiles its GPU code at start-up from
+# TinyTitanCLI, TinyTitanRepack, TinyTitanBench and Stowaway.app -- with their
+# resource bundles into ~/.tinytitan/bin, where the `stowaway` command and the
+# model tools look for them. The server compiles its GPU code at start-up from
 # TinyTitan_TinyTitan.bundle, so the bundles are installed with the binaries;
 # copying only a binary would keep the old, slow GPU code.
 #
@@ -21,7 +21,7 @@ echo "Building Stowaway (a few minutes the first time)..."
 swift build -c release
 built=$(swift build -c release --show-bin-path)
 
-for product in $products; do
+for product in $products StowawayApp; do
   # Apple Silicon only: a fat or x86_64 binary is a build defect.
   archs=$(lipo -archs "$built/$product")
   if [ "$archs" != arm64 ]; then
@@ -46,6 +46,7 @@ for bundle in "$built"/*.bundle; do
   rm -rf "$bin/$name"
   mv "$bin/.$name.new" "$bin/$name"
 done
+tools/build_app.sh "$bin" > /dev/null
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 git diff --quiet HEAD -- 2>/dev/null || commit="$commit + uncommitted changes"
 echo "Installed Stowaway ($commit) in $bin. Restart the server to use it."
@@ -93,4 +94,19 @@ EOF
   echo "Ask about past runs with: stowaway-stats --help"
 else
   echo "Left your own $stats_path as it is."
+fi
+
+# The `stowaway-app` command: the window with the live readings and the history.
+app_path="$(dirname "$command_path")/stowaway-app"
+if [ ! -e "$app_path" ] || grep -qF "$marker" "$app_path" 2>/dev/null; then
+  cat > "$app_path.new" <<EOF
+#!/bin/sh
+$marker Run it again to update.
+exec open "$bin/Stowaway.app"
+EOF
+  chmod +x "$app_path.new"
+  mv "$app_path.new" "$app_path"
+  echo "Watch it work with: stowaway-app"
+else
+  echo "Left your own $app_path as it is."
 fi
