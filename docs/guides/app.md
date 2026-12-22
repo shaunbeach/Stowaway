@@ -24,6 +24,8 @@ drag it to the Dock to keep it there. It needs nothing the installer did not.
   HotRod budget whose prompt was between half and twice as long.
 - **Live** and **Layers** follow the server on port 8081. Click the server's name at
   the bottom left to follow another, such as `127.0.0.1:8082`.
+- The three small buttons above the server's name choose the appearance: like the Mac,
+  light, or dark.
 - **Record** keeps every live reading until you stop it, to save as CSV or JSON.
 - Closing the window ends the app and leaves the model server running. The app
   sends a model nothing and starts no server.

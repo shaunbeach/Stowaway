@@ -1,5 +1,6 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { inApp } from './place.ts'
+import { applyTheme, savedTheme, THEMES, type Theme } from './theme.ts'
 import { telemetryURL, type Feed } from './telemetry.ts'
 import type { Connection } from './useTelemetry.ts'
 
@@ -61,6 +62,7 @@ export function Sidebar({ pages, page, onShow, feed, connection, server, onServe
           </button>
         ))}
       </nav>
+      <ThemeSwitch />
       <div className="server">
         {editing && <ServerField server={server} onChange={(typed) => { onServerChange(typed); setEditing(false) }} />}
         <button className="server-status" aria-expanded={editing} onClick={() => setEditing(!editing)}
@@ -73,6 +75,33 @@ export function Sidebar({ pages, page, onShow, feed, connection, server, onServe
         </button>
       </div>
     </aside>
+  )
+}
+
+const THEME_LOOKS: Record<Theme, { label: string; icon: ReactNode }> = {
+  auto: { label: 'Like the Mac', icon: icon(<><circle cx="10" cy="10" r="6.5" /><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor" /></>) },
+  light: {
+    label: 'Light',
+    icon: icon(<><circle cx="10" cy="10" r="3.2" /><path d="M10 2.8v1.4M10 15.8v1.4M2.8 10h1.4M15.8 10h1.4M4.9 4.9l1 1M14.1 14.1l1 1M4.9 15.1l1-1M14.1 5.9l1-1" /></>),
+  },
+  dark: { label: 'Dark', icon: icon(<path d="M16.4 11.9A6.8 6.8 0 0 1 8.1 3.6a6.8 6.8 0 1 0 8.3 8.3z" />) },
+}
+
+function ThemeSwitch() {
+  const [theme, setTheme] = useState(savedTheme)
+  const choose = (chosen: Theme) => {
+    applyTheme(chosen)
+    setTheme(chosen)
+  }
+  return (
+    <div className="toggle themes" role="group" aria-label="Appearance">
+      {THEMES.map((name) => (
+        <button key={name} aria-pressed={theme === name} aria-label={THEME_LOOKS[name].label}
+          title={THEME_LOOKS[name].label} onClick={() => choose(name)}>
+          {THEME_LOOKS[name].icon}
+        </button>
+      ))}
+    </div>
   )
 }
 

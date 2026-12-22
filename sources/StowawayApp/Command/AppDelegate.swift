@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static let pages = [(name: "live", title: "Live"), (name: "layers", title: "Layers"),
                         (name: "requests", title: "Requests")]
 
+    private static let themeKey = "theme"
+
     private let web: WKWebView
     private let handler: PageSchemeHandler
     private var window: NSWindow?
@@ -20,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        web.configuration.userContentController.add(self, name: Self.themeKey)
         web.navigationDelegate = self
         web.allowsMagnification = true
     }
@@ -39,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.minSize = NSSize(width: 860, height: 560)
         window.isReleasedWhenClosed = false
         window.contentView = web
+        window.appearance = Self.appearance(UserDefaults.standard.string(forKey: Self.themeKey))
         window.center()
         window.setFrameAutosaveName("Stowaway")
         window.makeKeyAndOrderFront(nil)
@@ -56,9 +60,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         web.evaluateJavaScript("window.dispatchEvent(new CustomEvent('stowaway:show', { detail: '\(name)' }))")
     }
 
+    /// Light or dark as chosen on the page; nil follows the Mac.
+    private static func appearance(_ theme: String?) -> NSAppearance? {
+        switch theme {
+        case "light": NSAppearance(named: .aqua)
+        case "dark": NSAppearance(named: .darkAqua)
+        default: nil
+        }
+    }
+
     private func load() {
         guard let home = PageSchemeHandler.home else { return }
         web.load(URLRequest(url: home))
+    }
+}
+
+extension AppDelegate: WKScriptMessageHandler {
+    /// The page says which appearance was chosen. It is kept, so that the next
+    /// window opens in it.
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == Self.themeKey, let theme = message.body as? String else { return }
+        UserDefaults.standard.set(theme, forKey: Self.themeKey)
+        window?.appearance = Self.appearance(theme)
     }
 }
 
