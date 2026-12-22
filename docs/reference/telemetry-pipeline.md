@@ -42,8 +42,8 @@ write that fails is reported once and dropped.
    (`Access-Control-Allow-Origin: *`), which is what lets the window read it, and
    any page open in a browser on this Mac too: it holds speeds, sizes and the
    model's name.
-2. **`/metrics`**, every five seconds, of ports 8081 to 8083 and the followed one if it
-   is on this Mac. With it go the readings of the Mac itself: memory, swap and the
+2. **`/metrics`**, every five seconds, of port 8081, and of the followed one if that is
+   another on this Mac. With it go the readings of the Mac itself: memory, swap and the
    thermal level from macOS, and temperatures and power from
    [`macmon`](https://github.com/vladkens/macmon) if it is installed in
    `/opt/homebrew/bin` or `/usr/local/bin`. That is one `sample` record for each

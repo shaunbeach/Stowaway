@@ -116,6 +116,17 @@ struct MacWatchTests {
         #expect(answer.recording == .on && answer.moments.count == MacWatch.kept && answer.servers.count == 1)
     }
 
+    @Test func onlyTheUsualPortAndTheFollowedOneAreAsked() async {
+        let watch = MacWatch(recording: false, folder: nil, macmon: nil)
+        #expect(await watch.ports == [8081])
+        _ = await watch.answer(following: 9_000)
+        #expect(await watch.ports == [8081, 9_000])
+        // The one followed before is let go, and nonsense changes nothing.
+        _ = await watch.answer(following: 8081)
+        _ = await watch.answer(following: 70_000)
+        #expect(await watch.ports == [8081])
+    }
+
     @Test func macmonLines() {
         let line = #"{"temp": {"cpu_temp_avg": 47.4, "gpu_temp_avg": 0}, "cpu_power": 1.5, "gpu_power": 0.1}"#
         #expect(Macmon.reading(line: Data(line.utf8)) == .init(cpuCelsius: 47.4, cpuWatts: 1.5, gpuWatts: 0.1))

@@ -41,9 +41,9 @@ drag it to the Dock to keep it there. It needs no Node.js and no browser.
 - **Temperatures and power** need [macmon](https://github.com/vladkens/macmon)
   (`brew install macmon`), which reads the sensors without a password. Without it
   they are left out; the heat level is macOS's own and is always there.
-- While the app is open it records a sample every five seconds of each server on
-  ports 8081 to 8083, and of the one it follows: memory, temperature, power and
-  speed, no text. Turn that off with **Stowaway > Record Memory and Temperature**.
+- While the app is open it records a sample every five seconds of the server on
+  port 8081, and of the one it follows if that is another on this Mac: memory,
+  temperature, power and speed, no text. Turn that off with **Stowaway > Record Memory and Temperature**.
   While another program writes them, the app does not.
 - **Live** and **Layers** follow the server on port 8081. Click the server's name at
   the bottom left to follow another, such as `127.0.0.1:8082`.

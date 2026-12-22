@@ -8,8 +8,9 @@ import Foundation
 public actor MacWatch {
     static let everySeconds = 5
     static let kept = 120
-    /// Where `stowaway` serves, and the two ports people use beside it.
-    static let usualPorts: Set<Int> = [8081, 8082, 8083]
+    /// Where `stowaway` serves. Another port is asked only while the page follows it:
+    /// what runs there may be somebody else's program.
+    static let usualPort = 8081
 
     struct Moment: Encodable, Sendable {
         var time: Int
@@ -41,7 +42,7 @@ public actor MacWatch {
 
     private let macmon: Macmon?
     private var log: SampleLog?
-    private var ports = MacWatch.usualPorts
+    private(set) var ports: Set<Int> = [MacWatch.usualPort]
     private var recording: Answer.Recording
     private var wanted: Bool
     private var moments: [Moment] = []
@@ -104,7 +105,7 @@ public actor MacWatch {
 
     /// The page's question. It names the port it follows, which is then watched too.
     func answer(following port: Int?) -> Answer {
-        if let port, (1...65_535).contains(port) { ports = Self.usualPorts.union([port]) }
+        if let port, (1...65_535).contains(port) { ports = [Self.usualPort, port] }
         return Answer(ramBytes: Int(ProcessInfo.processInfo.physicalMemory), recording: recording,
                       moments: moments, servers: servers)
     }
