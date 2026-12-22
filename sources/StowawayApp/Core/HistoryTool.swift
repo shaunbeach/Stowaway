@@ -9,6 +9,9 @@ public struct HistoryTool: Sendable {
     static let questions: [String: Set<String>] = [
         "requests": ["limit", "model", "status", "before"],
         "request": ["id"],
+        "setups": [],
+        "trends": ["model", "setup", "prompt", "days"],
+        "compare": ["a", "b", "prompt"],
     ]
     static let longestAnswer: TimeInterval = 30
 

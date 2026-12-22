@@ -4,7 +4,7 @@ import { applyTheme, savedTheme, THEMES, type Theme } from './theme.ts'
 import { telemetryURL, type Feed } from './telemetry.ts'
 import type { Connection } from './useTelemetry.ts'
 
-export type PageName = 'live' | 'layers' | 'requests'
+export type PageName = 'live' | 'layers' | 'requests' | 'trends' | 'compare'
 
 const icon = (path: ReactNode) => (
   <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6"
@@ -21,12 +21,14 @@ const ENTRIES: Record<PageName, { label: string; icon: ReactNode }> = {
     label: 'Requests',
     icon: icon(<><path d="M7.5 5h9.5M7.5 10h9.5M7.5 15h9.5" /><path d="M3.2 5h.01M3.2 10h.01M3.2 15h.01" strokeWidth="2.4" /></>),
   },
+  trends: { label: 'Trends', icon: icon(<><path d="M3 3.5v13h14" /><path d="m6 12.5 3.2-3.6 2.6 2.2L16.5 6" /></>) },
+  compare: { label: 'Compare', icon: icon(<path d="M4.5 16.5v-6M8 16.5V7M12 16.5v-4M15.5 16.5v-13" />) },
 }
 
 const CONNECTION = {
   connected: { icon: '●', label: 'Connected' },
   reconnecting: { icon: '◐', label: 'Looking for a server' },
-  offline: { icon: '○', label: 'No server running' },
+  offline: { icon: '○', label: 'Not connected' },
 }
 
 export function Sidebar({ pages, page, onShow, feed, connection, server, onServerChange }: {

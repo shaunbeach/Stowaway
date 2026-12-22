@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { ReadingHistory } from './NoServer.tsx'
 import { RequestDetail } from './RequestDetail.tsx'
 import { fixed, whole } from './format.ts'
 import {
@@ -91,6 +92,7 @@ export function RequestsPage({ news, shown }: {
         </div>
       </header>
       {error && <p className="problem" role="alert">{error}</p>}
+      {!list && !error && <ReadingHistory />}
       {list && rows.length === 0 && !error && list.total === 0 && (
         <section className="empty"><h2>Nothing here</h2><p>No recorded request matches. Try another model or outcome.</p></section>
       )}

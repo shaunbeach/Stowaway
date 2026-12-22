@@ -1,13 +1,13 @@
 import { useState, type PointerEvent } from 'react'
+import { runs, scale, type Point } from './chart.ts'
 
-export interface Point { at: number; label: string; values: (number | null)[] }
 export interface Series { name: string; tone: string; format: (value: number) => string }
 
 /**
  * Lines over time, all on one scale. A value that was not measured is a gap,
  * not a zero. Moving over it names the nearest point's values.
  */
-export function LineChart({ label, points, series, height, leastSpan = 0, fromZero = false, compact = false, dots = false }: {
+export function LineChart({ label, points, series, height, leastSpan = 0, fromZero = false, compact = false, dots = false, axis }: {
   label: string
   points: Point[]
   series: Series[]
@@ -18,6 +18,8 @@ export function LineChart({ label, points, series, height, leastSpan = 0, fromZe
   /** Without an axis: the figures are beside it. */
   compact?: boolean
   dots?: boolean
+  /** How the scale is written, where that is shorter than the values. */
+  axis?: (value: number) => string
 }) {
   const [hover, setHover] = useState<number | null>(null)
   const known = points.flatMap(({ values }) => values).filter((value) => value !== null)
@@ -28,7 +30,7 @@ export function LineChart({ label, points, series, height, leastSpan = 0, fromZe
   const x = (at: number) => (wide === 0 ? 50 : ((at - first) / wide) * 100)
   const y = (value: number) => 100 - ((value - low) / (high - low || 1)) * 100
   const steps = compact ? [] : [low, (low + high) / 2, high]
-  const show = series[0]?.format ?? String
+  const show = axis ?? series[0]?.format ?? String
 
   const track = (event: PointerEvent<HTMLDivElement>) => {
     const box = event.currentTarget.getBoundingClientRect()
@@ -71,34 +73,10 @@ export function LineChart({ label, points, series, height, leastSpan = 0, fromZe
           </>
         )}
       </div>
-      {!compact && <p className="range note"><span>{points[0]?.label}</span><span>{points.length > 1 && last?.label}</span></p>}
+      {!compact && <p className="range note"><span>{points[0]?.short ?? points[0]?.label}</span><span>{points.length > 1 && (last?.short ?? last?.label)}</span></p>}
     </div>
   )
 }
 
 const valueText = (value: number | null | undefined, format: (value: number) => string) =>
   value === null || value === undefined ? 'not measured' : format(value)
-
-/** The stretches of one series without a gap; a lone point is drawn as a dot by `dots`. */
-export function runs(points: Point[], series: number): { at: number; value: number }[][] {
-  const found: { at: number; value: number }[][] = [[]]
-  for (const { at, values } of points) {
-    const value = values[series]
-    if (value === null || value === undefined) found.push([])
-    else found.at(-1)?.push({ at, value })
-  }
-  return found.filter((run) => run.length > 0)
-}
-
-/** Ends of the axis: round ones where they are written out. */
-export function scale(low: number, high: number, leastSpan: number, fromZero: boolean, exact: boolean): [number, number] {
-  const span = Math.max(high - low, leastSpan)
-  let from = fromZero ? 0 : Math.max(Math.min(0, low), (low + high - span) / 2)
-  let to = Math.max(from + (fromZero ? leastSpan : span), high)
-  if (exact) return [from, to]
-  const power = 10 ** Math.floor(Math.log10((to - from) / 2 || 1))
-  const step = [1, 2, 2.5, 5, 10].map((n) => n * power).find((n) => Math.floor(from / n) * n + 2 * n >= to) ?? 20 * power
-  from = Math.floor(from / step) * step
-  to = from + 2 * step
-  return [from, to]
-}

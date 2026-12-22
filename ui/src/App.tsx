@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
+import { ComparePage } from './ComparePage.tsx'
 import { LayersPage } from './LayersPage.tsx'
 import { LivePage } from './LivePage.tsx'
 import { RequestsPage } from './RequestsPage.tsx'
+import { TrendsPage } from './TrendsPage.tsx'
 import { Sidebar, type PageName } from './Sidebar.tsx'
 import { DEFAULT_SERVER, hasHistory, inApp } from './place.ts'
 import { telemetryURL } from './telemetry.ts'
@@ -9,7 +11,7 @@ import { useTelemetry } from './useTelemetry.ts'
 
 const SERVER_KEY = 'stowaway.server'
 const PAGE_KEY = 'stowaway.page'
-const PAGES: PageName[] = hasHistory ? ['live', 'layers', 'requests'] : ['live', 'layers']
+const PAGES: PageName[] = hasHistory ? ['live', 'layers', 'requests', 'trends', 'compare'] : ['live', 'layers']
 
 const known = (name: string | null) => PAGES.find((page) => page === name) ?? 'live'
 
@@ -61,6 +63,12 @@ export function App() {
           <div className="page" hidden={page !== 'requests'}>
             <RequestsPage news={replies} shown={page === 'requests'} />
           </div>
+        )}
+        {hasHistory && (
+          <div className="page" hidden={page !== 'trends'}><TrendsPage news={replies} shown={page === 'trends'} /></div>
+        )}
+        {hasHistory && (
+          <div className="page" hidden={page !== 'compare'}><ComparePage news={replies} shown={page === 'compare'} /></div>
         )}
       </main>
     </div>

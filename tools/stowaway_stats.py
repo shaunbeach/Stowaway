@@ -568,22 +568,30 @@ def spread(values):
     return 1.2533 * 1.4826 * percentile([abs(value - middle) for value in values], 0.5) / math.sqrt(len(values))
 
 
-def regressions(connection, options):
+def clearly_apart(a, b):
+    """Whether two medians differ by more than twice what chance makes them."""
+    return abs(percentile(a, 0.5) - percentile(b, 0.5)) > 2 * math.hypot(spread(a), spread(b))
+
+
+def find_regressions(connection, days, threshold, min_requests, model=None):
     """The newest days against the 30 before, for each model at like settings
-    and prompt sizes. Listed when worse by the threshold and by more than twice
-    what chance makes the medians differ."""
-    newest = query(connection, "SELECT max(ts_ms) AS ts FROM requests")[0][0]["ts"]
+    and prompt sizes. Listed when worse by the threshold and clearly so. The
+    worst first, how many comparisons there were, and where "lately" begins."""
+    where, parameters = "1", []
+    if model:
+        where, parameters = "q.model_id = ?", [model]
+    newest = query(connection, "SELECT max(ts_ms) AS ts FROM requests q WHERE " + where, parameters)[0][0]["ts"]
     if newest is None:
         raise StatsError("no requests recorded yet")
-    split = newest - options.days * 86_400_000
+    split = newest - days * 86_400_000
     measured = ("decode_tok_s", "prefill_tok_s", "itl_p95_ms", "miss_rate")
     rows, _ = query(connection, """
         SELECT q.model_id AS model, r.hotrod_budget AS hotrod, r.expert_slots AS slots, %s AS context,
                q.ts_ms >= ? AS late, q.decode_tok_s,
                CASE WHEN q.prefill_tokens >= 512 THEN q.prefill_tok_s END AS prefill_tok_s,
                q.itl_p95_ms, q.miss_rate
-        FROM requests q LEFT JOIN runs r USING(run_id) WHERE q.%s AND q.ts_ms >= ?"""
-                    % (CONTEXT, SPEED), [split, split - 30 * 86_400_000])
+        FROM requests q LEFT JOIN runs r USING(run_id) WHERE q.%s AND q.ts_ms >= ? AND %s"""
+                    % (CONTEXT, SPEED, where), [split, split - 30 * 86_400_000] + parameters)
     groups = {}
     for row in rows:
         key = (row["model"], row["hotrod"], row["slots"], row["context"])
@@ -592,23 +600,28 @@ def regressions(connection, options):
                 groups.setdefault((key, name), ([], []))[row["late"]].append(row[name])
     found, tested = [], 0
     for (key, name), (before, after) in groups.items():
-        if min(len(before), len(after)) < options.min_requests:
+        if min(len(before), len(after)) < min_requests:
             continue
         tested += 1
         a, b = percentile(before, 0.5), percentile(after, 0.5)
         worse = (a - b if name.endswith("tok_s") else b - a)
-        if a and worse / a * 100 >= options.threshold and worse > 2 * math.hypot(spread(before), spread(after)):
+        if a and worse / a * 100 >= threshold and clearly_apart(before, after):
             found.append((worse / a, {
                 "model": key[0], "hotrod": key[1], "slots": key[2], "prompt": key[3], "measure": name,
                 "before": round(a, 4), "after": round(b, 4), "change": change(a, b),
                 "n_before": len(before), "n_after": len(after)}))
     found.sort(key=lambda item: -item[0])
+    return [row for _, row in found], tested, split
+
+
+def regressions(connection, options):
+    found, tested, split = find_regressions(connection, options.days, options.threshold, options.min_requests)
     notes = ["since %s against the 30 days before; %d comparisons had %d replies on both sides"
              % (local_time(split)[:10], tested, options.min_requests)]
     if not found:
         notes.append("nothing got worse by %g%% or more" % options.threshold if tested
                      else "too few like requests to compare: try --days 14 or --min-requests 10")
-    answer([("regressions", [row for _, row in found[:options.limit]])], options.json, notes)
+    answer([("regressions", found[:options.limit])], options.json, notes)
 
 
 def hotrod_summary(connection, options):

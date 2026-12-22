@@ -25,3 +25,6 @@ export function NoServer({ feed, connection, onHistory, tooOld = false }: {
     </section>
   )
 }
+
+/** The first look at a long history builds its index, which takes seconds. */
+export const ReadingHistory = () => <section className="empty"><p>Reading the history…</p></section>

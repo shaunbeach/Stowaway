@@ -15,13 +15,21 @@ drag it to the Dock to keep it there. It needs nothing the installer did not.
 | **Live** (⌘1) | Writing speed, SSD reads and memory over the last 60 readings; context; where the experts came from; what the memory is used for; and **This Mac**: temperatures, heat, power, and the memory of all programs |
 | **Layers** (⌘2) | Each layer's exact hits, SSD misses, HotRod stand-ins and slots, live and for the whole last reply |
 | **Requests** (⌘3) | Every recorded request, newest first, by model and outcome. The chosen one in full: where its time went, how it compares with earlier replies like it, gaps between tokens, each layer, SSD reads, heat and temperature, and how the server was set up |
+| **Trends** (⌘4) | One model day by day: writing and reading speed, the wait for the first token, where the experts were, how hot the GPU got. Above them, whether anything got slower in the last week |
+| **Compare** (⌘5) | Two setups side by side, over every reply recorded with them: a model with its HotRod budget and slot count, or a build of Stowaway |
 
-- **Requests** works with no model running. It reads the
+- **Requests**, **Trends** and **Compare** work with no model running. They read the
   [telemetry records](../reference/telemetry-records.md) that every server writes,
   and changes none. What was not measured is left out: requests brought in from an
   old log have no token gaps and no figures for each layer.
 - **Usual** speed is the middle of up to 200 earlier replies of the same model and
   HotRod budget whose prompt was between half and twice as long.
+- **Trends** and **Compare** count finished replies of at least 32 tokens, and show the
+  middle one, which a few odd replies do not move. A day needs three of them and a
+  setup ten. Prompt length changes speed by itself, so both can be held to one size.
+- **Compare** says "may be chance" where the two differ by less than twice what
+  chance alone would make them. It compares daily use, not a controlled test: for
+  that, see [Measuring](../../AGENTS.md#measuring).
 - **Temperatures and power** need [macmon](https://github.com/vladkens/macmon)
   (`brew install macmon`), which reads the sensors without a password. Without it
   they are left out; the heat level is macOS's own and is always there.
@@ -37,7 +45,7 @@ drag it to the Dock to keep it there. It needs nothing the installer did not.
 - Closing the window ends the app and leaves the model server running. The app
   sends a model nothing and starts no server.
 
-The history is only in the app. In a browser, `http://127.0.0.1:8081/` has
+The history and this Mac's readings are only in the app. In a browser, `http://127.0.0.1:8081/` has
 **Live** and **Layers**, and a box to test a prompt with
 ([the dashboard](../reference/server-api.md#web-dashboard)).
 

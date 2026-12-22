@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""The recorded requests, as JSON for the Stowaway app's Requests page.
+"""The recorded requests, as JSON for the Stowaway app's pages.
 
     stowaway_history.py requests [--limit N] [--model ID] [--status S] [--before CURSOR]
     stowaway_history.py request --id REQUEST_ID
+    stowaway_history.py setups
+    stowaway_history.py trends --model ID [--setup ID] [--prompt SIZE] [--days N]
+    stowaway_history.py compare --a SETUP --b SETUP [--prompt SIZE]
+
+A setup is a model with its HotRod budget and expert slots, or with the commit
+Stowaway was built from: the things a speed depends on.
 
 Prints one JSON object. It reads through stowaway_stats.py, so on the same
 read-only database; that program's own output is cut to suit a small context,
@@ -26,6 +32,13 @@ LISTED = ("request_id", "ts_ms", "model_id", "status", "finish_reason", "backfil
 USUAL_FROM, USUAL_LEAST = 200, 10
 # Samples come every five seconds: this far off one still tells of a short request.
 SAMPLE_MS = 2500
+# Fewer replies than this say nothing about a setup or a day.
+SETUP_LEAST, DAY_LEAST = 10, 3
+PROMPTS = {"short": "q.prompt_tokens < 8192", "medium": "q.prompt_tokens >= 8192 AND q.prompt_tokens < 32768",
+           "long": "q.prompt_tokens >= 32768"}
+DAY_MS = 86_400_000
+# A read of a few tokens says little about how fast a prompt is read.
+READING = "CASE WHEN q.prefill_tokens >= 512 THEN q.prefill_tok_s END"
 
 
 def rows(connection, sql, parameters=()):
@@ -102,6 +115,109 @@ def usual(connection, one, run):
     return like if like["replies"] >= USUAL_LEAST else None
 
 
+def setup_id(kind, model, *parts):
+    return "~".join([kind, model] + ["-" if part is None else "%s" % part for part in parts])
+
+
+def setup_where(text):
+    """The SQL condition a setup's id stands for, and its values."""
+    kind, _, rest = text.partition("~")
+    columns = {"set": ("hotrod", "hotrod_budget", "expert_slots"), "build": ("git_sha",)}.get(kind)
+    parts = rest.rsplit("~", len(columns)) if columns else []
+    if not columns or len(parts) != len(columns) + 1:
+        raise stats.StatsError("no setup has the id %s" % text)
+    where, parameters = ["q.model_id = ?"], [parts[0]]
+    for column, part in zip(columns, parts[1:]):
+        where.append("r.%s IS ?" % column)
+        try:
+            parameters.append(None if part == "-" else part if column == "git_sha" else float(part))
+        except ValueError:
+            raise stats.StatsError("no setup has the id %s" % text)
+    return " AND ".join(where), parameters
+
+
+REPLIES = "FROM requests q LEFT JOIN runs r USING(run_id) WHERE q.%s AND q.decode_tok_s IS NOT NULL" % stats.SPEED
+
+
+def setups(connection, options):
+    found = []
+    for kind, columns in (("set", "r.hotrod, r.hotrod_budget, r.expert_slots"), ("build", "r.git_sha")):
+        known = "" if kind == "set" else "AND r.git_sha IS NOT NULL"
+        for row in rows(connection, """
+                SELECT q.model_id, %s, count(*) AS replies, median(q.decode_tok_s) AS decode_tok_s,
+                       min(q.ts_ms) AS first_ms, max(q.ts_ms) AS last_ms
+                %s %s AND q.model_id IS NOT NULL GROUP BY q.model_id, %s
+                HAVING count(*) >= %d ORDER BY last_ms DESC""" % (columns, REPLIES, known, columns, SETUP_LEAST)):
+            parts = [row["git_sha"]] if kind == "build" else [
+                row["hotrod"], row["hotrod_budget"], row["expert_slots"]]
+            found.append(dict(row, kind=kind, id=setup_id(kind, row["model_id"], *parts)))
+    return {"setups": found}
+
+
+def trends(connection, options):
+    where, parameters = ["q.model_id = ?"], [options.model]
+    if options.setup:
+        condition, values = setup_where(options.setup)
+        where, parameters = where + [condition], parameters + values
+    if options.prompt:
+        where.append(PROMPTS[options.prompt])
+    chosen = "%s AND %s" % (REPLIES, " AND ".join(where))
+    newest = rows(connection, "SELECT max(q.ts_ms) AS ts " + chosen, parameters)[0]["ts"]
+    since = newest - options.days * DAY_MS if newest is not None and options.days else 0
+    days = rows(connection, """
+        SELECT date(q.time) AS day, min(q.ts_ms) AS ts_ms, count(*) AS replies,
+               median(q.decode_tok_s) AS decode_tok_s,
+               median(%s) AS prefill_tok_s,
+               median(q.ttft_ms) AS ttft_ms, median(q.prompt_tokens) AS prompt_tokens,
+               avg(q.exact_hit_rate) AS exact_hit_rate, avg(q.standin_rate) AS standin_rate,
+               avg(q.miss_rate) AS miss_rate, sum(q.completion_tokens) AS completion_tokens,
+               group_concat(DISTINCT ifnull(r.hotrod_budget, CASE r.hotrod WHEN 0 THEN 'off' END)) AS hotrod
+        %s AND q.ts_ms >= ? GROUP BY date(q.time) HAVING count(*) >= %d ORDER BY day"""
+                % (READING, chosen, DAY_LEAST), parameters + [since])
+    # Only of the days shown, whatever the model did in between.
+    heat = {row["day"]: row["gpu_temp_c"] for row in rows(connection, """
+        SELECT date(time) AS day, max(gpu_temp_c) AS gpu_temp_c FROM samples
+        WHERE ts_ms >= ? AND running > 0 AND model_id = ? GROUP BY 1""", [since, options.model])}
+    for day in days:
+        day["gpu_temp_c"] = heat.get(day["day"])
+    slower, compared, split = [], 0, None
+    if newest is not None:
+        slower, compared, split = stats.find_regressions(connection, 7, 10, 20, options.model)
+    return {"days": days, "slower": slower, "compared": compared, "lately_ms": split}
+
+
+def compare(connection, options):
+    sides, settings = [], []
+    for text in (options.a, options.b):
+        condition, parameters = setup_where(text)
+        condition = " AND ".join([condition] + ([PROMPTS[options.prompt]] if options.prompt else []))
+        sides.append(rows(connection, "SELECT %s, q.ts_ms %s AND %s" % (
+            ", ".join("%s AS %s" % (READING if name == "prefill_tok_s" else sql, name)
+                      for name, _, sql in stats.METRICS), REPLIES, condition), parameters))
+        settings.append(rows(connection, "SELECT * FROM runs WHERE run_id IN (SELECT q.run_id %s AND %s)"
+                             % (REPLIES, condition), parameters))
+    measures = []
+    for name, better, _ in stats.METRICS:
+        a, b = ([row[name] for row in side if row[name] is not None] for side in sides)
+        if a or b:
+            measures.append({
+                "name": name, "better": better, "a": stats.percentile(a, 0.5), "b": stats.percentile(b, 0.5),
+                # None: too few to tell a difference from chance.
+                "clear": stats.clearly_apart(a, b) if min(len(a), len(b)) >= SETUP_LEAST else None})
+    return {
+        "a": side_facts(sides[0]), "b": side_facts(sides[1]), "measures": measures,
+        "settings": stats.differing(*settings) if all(settings) else []}
+
+
+def side_facts(side):
+    """How many replies, when, and how their speeds spread: the 10th, 25th,
+    50th, 75th and 90th of a hundred."""
+    speeds = [row["decode_tok_s"] for row in side]
+    times = [row["ts_ms"] for row in side if row["ts_ms"] is not None]
+    return {"replies": len(side), "first_ms": min(times, default=None), "last_ms": max(times, default=None),
+            "speeds": [stats.percentile(speeds, share) for share in (0.1, 0.25, 0.5, 0.75, 0.9)] if speeds else None}
+
+
 def limit(text):
     value = int(text)
     if not 1 <= value <= MOST_ROWS:
@@ -122,6 +238,18 @@ def parse(argv):
     single = commands.add_parser("request")
     single.add_argument("--id", required=True)
     single.set_defaults(action=request)
+    commands.add_parser("setups").set_defaults(action=setups)
+    over_time = commands.add_parser("trends")
+    over_time.add_argument("--model", required=True)
+    over_time.add_argument("--setup")
+    over_time.add_argument("--days", type=int, default=0, help="how far back from the newest reply (default all)")
+    over_time.set_defaults(action=trends)
+    pair = commands.add_parser("compare")
+    pair.add_argument("--a", required=True, help="a setup's id")
+    pair.add_argument("--b", required=True)
+    pair.set_defaults(action=compare)
+    for command in (over_time, pair):
+        command.add_argument("--prompt", choices=PROMPTS)
     options = parser.parse_args(argv)
     place = options.dir or os.environ.get("TINYTITAN_TELEMETRY_RECORDS")
     options.dir = os.path.expanduser(place if place and place not in ("off", "0") else stats.DEFAULT_DIR)

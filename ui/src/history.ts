@@ -99,7 +99,7 @@ export interface RequestInFull {
 
 export interface Filter { model: string; status: '' | Status }
 
-async function ask<Answer>(question: string, options: Record<string, string>, signal: AbortSignal): Promise<Answer> {
+export async function ask<Answer>(question: string, options: Record<string, string>, signal: AbortSignal): Promise<Answer> {
   const response = await fetch(`/history/${question}?${new URLSearchParams(options)}`, { signal })
   const answer = await response.json() as Answer & { error?: string }
   if (!response.ok) throw new Error(answer.error ?? 'The history could not be read.')

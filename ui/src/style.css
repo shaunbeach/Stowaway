@@ -282,6 +282,44 @@ th[aria-sort] { color: var(--ink); }
 .detail .toggle button { padding: 3px 7px; font-size: 11px; }
 .aside { padding-top: 12px; border-top: 1px solid var(--line); }
 
+/* Trends and Compare */
+.cards.two { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+.lately { display: flex; gap: 9px; align-items: baseline; }
+.lately-list h2 { color: var(--ink); margin-bottom: 6px; }
+.lately-list li { padding: 5px 0; }
+.lately-list li + li { border-top: 1px solid var(--line); }
+.mark { font-weight: 700; }
+.mark.good, .better { color: var(--good); }
+.mark.worse, .worse { color: var(--critical); }
+.caution { margin-bottom: 4px; }
+.caution span { color: var(--warning); }
+.lead-note { margin: 0 2px; }
+.side { display: flex; align-items: center; gap: 7px; }
+.side select { max-width: 250px; }
+.letter { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; font-size: 12px; font-weight: 700; color: #fff; }
+.letter.A, .side-A { background: var(--mark-b); }
+.letter.B, .side-B { background: var(--one); }
+.headline { font-size: 22px; white-space: normal; }
+.spreads { display: grid; gap: 14px; margin-top: 14px; }
+.spread > p { margin-bottom: 6px; font-weight: 500; }
+.spread > p .note { font-weight: 400; margin-left: 6px; }
+.spread-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px; gap: 14px; align-items: center; }
+.spread-row b { font-size: 17px; text-align: right; }
+.spread-row small { font-size: 12px; font-weight: 400; color: var(--ink-2); }
+.spread-plot { position: relative; height: 22px; border-radius: 5px; background: var(--raised); }
+.spread-plot > span { position: absolute; }
+.whisker { top: 9px; height: 4px; border-radius: 2px; opacity: 0.55; }
+.box { top: 3px; height: 16px; border-radius: 4px; }
+.middle { top: 0; bottom: 0; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--ink); box-shadow: 0 0 0 1.5px var(--surface); }
+.axis .spread-plot { display: flex; justify-content: space-between; height: auto; background: none; }
+.axis .spread-plot > span { position: static; }
+.compared { margin-top: 6px; table-layout: fixed; }
+.compared :is(th, td) { padding: 7px 14px 7px 0; }
+.compared th[scope] { text-align: left; font-size: 13px; }
+.compared td { overflow-wrap: anywhere; white-space: normal; }
+.compared td:last-child { font-weight: 500; }
+.compared tr + tr :is(th, td) { border-top: 1px solid var(--line); }
+
 /* Recording and prompt */
 .record span { color: var(--critical); }
 .record.on { border-color: var(--critical); }

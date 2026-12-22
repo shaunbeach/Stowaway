@@ -73,6 +73,56 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(one["usual"], {"decode_tok_s": 15.5, "ttft_ms": 500, "replies": 12})
         self.assertIsNone(self.ask("request", "--id", "req-003")["usual"])
 
+    def write_two_setups(self):
+        """Budget 0.04 by default, and a quicker one at 0.08, twelve replies each."""
+        quick = [request(n, run_id="run-b", ts_ms=NOW + 3 * 86_400_000 + n, decode_tok_s=30.0 + n % 3)
+                 for n in range(100, 112)]
+        self.write(*[request(n, decode_tok_s=20.0 + n % 3) for n in range(12)], *quick,
+                   request(200, run_id="run-b", ts_ms=NOW + 9 * 86_400_000))
+        with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
+            handle.write(json.dumps({"record": "run", "run_id": "run-b", "ts_ms": NOW, "model_id": "qwen4",
+                                     "hotrod": True, "hotrod_budget": 0.08, "expert_slots": 88,
+                                     "git_sha": "1a2b3c4d"}) + "\n")
+
+    def test_setups_and_their_comparison(self):
+        self.write_two_setups()
+        found = self.ask("setups")["setups"]
+        self.assertEqual([(s["id"], s["replies"]) for s in found], [
+            ("set~qwen4~1~0.08~88", 13), ("set~qwen4~-~0.04~-", 12), ("build~qwen4~1a2b3c4d", 13)])
+        pair = self.ask("compare", "--a=set~qwen4~-~0.04~-", "--b=set~qwen4~1~0.08~88")
+        speed = pair["measures"][0]
+        self.assertEqual((speed["name"], speed["a"], speed["b"], speed["clear"]), ("decode_tok_s", 21.0, 31.0, True))
+        self.assertEqual((pair["a"]["replies"], pair["a"]["speeds"][2]), (12, 21.0))
+        self.assertIn({"setting": "hotrod_budget", "A": "0.04", "B": "0.08"}, pair["settings"])
+        # A build stands for its replies too, and equal sides differ in nothing.
+        same = self.ask("compare", "--a=build~qwen4~1a2b3c4d", "--b=set~qwen4~1~0.08~88")
+        self.assertEqual((same["settings"], [m["clear"] for m in same["measures"]].count(True)), ([], 0))
+        empty = self.ask("compare", "--a=set~qwen4~-~0.04~-", "--b=set~qwen4~1~0.08~88", "--prompt=long")
+        self.assertEqual((empty["a"]["replies"], empty["a"]["speeds"], empty["measures"]), (0, None, []))
+
+    def test_an_unknown_setup_is_an_error_in_words(self):
+        self.write_two_setups()
+        for bad in ("qwen4", "set~qwen4~1", "set~qwen4~x~y~z", "other~qwen4~1~1~1"):
+            self.assertIn("no setup", self.ask("compare", "--a=" + bad, "--b=" + bad, status=1)["error"])
+
+    def test_trends_go_day_by_day(self):
+        self.write_two_setups()
+        found = self.ask("trends", "--model", "qwen4")
+        # The single reply of the last day says too little to be a point.
+        self.assertEqual([(day["replies"], day["decode_tok_s"], day["hotrod"]) for day in found["days"]],
+                         [(12, 21.0, "0.04"), (12, 31.0, "0.08")])
+        self.assertEqual(found["slower"], [])
+        self.assertEqual(len(self.ask("trends", "--model", "qwen4", "--setup=set~qwen4~1~0.08~88")["days"]), 1)
+        self.assertEqual(self.ask("trends", "--model", "qwen4", "--days", "2")["days"], [])
+        self.assertEqual(self.ask("trends", "--model", "none")["days"], [])
+
+    def test_trends_say_what_got_slower(self):
+        day = 86_400_000
+        self.write(*[request(n, ts_ms=NOW + n, decode_tok_s=20.0 + n % 3 / 10) for n in range(30)],
+                   *[request(n, ts_ms=NOW + 10 * day + n, decode_tok_s=15.0 + n % 3 / 10) for n in range(100, 130)])
+        [finding] = self.ask("trends", "--model", "qwen4")["slower"]
+        self.assertEqual((finding["measure"], finding["before"], finding["after"]), ("decode_tok_s", 20.1, 15.1))
+
     def test_heat_is_of_the_seconds_it_ran(self):
         self.write(request(1, ts_ms=NOW + 60_000, total_ms=30_000), request(2, ts_ms=NOW + 900_000, total_ms=1_000))
         samples = [(20, 99.0), (29, 60.0), (45, 71.5), (62, 65.0), (70, 98.0)]
