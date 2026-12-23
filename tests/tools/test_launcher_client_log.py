@@ -54,11 +54,19 @@ FAKE_SERVER = textwrap.dedent("""\
     i=0; while :; do sleep 0.1; i=$((i+1)); echo "FAKE request line $i"; done
     """) % MODEL_ID
 
-# Sleeps long enough for the fake server to write several lines meanwhile.
+# Stays until the fake server has written ten more lines to its log. A fixed
+# sleep is not enough: a busy CI machine wrote five lines in a second. It gives
+# up after 30 seconds, and the test then fails on what the log holds.
 FAKE_CLIENT = textwrap.dedent("""\
     #!/bin/bash
     echo "CLIENT window=${CLAUDE_CODE_MAX_CONTEXT_TOKENS-unset}"
-    sleep 1
+    log="${TINYTITAN_SERVER_LOG:-$FAKE_SERVER_LOG}"
+    lines() { grep -c "request line" "$log" 2>/dev/null || true; }
+    enough=$(( $(lines) + 10 ))
+    for _ in $(seq 1 300); do
+        [[ "$(lines)" -ge "$enough" ]] && break
+        sleep 0.1
+    done
     echo "CLIENT done"
     exit 3
     """)
@@ -102,6 +110,7 @@ class LauncherClientLogTests(unittest.TestCase):
             "CODEX": str(self.client),
         }
         self.log = self.home / ".tinytitan/logs" / f"server-{self.port}.log"
+        self.env["FAKE_SERVER_LOG"] = str(self.log)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
