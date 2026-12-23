@@ -90,4 +90,29 @@ struct ModelRouterIdleTests {
         await gate.open()
         _ = try await running.value
     }
+
+    @Test func unloadingClearsTheMemoryLedger() async throws {
+        defer { ServerMemoryLedger.clear() }
+        let log = RoutingEventLog()
+        let router = try Fixture.router(log: log, idleTimeout: .seconds(300))
+        try await router.preload()
+
+        var ledger = ServerMemoryLedger()
+        ledger.targetBytes = 10_000
+        ledger.residentWeightBytes = 2_500_000_000
+        ledger.expertCacheBytes = 7_500_000_000
+        ServerMemoryLedger.publish(ledger)
+
+        #expect(await router.unload())
+        #expect(ServerMemoryLedger.current == ServerMemoryLedger())
+        let fields = ServerMemoryLedger.current.metricsFields(footprintMiB: 93.4)
+        #expect(fields["other_mib"] as? Double == 93.4)
+
+        // Idle unload clears it too.
+        let idleRouter = try Fixture.router(log: log, idleTimeout: .milliseconds(150))
+        try await idleRouter.preload()
+        ServerMemoryLedger.publish(ledger)
+        await Fixture.eventually("the idle unload") { await idleRouter.residentModelID == nil }
+        #expect(ServerMemoryLedger.current == ServerMemoryLedger())
+    }
 }

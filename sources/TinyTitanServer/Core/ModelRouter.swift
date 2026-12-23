@@ -325,6 +325,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         while resident != nil || switching {
             if !switching, inFlight == 0, let released = resident {
                 resident = nil
+                ServerMemoryLedger.clear()
                 ServerLog.residency("unloaded \(released.id)")
                 return true
             }
@@ -343,6 +344,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         reaper?.cancel()
         reaper = nil
         resident = nil
+        ServerMemoryLedger.clear()
     }
 
     public var residentModelID: String? { resident?.id }
@@ -394,6 +396,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
             // Dropped before the next model is mapped: this reference is the
             // last one, so the old weights are gone before the new ones load.
             resident = nil
+            ServerMemoryLedger.clear()
             ServerLog.residency("unloaded \(previous.id) to load \(entry.id)")
         }
         // Unstructured, so a client that disconnects mid-load does not abort a
@@ -464,6 +467,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
             return
         }
         resident = nil          // the last reference: the weights go here
+        ServerMemoryLedger.clear()
         ServerLog.residency("unloaded \(released.id) after "
             + "\(idleTimeout.map { "\($0.components.seconds)" } ?? "?") s idle")
     }

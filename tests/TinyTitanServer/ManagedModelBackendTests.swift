@@ -438,6 +438,36 @@ struct ManagedModelBackendTests {
         #expect(await managed.hasReaper == false)
         #expect(await managed.isLoaded == false)
     }
+
+    @Test func unloadingClearsTheMemoryLedger() async throws {
+        defer { ServerMemoryLedger.clear() }
+        let recorder = LoadRecorder()
+        let managed = backend(idleTimeout: .seconds(600), recorder: recorder)
+        _ = try await managed.generate(request()) { _ in }
+
+        var ledger = ServerMemoryLedger()
+        ledger.targetBytes = 10_000
+        ledger.residentWeightBytes = 2_500_000_000
+        ledger.expertCacheBytes = 7_500_000_000
+        ledger.kvBytes = 230_000_000
+        ServerMemoryLedger.publish(ledger)
+
+        #expect(await managed.unload())
+        let after = ServerMemoryLedger.current
+        #expect(after == ServerMemoryLedger())
+        let fields = after.metricsFields(footprintMiB: 93.4)
+        #expect(fields["expert_cache_mib"] as? Double == 0)
+        #expect(fields["weights_mib"] as? Double == 0)
+        #expect(fields["other_mib"] as? Double == 93.4)
+        #expect(fields["target_mib"] == nil)
+
+        // Idle unload clears it too.
+        let idleManaged = backend(idleTimeout: .milliseconds(50), recorder: recorder)
+        _ = try await idleManaged.generate(request()) { _ in }
+        ServerMemoryLedger.publish(ledger)
+        try await waitForUnload(idleManaged, timeout: .seconds(5))
+        #expect(ServerMemoryLedger.current == ServerMemoryLedger())
+    }
 }
 
 private extension ManagedModelBackend {

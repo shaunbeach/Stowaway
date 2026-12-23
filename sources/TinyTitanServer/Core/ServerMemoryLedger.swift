@@ -38,6 +38,12 @@ struct ServerMemoryLedger: Sendable, Equatable {
         shared.withLock { $0 = ledger }
     }
 
+    /// Resets the ledger (the resident model was unloaded), so `/metrics`
+    /// stops reporting freed weights and cache against the idle footprint.
+    static func clear() {
+        shared.withLock { $0 = ServerMemoryLedger() }
+    }
+
     /// Edits the ledger in place and returns the result.
     static func update(_ body: (inout ServerMemoryLedger) -> Void) -> ServerMemoryLedger {
         shared.withLock { ledger in

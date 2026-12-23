@@ -130,6 +130,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
             }
             if inFlight == 0 {
                 session = nil
+                ServerMemoryLedger.clear()
                 ServerLog.residency("unloaded")
                 return true
             }
@@ -259,6 +260,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
             return
         }
         session = nil          // sole strong reference — the weights go here
+        ServerMemoryLedger.clear()
         ServerLog.residency("unloaded")
     }
 
@@ -270,6 +272,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
         reaper?.cancel()
         reaper = nil
         session = nil
+        ServerMemoryLedger.clear()
     }
 
     // MARK: - Test hooks
@@ -286,6 +289,7 @@ public actor ManagedModelBackend: ServerInferenceBackend, ResidencyManaging, Pro
 
     func unloadNow() {
         session = nil
+        ServerMemoryLedger.clear()
     }
 
     /// Simulates a request sitting inside `generate` while the reaper wakes.
