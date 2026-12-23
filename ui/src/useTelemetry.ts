@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { startRecording, stopRecording } from './recording.ts'
+import type { MacMoment } from './mac.ts'
+import { recordMac as addMac, startRecording, stopRecording } from './recording.ts'
 import { emptyFeed, withGap, withInit, withReset, withTick, type Feed } from './telemetry.ts'
 
 export type Connection = 'connected' | 'reconnecting' | 'offline'
@@ -18,9 +19,10 @@ const RETRY_MAX_MS = 5_000
 export function useTelemetry(url: string): {
   feed: Feed
   connection: Connection
-  startRecording: () => void
+  startRecording: (mac?: readonly MacMoment[]) => void
   stopRecording: () => void
   discardRecording: () => void
+  recordMac: (moments: readonly MacMoment[]) => void
   reset: (stopping: boolean) => void
 } {
   const [feed, setFeed] = useState<Feed>(emptyFeed)
@@ -84,11 +86,17 @@ export function useTelemetry(url: string): {
   }, [url])
 
   const actions = useMemo(() => ({
-    startRecording: () =>
-      setFeed((feed) => ({ ...feed, recording: feed.init && startRecording(feed.init) })),
+    startRecording: (mac?: readonly MacMoment[]) =>
+      setFeed((feed) => ({ ...feed, recording: feed.init && startRecording(feed.init, mac) })),
     stopRecording: () =>
       setFeed((feed) => ({ ...feed, recording: feed.recording && stopRecording(feed.recording) })),
     discardRecording: () => setFeed((feed) => ({ ...feed, recording: null })),
+    recordMac: (moments: readonly MacMoment[]) =>
+      setFeed((feed) => {
+        if (!feed.recording?.running) return feed
+        const next = addMac(feed.recording, moments)
+        return next === feed.recording ? feed : { ...feed, recording: next }
+      }),
     reset: (stopping: boolean) => setFeed((feed) => withReset(feed, stopping)),
   }), [])
 

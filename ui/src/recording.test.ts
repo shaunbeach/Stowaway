@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  fileStem, layersCSV, MOST_TICKS, readingsCSV, recordingJSON, recordInit, recordTick, seconds,
+  fileStem, layersCSV, MOST_TICKS, readingsCSV, recordingJSON, recordInit, recordMac, recordTick, seconds,
   startRecording, stopRecording, totalsCSV,
 } from './recording.ts'
+import type { MacMoment } from './mac.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 
 const init: TelemetryInit = {
@@ -44,11 +45,31 @@ test('the readings file has a row a reading, with the settings', () => {
   assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_demand_bytes_per_sec,'
     + 'ssd_prefetch_bytes_per_sec,ssd_demand_bytes_total,ssd_prefetch_bytes_total,footprint_bytes,'
     + 'pinned_non_experts_bytes,expert_cache_bytes,kv_cache_bytes,swap_used_bytes,pressure,'
-    + 'exact_hits,hotrod_standins,misses,active_slots,model,architecture,hotrod_budget,elastic_slots,ram_cap_bytes,'
-    + 'max_context,wired_limit_bytes,total_ram_bytes')
+    + 'exact_hits,hotrod_standins,misses,active_slots,cpu_temp_c,gpu_temp_c,cpu_power_w,gpu_power_w,thermal_level,'
+    + 'model,architecture,hotrod_budget,elastic_slots,ram_cap_bytes,max_context,wired_limit_bytes,total_ram_bytes')
   assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,50,900,60,1090,230,700,10,5,green,`
-    + '19,5,4,186,"a, ""b""/c",qwen4_moe,off,true,,4096,1184,1600')
+    + '19,5,4,186,,,,,,"a, ""b""/c",qwen4_moe,off,true,,4096,1184,1600')
   assert.ok(second!.includes(',0.4,decoding,'))
+})
+
+test('the readings file attaches the nearest MacWatch sample within ten seconds', () => {
+  const base = 1_797_776_000_000
+  const m1: MacMoment = { ts_ms: base - 2_000, cpu_temp_c: 51.2, gpu_temp_c: 62.5, cpu_power_w: 3.1, gpu_power_w: 8.4, thermal_level: 'nominal' }
+  const m2: MacMoment = { ts_ms: base + 3_000, cpu_temp_c: 54.0, gpu_temp_c: 66.0, cpu_power_w: 3.5, gpu_power_w: 9.0, thermal_level: 'moderate' }
+  const stale: MacMoment = { ts_ms: base + 40_000, cpu_temp_c: 99.9, gpu_temp_c: 99.9, cpu_power_w: 9.9, gpu_power_w: 9.9, thermal_level: 'heavy' }
+  let rec = startRecording(init, [{ ts_ms: base - 30_000, cpu_temp_c: 10 }, m1])
+  rec = recordTick(rec, tick(base))
+  rec = recordTick(rec, tick(base + 2_000))
+  rec = recordTick(rec, tick(base + 20_000))
+  // Deduplicates overlapping samples and keeps only those near or after start.
+  rec = recordMac(rec, [m1, m2, stale])
+  assert.equal(rec.mac?.length, 3)
+  assert.equal(recordMac(rec, [m1, m2, stale]), rec)
+  const [, r1, r2, r3] = readingsCSV(rec).trimEnd().split('\r\n')
+  assert.ok(r1!.includes(',19,5,4,186,51.2,62.5,3.1,8.4,nominal,'))
+  assert.ok(r2!.includes(',19,5,4,186,54,66,3.5,9,moderate,'))
+  assert.ok(r3!.includes(',19,5,4,186,,,,,,"a,'))
+  assert.deepEqual(JSON.parse(recordingJSON(rec)).mac, rec.mac)
 })
 
 test('the layers file has a row a layer for every reading', () => {

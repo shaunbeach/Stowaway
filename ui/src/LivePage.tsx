@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type RefObject } from 'react'
-import { MacCards, useMac } from './MacCards.tsx'
+import { MacCards } from './MacCards.tsx'
 import { MemoryPanel } from './MemoryPanel.tsx'
 import { NoServer } from './NoServer.tsx'
 import { PromptPanel } from './PromptPanel.tsx'
@@ -8,16 +8,17 @@ import { ShareBar } from './ShareBar.tsx'
 import { Sparkline } from './Sparkline.tsx'
 import { fixed, inGB, inMB, percent, whole } from './format.ts'
 import { shortModel } from './history.ts'
-import { localPort } from './mac.ts'
+import { localPort, type MacReadings } from './mac.ts'
 import { ssdBytesPerSecond, ssdBytesTotal, type Feed, type TelemetryInit, type TelemetryTick } from './telemetry.ts'
 import { allLayers, lookupsOf, writingSpeed } from './totals.ts'
 import type { Connection } from './useTelemetry.ts'
 
-export function LivePage({ shown, streamURL, feed, connection, writing, recording: actions, onReset, prompt, onHistory }: {
+export function LivePage({ shown, streamURL, feed, connection, mac, writing, recording: actions, onReset, prompt, onHistory }: {
   shown: boolean
   streamURL: string
   feed: Feed
   connection: Connection
+  mac: MacReadings | null
   /** Set while a reply to the prompt box is being written. */
   writing: RefObject<boolean>
   recording: { start: () => void; stop: () => void; discard: () => void }
@@ -29,7 +30,6 @@ export function LivePage({ shown, streamURL, feed, connection, writing, recordin
   const { init, ticks, firstSwap, recording } = feed
   const tick = ticks.at(-1)
   const port = localPort(streamURL)
-  const mac = useMac(shown, port)
   const server = mac?.servers.find((server) => server.port === port) ?? null
   const [resets, setResets] = useState(0)
   const reset = () => {

@@ -3,9 +3,11 @@ import { ComparePage } from './ComparePage.tsx'
 import { ExplorePage } from './ExplorePage.tsx'
 import { LayersPage } from './LayersPage.tsx'
 import { LivePage } from './LivePage.tsx'
+import { useMac } from './MacCards.tsx'
 import { RequestsPage } from './RequestsPage.tsx'
 import { TrendsPage } from './TrendsPage.tsx'
 import { Sidebar, type PageName } from './Sidebar.tsx'
+import { localPort } from './mac.ts'
 import { DEFAULT_SERVER, hasHistory, inApp } from './place.ts'
 import type { SetupFacts } from './trends.ts'
 import { telemetryURL } from './telemetry.ts'
@@ -23,7 +25,11 @@ export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
   const [page, setPage] = useState<PageName>(() => known(localStorage.getItem(PAGE_KEY)))
   const streamURL = telemetryURL(server || DEFAULT_SERVER) ?? '/v1/telemetry'
-  const { feed, connection, startRecording, stopRecording, discardRecording, reset } = useTelemetry(streamURL)
+  const { feed, connection, startRecording, stopRecording, discardRecording, recordMac, reset } = useTelemetry(streamURL)
+  const mac = useMac(page === 'live' || (feed.recording?.running ?? false), localPort(streamURL))
+  useEffect(() => {
+    if (mac && feed.recording?.running) recordMac(mac.moments)
+  }, [mac, feed.recording?.running, recordMac])
   const writing = useRef(false)
   // The history has something new once a reply has ended.
   const running = feed.reply?.running ?? false
@@ -58,8 +64,8 @@ export function App() {
         server={server} onServerChange={changeServer} />
       <main className={connection === 'connected' || !LIVE_PAGES.includes(page) ? undefined : 'stale'}>
         <div className="page" hidden={page !== 'live'}>
-          <LivePage shown={page === 'live'} streamURL={streamURL} feed={feed} connection={connection} writing={writing}
-            recording={{ start: startRecording, stop: stopRecording, discard: discardRecording }} onReset={reset}
+          <LivePage shown={page === 'live'} streamURL={streamURL} feed={feed} connection={connection} mac={mac} writing={writing}
+            recording={{ start: () => startRecording(mac?.moments), stop: stopRecording, discard: discardRecording }} onReset={reset}
             prompt={inApp ? null : { elsewhere: new URL(streamURL, location.href).origin !== location.origin }}
             onHistory={hasHistory ? () => show('requests') : null} />
         </div>
