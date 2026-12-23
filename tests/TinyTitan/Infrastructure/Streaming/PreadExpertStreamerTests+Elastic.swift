@@ -132,7 +132,9 @@ extension PreadExpertStreamerTests {
     #expect(streamer.isPinned)
     #expect(calls == 2, "only the refused slots are locked again")
     let buffers = streamer.allSlotBuffers
-    #expect(buffers.allSatisfy { Self.wireCount(of: $0.contents()) == 1 })
+    if !Self.threadSanitizerIsOn {
+      #expect(buffers.allSatisfy { Self.wireCount(of: $0.contents()) == 1 })
+    }
     streamer.setSlotsPinned(false)
     #expect(streamer.wiredSlotCount == 0)
     #expect(buffers.allSatisfy { Self.wireCount(of: $0.contents()) == 0 })
@@ -158,6 +160,11 @@ extension PreadExpertStreamerTests {
     #expect(!PreadExpertStreamer.pinningDisabled(by: "0"))
     #expect(PreadExpertStreamer.pinningDisabled(by: "1"))
   }
+
+  /// ThreadSanitizer replaces `mlock` with a stub that reports success and
+  /// locks nothing, so the kernel's own count stays at zero under it.
+  private static let threadSanitizerIsOn =
+    dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__tsan_init") != nil  // RTLD_DEFAULT
 
   /// How many locks the kernel holds on the region at `pointer`.
   private static func wireCount(of pointer: UnsafeMutableRawPointer) -> Int {
