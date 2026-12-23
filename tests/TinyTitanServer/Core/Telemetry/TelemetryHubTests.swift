@@ -90,21 +90,27 @@ struct TelemetryHubTests {
         hub.unsubscribe(second.id)
     }
 
+    /// The next frame that is not a keep-alive.
+    private func nextEvent(_ client: TelemetryHub.Subscription) async -> String {
+        var frame = text(await client.outbox.next())
+        while frame.hasPrefix(":") { frame = text(await client.outbox.next()) }
+        return frame
+    }
+
     /// Idle: one tick, then nothing but keep-alives until the state changes,
-    /// which is sent without waiting for the idle interval.
+    /// which is sent without waiting for the idle interval. On a slow machine
+    /// the first keep-alive can fall due before that tick, so it may come first.
     @Test func idleSendsKeepAlivesAndAChangeAtOnce() async throws {
         let source = CountingSource()
         let hub = TelemetryHub(source: source, timing: .init(
             active: .milliseconds(5), idle: .seconds(60), keepAlive: .milliseconds(30)))
         let client = hub.subscribe {}
         _ = await client.outbox.next()
-        #expect(text(await client.outbox.next()).contains(#""state":"idle""#))
+        #expect(await nextEvent(client).contains(#""state":"idle""#))
         #expect(text(await client.outbox.next()) == ": keep-alive\n\n")
         #expect(text(await client.outbox.next()) == ": keep-alive\n\n")
         source.current.withLock { $0 = .prefill }
-        var frame = text(await client.outbox.next())
-        while frame.hasPrefix(":") { frame = text(await client.outbox.next()) }
-        #expect(frame.contains(#""state":"prefill""#))
+        #expect(await nextEvent(client).contains(#""state":"prefill""#))
         hub.unsubscribe(client.id)
     }
 
