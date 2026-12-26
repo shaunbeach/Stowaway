@@ -41,9 +41,11 @@ final class Macmon: Sendable {
     func start() { queue.async { self.run() } }
 
     func stop() {
-        let process = state.withLock { state in
+        let process = state.withLock { state -> Process? in
             state.stopped = true
-            return state.process
+            let current = state.process
+            state.process = nil
+            return current
         }
         process?.terminate()
     }
@@ -84,7 +86,7 @@ final class Macmon: Sendable {
             defer { state.wait = min(60, state.wait * 2) }
             return state.wait
         }
-        if let wait { queue.asyncAfter(deadline: .now() + wait) { self.run() } }
+        if let wait { queue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.run() } }
     }
 
     private func take(_ bytes: Data) {

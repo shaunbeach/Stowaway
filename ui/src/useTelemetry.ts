@@ -54,13 +54,17 @@ export function useTelemetry(url: string): {
       source.onerror = lost
       source.addEventListener('init', (event: MessageEvent<string>) => {
         heard()
+        let parsed: Parameters<typeof withInit>[1]
+        try { parsed = JSON.parse(event.data) } catch { return }
         failures = 0
         setConnection('connected')
-        setFeed((feed) => withInit(feed, JSON.parse(event.data)))
+        setFeed((feed) => withInit(feed, parsed))
       })
       source.addEventListener('tick', (event: MessageEvent<string>) => {
         heard()
-        setFeed((feed) => withTick(feed, JSON.parse(event.data)))
+        let parsed: Parameters<typeof withTick>[1]
+        try { parsed = JSON.parse(event.data) } catch { return }
+        setFeed((feed) => withTick(feed, parsed))
       })
     }
     const retryNow = () => {

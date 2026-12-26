@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configuration.setURLSchemeHandler(handler, forURLScheme: PageSchemeHandler.scheme)
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
-        web.configuration.userContentController.add(self, name: Self.themeKey)
+        web.configuration.userContentController.add(WeakScriptHandler(self), name: Self.themeKey)
         web.navigationDelegate = self
         web.allowsMagnification = true
     }
@@ -63,7 +63,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    func applicationWillTerminate(_ notification: Notification) { watch.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        watch.stop()
+        web.configuration.userContentController.removeScriptMessageHandler(forName: Self.themeKey)
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+    }
 
     var recordsSamples: Bool { UserDefaults.standard.bool(forKey: Self.recordKey) }
 
@@ -93,6 +100,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func load() {
         guard let home = PageSchemeHandler.home else { return }
         web.load(URLRequest(url: home))
+    }
+}
+
+/// Breaks the strong `WKUserContentController -> AppDelegate` retain cycle.
+@MainActor
+private final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: (any WKScriptMessageHandler)?
+    init(_ target: any WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.userContentController(controller, didReceive: message)
     }
 }
 

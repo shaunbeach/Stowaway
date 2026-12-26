@@ -70,9 +70,11 @@ export const stopRecording = (recording: Recording, ended?: string): Recording =
 
 export function recordTick(recording: Recording, tick: TelemetryTick): Recording {
   if (!recording.running) return recording
-  const ticks = [...recording.ticks, tick]
-  const next = { ...recording, ticks }
-  return ticks.length < MOST_TICKS ? next : stopRecording(next, 'it reached its longest length')
+  // Append in O(1) amortized instead of copying the full array (up to 50k
+  // ticks) on every 400 ms SSE frame; return a fresh wrapper so React notices.
+  recording.ticks.push(tick)
+  const next = { ...recording }
+  return recording.ticks.length < MOST_TICKS ? next : stopRecording(next, 'it reached its longest length')
 }
 
 /**

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ComparePage } from './ComparePage.tsx'
 import { ExplorePage } from './ExplorePage.tsx'
 import { LayersPage } from './LayersPage.tsx'
@@ -20,6 +20,23 @@ const LIVE_PAGES: PageName[] = ['live', 'layers']
 const PAGES: PageName[] = hasHistory ? [...LIVE_PAGES, 'requests', 'trends', 'compare', 'explore'] : LIVE_PAGES
 
 const known = (name: string | null) => PAGES.find((page) => page === name) ?? 'live'
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
+  state: { error: string | null } = { error: null }
+  static getDerivedStateFromError(error: Error) { return { error: error.message || 'Unexpected UI error.' } }
+  render() {
+    if (this.state.error) {
+      return (
+        <section className="card empty" role="alert">
+          <h2>Something went wrong</h2>
+          <p className="note">{this.state.error}</p>
+          <button onClick={() => this.setState({ error: null })}>Try again</button>
+        </section>
+      )
+    }
+    return this.props.children
+  }
+}
 
 export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
@@ -63,6 +80,7 @@ export function App() {
       <Sidebar pages={PAGES} page={page} onShow={show} feed={feed} connection={connection}
         server={server} onServerChange={changeServer} />
       <main className={connection === 'connected' || !LIVE_PAGES.includes(page) ? undefined : 'stale'}>
+        <ErrorBoundary>
         <div className="page" hidden={page !== 'live'}>
           <LivePage shown={page === 'live'} streamURL={streamURL} feed={feed} connection={connection} mac={mac} writing={writing}
             recording={{ start: () => startRecording(mac?.moments), stop: stopRecording, discard: discardRecording }} onReset={reset}
@@ -89,6 +107,7 @@ export function App() {
               onSetup={(to) => { setSent(({ times }) => ({ to, times: times + 1 })); show('requests') }} />
           </div>
         )}
+        </ErrorBoundary>
       </main>
     </div>
   )

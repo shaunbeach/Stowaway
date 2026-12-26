@@ -125,6 +125,19 @@ struct MacWatchTests {
         _ = await watch.answer(following: 8081)
         _ = await watch.answer(following: 70_000)
         #expect(await watch.ports == [8081])
+        // Switching to a remote host (`nil`) drops a previously followed local port.
+        _ = await watch.answer(following: 9_001)
+        #expect(await watch.ports == [8081, 9_001])
+        _ = await watch.answer(following: nil)
+        #expect(await watch.ports == [8081])
+    }
+
+    @Test func stopCancelsPollingTask() async {
+        let watch = MacWatch(recording: false, folder: nil, macmon: nil)
+        await watch.start()
+        #expect(await watch.isPolling)
+        watch.stop()
+        #expect(await !watch.isPolling)
     }
 
     @Test func macmonLines() {
