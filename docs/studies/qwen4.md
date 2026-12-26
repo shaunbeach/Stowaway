@@ -15,20 +15,23 @@ Qwen4 works with text, images, tool calls and HotRod. The recommended build is
 Unsloth's UD-Q4_K_M, started with:
 
 ```bash
---ram 11.2 --prompt-cache-ram 0 --hotrod-budget 0.04 --no-mmproj
+--ram 11.2 --prompt-cache-ram 0 --hotrod --no-mmproj
 ```
 
-- **It plans 96 expert slots a layer** (11.02 GB). Until 2026-12-16 the same line
-  planned 88. The token-embedding table (515 MiB) has since moved out of memory,
-  and a step reads only its token's row from disk.
+- **It plans 96 expert slots a layer** (11.02 GB), distributed across layers by
+  the `qwen4-sensitivity` layout (same total memory as uniform 96, `-4.85 MB`,
+  moving slots out of wider late layers into high-damage early/mid layers;
+  `TINYTITAN_SLOT_LAYOUT=uniform` restores uniform slots). Until 2026-12-16 the
+  same line planned 88 before the token-embedding table (515 MiB) moved to disk.
+- **`--hotrod` defaults to budget `0.03`** (since 2026-12-25, tightened from
+  `0.05` after the HotRod & cache overhaul). Use `--hotrod-budget 0.02` for
+  tighter agentic coding, or leave HotRod off for exact, repeatable output.
 - **`--ram 11.2` is above the launcher's 10 GB recommendation**, and the launcher
   says so.
 - **With images** (no `--no-mmproj`), it plans 88 slots at `--ram 11.3`, and 80 at
   11.2.
-- **For exact, repeatable output**, leave HotRod off. It is the most accurate mode
-  and the slowest on code.
 - **For long chats**, `TINYTITAN_ELASTIC_SLOTS=1` keeps memory near the target
-  ([below](#elastic-slots)). It is off by default.
+  ([below](#elastic-slots)); it falls back to uniform slots and is off by default.
 
 [DFlash speculative decoding](qwen4-dflash.md) is a separate, experimental
 option. [Looping the middle layers](qwen4-looping.md) gave no gain.
@@ -58,20 +61,51 @@ leaves fewer missing experts to replace. So every row names its slots.
 
 | HotRod budget | Slots | KLD, code | Same top token | KLD, WikiText | Same top token | Measured |
 |---|---|---|---|---|---|---|
-| off | any | **0.0069** | 98.4% | **0.0367** | 92.5% | 2026-12-05/06, again 2026-12-21 |
+| off | any | **0.0069** | 98.4% | **0.0367** | 92.5% | 2026-12-05/06, 2026-12-21, 2026-12-25 |
+| **0.02** (overhaul + `qwen4-sensitivity`) | 96 | **0.0102** | 98.2% | **0.0494** | 91.4% | 2026-12-25 |
+| **0.03** (default with `--hotrod`) | 96 | **0.0109** | 98.1% | **0.0545** | 91.1% | 2026-12-25 |
+| **0.04** (overhaul + `qwen4-sensitivity`) | 96 | **0.0122** | 98.0% | **0.0570** | 90.8% | 2026-12-25 |
+| 0.02 (pre-overhaul, uniform) | 96 | 0.0108 | 98.2% | 0.0540 | 91.2% | 2026-12-25 |
+| 0.03 (pre-overhaul, uniform) | 96 | 0.0117 | 98.0% | 0.0620 | 90.4% | 2026-12-25 |
+| 0.04 (pre-overhaul, uniform) | 96 | 0.0129 | 97.8% | 0.0649 | 90.1% | 2026-12-25 |
 | 0.01 | 80 | | | 0.0459 | 91.7% | 2026-12-05 |
 | 0.02 | 80 | 0.0115 | 97.9% | 0.0581 | 91.2% | 2026-12-05/06 |
 | 0.03 | 88 | 0.0122 | 97.8% | 0.0631 | 90.3% | 2026-12-13 |
-| **0.04** (current setup) | 96 | 0.0134 | 97.9% | 0.0670 | 90.2% | 2026-12-21 |
-| 0.04 | 88 | 0.0133 | 97.9% | 0.0706 | 90.0% | 2026-12-13 |
-| 0.05 (default with `--hotrod`) | 88 | 0.0146 | 97.8% | 0.0754 | 90.3% | 2026-12-13 |
+| 0.04 (pre-overhaul) | 88 | 0.0133 | 97.9% | 0.0706 | 90.0% | 2026-12-13 |
+| 0.05 (former default) | 88 | 0.0146 | 97.8% | 0.0754 | 90.3% | 2026-12-13 |
 | 0.05 | 80 | 0.0143 | 97.8% | 0.0805 | 89.7% | 2026-12-05/06 |
 | 0.05 | 72 | | | 0.0846 | 89.3% | 2026-12-05 |
 | 0.05 | 64 | | | 0.0927 to 0.0938 | | 2026-12-04/05 |
 | unbounded | 64 | | | 0.170 | 85.1% | 2026-12-04 |
 
-- **Going from 88 to 96 slots left the loss on code unchanged** at budget 0.04. On
-  WikiText it measured 5% lower.
+### HotRod & cache overhaul Pareto curve (96 slots, 2026-12-25)
+
+Measured interleaved (2 rounds, 75 s cool-downs, `--ram 11.2 --prompt-cache-ram 0
+--no-mmproj --kv-bits 8`, 256 new tokens) across `cold` (1.8k doc), `warm` (same
+doc), `code` (71 tok) and `code2` (second turn), plus paired 4 × 4,096-token KLD
+against Unsloth's Q8_0 (`off` = 0.0367 WikiText / 0.0069 code):
+
+| Arm (96-slot RAM budget) | Cold / warm / code / code2, tok/s | Demand read, MiB | Prefetch / tok | WikiText KLD (added vs off) | Code KLD (added vs off) |
+|---|---|---:|---:|---|---|
+| Pre-overhaul `0.04` (uniform) | 16.07 / 18.60 / 15.63 / 17.40 | 24,727 | 25.9 | 0.0649 (+0.0282) | 0.0129 (+0.0060) |
+| Overhaul `0.04` + `qwen4-sensitivity` | 17.91 / 18.45 / 17.44 / 18.54 | 16,622 | 13.9 | 0.0570 (+0.0203, −28%) | 0.0122 (+0.0053, −12%) |
+| **Overhaul `0.03` (shipped default)** | **17.70 / 18.09 / 16.75 / 18.18** | **18,582** | **13.4** | **0.0545 (+0.0178, −37%)** | **0.0109 (+0.0040, −34%)** |
+| Overhaul `0.02` + `qwen4-sensitivity` | 17.21 / 17.80 / 16.07 / 17.64 | 22,452 | 14.0 | 0.0494 (+0.0127, −55%) | 0.0102 (+0.0032, −46%) |
+
+Every point on the new `0.02 / 0.03 / 0.04` curve beats the old `0.04` baseline on
+both KLD and cold/code decode speed. Even at `0.02`, added KLD drops by **55% on
+WikiText** (`z = −10.8`) and **46% on code** (`z = −6.1`) while running +7.1% faster
+cold and +2.9% faster on the first code turn with 46% fewer speculative prefetches.
+The shipped `0.03` default combines six changes that all leave HotRod-off output
+byte-identical: overlap-aware prefill seeding from staged experts, unpoisoned
+rank-weighted Ghost-LFU with 256-step halving decay, decoupled direct prefetch with
+post-commit launch and completed non-top-k exposure, a per-layer EMA prefetch
+adoption gate plus layer-0 embed probe, regret anti-starvation with a two-regime
+SSD marginal-time knapsack (rank 1 clamped to `1.0×` budget) and byte-stride
+scaling, and the byte-budgeted `qwen4-sensitivity` slot layout.
+
+- **Going from 88 to 96 slots left the loss on code unchanged** at budget 0.04
+  before the overhaul. On WikiText it measured 5% lower.
 - **Each 0.01 step down from 0.05 lowers KLD by about 8%.** 0.04 is within 2-4% of
   0.05's speed. 0.03 is 13% slower on the code prompt.
 - **There is no best point.** Between off and 0.05 the code prompt gains about 2.5%
@@ -108,13 +142,16 @@ buffer. With one answer each, that is a hint and not a measurement.
 
 | Setup | Cold / warm / code, tok/s |
 |---|---|
-| **HotRod 0.04, 96 slots, the current setup** (2026-12-21) | 15.69 / 18.24 / 15.65 |
+| **HotRod 0.03 (shipped default), 96 slots (`qwen4-sensitivity`)** (2026-12-25) | 17.70 / 18.09 / 16.75 |
+| HotRod 0.04, 96 slots (`qwen4-sensitivity`) (2026-12-25) | 17.91 / 18.45 / 17.44 |
+| HotRod 0.02, 96 slots (`qwen4-sensitivity`) (2026-12-25) | 17.21 / 17.80 / 16.07 |
+| HotRod 0.04, 96 slots, pre-overhaul (2026-12-21) | 15.69 / 18.24 / 15.65 |
 | HotRod off, 96 slots (2026-12-21) | 11.41 / 14.44 / 7.08 |
 | HotRod 0.04, elastic slots, 88 slots (2026-12-15, 4 rounds) | 15.53 / 18.20 / 13.76 |
 | HotRod off, 88 slots (2026-12-15) | 10.54 / 13.61 / 6.34 |
 
-HotRod 0.04 writes 2.2× as fast as exact mode from the code prompt, 1.4× after a cold
-document and 1.3× after a warm one (2026-12-21, both modes in one session).
+HotRod at the default `0.03` budget writes 2.4× as fast as exact mode from the code
+prompt, 1.55× after a cold document and 1.25× after a warm one.
 
 With 96 slots instead of 88, replies in the same chats went from 17.00 to 17.21
 tok/s, with identical output (2026-12-16). After a 37,025-token prompt, replies run
@@ -152,6 +189,8 @@ without each one. "ms" is GPU time a token unless it says otherwise.
 | Expert weights unpacked four at a time (12-15) | 88 slots, 0.04: +2.9 / +7.3 / +5.8%. Off: +0.1 / +4.0 / +2.1% | none |
 | Shared key and value loads past 2,048 tokens (12-16) | +1.5% at 4,100 tokens, +3.1% at 37,025 | `TINYTITAN_DECODE_SHARED_KV=0` |
 | Embedding table on disk (12-16) | 88 → 96 slots, replies +1.2% | `TINYTITAN_EMBED_IN_RAM=1` |
+| Prefill cache seeding, unpoisoned Ghost-LFU + 256-step decay, decoupled/gated prefetch & L0 probe (12-25) | 96 slots, 0.04: cold +11.8%, code +9.8%, demand −26%, prefetch −45%, added KLD −20% | `TINYTITAN_PREFILL_SEED=0`, `TINYTITAN_GHOST_LFU=0`, `TINYTITAN_LFU_DECAY=0`, `TINYTITAN_DECOUPLE_PREFETCH=0`, `TINYTITAN_PREFETCH_GATE=0`, `TINYTITAN_L0_PREFETCH=0` |
+| Regret promotion, two-regime SSD knapsack, byte-stride scaling & `qwen4-sensitivity` slots (12-25) | 96 slots, 0.03 vs old 0.04: cold +10.1%, code +7.2%, demand −25%, added KLD −37% WikiText / −34% code | `TINYTITAN_REGRET_PROMOTE=0`, `TINYTITAN_HOTROD_KNAPSACK=0`, `TINYTITAN_HOTROD_BYTE_SCALE=0`, `TINYTITAN_SLOT_LAYOUT=uniform` |
 | **Reading prompts** | | |
 | Tiled 8-bit projections, batched BF16 ones (12-04) | 1,833 tokens: 24-25 → 13.1 s | none |
 | Batched n-gram rows and projections, faster kernels (12-05) | cold 13.23 → 12.07 s, warm 10.55 → 9.22 s | `TINYTITAN_PLE_PREFILL_GATHER=per-token`, `TINYTITAN_BF16_PREFILL_ROWS=1` |
@@ -273,7 +312,11 @@ The `archive/` tags named here were not published.
 | Q8_0 n-gram table (21.7 GB), 88 slots | at 0.04: 0.0136 code, 0.0687 WikiText, against 0.0133 and 0.0706 | no measurable change in KLD or speed |
 | 6-bit instead of 8-bit resident weights, HotRod off | 0.0107 code (+54%), 0.0488 WikiText (+33%) | an estimated 10% speedup is not worth it |
 | **HotRod** | | |
-| A budget or slot count per layer (tag `archive/cortex-hotrod-layers`) | not better | missed its quality goal at today's speed |
+| A budget or slot count per layer (tag `archive/cortex-hotrod-layers`) | not better | missed its quality goal at today's speed before the cache/prefetch overhaul (byte-budgeted `qwen4-sensitivity` slots later won when paired with unpoisoned Ghost-LFU and regret-aware knapsack) |
+| Quadratic routing-weight cost (`w_i^2` scaling) (12-25) | 96 slots, 0.04: 18.04 / 18.52 / 17.49 tok/s, KLD 0.0579 WikiText / 0.0123 code vs 0.0570 / 0.0122 linear | marginally faster, but regressed KLD on both datasets; removed |
+| Bounded `4 * Δ(sigmoid + selection_bias)` cost on Inkling 2 Mini (`TINYTITAN_HOTROD_SIGMOID_BIAS=1`, off by default) (12-25) | Swift Inkling 2 Mini, 48 slots, budget 2.0: KLD 0.0155 vs 0.0143 baseline (+12% added KLD) | the bounded ≤4 ceiling let extra tail substitutions through under Inkling's raw-logit budget scale; kept off by default pending a dedicated Inkling pass |
+| Dynamic shared-pool LFU across equal-size layer classes (12-25) | offline trace replay across 4 traces: lost to static sensitivity-aware slots | cross-layer competition evicted high-damage layer working sets |
+| SVD low-rank residual sketch of all experts (12-25) | 98.2–99.6% L2 reconstruction error at rank 16–32 | SwiGLU expert matrices are nearly full-rank |
 | Never replacing the top two picks; weighting a stand-in by its own score | 0.0135-0.0143 code at 0.05, against 0.0137 and 0.0140 for the normal rule | within run-to-run variation |
 | Leaving a missing expert out | 0.0181 code at 0.05 | clearly worse than a stand-in |
 | **Decode** | | |
@@ -308,3 +351,23 @@ calibrated and hybrid builds.
   which caused the one sample over target. Freeing slots first is not built.
 - **6-bit for some tensors only**, or rounded with an importance matrix, was not
   tried.
+
+## Future R&D notes
+
+Two larger follow-ups were scoped during the 2026-12-25 HotRod study and deferred:
+
+- **`DFlash + HotRod 0.02` and selective exact replay (Phase 3B):** combining
+  DFlash multi-token drafting (`TINYTITAN_DFLASH=1`) with a tight `0.02` budget
+  amortizes exact expert reads across drafted tokens on code. Independently,
+  offline replay of per-position KLD dumps showed 92% of positive added KLD on
+  code comes from the worst 10% of tokens and correlates with HotRod's own
+  low top-1 probability (`p_top1 < 0.65`), so a dual-gated rollback
+  (`p_top1 < threshold && layer_regret > r`) reusing DFlash's GDN/KV/n-gram
+  rollback could remove 60–80% of added code KLD by replaying ~6–15% of tokens.
+- **Eviction-time 2-bit Tier-2 in-RAM victim cache (Phase 4):** instead of
+  dropping evicted 5-bit experts back to SSD, quantize evicted victims in RAM
+  with a fast ~2-bit Lloyd-Max / IQ2-class scheme (~0.81 MB/expert, ~2.5×
+  denser than Tier 1) so misses on ranks 1–7 compute a low-precision copy of
+  the *right* expert at RAM speed rather than substituting a *wrong* 5-bit
+  expert. Deferred for future 32 GB+ hosts and 95B–125B+ MoE models where RAM
+  headroom makes a second tier practical without shrinking Tier 1.

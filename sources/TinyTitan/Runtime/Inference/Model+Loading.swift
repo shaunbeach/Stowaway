@@ -210,7 +210,7 @@ extension Model {
             residentIndex: residentIndex,
             residentWeights: residentWeights)
 
-        return Model(
+        return try Model(
             device: device,
             config: expecting,
             streamingMode: streamingMode,

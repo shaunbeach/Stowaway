@@ -42,16 +42,53 @@ import Testing
                 == [Int](repeating: 32, count: 40))
     }
 
-    @Test func onlyTheMeasuredFamilyTakesTheLayout() {
+    @Test func onlyTheMeasuredModelsTakeNonUniformLayouts() {
         let ornith = ModelProfile.resolve(modelID: "ornith-1.5-35b-a3b-4bit", family: .qwen36,
                                           weightBits: 4, environment: [:])
+        let qwen4 = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
+                                         weightBits: 4, environment: [:])
         let qwen38 = ModelProfile.resolve(modelID: "qwen3.8-flash-next-4bit", family: .qwen38flash,
                                           weightBits: 4, environment: [:])
         #expect(ornith.slotLayout == .earlyHeavy)
+        #expect(qwen4.slotLayout == .qwen4Sensitivity)
         #expect(qwen38.slotLayout == .uniform)
         let off = ModelProfile.resolve(modelID: "ornith-1.5-35b-a3b-4bit", family: .qwen36,
                                        weightBits: 4,
                                        environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
         #expect(off.slotLayout == .uniform)
+        let qwen4Off = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
+                                            weightBits: 4,
+                                            environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
+        #expect(qwen4Off.slotLayout == .uniform)
+    }
+
+    @Test func qwen4SensitivityMatchesS2BalancedAt96AndRespectsByteBudget() {
+        // Exact page-aligned strides of Qwen4 35B-A3B UD-Q4_K_M (L0-7, L8-31, L32-39).
+        let qwen4Strides = [Int](repeating: 1_835_008, count: 8)
+            + [Int](repeating: 1_900_544, count: 24)
+            + [Int](repeating: 2_310_144, count: 8)
+        let counts96 = ExpertSlotLayout.qwen4Sensitivity.slotCounts(
+            base: 96, layers: 40, maxPerLayer: 256, slotBytes: qwen4Strides)
+        #expect(counts96 == ExpertSlotLayout.qwen4Sensitivity96)
+        let used96 = zip(counts96, qwen4Strides).reduce(0) { $0 + $1.0 * $1.1 }
+        let budget96 = 96 * qwen4Strides.reduce(0, +)
+        #expect(used96 <= budget96)
+        // Below 80 slots (e.g. 64-slot golden baseline), stays uniform.
+        #expect(ExpertSlotLayout.qwen4Sensitivity.slotCounts(
+            base: 64, layers: 40, maxPerLayer: 256, slotBytes: qwen4Strides)
+            == [Int](repeating: 64, count: 40))
+        // Other 96-slot-class bases (80, 88, 112) stay within the byte budget and granularity.
+        for base in [80, 88, 112, 160] {
+            let counts = ExpertSlotLayout.qwen4Sensitivity.slotCounts(
+                base: base, layers: 40, maxPerLayer: 256, slotBytes: qwen4Strides)
+            #expect(counts.count == 40)
+            #expect(counts.allSatisfy { $0 % 8 == 0 && $0 >= 48 && $0 <= 256 })
+            let used = zip(counts, qwen4Strides).reduce(0) { $0 + $1.0 * $1.1 }
+            #expect(used <= base * qwen4Strides.reduce(0, +))
+        }
+        // Uniform strides (nil slotBytes) trim cleanly so slot count never exceeds base * layers.
+        let uniformCounts = ExpertSlotLayout.qwen4Sensitivity.slotCounts(
+            base: 96, layers: 40, maxPerLayer: 256)
+        #expect(uniformCounts.reduce(0, +) <= 96 * 40)
     }
 }

@@ -1584,6 +1584,9 @@ extension RealForwardRunner {
                     recordKernelGPU(role: "prefill_shared_expert", sharedCB)
                 }
                 tailCB.commit()
+                // Overlap prompt-aware cache seeding (memcpy from staged prefill
+                // buffers into cache slots, 0 extra SSD reads) with tailCB on GPU.
+                try seedCacheAfterPrefillLayer(layer: L, tokenCount: t)
                 withExtendedLifetime(metadata) {
                     do {
                         try waitForCompletion(tailCB)
@@ -1610,6 +1613,39 @@ extension RealForwardRunner {
                     cb = nextCB
                 }
                 prefillTailNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - prefillTileEnd
+    }
+
+    /// Seeds the layer's expert cache from `PrefillExpertStager` buffers (when
+    /// staging ran) or applies recency-weighted counts (on short prefills),
+    /// using the exact prompt routing already read back in `routeIDScratch`.
+    /// Runs while `tailCB` executes on the GPU; issues zero additional SSD reads.
+    func seedCacheAfterPrefillLayer(layer L: Int, tokenCount t: Int) throws {
+        guard HotRodTuning.prefillSeed, t > 0, cfg.numExperts > 0 else { return }
+        let k = cfg.topKExperts
+        guard routeIDScratch.count >= t * k else { return }
+        let invT = 1.0 / Double(max(1, t))
+        var scores = [Double](repeating: 0, count: cfg.numExperts)
+        var sumRecency = 0.0
+        for pos in 0..<t {
+            let rec = exp(-3.0 * Double(t - 1 - pos) * invT)
+            sumRecency += rec
+            let base = pos * k
+            for r in 0..<k {
+                let e = Int(routeIDScratch[base + r])
+                if e >= 0 && e < scores.count {
+                    scores[e] += rec * Double(HotRodTuning.rankWeight(r))
+                }
+            }
+        }
+        if let stager = prefillStager, stager.layer == L {
+            let stagedPointers = try stager.completedPointers(forLayer: L)
+            _ = try model.seedRoutedExpertsFromPrefill(
+                layer: L, scores: scores, sumRecency: sumRecency,
+                stagedPointers: stagedPointers)
+        } else if t >= 8 {
+            try model.boostRoutedExpertsFromShortPrefill(
+                layer: L, scores: scores, sumRecency: sumRecency, tokenCount: t)
+        }
     }
 
     /// Issues this layer's staged reads: the experts not resident in its

@@ -23,13 +23,26 @@ It affects writing only. Prompts are always read exactly.
 ## The rule
 
 The router ranks the experts it picks for a token; rank 0 is the most important.
-A missing expert is replaced only when both hold:
+A missing expert may be replaced only when both hold:
 
 1. **Its rank is at least the minimum rank** (`--hotrod-min-rank`, default 1). By
    default, then, the top expert is never replaced, only read.
 2. **The substitution is cheap enough:** routing weight × (missing expert's logit −
-   stand-in's logit) ≤ budget (`--hotrod-budget`). The stand-in is the resident
-   expert with the highest router logit.
+   stand-in's logit) ≤ effective budget (`--hotrod-budget`, scaled slightly by
+   layer expert byte size on mixed-quant builds). The stand-in is the resident
+   or prefetched expert with the highest router logit.
+
+On top of that threshold, HotRod plans each layer as a whole:
+
+- **Two-regime SSD cost:** when a layer already has an unavoidable SSD read
+  (such as a rank-0 miss), extra misses tighten to `0.5×` budget so they
+  piggyback onto the batch; when substituting every miss avoids waking the SSD
+  at all, ranks ≥ 2 get up to `1.35×` budget (rank 1 is never loosened past
+  `1.0×` budget), and summed per-layer regret is capped at `2.5×` budget.
+- **Anti-starvation & unpoisoned cache accounting:** true pre-substitution
+  router picks drive rank-weighted Ghost-LFU with periodic halving decay so
+  stand-ins cannot lock themselves into RAM, and repeatedly substituted experts
+  accumulate decayed ghost regret until promoted into the cache.
 
 Otherwise the expert is read as usual. `--hotrod-min-rank 0` allows replacing
 the top expert too. It is slightly faster, but on code and multi-step reasoning
@@ -42,7 +55,8 @@ scale depends on the model family, so each has its own default:
 
 | Model | Default with `--hotrod` |
 |---|---|
-| Qwen4 35B-A3B, Qwen3.8-Flash-Next | 0.05 |
+| Qwen4 35B-A3B | 0.03 |
+| Gemma 4 26B-A4B | 0.04 |
 | Inkling 2 Mini | 2 (NVFP4 build), 1 (mixed), 0.25 (all 4-bit) |
 | Every other family | Unbounded: anything past the minimum rank may be replaced |
 
@@ -51,16 +65,16 @@ the most accuracy: on Qwen 3.6 it raised the KL divergence from the 8-bit model
 from 0.018 to 0.082 on the calibrated build, and from 0.073 to 0.167 on the plain
 4-bit one (23 November 2026).
 
-On Qwen4 35B-A3B UD-Q4_K_M, measured against the 8-bit model. The 96-slot rows are
-from 21 December 2026 and the 88-slot rows from 13 December, so compare rows with the
-same slots first:
+On Qwen4 35B-A3B UD-Q4_K_M at `--ram 11.2 --prompt-cache-ram 0 --no-mmproj`
+(96-slot RAM budget with the `qwen4-sensitivity` layout, measured 25 December
+2026 against Unsloth's Q8_0):
 
 | Budget | Slots a layer | KLD, code | KLD, WikiText | tok/s, short code prompt |
 |---|---:|---:|---:|---:|
-| off | 96 | 0.0069 | 0.037 | 7.1 |
-| 0.04 | 96 | 0.0134 | 0.067 | 15.7 |
-| 0.03 | 88 | 0.0122 | 0.063 | 13.8 |
-| 0.05 | 88 | 0.0146 | 0.075 | 15.8 |
+| off | 96 | 0.0069 | 0.0367 | 7.1 |
+| 0.02 | 96 | 0.0102 | 0.0494 | 16.1 |
+| **0.03 (default)** | **96** | **0.0109** | **0.0545** | **16.8** |
+| 0.04 | 96 | 0.0122 | 0.0570 | 17.4 |
 
 A larger expert cache also lowers the loss, because fewer experts are missing in
 the first place: at budget 0.05, WikiText KLD went from 0.093 at 64 slots to 0.081

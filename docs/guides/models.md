@@ -119,15 +119,16 @@ and for a short code prompt:
 
 | HotRod | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
 |---|---:|---:|---:|---|---|
-| off | 96 | 0.0069 | 0.037 | 11.4 / 14.4 / 7.1 | 21 December |
-| `--hotrod-budget 0.04` | 96 | 0.0134 | 0.067 | 15.7 / 18.2 / 15.7 | 21 December |
-| `--hotrod-budget 0.03` | 88 | 0.0122 | 0.063 | 14.7 / 17.2 / 13.8 | 13 December |
-| `--hotrod-budget 0.05` (default with `--hotrod`) | 88 | 0.0146 | 0.075 | 15.7 / 17.5 / 15.8 | 13 December |
+| off | 96 | 0.0069 | 0.0367 | 11.4 / 14.4 / 7.1 | 21 / 25 December |
+| `--hotrod-budget 0.02` | 96 | 0.0102 | 0.0494 | 17.2 / 17.8 / 16.1 | 25 December |
+| `--hotrod` (`0.03` default) | 96 | 0.0109 | 0.0545 | 17.7 / 18.1 / 16.8 | 25 December |
+| `--hotrod-budget 0.04` | 96 | 0.0122 | 0.0570 | 17.9 / 18.5 / 17.4 | 25 December |
 
-From a short code prompt, budget 0.04 writes 2.2× as fast as exact mode; after a
-warm document, 1.3×. The same arguments have given 96 slots instead of 88 since
-16 December, when the token-embedding table moved to disk, where it is read a row
-at a time. Compare rows of the same date first.
+From a short code prompt, the default `0.03` budget writes 2.4× as fast as exact
+mode; after a warm document, 1.25×. At 96-slot-class budgets, Qwen4 spreads the
+same total memory across layers using the `qwen4-sensitivity` layout. The same
+arguments have given 96 slots instead of 88 since 16 December, when the
+token-embedding table moved to disk, where it is read a row at a time.
 
 On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
 0.0335 against the Q8_0 and llama.cpp 0.0345: the engine adds no measurable loss

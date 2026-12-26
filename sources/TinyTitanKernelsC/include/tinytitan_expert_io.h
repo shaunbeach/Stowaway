@@ -64,6 +64,16 @@ int tinytitan_expert_reader_fetch_offsets(tinytitan_expert_reader *reader,
                                      void *const *destinations,
                                      size_t count);
 
+/// Reads `count` experts directly on the calling thread through one of the
+/// reader's already-open descriptors (preserving `F_NOCACHE` without opening
+/// extra file descriptors or blocking on `submit_batch`'s `batch_idle` lock).
+/// Intended for speculative prefetch so it can never head-of-line-block a
+/// concurrent demand batch.
+int tinytitan_expert_reader_fetch_direct(tinytitan_expert_reader *reader,
+                                     const uint64_t *offsets,
+                                     void *const *destinations,
+                                     size_t count);
+
 /// Threads actually in use, after clamping.
 int tinytitan_expert_reader_threads(const tinytitan_expert_reader *reader);
 

@@ -299,6 +299,26 @@ int tinytitan_expert_reader_fetch_offsets(tinytitan_expert_reader *r,
     return submit_batch(r, NULL, offsets, destinations, count);
 }
 
+int tinytitan_expert_reader_fetch_direct(tinytitan_expert_reader *r,
+                                     const uint64_t *offsets,
+                                     void *const *destinations,
+                                     size_t count) {
+    if (r == NULL || (count > 0 && (offsets == NULL || destinations == NULL))) {
+        return EINVAL;
+    }
+    if (count == 0) { return 0; }
+    // Use the last worker's already-open F_NOCACHE descriptor via stateless
+    // pread(): no shared seek offset, no mutex contention with submit_batch,
+    // and zero extra file descriptors.
+    int fd = r->fds[r->threads > 0 ? r->threads - 1 : 0];
+    if (fd < 0) { return EBADF; }
+    for (size_t i = 0; i < count; ++i) {
+        int rc = read_one(fd, destinations[i], r->expert_stride, offsets[i]);
+        if (rc != 0) { return rc; }
+    }
+    return 0;
+}
+
 
 int tinytitan_expert_reader_threads(const tinytitan_expert_reader *r) {
     return r == NULL ? 0 : r->threads;

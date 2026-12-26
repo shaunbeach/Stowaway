@@ -138,4 +138,27 @@ public final class ParallelExpertReader: @unchecked Sendable {
             throw Failure.readFailed(errno: status)
         }
     }
+
+    /// Reads `offsets` directly on the calling thread using an already-open
+    /// `F_NOCACHE` descriptor, bypassing the worker-pool `batch_idle` lock so
+    /// speculative prefetches never head-of-line-block a concurrent demand batch.
+    public func fetchDirect(offsets: [UInt64],
+                            into destinations: [UnsafeMutableRawPointer]) throws {
+        precondition(offsets.count == destinations.count,
+                     "offsets and destinations must be the same length")
+        guard !offsets.isEmpty else { return }
+        let status = destinations.withUnsafeBufferPointer { dst in
+            dst.withMemoryRebound(to: UnsafeMutableRawPointer?.self) { rebound in
+                offsets.withUnsafeBufferPointer { offs in
+                    tinytitan_expert_reader_fetch_direct(handle,
+                                                         offs.baseAddress,
+                                                         rebound.baseAddress,
+                                                         offsets.count)
+                }
+            }
+        }
+        if status != 0 {
+            throw Failure.readFailed(errno: status)
+        }
+    }
 }

@@ -471,6 +471,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var routeIDScratch: [UInt32] = []
     var routeWeightScratch: [Float16] = []
     var decodeExpertsScratch: [Int] = []
+    var decodeOriginalExpertsScratch: [Int] = []
+    var decodeResidentMaskScratch: [Bool] = []
     var decodeHitSlotsScratch: [UInt32] = []
     var decodeMissSlotsScratch: [UInt32] = []
     var decodeHitSplitRoutedBufsScratch: [MTLBuffer] = []
@@ -521,6 +523,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let hotrodMode: Bool
     let hotrodMinRank: Int
     let hotrodBudget: Float
+    /// Expert-cache slots in each layer, for diagnostics and verification.
+    public var expertSlotCounts: [Int] { model.expertSlotCounts }
+    /// Per-layer budget multiplier from expert byte stride (`stride[L] / meanStride`,
+    /// clamped `[0.75, 1.35]`), computed once at init for Phase 2B.
+    let layerHotRodBudgetScales: [Float]
+    /// Decayed cumulative regret per `(layer, expert)` for Phase 2A anti-starvation.
+    var hotRodGhostRegret: [[Float]] = []
 
     /// The HotRod budget used when none is given. Its units depend on a
     /// family's routing scale (Inkling's eight weights sum to 8, Qwen's to
@@ -542,17 +551,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
     /// at 2; HotRod gains that install little speed (decode is GPU-bound in
     /// the IQ kernels), so it is best run without. Qwen4 35B-A3B (the
-    /// hyper-connection build of the Qwen3.8 family) takes 0.05: KLD against
-    /// Unsloth's Q8_0 (4 x 4,096 tokens) 0.097 on the UD-Q4_K_M install
-    /// against 0.170 unbounded and 0.040 off, for 14.9 against 15.2 tok/s on
-    /// a warm document (docs/studies/qwen4.md, 2026-12-04). Families not yet measured
-    /// keep the former unbounded budget; `--hotrod-budget 1e30` restores it.
+    /// hyper-connection build of the Qwen3.8 family) takes 0.03: after the
+    /// HotRod & cache overhaul on UD-Q4_K_M at 96 slots (2026-12-25,
+    /// docs/studies/qwen4.md), 0.03 scores 0.0545 WikiText / 0.0109 code KLD
+    /// (-37% / -34% added KLD vs pre-overhaul 0.04) while running faster
+    /// (17.7 / 18.1 / 16.8 tok/s cold/warm/code). Gemma 4 takes 0.04. Families
+    /// not yet measured keep the former unbounded budget; `--hotrod-budget 1e30`
+    /// restores it.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
                                     nvfp4Experts: Bool = false,
                                     hyperConnections: Bool = false) -> Float {
         switch family {
         case .inkling2: return nvfp4Experts ? 2 : (attentionBits >= 8 ? 1 : 0.25)
-        case .qwen38flash where hyperConnections: return 0.05
+        case .qwen38flash where hyperConnections: return 0.03
+        case .gemma4: return 0.04
         default: return 1e30
         }
     }
@@ -569,6 +581,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// before the first step, which is the state a profile without
     /// prefetch builds.
     var predictivePrefetch: ExpertPrefetchRing?
+    /// Self-tuning per-layer prefetch adoption gate (on by default at 0.15;
+    /// `TINYTITAN_PREFETCH_GATE=0` disables it).
+    let prefetchGate: PrefetchLayerGate?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
     public let rdadvisePolicyMode: RDAdvicePolicyMode
@@ -644,6 +659,23 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                         attentionBits: model.qoProjectionWeightBits,
                                         nvfp4Experts: nvfp4Layers.contains(true),
                                         hyperConnections: model.config.hyperConnections.enabled)
+        let layerStrides = model.packedExpertsLayout.layers.map { Double($0.expertStride) }
+        let nonZeroStrides = layerStrides.filter { $0 > 0 }
+        let meanStride = nonZeroStrides.isEmpty
+            ? 1.0 : nonZeroStrides.reduce(0, +) / Double(nonZeroStrides.count)
+        self.layerHotRodBudgetScales = layerStrides.map { s in
+            guard s > 0, meanStride > 0 else { return 1.0 }
+            return min(1.35, max(0.75, Float(s / meanStride)))
+        }
+        if hotrodMode, HotRodTuning.regretPromote, runnerConfig.numExperts > 0 {
+            self.hotRodGhostRegret = Array(
+                repeating: [Float](repeating: 0, count: runnerConfig.numExperts),
+                count: runnerConfig.numLayers)
+        }
+        if ProcessInfo.processInfo.environment[ExpertLayerSlots.environmentKey] != nil {
+            let list = model.expertSlotCounts.map(String.init).joined(separator: ",")
+            StandardError.write(Data("[slots] by layer: \(list)\n".utf8))
+        }
         self.dflashPassStagedGDN = Self.dflashPassStagedGDNDefault(
             environment: ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"],
             hotrod: hotrodMode)
@@ -687,6 +719,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 expertStride: model.routedExpertMaxByteStride,
                 slotCount: ringDepth)
             : nil
+        self.prefetchGate = (rawPrefetchEnabled ? HotRodTuning.prefetchGateThreshold : nil).map {
+            PrefetchLayerGate(numLayers: runnerConfig.numLayers, threshold: $0)
+        }
         // Track A: the ANE prefill sidecar, opt-in. Only the qwen36 target
         // family qualifies (the one-layer MTP draft has no exported sidecar
         // and must stay silently on the GPU); with the switch on and the
@@ -1770,6 +1805,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         rdadviseAdaptiveState.reset()
         rdadviseAdaptivePosition = -1
         rdadviseAdaptivePositionBytes = 0
+        for L in hotRodGhostRegret.indices {
+            for e in hotRodGhostRegret[L].indices { hotRodGhostRegret[L][e] = 0 }
+        }
     }
 
     public internal(set) var totalIoNanos: UInt64 = 0

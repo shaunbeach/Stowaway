@@ -278,15 +278,21 @@ extension RealForwardRunner {
     /// eviction, so a later row's plan cannot take an earlier row's slot.
     private func startRowFetch(_ early: inout EarlyFetch, row: Int, layer L: Int,
                                rows: DFlashPassRows, leases: inout [RoutedExpertLease]) throws {
-        try applyPassStandIns(row: row, layer: L, rows: rows, alsoAvailable: early.seen)
         let ptr = rows.indices[row].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
+        let originalExperts = (0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) }
+        try applyPassStandIns(row: row, layer: L, rows: rows, alsoAvailable: early.seen)
         var fresh: [Int] = []
         for k in 0..<cfg.topKExperts {
             let e = min(Int(ptr[k]), cfg.numExperts - 1)
             if early.seen.insert(e).inserted { fresh.append(e) }
         }
-        guard !fresh.isEmpty else { return }
-        if let plan = try model.planRoutedExperts(layer: L, experts: fresh) {
+        guard !fresh.isEmpty else {
+            try model.recordRoutedDecodeRouteUsage(layer: L, experts: originalExperts)
+            return
+        }
+        if let plan = try model.planRoutedExperts(
+            layer: L, experts: fresh,
+            accountingExperts: originalExperts, isDecodeStep: true) {
             leases.append(try model.pinRoutedExperts(for: plan))
             let load = plan.misses.isEmpty ? nil : try model.beginFetchRoutedExperts(plan: plan)
             early.parts.append((fresh, plan, load))
@@ -308,11 +314,15 @@ extension RealForwardRunner {
         let k = cfg.topKExperts
         let ptr = rows.indices[r].contents().bindMemory(to: UInt32.self, capacity: k)
         let experts = (0..<k).map { min(Int(ptr[$0]), cfg.numExperts - 1) }
-        let available = Set(try model.routedExpertResidentIDs(layer: L)).union(alsoAvailable)
-        let logits = rows.routerLogits[r].contents().bindMemory(to: Float.self, capacity: cfg.numExperts)
-        let plan = HotRodPlan.applyStandIns(
-            experts: experts, weight: routingWeightReader(rows.weights[r]), logit: { logits[$0] },
-            available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        try model.copyRoutedExpertResidentMask(layer: L, into: &decodeResidentMaskScratch)
+        for e in alsoAvailable where e >= 0 && e < decodeResidentMaskScratch.count {
+            decodeResidentMaskScratch[e] = true
+        }
+        let plan = try chooseHotRodStandIns(
+            layer: L, experts: experts,
+            weight: routingWeightReader(rows.weights[r]),
+            routerLogitsBuffer: rows.routerLogits[r],
+            availableMask: decodeResidentMaskScratch)
         guard plan.substitutions > 0 else { return }
         if hotRodSubstitutionsByRank.count < k {
             hotRodSubstitutionsByRank += [UInt64](repeating: 0, count: k - hotRodSubstitutionsByRank.count)
@@ -321,6 +331,8 @@ extension RealForwardRunner {
             hotRodSubstitutionsByRank[i] &+= 1
             ptr[i] = UInt32(plan.experts[i])
         }
+        try rescaleGemmaStandInWeights(layer: L, original: experts,
+                                       replaced: plan.experts, weightsBuffer: rows.weights[r])
         totalHotRodSubstitutions &+= UInt64(plan.substitutions)
         model.telemetry.layers[L].noteStandIns(plan.substitutions)
     }

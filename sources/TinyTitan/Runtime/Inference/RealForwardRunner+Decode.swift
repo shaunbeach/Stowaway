@@ -137,6 +137,12 @@ extension RealForwardRunner {
 
         totalPreambleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPreamble
         let tEmbed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let probeL0Prefetch = HotRodTuning.l0Prefetch
+            && predictivePrefetch != nil
+            && !cfg.layerHasDenseFFN(0)
+            && !cfg.ffnSandwichNorms
+            && !activationDumpActive(position: position)
+            && (prefetchGate?.shouldPrefetch(layer: 0) ?? true)
         // Embed lookup + sqrt(H) fused.
         let rows = try model.embeddingRows(for: [token])
         let emb = rows.view
@@ -169,6 +175,9 @@ extension RealForwardRunner {
                     dim: cfg.hiddenSize,
                     streamCount: cfg.hyperConnections.count)
             }
+            if probeL0Prefetch {
+                try encodeL0PrefetchProbe(commandBuffer: cb, eps: eps)
+            }
         }
         guard embedCB != nil else {
             throw ModelError.residentBufferWrapFailed
@@ -178,6 +187,14 @@ extension RealForwardRunner {
         // The n-gram rows depend only on this token and its predecessors, so
         // the gather can run here, before any layer needs it.
         predictivePrefetch?.beginToken()
+        if probeL0Prefetch {
+            let ptr = prefetchPredictionIndices.contents()
+                .bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
+            let pred0 = (0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) }
+            try beginPredictivePrefetch(targetLayer: 0, targetStep: 0,
+                                        currentLayer: -1, currentStep: -1,
+                                        predicted: pred0, checkGate: false)
+        }
         let tGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         if Self.pleGatherAsync && !activationDumpActive(position: position) {
             try beginPLEGather(token: token)
@@ -366,14 +383,21 @@ extension RealForwardRunner {
                 // remains authoritative; this result never selects experts for
                 // this layer. It drives TINYTITAN_PREFETCH_TRACE and, when
                 // TINYTITAN_PREDICTIVE_PREFETCH is set, the speculative ring.
+                let nextPerExpertScale: (buffer: any MTLBuffer, offset: Int)
+                if sandwich {
+                    let view = try model.routerPerExpertScale(layer: L + 1)
+                    nextPerExpertScale = (view.buffer, Int(view.offset))
+                } else {
+                    nextPerExpertScale = perExpertScale
+                }
                 try moe.encodeRouter(commandBuffer: tailCB,
                     weights: nextRouterW.buffer, weightsOffset: Int(nextRouterW.offset),
                     scales: nextRouterW.buffer, scalesOffset: Int(nextRouterW.scaleOffset),
                     biases: nextRouterW.buffer, biasesOffset: Int(nextRouterW.biasOffset),
                     hidden: routerHidden,
                     effectiveScale: effectiveScaleBuffers[L + 1],
-                    perExpertScale: perExpertScale.buffer,
-                    perExpertScaleOffset: perExpertScale.offset,
+                    perExpertScale: nextPerExpertScale.buffer,
+                    perExpertScaleOffset: nextPerExpertScale.offset,
                     outIndices: prefetchPredictionIndices,
                     outWeights: prefetchPredictionWeights,
                     numExperts: UInt32(cfg.numExperts), d: D,
@@ -384,14 +408,21 @@ extension RealForwardRunner {
             }
             if let next2RouterW {
                 // Trace-only: layer L+2's router on layer L's residual.
+                let next2PerExpertScale: (buffer: any MTLBuffer, offset: Int)
+                if sandwich {
+                    let view = try model.routerPerExpertScale(layer: L + 2)
+                    next2PerExpertScale = (view.buffer, Int(view.offset))
+                } else {
+                    next2PerExpertScale = perExpertScale
+                }
                 try moe.encodeRouter(commandBuffer: tailCB,
                     weights: next2RouterW.buffer, weightsOffset: Int(next2RouterW.offset),
                     scales: next2RouterW.buffer, scalesOffset: Int(next2RouterW.scaleOffset),
                     biases: next2RouterW.buffer, biasesOffset: Int(next2RouterW.biasOffset),
                     hidden: routerHidden,
                     effectiveScale: effectiveScaleBuffers[L + 2],
-                    perExpertScale: perExpertScale.buffer,
-                    perExpertScaleOffset: perExpertScale.offset,
+                    perExpertScale: next2PerExpertScale.buffer,
+                    perExpertScaleOffset: next2PerExpertScale.offset,
                     outIndices: prefetchPrediction2Indices,
                     outWeights: prefetchPrediction2Weights,
                     numExperts: UInt32(cfg.numExperts), d: D,
@@ -1378,6 +1409,159 @@ extension RealForwardRunner {
         return sharedCB
     }
 
+    /// Scores layer 0's router against the token embedding inside `embedCB` so
+    /// layer 0 can speculatively prefetch while PLE and attention run.
+    private func encodeL0PrefetchProbe(commandBuffer cb: MTLCommandBuffer, eps: Float) throws {
+        let postAttn0 = try model.postAttnNorm(layer: 0)
+        try encodeResidualEntryDecode(commandBuffer: cb,
+                                      hidden: hidden, norm: postAttn0,
+                                      out: routedX, sublayer: .mlp,
+                                      layer: 0, eps: eps)
+        let router0 = try model.router(layer: 0)
+        let selectionBias = cfg.routerSigmoidBias
+            ? try model.routerExpertBias(layer: 0).asBufferOffset : nil
+        try moe.encodeRouter(commandBuffer: cb,
+                             weights: router0.buffer, weightsOffset: Int(router0.offset),
+                             scales: router0.buffer, scalesOffset: Int(router0.scaleOffset),
+                             biases: router0.buffer, biasesOffset: Int(router0.biasOffset),
+                             hidden: routedX,
+                             effectiveScale: effectiveScaleBuffers[0],
+                             perExpertScale: onesPerExpertScale!,
+                             perExpertScaleOffset: 0,
+                             outIndices: prefetchPredictionIndices,
+                             outWeights: prefetchPredictionWeights,
+                             numExperts: UInt32(cfg.numExperts),
+                             d: UInt32(cfg.hiddenSize),
+                             topK: UInt32(cfg.topKExperts),
+                             selectionBias: selectionBias,
+                             logits: moe.predictionLogits)
+    }
+
+    /// Launches next-layer speculative prefetch using the dense resident mask
+    /// and the optional self-tuning adoption gate.
+    private func beginPredictivePrefetch(
+        targetLayer target: Int,
+        targetStep tStep: Int,
+        currentLayer L: Int,
+        currentStep cStep: Int,
+        predicted: [Int],
+        checkGate: Bool = true
+    ) throws {
+        guard let predictivePrefetch, target >= 0, target < cfg.numLayers, !predicted.isEmpty else {
+            return
+        }
+        if checkGate, let gate = prefetchGate, !gate.shouldPrefetch(layer: target) {
+            return
+        }
+        try model.copyRoutedExpertResidentMask(layer: target, into: &decodeResidentMaskScratch)
+        let mask = decodeResidentMaskScratch
+        try predictivePrefetch.begin(
+            model: model, layer: target, targetStep: tStep,
+            experts: predicted,
+            isResident: { e in e >= 0 && e < mask.count && mask[e] },
+            currentLayer: L, currentStep: cStep)
+    }
+
+    /// Rescales Gemma 4 stand-in routing weights by
+    /// `per_expert_scale[standIn] / per_expert_scale[orig]` on CPU so each
+    /// substituted expert uses its own learned per-expert scale.
+    func rescaleGemmaStandInWeights(layer: Int,
+                                    original: [Int],
+                                    replaced: [Int],
+                                    weightsBuffer: MTLBuffer) throws {
+        guard cfg.ffnSandwichNorms, HotRodTuning.gemmaScale else { return }
+        let scaleView = try model.routerPerExpertScale(layer: layer)
+        let scalePtr = scaleView.buffer.contents()
+            .advanced(by: Int(scaleView.offset))
+            .assumingMemoryBound(to: UInt16.self)
+        let k = cfg.topKExperts
+        let isFloat = weightsBuffer.length >= k * MemoryLayout<Float>.stride
+        for i in original.indices where original[i] != replaced[i] {
+            let origS = Quantization.bf16ToFloat(scalePtr[original[i]])
+            let candS = Quantization.bf16ToFloat(scalePtr[replaced[i]])
+            guard origS > 1e-6, candS > 1e-6 else { continue }
+            let ratio = min(2.0, max(0.5, candS / origS))
+            if isFloat {
+                let p = weightsBuffer.contents().bindMemory(to: Float.self, capacity: k)
+                p[i] *= ratio
+            } else {
+                let p = weightsBuffer.contents().bindMemory(to: Float16.self, capacity: k)
+                p[i] = Float16(Float(p[i]) * ratio)
+            }
+        }
+    }
+
+    /// Shared HotRod stand-in selector used by both single-token decode and
+    /// multi-row DFlash verification passes so both apply the exact same
+    /// knapsack, byte-scale, and ghost-regret rules.
+    func chooseHotRodStandIns(
+        layer: Int,
+        experts: [Int],
+        weight: (Int) -> Float,
+        routerLogitsBuffer: MTLBuffer,
+        availableMask: [Bool]
+    ) throws -> (experts: [Int], substitutions: Int) {
+        let logits = routerLogitsBuffer.contents()
+            .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
+        let selectionBiasFn: ((Int) -> Float)?
+        if cfg.routerSigmoidBias, HotRodTuning.sigmoidBias {
+            let biasView = try model.routerExpertBias(layer: layer)
+            let biasPtr = biasView.buffer.contents()
+                .advanced(by: Int(biasView.offset))
+                .assumingMemoryBound(to: Float.self)
+            selectionBiasFn = { biasPtr[$0] }
+        } else {
+            selectionBiasFn = nil
+        }
+        let useKnapsackDecision = HotRodTuning.knapsack || HotRodTuning.regretPromote
+            || HotRodTuning.byteScale
+        if useKnapsackDecision {
+            let byteScale = (HotRodTuning.byteScale && layer < layerHotRodBudgetScales.count)
+                ? layerHotRodBudgetScales[layer] : 1.0
+            let effectiveBudget = hotrodBudget * byteScale
+            var layerRegret: [Float]? = nil
+            if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
+                // Decay accumulated regret (`*= 0.985`) and clear any expert now available.
+                for e in hotRodGhostRegret[layer].indices {
+                    if availableMask[e] {
+                        hotRodGhostRegret[layer][e] = 0
+                    } else if hotRodGhostRegret[layer][e] > 0 {
+                        hotRodGhostRegret[layer][e] *= 0.985
+                    }
+                }
+                layerRegret = hotRodGhostRegret[layer]
+            }
+            let knapConfig = HotRodPlan.KnapsackConfig(
+                knapsackEnabled: HotRodTuning.knapsack,
+                regretPromoteEnabled: HotRodTuning.regretPromote)
+            let decision = HotRodPlan.applyStandInsKnapsack(
+                experts: experts, weight: weight, logit: { logits[$0] },
+                isAvailable: { e in availableMask[e] },
+                expertCount: cfg.numExperts,
+                minRank: hotrodMinRank, budget: effectiveBudget,
+                ghostRegret: layerRegret,
+                config: knapConfig,
+                selectionBias: selectionBiasFn)
+            if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
+                for item in decision.substitutedRegrets
+                    where item.origExpert >= 0 && item.origExpert < hotRodGhostRegret[layer].count {
+                    hotRodGhostRegret[layer][item.origExpert] += item.regret
+                }
+                for kept in decision.keptMissExperts
+                    where kept >= 0 && kept < hotRodGhostRegret[layer].count {
+                    hotRodGhostRegret[layer][kept] = 0
+                }
+            }
+            return (decision.experts, decision.substitutions)
+        }
+        return HotRodPlan.applyStandIns(
+            experts: experts, weight: weight, logit: { logits[$0] },
+            isAvailable: { e in availableMask[e] },
+            expertCount: cfg.numExperts,
+            minRank: hotrodMinRank, budget: hotrodBudget,
+            selectionBias: selectionBiasFn)
+    }
+
     /// Replaces non-resident expert picks with the closest resident stand-in
     /// in the same layer when HotRod mode is enabled, avoiding SSD stalls.
     /// The rule itself is `HotRodPlan`.
@@ -1387,14 +1571,16 @@ extension RealForwardRunner {
         readyPrefetches: [Int: MTLBuffer]
     ) throws {
         guard hotrodMode else { return }
-        let residentIDs = Set(try model.routedExpertResidentIDs(layer: layer))
-        let available = residentIDs.union(readyPrefetches.keys)
-        let logits = moe.routerLogits.contents()
-            .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
-        let weight = routingWeightReader(outWeights)
-        let plan = HotRodPlan.applyStandIns(
-            experts: experts, weight: weight, logit: { logits[$0] },
-            available: available, minRank: hotrodMinRank, budget: hotrodBudget)
+        try model.copyRoutedExpertResidentMask(layer: layer, into: &decodeResidentMaskScratch)
+        for prefetchedExpert in readyPrefetches.keys
+            where prefetchedExpert >= 0 && prefetchedExpert < decodeResidentMaskScratch.count {
+            decodeResidentMaskScratch[prefetchedExpert] = true
+        }
+        let plan = try chooseHotRodStandIns(
+            layer: layer, experts: experts,
+            weight: routingWeightReader(outWeights),
+            routerLogitsBuffer: moe.routerLogits,
+            availableMask: decodeResidentMaskScratch)
         if plan.substitutions > 0 {
             if hotRodSubstitutionsByRank.count < experts.count {
                 hotRodSubstitutionsByRank += [UInt64](
@@ -1403,6 +1589,8 @@ extension RealForwardRunner {
             for i in experts.indices where experts[i] != plan.experts[i] {
                 hotRodSubstitutionsByRank[i] &+= 1
             }
+            try rescaleGemmaStandInWeights(layer: layer, original: experts,
+                                           replaced: plan.experts, weightsBuffer: outWeights)
         }
         experts = plan.experts
         totalHotRodSubstitutions &+= UInt64(plan.substitutions)
@@ -1459,6 +1647,8 @@ extension RealForwardRunner {
         }
         totalRouterReadbackNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - readbackStarted
         var experts = decodeExpertsScratch
+        decodeOriginalExpertsScratch = experts
+        let originalExperts = decodeOriginalExpertsScratch
         recordRouteTrace(layer: L, position: position, experts: experts)
         routeUsage.note(layer: L, position: position, experts: experts)
 
@@ -1467,25 +1657,64 @@ extension RealForwardRunner {
         let canUsePlannedFetch = cfg.topKExperts <= moe.maxStreamedExperts
         let residentBeforePlan = prefetchTraceFD >= 0
             ? try model.routedExpertResidentIDs(layer: L) : []
-        let readyPrefetches: [Int: MTLBuffer]
+        var readyPrefetches: [Int: MTLBuffer]
+        let prefetchWrongCount: Int
         if let predictivePrefetch {
             let awaitMinRank = hotrodMode ? hotrodMinRank : Int.max
-            readyPrefetches = try await predictivePrefetch.readyBuffers(
-                layer: L, experts: experts, awaitMinRank: awaitMinRank)
+            if HotRodTuning.decouplePrefetch {
+                let inspection = predictivePrefetch.inspectLayer(
+                    layer: L, experts: experts, awaitMinRank: awaitMinRank)
+                readyPrefetches = inspection.completed
+                for item in inspection.urgentPending {
+                    do {
+                        try await item.op.completion()
+                        readyPrefetches[item.expert] = item.buffer
+                    } catch {
+                        // Fall back to demand fetch if the speculative read failed.
+                    }
+                }
+                try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+                if !inspection.deferredPending.isEmpty {
+                    let resolved = await predictivePrefetch.resolveDeferred(
+                        inspection.deferredPending, keptExperts: experts)
+                    for (expert, buffer) in resolved {
+                        readyPrefetches[expert] = buffer
+                    }
+                }
+                prefetchWrongCount = inspection.wrongCount
+            } else {
+                let wrongBefore = predictivePrefetch.matchedWrong
+                readyPrefetches = try await predictivePrefetch.readyBuffers(
+                    layer: L, experts: experts, awaitMinRank: awaitMinRank)
+                prefetchWrongCount = predictivePrefetch.matchedWrong - wrongBefore
+                try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+            }
         } else {
             readyPrefetches = [:]
+            prefetchWrongCount = 0
+            try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
         }
-        try applyHotRodStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
         decodeExpertsScratch = experts
+        let adoptedPrefetches: [Int: MTLBuffer] = readyPrefetches.isEmpty
+            ? [:] : readyPrefetches.filter { experts.contains($0.key) }
+        if let gate = prefetchGate {
+            let adoptedCount = adoptedPrefetches.count
+            // A non-top-k completed prefetch adopted as a stand-in was useful;
+            // only count un-adopted wrong prefetches against the layer's EMA.
+            let standInAdopted = adoptedPrefetches.keys.count(where: { !originalExperts.contains($0) })
+            let unusedWrong = max(0, prefetchWrongCount - standInAdopted)
+            gate.recordOutcome(layer: L, adopted: adoptedCount, wrong: unusedWrong)
+        }
         let cachePlanStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let plannedFetch = canUsePlannedFetch
             ? try model.planRoutedExperts(
-                layer: L, experts: experts, prefetched: readyPrefetches)
+                layer: L, experts: experts, prefetched: adoptedPrefetches,
+                accountingExperts: originalExperts, isDecodeStep: true)
             : nil
         totalCachePlanNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - cachePlanStarted
-        if !readyPrefetches.isEmpty {
-            predictivePrefetch?.consume(layer: L, experts: Set(readyPrefetches.keys))
-            totalPrefetchAdopted &+= UInt64(readyPrefetches.count)
+        if !adoptedPrefetches.isEmpty {
+            predictivePrefetch?.consume(layer: L, experts: Set(adoptedPrefetches.keys))
+            totalPrefetchAdopted &+= UInt64(adoptedPrefetches.count)
         }
         let missesForTrace = plannedFetch.map { plan in
             plan.misses.map { experts[$0] }
@@ -1762,13 +1991,10 @@ extension RealForwardRunner {
         let target = targetLayer ?? (L + 1)
         let tStep = targetStep ?? target
         let cStep = step ?? L
-        if let predictivePrefetch, target < cfg.numLayers, !predictedNextLayer.isEmpty {
-            let prediction = predictedNextLayer
-            let resident = Set(try model.routedExpertResidentIDs(layer: target))
-            try predictivePrefetch.begin(
-                model: model, layer: target, targetStep: tStep,
-                experts: prediction,
-                resident: resident, currentLayer: L, currentStep: cStep)
+        if !HotRodTuning.decouplePrefetch {
+            try beginPredictivePrefetch(targetLayer: target, targetStep: tStep,
+                                        currentLayer: L, currentStep: cStep,
+                                        predicted: predictedNextLayer)
         }
         decodeRoutedBufsScratch.removeAll(keepingCapacity: true)
         decodeRoutedOffsetsScratch.removeAll(keepingCapacity: true)
@@ -1862,6 +2088,11 @@ extension RealForwardRunner {
                                                gguf: layerGGUF)
         try gTail(routedCB)
         routedCB.commit()
+        if HotRodTuning.decouplePrefetch {
+            try beginPredictivePrefetch(targetLayer: target, targetStep: tStep,
+                                        currentLayer: L, currentStep: cStep,
+                                        predicted: predictedNextLayer)
+        }
         if missCount > 0, let completed = completedStorageNanos, completed > 0 {
             let submitted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if submitted >= completed {

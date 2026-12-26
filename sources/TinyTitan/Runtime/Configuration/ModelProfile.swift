@@ -278,7 +278,13 @@ public struct ModelProfile: Sendable, Equatable {
             profile.qsaGPUSelect = row.qsaSelect
             profile.keepExpertCacheWired = row.keepWired
         }
-        profile.slotLayout = family == .qwen36 ? .earlyHeavy : .uniform
+        if family == .qwen36 {
+            profile.slotLayout = .earlyHeavy
+        } else if profile.key.modelID == "qwen4-35b-a3b" {
+            profile.slotLayout = .qwen4Sensitivity
+        } else {
+            profile.slotLayout = .uniform
+        }
         if let layout = ExpertSlotLayout.environmentOverride(env) { profile.slotLayout = layout }
         if let v = env["TINYTITAN_ROUTER_TOPK_SIMD"] { profile.routerTopKSimd = v != "0" }
         if let v = env["TINYTITAN_ATTN_SIMD_PARTIAL"] { profile.attentionSimdPartial = v != "0" }

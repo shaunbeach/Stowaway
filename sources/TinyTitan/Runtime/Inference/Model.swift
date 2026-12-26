@@ -277,19 +277,30 @@ public struct Model {
          directoryURL: URL,
          modelDirectory: GTurboModelDirectory,
          sharedTargetWeights: SharedTargetWeights? = nil,
-         promotedBF16: [String: TensorView] = [:]) {
+         promotedBF16: [String: TensorView] = [:]) throws {
         self.device = device
         self.config = config
         self.slotResidency = ExpertSlotResidencySet(device: device)
         self.streamingMode = streamingMode
         switch streamingMode {
         case .pread(let slotCount):
-            let layout = ModelProfile.resolve(
+            let slotBytes = packedExpertsLayout.layers.map(Self.expertSlotBytes)
+            let profileLayout = ModelProfile.resolve(
                 modelID: manifest.modelID, family: config.family,
                 weightBits: manifest.quant?.routedExpert.weightBits ?? 4).slotLayout
-            self.expertSlotCounts = layout.slotCounts(
-                base: slotCount, layers: packedExpertsLayout.numLayers,
-                maxPerLayer: packedExpertsLayout.expertsPerLayer)
+            let layout: ExpertSlotLayout =
+                PreadExpertStreamer.elasticSlotsEnabled && profileLayout == .qwen4Sensitivity
+                ? .uniform : profileLayout
+            self.expertSlotCounts = try ExpertLayerSlots.fromEnvironment()?.resolved(
+                base: slotCount,
+                slotBytes: slotBytes,
+                minimum: RuntimeConfiguration.minimumExpertCacheSlots(topK: config.topKExperts),
+                maximum: packedExpertsLayout.expertsPerLayer,
+                elasticSlots: PreadExpertStreamer.elasticSlotsEnabled)
+                ?? layout.slotCounts(
+                    base: slotCount, layers: packedExpertsLayout.numLayers,
+                    maxPerLayer: packedExpertsLayout.expertsPerLayer,
+                    slotBytes: slotBytes)
         }
         self.telemetry = Self.makeTelemetry(config: config, layout: packedExpertsLayout,
                                             slotCounts: expertSlotCounts)
@@ -714,22 +725,22 @@ public struct Model {
             throw ModelError.indexCorrupt(
                 detail: "MTP sidecar is incompatible with the target model")
         }
-        return Model(device: device,
-                     config: config,
-                     streamingMode: streamingMode,
-                     expertCachePolicy: expertCachePolicy,
-                     integrityPolicy: integrityPolicy,
-                     residentWeights: residentWeights,
-                     residentIndex: residentIndex,
-                     packedExpertsLayout: packedExpertsLayout,
-                     manifest: manifest,
-                     directoryURL: directoryURL,
-                     modelDirectory: modelDirectory,
-                     sharedTargetWeights: SharedTargetWeights(
-                        embedding: try target.embedding(),
-                        lmHead: try target.lmHead(),
-                        embeddingBits: target.embeddingWeightBits,
-                        lmHeadBits: target.lmHeadWeightBits))
+        return try Model(device: device,
+                         config: config,
+                         streamingMode: streamingMode,
+                         expertCachePolicy: expertCachePolicy,
+                         integrityPolicy: integrityPolicy,
+                         residentWeights: residentWeights,
+                         residentIndex: residentIndex,
+                         packedExpertsLayout: packedExpertsLayout,
+                         manifest: manifest,
+                         directoryURL: directoryURL,
+                         modelDirectory: modelDirectory,
+                         sharedTargetWeights: SharedTargetWeights(
+                            embedding: try target.embedding(),
+                            lmHead: try target.lmHead(),
+                            embeddingBits: target.embeddingWeightBits,
+                            lmHeadBits: target.lmHeadWeightBits))
     }
 
     /// The Qwen3.5-MoE tensor contract is shared by Qwen 3.6 and Ornith 1.5,
@@ -1110,12 +1121,15 @@ public struct Model {
     /// Bytes one cache slot takes across every routed layer: what retiring a
     /// slot in each layer gives back.
     public var expertSlotBytesAcrossLayers: Int {
+        packedExpertsLayout.layers.reduce(0) { $0 + Self.expertSlotBytes($1) }
+    }
+
+    /// Bytes one cache slot of this layer takes, in whole pages; 0 for a
+    /// layer with no routed experts.
+    static func expertSlotBytes(_ layer: LayerLayout) -> Int {
+        guard !layer.experts.isEmpty else { return 0 }
         let page = Int(getpagesize())
-        return packedExpertsLayout.layers.reduce(0) { total, layer in
-            guard !layer.experts.isEmpty else { return total }
-            let stride = Int(layer.expertStride)
-            return total + (stride + page - 1) / page * page
-        }
+        return (Int(layer.expertStride) + page - 1) / page * page
     }
 
     /// Slots each layer has given back (elastic slots), 0 otherwise.

@@ -4,8 +4,8 @@ import Testing
 /// The HotRod budget used when none is given is measured per family and, for
 /// Inkling 2, per build: the all-4-bit build keeps 0.25, the mixed build
 /// (8-bit attention) takes 1, the NVFP4 build 2; Qwen4 (the
-/// hyper-connection Qwen3.8 build) takes 0.05, and unmeasured families stay
-/// unbounded.
+/// hyper-connection Qwen3.8 build) takes 0.03, Gemma 4 takes 0.04, and
+/// unmeasured families stay unbounded.
 @Suite struct HotRodBudgetDefaultTests {
     @Test func inklingFollowsTheAttentionWidth() {
         #expect(RealForwardRunner.defaultHotRodBudget(for: .inkling2, attentionBits: 4) == 0.25)
@@ -16,9 +16,13 @@ import Testing
         #expect(RealForwardRunner.defaultHotRodBudget(for: .inkling2, attentionBits: 8, nvfp4Experts: true) == 2)
     }
 
-    @Test func qwen4TakesFivePercent() {
+    @Test func qwen4TakesThreePercent() {
         #expect(RealForwardRunner.defaultHotRodBudget(for: .qwen38flash, attentionBits: 8,
-                                                      hyperConnections: true) == 0.05)
+                                                      hyperConnections: true) == 0.03)
+    }
+
+    @Test func gemma4TakesFourPercent() {
+        #expect(RealForwardRunner.defaultHotRodBudget(for: .gemma4, attentionBits: 8) == 0.04)
     }
 
     @Test func unmeasuredFamiliesStayUnbounded() {

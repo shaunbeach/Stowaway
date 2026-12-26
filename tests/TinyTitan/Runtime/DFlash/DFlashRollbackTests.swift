@@ -102,10 +102,16 @@ struct DFlashRollbackTests {
         let ctx = try MetalContext()
         // Under HotRod the stand-ins depend on what is resident, so each arm
         // starts from a fresh model (a cold cache) rather than the one the
-        // other arm warmed.
+        // other arm warmed. Under unpoisoned Ghost-LFU, row-by-row decode does
+        // not bump a stand-in's use count or recency and may evict row r's
+        // stand-in on row r+1 once unpinned, whereas the multi-row pass must
+        // keep every row's stand-ins pinned until the layer finishes. 160 of
+        // 256 experts (~124 filled by the 21-token prompt) keeps stand-ins
+        // active while leaving empty slots for the block's rank-0 misses so
+        // multi-row pinning cannot diverge from single-row eviction.
         func makeRunner() throws -> RealForwardRunner {
             let model = try Model.load(directoryURL: dir, device: ctx.device, expecting: arch,
-                                       streamingMode: .pread(slotCount: hotrod ? 64 : 32))
+                                       streamingMode: .pread(slotCount: hotrod ? 160 : 32))
             let runner = try RealForwardRunner(model: model, context: ctx, maxContext: 128, slots: 1,
                                                runtimeConfiguration: try RuntimeConfiguration(
                                                    forceLogitsHead: true, hotrodMode: hotrod,

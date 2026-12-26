@@ -154,6 +154,20 @@ final class PrefillExpertStager {
         return views
     }
 
+    /// Raw pointers to every expert staged for `layer`, once all staged reads
+    /// have landed. Used to seed the expert cache from already-read buffers
+    /// without issuing any additional SSD I/O.
+    func completedPointers(forLayer layer: Int) throws -> [Int: UnsafeMutableRawPointer] {
+        guard layer == self.layer, !staged.isEmpty else { return [:] }
+        try finishOutstandingReads()
+        var result: [Int: UnsafeMutableRawPointer] = [:]
+        result.reserveCapacity(staged.count)
+        for (expert, entry) in staged {
+            result[expert] = buffers[entry.index].contents()
+        }
+        return result
+    }
+
     /// Waits for every issued read, so no buffer is still being written.
     func finishOutstandingReads() throws {
         var firstError: Error?

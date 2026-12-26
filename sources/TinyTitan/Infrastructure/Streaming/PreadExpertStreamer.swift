@@ -171,6 +171,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public let cachePolicy: ExpertCachePolicy
     public let ioBackend: ExpertIOBackend
     public let poolSlotStride: Int
+    let ghostLFU: Bool
+    let lfuDecay: Bool
+    let decouplePrefetch: Bool
 
     private let fd: Int32
 
@@ -223,6 +226,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private var expertUseCount: [Int]
     private var expertLoadCount: [Int]
     private var useClock = 0
+    private var decodeStepCount = 0
     private var statisticsPlans: UInt64 = 0
     private var statisticsRequestedExperts: UInt64 = 0
     private var statisticsHits: UInt64 = 0
@@ -248,13 +252,19 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 metalStagingPool: MetalExpertStagingPool? = nil,
                 metalIOService: MetalExpertIOService? = nil,
                 elasticSlots: Bool = PreadExpertStreamer.elasticSlotsEnabled,
-                telemetry: LayerTelemetry? = nil) throws {
+                telemetry: LayerTelemetry? = nil,
+                ghostLFU: Bool? = nil,
+                lfuDecay: Bool? = nil,
+                decouplePrefetch: Bool? = nil) throws {
         precondition(slotCount > 0, "slotCount must be positive")
         self.layout = layout
         self.slotCount = slotCount
         self.elasticSlots = elasticSlots
         self.telemetry = telemetry
         self.cachePolicy = cachePolicy
+        self.ghostLFU = ghostLFU ?? HotRodTuning.ghostLFU
+        self.lfuDecay = lfuDecay ?? HotRodTuning.lfuDecay
+        self.decouplePrefetch = decouplePrefetch ?? HotRodTuning.decouplePrefetch
         self.eventCoordinator = eventCoordinator
         self.metalStagingPool = metalStagingPool
         self.metalIOService = metalIOService
@@ -665,12 +675,16 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public func planExpertsCached(experts: [Int],
                                   layer: Int = 0,
                                   avoidingSlots: Set<Int> = [],
-                                  prefetched: [Int: UnsafeMutableRawPointer] = [:]) throws
+                                  prefetched: [Int: UnsafeMutableRawPointer] = [:],
+                                  accountingExperts: [Int]? = nil,
+                                  isDecodeStep: Bool = false) throws
         -> ExpertCachePlan {
         guard let plan = makeExpertCachePlan(layer: layer,
                                              experts: experts,
                                              avoidingSlots: avoidingSlots,
-                                             prefetched: prefetched) else {
+                                             prefetched: prefetched,
+                                             accountingExperts: accountingExperts,
+                                             isDecodeStep: isDecodeStep) else {
             // K10: config-triggered placement failure (too few slots for the
             // requested expert set) is recoverable — throw instead of
             // crashing; the runner already handles thrown errors.
@@ -683,16 +697,118 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public func planExpertsCachedIfPossible(experts: [Int],
                                             layer: Int = 0,
                                             avoidingSlots: Set<Int> = [],
-                                            prefetched: [Int: UnsafeMutableRawPointer] = [:])
+                                            prefetched: [Int: UnsafeMutableRawPointer] = [:],
+                                            accountingExperts: [Int]? = nil,
+                                            isDecodeStep: Bool = false)
         -> ExpertCachePlan? {
         makeExpertCachePlan(layer: layer, experts: experts, avoidingSlots: avoidingSlots,
-                             prefetched: prefetched)
+                             prefetched: prefetched, accountingExperts: accountingExperts,
+                             isDecodeStep: isDecodeStep)
+    }
+
+    private func selectEvictableSlotsUnlocked(needed: Int, reserved: [Bool]) -> [Int]? {
+        guard needed > 0 else { return [] }
+        if needed == 1 {
+            var best = -1
+            for slot in 0..<slotCount
+                where !reserved[slot] && slotState[slot] != .loading && slotPinCount[slot] == 0 {
+                if best < 0 || shouldEvictSlot(slot, before: best) {
+                    best = slot
+                }
+            }
+            return best >= 0 ? [best] : nil
+        }
+        var evictable: [Int] = []
+        evictable.reserveCapacity(slotCount)
+        for slot in 0..<slotCount
+            where !reserved[slot] && slotState[slot] != .loading && slotPinCount[slot] == 0 {
+            evictable.append(slot)
+        }
+        guard needed <= evictable.count else { return nil }
+        evictable.sort { shouldEvictSlot($0, before: $1) }
+        return evictable
+    }
+
+    private func updateCacheAccountingUnlocked(experts: [Int],
+                                               assignedSlots: [Int],
+                                               accountingExperts: [Int]?,
+                                               isDecodeStep: Bool,
+                                               clock: Int) {
+        if isDecodeStep, lfuDecay {
+            decodeStepCount &+= 1
+            if (decodeStepCount & 255) == 0 {
+                for i in expertUseCount.indices { expertUseCount[i] >>= 1 }
+            }
+        }
+        if isDecodeStep, ghostLFU {
+            let tracked = accountingExperts ?? experts
+            for (rank, expert) in tracked.enumerated()
+                where expert >= 0 && expert < expertUseCount.count {
+                expertUseCount[expert] &+= HotRodTuning.rankWeight(rank)
+            }
+            if accountingExperts != nil, experts.count < tracked.count {
+                // Multi-row callers (e.g. DFlash pass) pass only newly-seen
+                // experts in `experts`, omitting hits already started by an
+                // earlier row; refresh `slotLastUse` for every live slot in
+                // `tracked` so LRU tie-breaking matches row-by-row decode.
+                for slot in 0..<slotCount
+                    where (slotState[slot] == .resident || slotState[slot] == .loading)
+                        && tracked.contains(slotExpert[slot]) {
+                    slotLastUse[slot] = clock
+                }
+            } else {
+                for index in experts.indices {
+                    let slot = assignedSlots[index]
+                    guard slot >= 0 else { continue }
+                    if accountingExperts == nil || tracked.contains(experts[index]) {
+                        slotLastUse[slot] = clock
+                    }
+                }
+            }
+            return
+        }
+        for expert in experts where expert >= 0 && expert < expertUseCount.count {
+            expertUseCount[expert] &+= 1
+        }
+        for slot in assignedSlots where slot >= 0 {
+            slotLastUse[slot] = clock
+        }
+    }
+
+    /// Records rank-weighted Ghost-LFU usage and LRU recency for a decode step
+    /// whose effective experts were already planned (e.g. a DFlash pass row
+    /// whose post-HotRod picks were all covered by earlier rows).
+    public func recordDecodeRouteUsage(experts: [Int]) {
+        guard ghostLFU || lfuDecay else { return }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        useClock &+= 1
+        let clock = useClock
+        if lfuDecay {
+            decodeStepCount &+= 1
+            if (decodeStepCount & 255) == 0 {
+                for i in expertUseCount.indices { expertUseCount[i] >>= 1 }
+            }
+        }
+        if ghostLFU {
+            for (rank, expert) in experts.enumerated()
+                where expert >= 0 && expert < expertUseCount.count {
+                expertUseCount[expert] &+= HotRodTuning.rankWeight(rank)
+            }
+            for slot in 0..<slotCount
+                where (slotState[slot] == .resident || slotState[slot] == .loading)
+                    && experts.contains(slotExpert[slot]) {
+                slotLastUse[slot] = clock
+            }
+        }
     }
 
     private func makeExpertCachePlan(layer: Int,
                                      experts: [Int],
                                      avoidingSlots rawAvoidingSlots: Set<Int>,
-                                     prefetched: [Int: UnsafeMutableRawPointer])
+                                     prefetched: [Int: UnsafeMutableRawPointer],
+                                     accountingExperts: [Int]? = nil,
+                                     isDecodeStep: Bool = false)
         -> ExpertCachePlan? {
         // K10: too few slots for the requested expert set is a recoverable
         // placement failure, not a programming error, and both entry points are
@@ -732,18 +848,16 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }
 
         let candidateMisses = experts.indices.filter { assignedSlots[$0] == -1 }
-        let evictable = (0..<slotCount)
-            .filter { !reserved[$0] && slotState[$0] != .loading && slotPinCount[$0] == 0 }
-            .sorted { shouldEvictSlot($0, before: $1) }
-        guard candidateMisses.count <= evictable.count else { return nil }
+        guard let evictable = selectEvictableSlotsUnlocked(
+            needed: candidateMisses.count, reserved: reserved) else { return nil }
 
         useClock = clock
-        for expert in experts where expert >= 0 && expert < expertUseCount.count {
-            expertUseCount[expert] &+= 1
-        }
-        for slot in assignedSlots where slot >= 0 {
-            slotLastUse[slot] = clock
-        }
+        updateCacheAccountingUnlocked(
+            experts: experts,
+            assignedSlots: assignedSlots,
+            accountingExperts: accountingExperts,
+            isDecodeStep: isDecodeStep,
+            clock: clock)
         var misses: [Int] = []
         var adoptedPrefetches: [Int] = []
         for (offset, index) in candidateMisses.enumerated() {
@@ -1316,6 +1430,157 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }.sorted()
     }
 
+    /// Populates `mask[e] = true` for every currently resident expert without
+    /// sorting or heap-allocating a `Set<Int>`.
+    public func copyResidentMask(into mask: inout [Bool]) {
+        let count = layout.expertsPerLayer
+        if mask.count != count {
+            mask = [Bool](repeating: false, count: count)
+        } else {
+            for i in 0..<count { mask[i] = false }
+        }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        for slot in 0..<slotCount where slotState[slot] == .resident {
+            let expert = slotExpert[slot]
+            if expert >= 0 && expert < count {
+                mask[expert] = true
+            }
+        }
+    }
+
+    /// Seeds cache slots directly from already-read `PrefillExpertStager`
+    /// buffers (0 extra SSD reads) using recency- and rank-weighted prompt
+    /// scores, and softly seeds `expertUseCount` to ~16 decode tokens' worth
+    /// so early decode starts warm without locking out later adaptation.
+    @discardableResult
+    public func seedFromPrefill(scores: [Double],
+                                sumRecency: Double,
+                                stagedPointers: [Int: UnsafeMutableRawPointer]) -> Int {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard chunkRetentionStart == nil else { return 0 }
+        let seedableSlots = (0..<slotCount).filter {
+            !slotRetired[$0] && slotState[$0] != .loading && slotPinCount[$0] == 0
+        }
+        guard !seedableSlots.isEmpty else { return 0 }
+        var residentSlot: [Int: Int] = [:]
+        residentSlot.reserveCapacity(seedableSlots.count)
+        for slot in seedableSlots where slotState[slot] == .resident && slotExpert[slot] >= 0 {
+            residentSlot[slotExpert[slot]] = slot
+        }
+        let numExperts = layout.expertsPerLayer
+        func promptScore(_ e: Int) -> Double {
+            e >= 0 && e < scores.count ? scores[e] : 0
+        }
+        // Measure overlap between existing residents and this prompt's top-S
+        // experts. On cold start or topic switches (overlap <= 0.50), seed
+        // purely from the new prompt. On same-topic / multi-turn repeats
+        // (overlap > 0.50), blend decayed prior decode counts (up to 12 tokens'
+        // worth vs 16 for the prompt) so recent assistant-reply experts survive.
+        var promptOrder = Array(0..<numExperts)
+        promptOrder.sort { a, b in
+            let sa = promptScore(a), sb = promptScore(b)
+            return sa != sb ? sa > sb : a < b
+        }
+        let promptTopSet = Set(promptOrder.prefix(seedableSlots.count))
+        let overlapCount = residentSlot.keys.count(where: { promptTopSet.contains($0) })
+        let overlap = Double(overlapCount) / Double(seedableSlots.count)
+        let priorSum = expertUseCount.reduce(0, +)
+        let priorTokens: Double = (priorSum > 0 && overlap > 0.50)
+            ? min(12.0, 12.0 * (overlap - 0.50) / 0.25) : 0.0
+        let promptScale = 16.0 / max(1e-6, sumRecency)
+        let priorScale = priorTokens > 0 ? (priorTokens * 100.0) / Double(priorSum) : 0.0
+        var combined = [Double](repeating: 0, count: numExperts)
+        for e in 0..<numExperts {
+            let p = promptScore(e) * promptScale
+            let q = (e < expertUseCount.count) ? Double(expertUseCount[e]) * priorScale : 0.0
+            combined[e] = p + q
+        }
+        var candidates: [Int] = []
+        candidates.reserveCapacity(residentSlot.count + stagedPointers.count)
+        for e in 0..<numExperts where residentSlot[e] != nil || stagedPointers[e] != nil {
+            candidates.append(e)
+        }
+        candidates.sort { a, b in
+            let sa = combined[a], sb = combined[b]
+            if sa != sb { return sa > sb }
+            let ra = residentSlot[a] != nil, rb = residentSlot[b] != nil
+            if ra != rb { return ra }
+            return a < b
+        }
+        let desired = Array(candidates.prefix(seedableSlots.count))
+        let desiredSet = Set(desired)
+        let incoming = desired.filter { residentSlot[$0] == nil && stagedPointers[$0] != nil }
+        var victims = seedableSlots.filter { slot in
+            slotState[slot] == .empty || !desiredSet.contains(slotExpert[slot])
+        }
+        victims.sort { a, b in
+            let ea = slotState[a] == .empty, eb = slotState[b] == .empty
+            if ea != eb { return ea }
+            if ea { return a < b }
+            let sa = (slotExpert[a] >= 0 && slotExpert[a] < combined.count) ? combined[slotExpert[a]] : 0
+            let sb = (slotExpert[b] >= 0 && slotExpert[b] < combined.count) ? combined[slotExpert[b]] : 0
+            if sa != sb { return sa < sb }
+            return slotLastUse[a] < slotLastUse[b]
+        }
+        useClock &+= 1
+        let clock = useClock
+        let copyCount = min(incoming.count, victims.count)
+        let strideBytes = Int(layout.expertStride)
+        for i in 0..<copyCount {
+            let expert = incoming[i]
+            let slot = victims[i]
+            guard let source = stagedPointers[expert] else { continue }
+            let previous = slotExpert[slot]
+            if slotState[slot] == .resident { statisticsEvictions &+= 1 }
+            memcpy(slotPointer(slot), source, strideBytes)
+            slotGeneration[slot] &+= 1
+            slotExpert[slot] = expert
+            slotState[slot] = .resident
+            slotLastUse[slot] = clock
+            if previous >= 0 {
+                publishResidencyUnlocked(expert: previous, slot: slot,
+                                         state: ExpertResidencyEntry.empty,
+                                         generation: slotGeneration[slot])
+            }
+            publishResidencyUnlocked(expert: expert, slot: slot,
+                                     state: ExpertResidencyEntry.resident,
+                                     generation: slotGeneration[slot])
+        }
+        for (expert, slot) in residentSlot where desiredSet.contains(expert) && combined[expert] > 0 {
+            slotLastUse[slot] = clock
+        }
+        let unitScale = ghostLFU ? 1.0 : (1.0 / 12.5)
+        for e in 0..<min(expertUseCount.count, numExperts) {
+            expertUseCount[e] = Int((combined[e] * unitScale).rounded())
+        }
+        decodeStepCount = 0
+        return copyCount
+    }
+
+    /// Applies recency- and rank-weighted counts after a short prefill chunk
+    /// (below the staging cutoff), decaying stale prior counts gently on
+    /// prompts of at least 16 tokens so topic switches retain the new prompt's
+    /// experts over older turns.
+    public func boostFromShortPrefill(scores: [Double],
+                                      sumRecency: Double,
+                                      tokenCount: Int) {
+        guard tokenCount >= 8 else { return }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard chunkRetentionStart == nil else { return }
+        if tokenCount >= 16 {
+            for i in expertUseCount.indices { expertUseCount[i] >>= 1 }
+        }
+        let unitScale = ghostLFU ? 1.0 : (1.0 / 12.5)
+        let effectiveTokens = min(Double(tokenCount), 16.0)
+        let weightScale = (effectiveTokens * unitScale) / max(1e-6, sumRecency)
+        for e in 0..<min(expertUseCount.count, scores.count) where scores[e] > 0 {
+            expertUseCount[e] &+= Int((scores[e] * weightScale).rounded())
+        }
+    }
+
     /// Resident experts, most valuable first: the cache's own eviction order
     /// reversed (use count, then recency), so a list truncated to a smaller
     /// cache keeps what this one would have kept.
@@ -1353,7 +1618,13 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             operation.markInFlight()
             do {
                 if let boundedReader {
-                    try boundedReader.fetch(offsets: offsets, into: safeDestinations.values)
+                    if purpose == .prefetch, decouplePrefetch {
+                        try boundedReader.fetchDirect(
+                            offsets: offsets, into: safeDestinations.values)
+                    } else {
+                        try boundedReader.fetch(
+                            offsets: offsets, into: safeDestinations.values)
+                    }
                 } else {
                     for (offset, destination) in zip(offsets, safeDestinations.values) {
                         try readFull(into: destination, fileOffset: offset,

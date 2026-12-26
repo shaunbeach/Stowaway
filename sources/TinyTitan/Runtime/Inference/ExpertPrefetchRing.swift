@@ -63,6 +63,14 @@ final class ExpertPrefetchRing: @unchecked Sendable {
     func begin(model: Model, layer: Int, targetStep: Int = -1,
                experts: [Int], resident: Set<Int>,
                currentLayer: Int, currentStep: Int = -1) throws {
+        try begin(model: model, layer: layer, targetStep: targetStep,
+                  experts: experts, isResident: { resident.contains($0) },
+                  currentLayer: currentLayer, currentStep: currentStep)
+    }
+
+    func begin(model: Model, layer: Int, targetStep: Int = -1,
+               experts: [Int], isResident: (Int) -> Bool,
+               currentLayer: Int, currentStep: Int = -1) throws {
         lock.lock()
         reclaimTerminalSlotsUnlocked(through: currentStep >= 0 ? currentStep : currentLayer)
         begins &+= 1
@@ -79,7 +87,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
         })
         var seen: Set<Int> = []
         let wanted = experts.filter {
-            !resident.contains($0) && !active.contains($0) && seen.insert($0).inserted
+            !isResident($0) && !active.contains($0) && seen.insert($0).inserted
         }
         let free = slots.indices.filter { slots[$0].expert < 0 }
         let count = min(wanted.count, free.count)
@@ -184,6 +192,97 @@ final class ExpertPrefetchRing: @unchecked Sendable {
             }
             return (ready, pending)
         }
+    }
+
+    /// Snapshot of prefetch slots targeting `layer`:
+    /// - `completed`: every finished read for `layer` (including non-top-k
+    ///   prefetches that HotRod may evaluate as paid-for stand-in candidates).
+    /// - `urgentPending`: in-flight reads matching `rank < awaitMinRank`.
+    /// - `deferredPending`: in-flight reads matching `rank >= awaitMinRank`,
+    ///   awaited only if HotRod keeps the expert instead of substituting it.
+    /// - `wrongCount`: slots targeting `layer` whose expert is not in `experts`.
+    struct LayerPrefetchInspection {
+        let completed: [Int: MTLBuffer]
+        let urgentPending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)]
+        let deferredPending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)]
+        let wrongCount: Int
+    }
+
+    func inspectLayer(
+        layer: Int,
+        experts: [Int],
+        awaitMinRank: Int
+    ) -> LayerPrefetchInspection {
+        lock.withLock {
+            var completed: [Int: MTLBuffer] = [:]
+            var urgentPending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)] = []
+            var deferredPending: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)] = []
+            var wrongCount = 0
+            var rankOf: [Int: Int] = [:]
+            for (rank, exp) in experts.enumerated() where rankOf[exp] == nil {
+                rankOf[exp] = rank
+            }
+            for slot in slots where slot.layer == layer && slot.expert >= 0 {
+                if let rank = rankOf[slot.expert] {
+                    if slot.operation?.state == .completed {
+                        matchedCompleted += 1
+                        completed[slot.expert] = slot.buffer
+                    } else if let op = slot.operation {
+                        if rank < awaitMinRank {
+                            matchedInFlight += 1
+                            urgentPending.append((expert: slot.expert, buffer: slot.buffer, op: op))
+                        } else {
+                            deferredPending.append((expert: slot.expert, buffer: slot.buffer, op: op))
+                        }
+                    }
+                } else {
+                    matchedWrong += 1
+                    wrongCount += 1
+                    // Already paid for and landed: expose to HotRod as an
+                    // optional zero-I/O stand-in candidate.
+                    if slot.operation?.state == .completed {
+                        completed[slot.expert] = slot.buffer
+                    }
+                }
+            }
+            return LayerPrefetchInspection(
+                completed: completed,
+                urgentPending: urgentPending,
+                deferredPending: deferredPending,
+                wrongCount: wrongCount)
+        }
+    }
+
+    /// Resolves deferred in-flight prefetches after HotRod has chosen stand-ins:
+    /// experts HotRod kept are awaited directly (eliminating duplicate SSD
+    /// reads), while substituted ones are skipped without waiting.
+    func resolveDeferred(
+        _ deferred: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)],
+        keptExperts: [Int]
+    ) async -> [Int: MTLBuffer] {
+        var resolved: [Int: MTLBuffer] = [:]
+        var awaited = 0
+        var skipped = 0
+        for item in deferred {
+            if keptExperts.contains(item.expert) {
+                awaited += 1
+                do {
+                    try await item.op.completion()
+                    resolved[item.expert] = item.buffer
+                } catch {
+                    // Fall back to demand fetch if the speculative read failed.
+                }
+            } else {
+                skipped += 1
+            }
+        }
+        if awaited > 0 || skipped > 0 {
+            lock.withLock {
+                matchedInFlight += awaited
+                matchedInFlightSkipped += skipped
+            }
+        }
+        return resolved
     }
 
     func readyBuffers(

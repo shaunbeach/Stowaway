@@ -136,7 +136,9 @@ extension Model {
     public func planRoutedExperts(layer: Int,
                                   experts: [Int],
                                   avoidingSlots: Set<Int> = [],
-                                  prefetched: [Int: MTLBuffer] = [:]) throws
+                                  prefetched: [Int: MTLBuffer] = [:],
+                                  accountingExperts: [Int]? = nil,
+                                  isDecodeStep: Bool = false) throws
         -> RoutedExpertFetchPlan? {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
@@ -144,7 +146,35 @@ extension Model {
         let prefetchPointers = prefetched.mapValues { $0.contents() }
         return RoutedExpertFetchPlan(
             layer: layer, cachePlan: try streamer.planExpertsCached(
-                experts: experts, avoidingSlots: validSlots, prefetched: prefetchPointers))
+                experts: experts, avoidingSlots: validSlots, prefetched: prefetchPointers,
+                accountingExperts: accountingExperts, isDecodeStep: isDecodeStep))
+    }
+
+    public func recordRoutedDecodeRouteUsage(layer: Int, experts: [Int]) throws {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        streamer.recordDecodeRouteUsage(experts: experts)
+    }
+
+    @discardableResult
+    public func seedRoutedExpertsFromPrefill(layer: Int,
+                                             scores: [Double],
+                                             sumRecency: Double,
+                                             stagedPointers: [Int: UnsafeMutableRawPointer]) throws -> Int {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        return streamer.seedFromPrefill(
+            scores: scores, sumRecency: sumRecency, stagedPointers: stagedPointers)
+    }
+
+    public func boostRoutedExpertsFromShortPrefill(layer: Int,
+                                                   scores: [Double],
+                                                   sumRecency: Double,
+                                                   tokenCount: Int) throws {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        streamer.boostFromShortPrefill(
+            scores: scores, sumRecency: sumRecency, tokenCount: tokenCount)
     }
 
     public func planRoutedExpertsIfPossible(layer: Int,
@@ -170,7 +200,7 @@ extension Model {
         return expertSlotCounts.min()
     }
 
-    /// One layer's slot count; layers differ under `ExpertSlotLayout.earlyHeavy`.
+    /// One layer's slot count; layers differ under non-uniform `ExpertSlotLayout` profiles.
     public func routedExpertCacheSlotCount(layer: Int) -> Int? {
         guard case .pread = streamingMode, expertSlotCounts.indices.contains(layer) else {
             return nil
@@ -243,6 +273,12 @@ extension Model {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
         return streamer.residentExperts()
+    }
+
+    public func copyRoutedExpertResidentMask(layer: Int, into mask: inout [Bool]) throws {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        streamer.copyResidentMask(into: &mask)
     }
 
     /// The widest layer's expert size: what a buffer serving every layer needs.
