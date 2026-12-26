@@ -92,6 +92,42 @@ void rmsnorm_bf16w(
     }
 }
 
+// Batched 3-vector BF16-weight RMSNorm (Inkling 2 Mini q/k/v inputs): three
+// independent threadgroups of 256 threads in one dispatch, calling the exact
+// same `rms_block_inv` as `rmsnorm_bf16w` so every output bit is identical.
+[[kernel, max_total_threads_per_threadgroup(256)]]
+void rmsnorm_bf16w_3(
+    device const half*   x0      [[buffer(0)]],
+    device const half*   x1      [[buffer(1)]],
+    device const half*   x2      [[buffer(2)]],
+    device const bfloat* w0      [[buffer(3)]],
+    device const bfloat* w1      [[buffer(4)]],
+    device const bfloat* w2      [[buffer(5)]],
+    device       half*   out0    [[buffer(6)]],
+    device       half*   out1    [[buffer(7)]],
+    device       half*   out2    [[buffer(8)]],
+    constant     uint&   D       [[buffer(9)]],
+    constant     float&  eps     [[buffer(10)]],
+    uint  tg_idx           [[threadgroup_position_in_grid]],
+    uint  lid              [[thread_position_in_threadgroup]],
+    uint  lsize            [[threads_per_threadgroup]],
+    uint  simd_lane_id     [[thread_index_in_simdgroup]],
+    uint  simd_group_id    [[simdgroup_index_in_threadgroup]],
+    uint  simdgroups       [[simdgroups_per_threadgroup]]
+) {
+    threadgroup float partial[kRmsMaxSimdGroups];
+    const uint DD = rms_fc_d(D);
+    device const half* x = (tg_idx == 0u) ? x0 : ((tg_idx == 1u) ? x1 : x2);
+    device const bfloat* w = (tg_idx == 0u) ? w0 : ((tg_idx == 1u) ? w1 : w2);
+    device half* out = (tg_idx == 0u) ? out0 : ((tg_idx == 1u) ? out1 : out2);
+    const float inv = rms_block_inv(x, DD, eps, lid, lsize,
+                                    simd_lane_id, simd_group_id, simdgroups,
+                                    partial);
+    for (uint i = lid; i < DD; i += lsize) {
+        out[i] = half(float(x[i]) * inv * float(w[i]));
+    }
+}
+
 // q_norm/k_norm
 // (BF16 weight, shared across heads) and v_norm (no-scale) apply to each
 // attention head independently. These kernels process all heads in one

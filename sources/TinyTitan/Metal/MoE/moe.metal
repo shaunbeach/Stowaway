@@ -151,6 +151,196 @@ kernel void moe_classify_expert_residency(
     miss_count[0] = misses;
 }
 
+struct GPUSelectParams {
+    uint num_experts;
+    uint top_k;
+    uint slot_count;
+    uint min_rank;
+    uint hotrod_enabled;
+    uint sigmoid_bias_mode;    // 0 = off, 1 = rank only, 2 = rank + 4*delta cost
+    uint knapsack_enabled;
+    uint regret_promote;
+    float budget;
+    float cliff_multiplier;
+    float layer_cap_multiplier;
+    float hard_regret_mult;
+    float regret_decay;
+};
+
+/// GPU-side expert slot resolution and HotRod zero-miss cliff stand-in planner.
+///
+/// Mirrors `HotRodPlan.tryClearZeroMissCliff` (exact hit resolution when
+/// `hotrod_enabled == 0`). When every pick resolves to a resident cache slot,
+/// writes the 64-bit slot pointers directly into `routed_arg_out`, updates
+/// `ghost_regret` in place, and sets `io_status_out[0] = 1u` so the chained
+/// phase-1 / phase-2 / tail kernels run with zero CPU round-trip. When any
+/// pick requires SSD I/O or prefetch adoption, leaves `ghost_regret` untouched
+/// and sets `io_status_out[0] = 2u` so the chained kernels skip cleanly and
+/// the CPU runs the authoritative fallback path.
+/// Dispatch: 1 threadgroup of 32 threads (one simdgroup), `num_experts <= 512`.
+kernel void moe_gpu_select_experts(
+    device const uint* topk_indices [[buffer(0)]],
+    device const half* topk_weights [[buffer(1)]],
+    device const float* router_logits [[buffer(2)]],
+    device const float* selection_bias [[buffer(3)]],
+    device const ExpertResidencyGPU* residency [[buffer(4)]],
+    device const ulong* slot_addrs [[buffer(5)]],
+    device float* ghost_regret [[buffer(6)]],
+    device ulong* routed_arg_out [[buffer(7)]],
+    device uint* io_status_out [[buffer(8)]],
+    device uint* selected_out [[buffer(9)]],
+    constant GPUSelectParams& params [[buffer(10)]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint n = params.num_experts;
+    const uint k = params.top_k;
+    if (n == 0u || n > 512u || k == 0u || k > kMaxStreamedExperts) {
+        if (lane == 0u) {
+            selected_out[k] = 0u;
+            io_status_out[0] = 2u;
+        }
+        return;
+    }
+
+    threadgroup uint tg_slot[512];
+    threadgroup float tg_rank[512];
+    threadgroup float tg_cost[512];
+
+    for (uint e = lane; e < n; e += 32u) {
+        const ExpertResidencyGPU entry = residency[e];
+        const bool is_res = (entry.state == 2u)
+            && (entry.slot < params.slot_count)
+            && (slot_addrs[entry.slot] != 0ull);
+        tg_slot[e] = is_res ? entry.slot : 0xffffffffu;
+        const float lg = router_logits[e];
+        const float sb = (params.sigmoid_bias_mode != 0u)
+            ? ((1.0f / (1.0f + exp(-lg))) + selection_bias[e])
+            : lg;
+        tg_rank[e] = sb;
+        tg_cost[e] = (params.sigmoid_bias_mode == 2u) ? sb : lg;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    uint used_mask[16];
+    for (uint w = 0u; w < 16u; ++w) used_mask[w] = 0u;
+
+    uint picks[kMaxStreamedExperts];
+    uint miss_indices[kMaxStreamedExperts];
+    uint miss_count = 0u;
+    bool has_forced_miss = false;
+
+    for (uint i = 0u; i < k; ++i) {
+        const uint exp = min(topk_indices[i], n - 1u);
+        picks[i] = exp;
+        if (tg_slot[exp] != 0xffffffffu) {
+            used_mask[exp >> 5u] |= (1u << (exp & 31u));
+        } else if (params.hotrod_enabled == 0u || i < params.min_rank) {
+            has_forced_miss = true;
+        } else {
+            miss_indices[miss_count++] = i;
+        }
+    }
+
+    if (has_forced_miss) {
+        if (lane == 0u) {
+            selected_out[k] = 0u;
+            io_status_out[0] = 2u;
+        }
+        return;
+    }
+
+    uint sub_orig[kMaxStreamedExperts];
+    float sub_regret[kMaxStreamedExperts];
+    uint sub_count = 0u;
+    bool ok = true;
+
+    if (miss_count > 0u) {
+        const float gap_scale = (params.sigmoid_bias_mode == 2u) ? 4.0f : 1.0f;
+        const float cliff_budget = (params.knapsack_enabled != 0u)
+            ? (params.cliff_multiplier * params.budget)
+            : params.budget;
+        const float layer_cap = (params.knapsack_enabled != 0u)
+            ? (params.layer_cap_multiplier * params.budget)
+            : INFINITY;
+        const float hard_th = (params.regret_promote != 0u)
+            ? (params.hard_regret_mult * params.budget)
+            : INFINITY;
+        float total_regret = 0.0f;
+
+        for (uint m = 0u; m < miss_count; ++m) {
+            const uint i = miss_indices[m];
+            const uint orig = picks[i];
+
+            float my_best = -FLT_MAX;
+            uint my_cand = 0xffffffffu;
+            for (uint e = lane; e < n; e += 32u) {
+                const bool unused = ((used_mask[e >> 5u] >> (e & 31u)) & 1u) == 0u;
+                if (tg_slot[e] != 0xffffffffu && unused) {
+                    const float s = tg_rank[e];
+                    if (s > my_best || (s == my_best && e < my_cand)) {
+                        my_best = s;
+                        my_cand = e;
+                    }
+                }
+            }
+            const float best_s = simd_max(my_best);
+            const uint cand = simd_min((my_best == best_s) ? my_cand : 0xffffffffu);
+            if (cand == 0xffffffffu) {
+                ok = false;
+                break;
+            }
+            const float r = float(topk_weights[i]) * gap_scale * max(0.0f, tg_cost[orig] - tg_cost[cand]);
+            const float pick_limit = (i < 2u) ? min(params.budget, cliff_budget) : cliff_budget;
+            const float raw_prior = (params.regret_promote != 0u) ? ghost_regret[orig] : 0.0f;
+            const float prior = (raw_prior > 0.0f) ? (raw_prior * params.regret_decay) : 0.0f;
+            if (r > pick_limit || (prior + r) >= hard_th || (total_regret + r) > layer_cap) {
+                ok = false;
+                break;
+            }
+            picks[i] = cand;
+            used_mask[cand >> 5u] |= (1u << (cand & 31u));
+            total_regret += r;
+            sub_orig[sub_count] = orig;
+            sub_regret[sub_count] = r;
+            sub_count++;
+        }
+    }
+
+    if (!ok) {
+        if (lane == 0u) {
+            selected_out[k] = 0u;
+            io_status_out[0] = 2u;
+        }
+        return;
+    }
+
+    if (params.hotrod_enabled != 0u && params.regret_promote != 0u) {
+        for (uint e = lane; e < n; e += 32u) {
+            if (tg_slot[e] != 0xffffffffu) {
+                ghost_regret[e] = 0.0f;
+            } else if (ghost_regret[e] > 0.0f) {
+                ghost_regret[e] *= params.regret_decay;
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_device);
+        if (lane == 0u) {
+            for (uint m = 0u; m < sub_count; ++m) {
+                ghost_regret[sub_orig[m]] += sub_regret[m];
+            }
+        }
+    }
+
+    if (lane == 0u) {
+        for (uint i = 0u; i < k; ++i) {
+            const uint exp = picks[i];
+            routed_arg_out[i] = slot_addrs[tg_slot[exp]];
+            selected_out[i] = exp;
+        }
+        selected_out[k] = sub_count;
+        io_status_out[0] = 1u;
+    }
+}
+
 static inline float moe_hidden_activation(float x) {
     if (is_function_constant_defined(FC_MOE_ACT_SILU) && FC_MOE_ACT_SILU) {
         return x / (1.0f + exp(-x));

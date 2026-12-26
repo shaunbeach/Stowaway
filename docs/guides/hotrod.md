@@ -27,10 +27,12 @@ A missing expert may be replaced only when both hold:
 
 1. **Its rank is at least the minimum rank** (`--hotrod-min-rank`, default 1). By
    default, then, the top expert is never replaced, only read.
-2. **The substitution is cheap enough:** routing weight × (missing expert's logit −
-   stand-in's logit) ≤ effective budget (`--hotrod-budget`, scaled slightly by
-   layer expert byte size on mixed-quant builds). The stand-in is the resident
-   or prefetched expert with the highest router logit.
+2. **The substitution is cheap enough:** routing weight × gap ≤ effective budget
+   (`--hotrod-budget`, scaled slightly by layer expert byte size on mixed-quant
+   builds). On softmax routers the gap is `origLogit − standInLogit` and the
+   stand-in is the resident or prefetched expert with the highest logit; on
+   Inkling 2 Mini's sigmoid + selection-bias router both ranking and gap use
+   the router's own key `4 × Δ(sigmoid(logit) + selection_bias)`.
 
 On top of that threshold, HotRod plans each layer as a whole:
 
@@ -57,7 +59,7 @@ scale depends on the model family, so each has its own default:
 |---|---|
 | Qwen4 35B-A3B | 0.03 |
 | Gemma 4 26B-A4B | 0.04 |
-| Inkling 2 Mini | 2 (NVFP4 build), 1 (mixed), 0.25 (all 4-bit) |
+| Inkling 2 Mini | 1.0 (NVFP4 and mixed), 0.25 (all 4-bit) |
 | Every other family | Unbounded: anything past the minimum rank may be replaced |
 
 Set a budget yourself on the families without one. Unbounded is fast but costs

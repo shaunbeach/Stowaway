@@ -145,6 +145,16 @@ extension RealForwardRunner {
             try rms.encodeBF16W(commandBuffer: cb, x: hidden,
                                 weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
                                 out: normed, d: D, eps: eps)
+        } else if HotRodTuning.inklingCtrlBatch, D.isMultiple(of: 64),
+                  let ctrlRms = inklingCtrlRms, Inkling2Controller.fusedDecodeDefault {
+            try encodeInklingCtrlAttnBatched(
+                commandBuffer: cb, layer: L, isFull: isFull,
+                messagesBuf: messagesBuf, inNorm: inNorm,
+                attnRes: attnRes, controller: controller,
+                blocksBuf: blocksBuf, mixOut: mixOut,
+                qIn: qIn, kIn: kIn, vIn: vIn,
+                ctrlRms: ctrlRms, gateOut: gateOut,
+                numBlocks: numBlocks, d: D, eps: eps)
         } else if isFull {
             let qry = try model.attnResAttnQuery(layer: L)
             try attnRes.encode(commandBuffer: cb, cur: hidden, blocks: blocksBuf,
@@ -382,59 +392,72 @@ extension RealForwardRunner {
         try commitInklingStage(&cb, role: "inkling_proj_o", staged: &staged)
 
         let attnSConvW = try model.attnSConv(layer: L)
-        try inklingSConv.encode(commandBuffer: cb, x: oOut,
-                                weight: attnSConvW.buffer, weightOffset: Int(attnSConvW.offset),
-                                state: inklingSConvState, stateOffset: attnStateOffset, channels: D)
-
-        // 5. Attention Exit
-        if L % 6 == 0 {
-            let blockIdx = L / 6
-            blitCopy(commandBuffer: cb, from: hidden, fromOffset: 0,
-                     to: blocksBuf, toOffset: blockIdx * dBytes, byteCount: dBytes)
-            numBlocks = UInt32(blockIdx + 1)
-            blitCopy(commandBuffer: cb, from: oOut, fromOffset: 0,
-                     to: hidden, toOffset: 0, byteCount: dBytes)
+        if HotRodTuning.inklingCtrlBatch, D.isMultiple(of: 64),
+           let ctrlRms = inklingCtrlRms, Inkling2Controller.fusedDecodeDefault {
+            try encodeInklingMlpPrepBatched(
+                commandBuffer: cb, layer: L, messagesBuf: messagesBuf,
+                attnSConvW: attnSConvW, postAttn: postAttn,
+                inklingSConv: inklingSConv, inklingSConvState: inklingSConvState,
+                attnStateOffset: attnStateOffset,
+                attnRes: attnRes, controller: controller,
+                blocksBuf: blocksBuf, mixOut: mixOut,
+                ctrlRms: ctrlRms, gateOut: gateOut,
+                numBlocks: &numBlocks, d: D, eps: eps)
         } else {
-            try elementwise.encodeResidualAdd(commandBuffer: cb, hidden: hidden,
-                                              delta: oOut, count: Int(D))
-        }
+            try inklingSConv.encode(commandBuffer: cb, x: oOut,
+                                    weight: attnSConvW.buffer, weightOffset: Int(attnSConvW.offset),
+                                    state: inklingSConvState, stateOffset: attnStateOffset, channels: D)
 
-        // 6. MLP AttnRes + PostAttn Norm
-        let mlpQry = try model.attnResMlpQuery(layer: L)
-        try attnRes.encode(commandBuffer: cb, cur: hidden, blocks: blocksBuf,
-                           queries: mlpQry.buffer, queriesOffset: Int(mlpQry.offset),
-                           out: mixOut, numBlocks: numBlocks, numQueries: 1, d: D)
-        if let msg = messagesBuf {
-            let downFFN = try model.controllerDown(layer: L, role: "mlp")
-            let gainFFN = try model.controllerGain(layer: L, role: "mlp")
-            let forgetFFN = try model.controllerForget(layer: L, role: "mlp")
-            if Inkling2Controller.fusedDecodeDefault {
-                try controller.encodeFused(commandBuffer: cb, cur: mixOut, curOffset: 0,
-                                           message: msg, messageOffset: 3 * dBytes,
-                                           downWeight: downFFN.buffer, downWeightOffset: Int(downFFN.offset),
-                                           gainWeight: gainFFN.buffer, gainWeightOffset: Int(gainFFN.offset),
-                                           forgetWeight: forgetFFN.buffer, forgetWeightOffset: Int(forgetFFN.offset),
-                                           gateOut: gateOut, d: D)
+            // 5. Attention Exit
+            if L % 6 == 0 {
+                let blockIdx = L / 6
+                blitCopy(commandBuffer: cb, from: hidden, fromOffset: 0,
+                         to: blocksBuf, toOffset: blockIdx * dBytes, byteCount: dBytes)
+                numBlocks = UInt32(blockIdx + 1)
+                blitCopy(commandBuffer: cb, from: oOut, fromOffset: 0,
+                         to: hidden, toOffset: 0, byteCount: dBytes)
             } else {
-                try controller.encodePrep(commandBuffer: cb, cur: mixOut, curOffset: 0,
-                                          message: msg, messageOffset: 3 * dBytes, gateIn: gateIn, d: D)
-                try controller.encodeDown(commandBuffer: cb, downWeight: downFFN.buffer,
-                                          downWeightOffset: Int(downFFN.offset), gateIn: gateIn,
-                                          gateOut: gateOut, d: D)
-                try controller.encodeGain(commandBuffer: cb, gainWeight: gainFFN.buffer,
-                                          gainWeightOffset: Int(gainFFN.offset), gateOut: gateOut,
-                                          gainRaw: gainOut, d: D)
-                try controller.encodeForget(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
-                                            forgetWeightOffset: Int(forgetFFN.offset), gateOut: gateOut,
-                                            forgetRaw: forgetOut, d: D)
-                try controller.encodeBlend(commandBuffer: cb, cur: mixOut, curOffset: 0,
-                                           message: msg, messageOffset: 3 * dBytes,
-                                           gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+                try elementwise.encodeResidualAdd(commandBuffer: cb, hidden: hidden,
+                                                  delta: oOut, count: Int(D))
             }
+
+            // 6. MLP AttnRes + PostAttn Norm
+            let mlpQry = try model.attnResMlpQuery(layer: L)
+            try attnRes.encode(commandBuffer: cb, cur: hidden, blocks: blocksBuf,
+                               queries: mlpQry.buffer, queriesOffset: Int(mlpQry.offset),
+                               out: mixOut, numBlocks: numBlocks, numQueries: 1, d: D)
+            if let msg = messagesBuf {
+                let downFFN = try model.controllerDown(layer: L, role: "mlp")
+                let gainFFN = try model.controllerGain(layer: L, role: "mlp")
+                let forgetFFN = try model.controllerForget(layer: L, role: "mlp")
+                if Inkling2Controller.fusedDecodeDefault {
+                    try controller.encodeFused(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                               message: msg, messageOffset: 3 * dBytes,
+                                               downWeight: downFFN.buffer, downWeightOffset: Int(downFFN.offset),
+                                               gainWeight: gainFFN.buffer, gainWeightOffset: Int(gainFFN.offset),
+                                               forgetWeight: forgetFFN.buffer, forgetWeightOffset: Int(forgetFFN.offset),
+                                               gateOut: gateOut, d: D)
+                } else {
+                    try controller.encodePrep(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                              message: msg, messageOffset: 3 * dBytes, gateIn: gateIn, d: D)
+                    try controller.encodeDown(commandBuffer: cb, downWeight: downFFN.buffer,
+                                              downWeightOffset: Int(downFFN.offset), gateIn: gateIn,
+                                              gateOut: gateOut, d: D)
+                    try controller.encodeGain(commandBuffer: cb, gainWeight: gainFFN.buffer,
+                                              gainWeightOffset: Int(gainFFN.offset), gateOut: gateOut,
+                                              gainRaw: gainOut, d: D)
+                    try controller.encodeForget(commandBuffer: cb, forgetWeight: forgetFFN.buffer,
+                                                forgetWeightOffset: Int(forgetFFN.offset), gateOut: gateOut,
+                                                forgetRaw: forgetOut, d: D)
+                    try controller.encodeBlend(commandBuffer: cb, cur: mixOut, curOffset: 0,
+                                               message: msg, messageOffset: 3 * dBytes,
+                                               gainRaw: gainOut, forgetRaw: forgetOut, d: D)
+                }
+            }
+            try rms.encodeBF16W(commandBuffer: cb, x: mixOut,
+                                weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
+                                out: routedX, d: D, eps: eps)
         }
-        try rms.encodeBF16W(commandBuffer: cb, x: mixOut,
-                            weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
-                            out: routedX, d: D, eps: eps)
         try commitInklingStage(&cb, role: "inkling_sconv_attn_res_ctrl_mlp", staged: &staged)
 
         // 7. Router
@@ -472,6 +495,26 @@ extension RealForwardRunner {
                 logits: moe.predictionLogits)
         }
 
+        // 8. Routed Experts MoE (+ optional GPU fast-path / folded MLP Short Conv)
+        let mlpSConvW = try model.mlpSConv(layer: L)
+        let canUseGPUSelect = HotRodTuning.inklingGPUSelect
+            && moe.slotResidency != nil
+            && !splitKernelTiming
+            && inklingGPUSelectArgBufs.count == 2
+            && inklingGhostRegretBuffer != nil
+            && cfg.numExperts <= 512
+            && cfg.topKExperts <= moe.maxStreamedExperts
+            && !Self.layerTrace
+            && routeTraceFD < 0
+            && prefetchTraceFD < 0
+        let ping = step & 1
+        var fastMoECB: MTLCommandBuffer? = nil
+        if canUseGPUSelect {
+            try encodeInklingGPUSelect(
+                commandBuffer: cb, layer: L, ping: ping,
+                selectionBias: (selectionBias.buffer, Int(selectionBias.offset)))
+        }
+
         // The CPU needs the router's choice before it can plan this layer's
         // experts, and the GPU idles until it does: wake as soon as the
         // buffer signals rather than when the blocking wait returns.
@@ -480,6 +523,12 @@ extension RealForwardRunner {
         let ticket = spinner?.arm(cb)
         cb.commit()
         let committedAt = CACurrentMediaTime()
+        if canUseGPUSelect {
+            fastMoECB = try commitInklingGPUFastMoE(
+                layer: L, ping: ping, d: D,
+                mlpSConvW: mlpSConvW, inklingSConv: inklingSConv,
+                inklingSConvState: inklingSConvState, mlpStateOffset: mlpStateOffset)
+        }
         let tWait0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         if let spinner, let ticket {
             try spinner.wait(for: ticket, of: cb, key: step, committedAt: committedAt)
@@ -523,6 +572,9 @@ extension RealForwardRunner {
 
         // Drain any pending MoE from the previous layer now that this layer's attention is complete
         if let p = pending {
+            if p.cb.status != .completed {
+                try waitForCompletion(p.cb)
+            }
             if p.cb.gpuEndTime > p.cb.gpuStartTime {
                 totalInklingMoEGPUNanos &+= UInt64((p.cb.gpuEndTime - p.cb.gpuStartTime) * 1e9)
             }
@@ -530,7 +582,19 @@ extension RealForwardRunner {
             pending = nil
         }
 
-        // 8. Routed Experts MoE
+        if let fastCB = fastMoECB {
+            let fastStatus = inklingGPUSelectStatusBufs[ping].contents().load(as: UInt32.self)
+            if fastStatus == 1 {
+                try completeInklingGPUFastPath(
+                    layer: L, step: step, position: position, ping: ping,
+                    nextLayer: nextLayer, nextStep: nextStep,
+                    predictedNextLayer: predictedNextLayer,
+                    fastMoECB: fastCB, pending: &pending)
+                return
+            }
+            inklingSpunBuffers.append((role: "moe_fast_skip", cb: fastCB))
+        }
+
         let tMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         try await encodeDecodeRoutedMoE(
             layer: L, position: position,
@@ -546,8 +610,7 @@ extension RealForwardRunner {
             step: step,
             targetStep: nextStep)
 
-        // 9. MLP Short Conv & Add MoE output to hidden (committed asynchronously)
-        let mlpSConvW = try model.mlpSConv(layer: L)
+        // 9. MLP Short Conv & Add MoE output to hidden
         guard let mlpCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
@@ -557,6 +620,324 @@ extension RealForwardRunner {
         try elementwise.encodeResidualAdd(commandBuffer: mlpCB, hidden: self.hidden,
                                           delta: self.h2Buf, count: Int(D))
         mlpCB.commit()
+    }
+
+    /// Batched attention-side AttnRes + 3-role controller + 3-way RMSNorm in
+    /// one compute encoder (zero `blitCopy` encoders, bit-identical).
+    private func encodeInklingCtrlAttnBatched(
+        commandBuffer cb: MTLCommandBuffer,
+        layer L: Int,
+        isFull: Bool,
+        messagesBuf: MTLBuffer?,
+        inNorm: TensorView,
+        attnRes: Inkling2AttnRes,
+        controller: Inkling2Controller,
+        blocksBuf: MTLBuffer,
+        mixOut: MTLBuffer,
+        qIn: MTLBuffer,
+        kIn: MTLBuffer,
+        vIn: MTLBuffer,
+        ctrlRms: MTLBuffer,
+        gateOut: MTLBuffer,
+        numBlocks: UInt32,
+        d: UInt32,
+        eps: Float
+    ) throws {
+        let dBytes = Int(d) * MemoryLayout<Float16>.stride
+        let qry = try model.attnResAttnQuery(layer: L)
+        let kNormW = isFull ? try model.kInputNorm(layer: L) : inNorm
+        let vNormW = isFull ? try model.vInputNorm(layer: L) : inNorm
+        let ctrlWeights: (
+            d0: TensorView, d1: TensorView, d2: TensorView,
+            g0: TensorView, g1: TensorView, g2: TensorView,
+            f0: TensorView, f1: TensorView, f2: TensorView
+        )? = messagesBuf != nil ? (
+            try model.controllerDown(layer: L, role: "attn"),
+            try model.controllerDown(layer: L, role: "k"),
+            try model.controllerDown(layer: L, role: "v"),
+            try model.controllerGain(layer: L, role: "attn"),
+            try model.controllerGain(layer: L, role: "k"),
+            try model.controllerGain(layer: L, role: "v"),
+            try model.controllerForget(layer: L, role: "attn"),
+            try model.controllerForget(layer: L, role: "k"),
+            try model.controllerForget(layer: L, role: "v")
+        ) : nil
+
+        guard let enc = cb.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        attnRes.encodeInto(encoder: enc, cur: hidden, blocks: blocksBuf,
+                           queries: qry.buffer, queriesOffset: Int(qry.offset),
+                           out: mixOut, numBlocks: numBlocks,
+                           numQueries: isFull ? 3 : 1, d: d)
+        if let msg = messagesBuf, let cw = ctrlWeights {
+            controller.encodeBatch3Into(
+                encoder: enc, cur: mixOut, message: msg,
+                down0: cw.d0.buffer, down0Offset: Int(cw.d0.offset),
+                down1: cw.d1.buffer, down1Offset: Int(cw.d1.offset),
+                down2: cw.d2.buffer, down2Offset: Int(cw.d2.offset),
+                gain0: cw.g0.buffer, gain0Offset: Int(cw.g0.offset),
+                gain1: cw.g1.buffer, gain1Offset: Int(cw.g1.offset),
+                gain2: cw.g2.buffer, gain2Offset: Int(cw.g2.offset),
+                forget0: cw.f0.buffer, forget0Offset: Int(cw.f0.offset),
+                forget1: cw.f1.buffer, forget1Offset: Int(cw.f1.offset),
+                forget2: cw.f2.buffer, forget2Offset: Int(cw.f2.offset),
+                rmsScratch: ctrlRms, gateOut: gateOut,
+                out0: qIn, out1: kIn, out2: vIn, d: d, isFull: isFull)
+            rms.encodeBF16W3(encoder: enc,
+                             x0: qIn, x1: kIn, x2: vIn,
+                             w0: inNorm.buffer, w0Offset: Int(inNorm.offset),
+                             w1: kNormW.buffer, w1Offset: Int(kNormW.offset),
+                             w2: vNormW.buffer, w2Offset: Int(vNormW.offset),
+                             out0: qIn, out1: kIn, out2: vIn, d: d, eps: eps)
+        } else if isFull {
+            rms.encodeBF16W3(encoder: enc,
+                             x0: mixOut, x0Offset: 0,
+                             x1: mixOut, x1Offset: dBytes,
+                             x2: mixOut, x2Offset: 2 * dBytes,
+                             w0: inNorm.buffer, w0Offset: Int(inNorm.offset),
+                             w1: kNormW.buffer, w1Offset: Int(kNormW.offset),
+                             w2: vNormW.buffer, w2Offset: Int(vNormW.offset),
+                             out0: qIn, out1: kIn, out2: vIn, d: d, eps: eps)
+        } else {
+            rms.encodeBF16WInto(encoder: enc, x: mixOut,
+                                weight: inNorm.buffer, weightOffset: Int(inNorm.offset),
+                                out: normed, d: d, eps: eps)
+        }
+        enc.endEncoding()
+    }
+
+    /// Single-encoder attention exit (SConv + block save / residual add) +
+    /// MLP AttnRes + fast high-occupancy MLP controller + postAttn RMSNorm.
+    private func encodeInklingMlpPrepBatched(
+        commandBuffer cb: MTLCommandBuffer,
+        layer L: Int,
+        messagesBuf: MTLBuffer?,
+        attnSConvW: TensorView,
+        postAttn: TensorView,
+        inklingSConv: Inkling2SConv,
+        inklingSConvState: MTLBuffer,
+        attnStateOffset: Int,
+        attnRes: Inkling2AttnRes,
+        controller: Inkling2Controller,
+        blocksBuf: MTLBuffer,
+        mixOut: MTLBuffer,
+        ctrlRms: MTLBuffer,
+        gateOut: MTLBuffer,
+        numBlocks: inout UInt32,
+        d: UInt32,
+        eps: Float
+    ) throws {
+        let dBytes = Int(d) * MemoryLayout<Float16>.stride
+        let saveBlock = (L % 6 == 0)
+        let blockIdx = L / 6
+        if saveBlock { numBlocks = UInt32(blockIdx + 1) }
+        let mlpQry = try model.attnResMlpQuery(layer: L)
+        let mlpCtrl: (down: TensorView, gain: TensorView, forget: TensorView)? = messagesBuf != nil ? (
+            try model.controllerDown(layer: L, role: "mlp"),
+            try model.controllerGain(layer: L, role: "mlp"),
+            try model.controllerForget(layer: L, role: "mlp")
+        ) : nil
+
+        guard let enc = cb.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        inklingSConv.encodeAttnExitInto(
+            encoder: enc, x: oOut,
+            weight: attnSConvW.buffer, weightOffset: Int(attnSConvW.offset),
+            state: inklingSConvState, stateOffset: attnStateOffset,
+            hidden: hidden, blockDst: blocksBuf,
+            blockDstOffset: saveBlock ? (blockIdx * dBytes) : 0,
+            channels: d, saveBlock: saveBlock)
+        attnRes.encodeInto(encoder: enc, cur: hidden, blocks: blocksBuf,
+                           queries: mlpQry.buffer, queriesOffset: Int(mlpQry.offset),
+                           out: mixOut, numBlocks: numBlocks, numQueries: 1, d: d)
+        if let msg = messagesBuf, let mc = mlpCtrl {
+            controller.encodeFusedFastInto(
+                encoder: enc, cur: mixOut, message: msg, messageOffset: 3 * dBytes,
+                downWeight: mc.down.buffer, downWeightOffset: Int(mc.down.offset),
+                gainWeight: mc.gain.buffer, gainWeightOffset: Int(mc.gain.offset),
+                forgetWeight: mc.forget.buffer, forgetWeightOffset: Int(mc.forget.offset),
+                rmsScratch: ctrlRms, gateOut: gateOut, d: d)
+        }
+        rms.encodeBF16WInto(encoder: enc, x: mixOut,
+                            weight: postAttn.buffer, weightOffset: Int(postAttn.offset),
+                            out: routedX, d: d, eps: eps)
+        enc.endEncoding()
+    }
+
+    /// Encodes GPU-side expert slot resolution and HotRod zero-miss cliff
+    /// selection into the router command buffer.
+    private func encodeInklingGPUSelect(
+        commandBuffer cb: MTLCommandBuffer,
+        layer L: Int,
+        ping: Int,
+        selectionBias: (buffer: MTLBuffer, offset: Int)
+    ) throws {
+        guard let regretBuf = inklingGhostRegretBuffer else { return }
+        let residency = try model.routedExpertResidency(layer: L)
+        let byteScale = (HotRodTuning.byteScale && L < layerHotRodBudgetScales.count)
+            ? layerHotRodBudgetScales[L] : 1.0
+        let sbMode: UInt32
+        switch HotRodTuning.sigmoidBiasMode(for: cfg.family) {
+        case .off: sbMode = 0
+        case .rank: sbMode = 1
+        case .both: sbMode = 2
+        }
+        let knap = HotRodPlan.KnapsackConfig(
+            knapsackEnabled: HotRodTuning.knapsack,
+            regretPromoteEnabled: HotRodTuning.regretPromote)
+        let params = MoE.GPUSelectParams(
+            numExperts: UInt32(cfg.numExperts),
+            topK: UInt32(cfg.topKExperts),
+            slotCount: UInt32(residency.slotCount),
+            minRank: UInt32(hotrodMinRank),
+            hotrodEnabled: hotrodMode ? 1 : 0,
+            sigmoidBiasMode: sbMode,
+            knapsackEnabled: knap.knapsackEnabled ? 1 : 0,
+            regretPromote: knap.regretPromoteEnabled ? 1 : 0,
+            budget: hotrodBudget * byteScale,
+            cliffMultiplier: knap.cliffMultiplier,
+            layerCapMultiplier: knap.layerCapMultiplier,
+            hardRegretMult: knap.hardRegretMultiplier,
+            regretDecay: 0.985)
+        try moe.encodeGPUSelectExperts(
+            commandBuffer: cb,
+            topKIndices: outIndices,
+            topKWeights: outWeights,
+            routerLogits: moe.routerLogits,
+            selectionBias: selectionBias.buffer,
+            selectionBiasOffset: selectionBias.offset,
+            residencyTable: residency.table,
+            slotAddresses: residency.slotAddresses,
+            ghostRegret: regretBuf,
+            ghostRegretOffset: L * cfg.numExperts * MemoryLayout<Float>.stride,
+            routedArgOut: inklingGPUSelectArgBufs[ping],
+            ioStatusOut: inklingGPUSelectStatusBufs[ping],
+            selectedOut: inklingGPUSelectOutBufs[ping],
+            params: params)
+    }
+
+    /// Commits the gated phase-1 + phase-2 + fused MLP ShortConv/residual tail
+    /// immediately behind the router command buffer so all-hit / all-stand-in
+    /// visits run with zero GPU->CPU->GPU bubble.
+    private func commitInklingGPUFastMoE(
+        layer L: Int,
+        ping: Int,
+        d: UInt32,
+        mlpSConvW: TensorView,
+        inklingSConv: Inkling2SConv,
+        inklingSConvState: MTLBuffer,
+        mlpStateOffset: Int
+    ) throws -> MTLCommandBuffer {
+        guard let fastCB = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        let routedOffsets = try model.routedExpertOffsets(layer: L)
+        let layerNVFP4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
+        let layerGGUF = routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil
+        let statusBuf = inklingGPUSelectStatusBufs[ping]
+        try moe.encodeRoutedGPUFastPath(
+            commandBuffer: fastCB,
+            routedArgBuffer: inklingGPUSelectArgBufs[ping],
+            routedOffsets: routedOffsets,
+            x: routedX,
+            acts: moeActs,
+            routingWeights: outWeights,
+            residual: zeroResidual,
+            y: h2Buf,
+            d: d,
+            f: UInt32(cfg.moeIntermediateSize),
+            topK: UInt32(cfg.topKExperts),
+            ioStatus: statusBuf,
+            nvfp4: layerNVFP4,
+            gguf: layerGGUF)
+        try inklingSConv.encodeStaticAddGated(
+            commandBuffer: fastCB,
+            x: h2Buf,
+            weight: mlpSConvW.buffer, weightOffset: Int(mlpSConvW.offset),
+            state: inklingSConvState, stateOffset: mlpStateOffset,
+            hidden: hidden,
+            ioStatus: statusBuf,
+            channels: d)
+        fastCB.commit()
+        return fastCB
+    }
+
+    /// Lightweight CPU bookkeeping after the GPU fast-path succeeded: updates
+    /// LFU/Ghost-LFU counts, adopts any completed prefetch into unused slots
+    /// for cache warming, records HotRod stats, and starts next-layer prefetch.
+    private func completeInklingGPUFastPath(
+        layer L: Int,
+        step: Int,
+        position: Int,
+        ping: Int,
+        nextLayer: Int?,
+        nextStep: Int?,
+        predictedNextLayer: [Int],
+        fastMoECB: MTLCommandBuffer,
+        pending: inout PendingRoutedCommand?
+    ) throws {
+        let topK = cfg.topKExperts
+        let idxPtr = outIndices.contents().bindMemory(to: UInt32.self, capacity: topK)
+        let outPtr = inklingGPUSelectOutBufs[ping].contents()
+            .bindMemory(to: UInt32.self, capacity: topK + 1)
+        decodeOriginalExpertsScratch.removeAll(keepingCapacity: true)
+        decodeExpertsScratch.removeAll(keepingCapacity: true)
+        for i in 0..<topK {
+            decodeOriginalExpertsScratch.append(min(Int(idxPtr[i]), cfg.numExperts - 1))
+            decodeExpertsScratch.append(min(Int(outPtr[i]), cfg.numExperts - 1))
+        }
+        let originalExperts = decodeOriginalExpertsScratch
+        let selectedExperts = decodeExpertsScratch
+        let subs = Int(outPtr[topK])
+        if subs > 0 {
+            if hotRodSubstitutionsByRank.count < topK {
+                hotRodSubstitutionsByRank += [UInt64](
+                    repeating: 0, count: topK - hotRodSubstitutionsByRank.count)
+            }
+            for i in 0..<topK where originalExperts[i] != selectedExperts[i] {
+                hotRodSubstitutionsByRank[i] &+= 1
+            }
+            totalHotRodSubstitutions &+= UInt64(subs)
+            model.telemetry.layers[L].noteStandIns(subs)
+        }
+        routeUsage.note(layer: L, position: position, experts: originalExperts)
+        if let predictivePrefetch {
+            let inspection = predictivePrefetch.inspectLayer(
+                layer: L, experts: originalExperts, awaitMinRank: 0)
+            let warmMatches = inspection.completed.filter { originalExperts.contains($0.key) }
+            if !warmMatches.isEmpty {
+                let adopted = try model.adoptPrefetchedRoutedExperts(
+                    layer: L, prefetched: warmMatches, avoidingExperts: selectedExperts)
+                predictivePrefetch.consume(layer: L, experts: Set(warmMatches.keys))
+                if adopted > 0 { totalPrefetchAdopted &+= UInt64(adopted) }
+            }
+            if let gate = prefetchGate {
+                gate.recordOutcome(layer: L, adopted: warmMatches.count,
+                                   wrong: inspection.wrongCount)
+            }
+        }
+        try model.recordRoutedDecodeRouteUsage(
+            layer: L, experts: originalExperts,
+            executedExperts: selectedExperts, executedCount: topK)
+        totalExpertIOHostWaitsAvoided &+= 1
+        if let target = nextLayer {
+            try beginPredictivePrefetch(
+                targetLayer: target, targetStep: nextStep ?? target,
+                currentLayer: L, currentStep: step,
+                predicted: predictedNextLayer)
+        }
+        pending = PendingRoutedCommand(
+            cb: fastMoECB,
+            sharedCB: nil,
+            phase1HitCB: nil,
+            expertLease: nil,
+            storageOperation: nil,
+            overlapCompletionClock: nil,
+            expectedOverlapCompletions: 0,
+            kernelRole: "moe_fast_routed",
+            encodeAndCommitNanos: 0)
     }
 
     /// Complete decode pass for Inkling 2 Mini: embedding, prelude, looped core (3 passes), coda, and output AttnRes.

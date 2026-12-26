@@ -289,7 +289,8 @@ public struct Model {
                 modelID: manifest.modelID, family: config.family,
                 weightBits: manifest.quant?.routedExpert.weightBits ?? 4).slotLayout
             let layout: ExpertSlotLayout =
-                PreadExpertStreamer.elasticSlotsEnabled && profileLayout == .qwen4Sensitivity
+                PreadExpertStreamer.elasticSlotsEnabled
+                    && (profileLayout == .qwen4Sensitivity || profileLayout == .inkling2Sensitivity)
                 ? .uniform : profileLayout
             self.expertSlotCounts = try ExpertLayerSlots.fromEnvironment()?.resolved(
                 base: slotCount,

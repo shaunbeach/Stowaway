@@ -76,6 +76,28 @@ import Testing
         #expect(r.substitutions == 1)
     }
 
+    @Test func sigmoidBiasRankOnlyUsesBiasToPickCandidateAndRawLogitToGateBudget() {
+        // Expert 1 (missing): logit = 6.0, bias = 0.0 -> key ≈ 0.9975.
+        // Expert 10 (resident, suppressed hub): logit = 5.0, bias = -0.70 -> key ≈ 0.2933.
+        // Expert 11 (resident, true runner-up): logit = 2.0, bias = +0.05 -> key ≈ 0.9308.
+        // Rank-only picks 11 (highest selection key), then checks raw logit gap 6.0 - 2.0 = 4.0:
+        // rejects at budget 2.0 (avoiding the <= 4 sigmoid ceiling), accepts at budget 4.5.
+        let logits: [Int: Float] = [0: 7.0, 1: 6.0, 10: 5.0, 11: 2.0]
+        let biases: [Int: Float] = [0: 0.0, 1: 0.0, 10: -0.70, 11: 0.05]
+        var mask = [Bool](repeating: false, count: 16)
+        mask[0] = true; mask[10] = true; mask[11] = true
+        let rejected = HotRodPlan.applyStandInsKnapsack(
+            experts: [0, 1], weight: { _ in 1.0 }, logit: { logits[$0] ?? -10 },
+            isAvailable: { mask[$0] }, expertCount: 16, minRank: 1, budget: 2.0,
+            selectionBias: { biases[$0] ?? 0 }, costUsesSelectionBias: false)
+        #expect(rejected.experts == [0, 1] && rejected.substitutions == 0)
+        let accepted = HotRodPlan.applyStandInsKnapsack(
+            experts: [0, 1], weight: { _ in 1.0 }, logit: { logits[$0] ?? -10 },
+            isAvailable: { mask[$0] }, expertCount: 16, minRank: 1, budget: 4.5,
+            selectionBias: { biases[$0] ?? 0 }, costUsesSelectionBias: false)
+        #expect(accepted.experts == [0, 11] && accepted.substitutions == 1)
+    }
+
     @Test func prefetchLayerGateThrottlesBlindLayersAndRecoversOnProbes() {
         let gate = PrefetchLayerGate(numLayers: 4, threshold: 0.20, alpha: 0.25, probeInterval: 4)
         // Drive layer 1's adoption EMA below 0.20 with consecutive misses.

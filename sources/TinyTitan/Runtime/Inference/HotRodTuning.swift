@@ -31,25 +31,57 @@ enum HotRodTuning {
     /// `routedCB.commit()`.
     static let decouplePrefetch: Bool = flag("TINYTITAN_DECOUPLE_PREFETCH", default: true)
 
-    /// Per-layer EMA adoption threshold below which speculative prefetch
-    /// throttles to 1-in-8 probe tokens. `TINYTITAN_PREFETCH_GATE=0` disables.
-    static let prefetchGateThreshold: Float? = {
-        if let raw = env["TINYTITAN_PREFETCH_GATE"], !raw.isEmpty {
-            if raw == "0" { return nil }
-            if raw == "1" { return 0.15 }
-            if let v = Float(raw), v > 0, v < 1 { return v }
-            return 0.15
+    /// Per-layer EMA adoption threshold override from `TINYTITAN_PREFETCH_GATE`.
+    /// When unset, defaults to `0.15` for non-Inkling families and `nil` (off)
+    /// for Inkling 2 Mini, whose 3x looped core benefits from cache-warming
+    /// prefetches across passes.
+    private static let prefetchGateOverride: (set: Bool, value: Float?) = {
+        guard let raw = env["TINYTITAN_PREFETCH_GATE"], !raw.isEmpty else {
+            return (false, nil)
         }
-        return 0.15
+        if raw == "0" { return (true, nil) }
+        if raw == "1" { return (true, 0.15) }
+        if let v = Float(raw), v > 0, v < 1 { return (true, v) }
+        return (true, 0.15)
     }()
+
+    static func prefetchGateThreshold(for family: ModelFamily) -> Float? {
+        if prefetchGateOverride.set { return prefetchGateOverride.value }
+        return family == .inkling2 ? nil : 0.15
+    }
 
     /// Probe layer 0's router from the token embedding inside `embedCB`.
     static let l0Prefetch: Bool = flag("TINYTITAN_L0_PREFETCH", default: true)
 
-    /// Experimental (off by default): use `sigmoid(logit) + selection_bias`
-    /// candidate selection and `4 * Δ(sigmoid + bias)` cost on
-    /// `routerSigmoidBias` families (`TINYTITAN_HOTROD_SIGMOID_BIAS=1`).
-    static let sigmoidBias: Bool = flag("TINYTITAN_HOTROD_SIGMOID_BIAS", default: false)
+    /// How `routerSigmoidBias` families use `sigmoid(logit) + selection_bias`
+    /// in HotRod:
+    /// - `.off`: raw logit ranking and raw logit cost.
+    /// - `.rank`: `sigmoid(logit) + selection_bias` candidate ranking with
+    ///   raw logit cost.
+    /// - `.both`: `sigmoid(logit) + selection_bias` candidate ranking and
+    ///   `4 * Δ(sigmoid + bias)` cost (default for Inkling 2 Mini).
+    enum SigmoidBiasMode: String {
+        case off
+        case rank
+        case both
+    }
+
+    private static let sigmoidBiasOverride: SigmoidBiasMode? = {
+        guard let raw = env["TINYTITAN_HOTROD_SIGMOID_BIAS"], !raw.isEmpty else {
+            return nil
+        }
+        switch raw.lowercased() {
+        case "0", "off", "false": return .off
+        case "rank", "select": return .rank
+        case "1", "both", "cost", "true": return .both
+        default: return .off
+        }
+    }()
+
+    static func sigmoidBiasMode(for family: ModelFamily) -> SigmoidBiasMode {
+        if let override = sigmoidBiasOverride { return override }
+        return family == .inkling2 ? .both : .off
+    }
 
     /// Rescale Gemma 4 stand-in routing weights by
     /// `per_expert_scale[standIn] / per_expert_scale[orig]`.
@@ -69,6 +101,16 @@ enum HotRodTuning {
     /// (clamped `[0.75, 1.35]`) so larger, lower-damage late-layer experts
     /// absorb more substitutions than smaller early-layer experts.
     static let byteScale: Bool = flag("TINYTITAN_HOTROD_BYTE_SCALE", default: true)
+
+    /// GPU-side expert slot resolution and HotRod zero-miss cliff fast-path on
+    /// Inkling 2 Mini, removing the GPU->CPU->GPU router bubble on all-resident
+    /// / all-stand-in visits while falling back cleanly on misses (`=0` opt-out).
+    static let inklingGPUSelect: Bool = flag("TINYTITAN_INKLING_GPU_SELECT", default: true)
+
+    /// Batch Inkling 2 Mini's 3 attention-side controllers and norms into one
+    /// compute encoder with higher-occupancy `down` dispatches and zero
+    /// `blitCopy` encoders (`=0` opt-out; bit-identical).
+    static let inklingCtrlBatch: Bool = flag("TINYTITAN_INKLING_CTRL_BATCH", default: true)
 
     /// Fixed-point rank weights (`sum = 100` for top-8) used by both Ghost-LFU
     /// and prompt-aware prefill seeding.

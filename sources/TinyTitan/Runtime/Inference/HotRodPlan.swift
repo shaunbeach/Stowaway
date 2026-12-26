@@ -24,7 +24,8 @@ enum HotRodPlan {
                               available: Set<Int>,
                               minRank: Int,
                               budget: Float,
-                              selectionBias: ((Int) -> Float)? = nil) -> (experts: [Int], substitutions: Int) {
+                              selectionBias: ((Int) -> Float)? = nil,
+                              costUsesSelectionBias: Bool = true) -> (experts: [Int], substitutions: Int) {
         guard !available.isEmpty else { return (experts, 0) }
         var picks = experts
         var substitutions = 0
@@ -32,29 +33,33 @@ enum HotRodPlan {
         for exp in picks where available.contains(exp) {
             usedResidents.insert(exp)
         }
-        let gapScale: Float = selectionBias != nil ? 4.0 : 1.0
+        let useBiasCost = selectionBias != nil && costUsesSelectionBias
+        let gapScale: Float = useBiasCost ? 4.0 : 1.0
         @inline(__always)
-        func score(_ e: Int) -> Float {
+        func rankScore(_ e: Int) -> Float {
             if let bias = selectionBias {
                 return (1.0 / (1.0 + expf(-logit(e)))) + bias(e)
             }
             return logit(e)
         }
+        @inline(__always)
+        func costScore(_ e: Int) -> Float {
+            useBiasCost ? rankScore(e) : logit(e)
+        }
         for i in picks.indices {
             let exp = picks[i]
             if available.contains(exp) || i < minRank { continue }
-            let origScore = score(exp)
             var bestCandidate: Int? = nil
             var bestScore: Float = -Float.greatestFiniteMagnitude
             for cand in available where !usedResidents.contains(cand) {
-                let candScore = score(cand)
+                let candScore = rankScore(cand)
                 if candScore > bestScore {
                     bestScore = candScore
                     bestCandidate = cand
                 }
             }
             guard let standIn = bestCandidate else { continue }
-            let gap = gapScale * max(0, origScore - bestScore)
+            let gap = gapScale * max(0, costScore(exp) - costScore(standIn))
             if weight(i) * gap <= budget {
                 picks[i] = standIn
                 usedResidents.insert(standIn)
@@ -73,35 +78,40 @@ enum HotRodPlan {
                               expertCount: Int,
                               minRank: Int,
                               budget: Float,
-                              selectionBias: ((Int) -> Float)? = nil) -> (experts: [Int], substitutions: Int) {
+                              selectionBias: ((Int) -> Float)? = nil,
+                              costUsesSelectionBias: Bool = true) -> (experts: [Int], substitutions: Int) {
         guard expertCount > 0 else { return (experts, 0) }
         var picks = experts
         var substitutions = 0
-        let gapScale: Float = selectionBias != nil ? 4.0 : 1.0
+        let useBiasCost = selectionBias != nil && costUsesSelectionBias
+        let gapScale: Float = useBiasCost ? 4.0 : 1.0
         @inline(__always)
-        func score(_ e: Int) -> Float {
+        func rankScore(_ e: Int) -> Float {
             if let bias = selectionBias {
                 return (1.0 / (1.0 + expf(-logit(e)))) + bias(e)
             }
             return logit(e)
         }
+        @inline(__always)
+        func costScore(_ e: Int) -> Float {
+            useBiasCost ? rankScore(e) : logit(e)
+        }
         for i in picks.indices {
             let exp = picks[i]
             if (exp >= 0 && exp < expertCount && isAvailable(exp)) || i < minRank { continue }
-            let origScore = score(exp)
             var bestCandidate = -1
             var bestScore: Float = -Float.greatestFiniteMagnitude
             for cand in 0..<expertCount where isAvailable(cand) {
                 // `picks.count <= 16`: linear scan beats Set hashing & avoids heap alloc.
                 if picks.contains(cand) { continue }
-                let candScore = score(cand)
+                let candScore = rankScore(cand)
                 if candScore > bestScore {
                     bestScore = candScore
                     bestCandidate = cand
                 }
             }
             guard bestCandidate >= 0 else { continue }
-            let gap = gapScale * max(0, origScore - bestScore)
+            let gap = gapScale * max(0, costScore(exp) - costScore(bestCandidate))
             if weight(i) * gap <= budget {
                 picks[i] = bestCandidate
                 substitutions += 1
@@ -168,7 +178,8 @@ enum HotRodPlan {
         missIndices: [Int],
         expertCount: Int,
         isAvailable: (Int) -> Bool,
-        score: (Int) -> Float,
+        rankScore: (Int) -> Float,
+        costScore: (Int) -> Float,
         weight: (Int) -> Float,
         priorRegret: (Int) -> Float,
         gapScale: Float,
@@ -185,10 +196,10 @@ enum HotRodPlan {
             let orig = experts[i]
             guard let cand = bestStandIn(
                 expertCount: expertCount, isAvailable: isAvailable,
-                isUsed: { cliffPicks.contains($0) }, score: score) else {
+                isUsed: { cliffPicks.contains($0) }, score: rankScore) else {
                 return nil
             }
-            let r = weight(i) * gapScale * max(0, score(orig) - cand.score)
+            let r = weight(i) * gapScale * max(0, costScore(orig) - costScore(cand.expert))
             let pickLimit = (i < 2) ? min(budget, cliffBudget) : cliffBudget
             if r > pickLimit || priorRegret(orig) + r >= hardTh || totalRegret + r > layerCap {
                 return nil
@@ -216,19 +227,25 @@ enum HotRodPlan {
         budget: Float,
         ghostRegret: [Float]? = nil,
         config: KnapsackConfig = KnapsackConfig(),
-        selectionBias: ((Int) -> Float)? = nil
+        selectionBias: ((Int) -> Float)? = nil,
+        costUsesSelectionBias: Bool = true
     ) -> DecisionResult {
         guard expertCount > 0 else {
             return DecisionResult(experts: experts, substitutions: 0,
                                   substitutedRegrets: [], keptMissExperts: [])
         }
-        let gapScale: Float = selectionBias != nil ? 4.0 : 1.0
+        let useBiasCost = selectionBias != nil && costUsesSelectionBias
+        let gapScale: Float = useBiasCost ? 4.0 : 1.0
         @inline(__always)
-        func score(_ e: Int) -> Float {
+        func rankScore(_ e: Int) -> Float {
             if let bias = selectionBias {
                 return (1.0 / (1.0 + expf(-logit(e)))) + bias(e)
             }
             return logit(e)
+        }
+        @inline(__always)
+        func costScore(_ e: Int) -> Float {
+            useBiasCost ? rankScore(e) : logit(e)
         }
         @inline(__always)
         func priorRegret(_ e: Int) -> Float {
@@ -259,8 +276,8 @@ enum HotRodPlan {
         if config.knapsackEnabled, !hasForcedMiss,
            let cleared = tryClearZeroMissCliff(
                experts: experts, missIndices: missIndices, expertCount: expertCount,
-               isAvailable: isAvailable, score: score, weight: weight,
-               priorRegret: priorRegret, gapScale: gapScale, budget: budget,
+               isAvailable: isAvailable, rankScore: rankScore, costScore: costScore,
+               weight: weight, priorRegret: priorRegret, gapScale: gapScale, budget: budget,
                cliffBudget: config.cliffMultiplier * budget, hardTh: hardTh, layerCap: layerCap) {
             return cleared
         }
@@ -274,8 +291,8 @@ enum HotRodPlan {
             let orig = experts[i]
             guard let cand = bestStandIn(
                 expertCount: expertCount, isAvailable: isAvailable,
-                isUsed: { picks.contains($0) }, score: score) else { continue }
-            let r = weight(i) * gapScale * max(0, score(orig) - cand.score)
+                isUsed: { picks.contains($0) }, score: rankScore) else { continue }
+            let r = weight(i) * gapScale * max(0, costScore(orig) - costScore(cand.expert))
             if r <= perPickBudget, priorRegret(orig) + r < hardTh, cumRegret + r <= layerCap {
                 picks[i] = cand.expert
                 cumRegret += r

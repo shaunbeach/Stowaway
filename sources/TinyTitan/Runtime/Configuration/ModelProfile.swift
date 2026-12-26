@@ -282,6 +282,8 @@ public struct ModelProfile: Sendable, Equatable {
             profile.slotLayout = .earlyHeavy
         } else if profile.key.modelID == "qwen4-35b-a3b" {
             profile.slotLayout = .qwen4Sensitivity
+        } else if family == .inkling2 {
+            profile.slotLayout = .inkling2Sensitivity
         } else {
             profile.slotLayout = .uniform
         }

@@ -352,9 +352,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingKIn: MTLBuffer?          // [D] FP16
     let inklingVIn: MTLBuffer?          // [D] FP16
     let inklingCtrlGateIn: MTLBuffer?   // [2 * D] FP16
-    let inklingCtrlGateOut: MTLBuffer?  // [64] FP16
+    let inklingCtrlGateOut: MTLBuffer?  // [3 * 64] FP16
+    let inklingCtrlRms: MTLBuffer?      // [6] FP32
     let inklingCtrlGainOut: MTLBuffer?  // [D] FP16
     let inklingCtrlForgetOut: MTLBuffer? // [D] FP16
+    let inklingGPUSelectArgBufs: [MTLBuffer]
+    let inklingGPUSelectStatusBufs: [MTLBuffer]
+    let inklingGPUSelectOutBufs: [MTLBuffer]
+    let inklingGhostRegretBuffer: MTLBuffer?
     let inklingMsgQueries: [MTLBuffer]  // 12 buffers of [4 * D] BF16
     let inklingAttn: Inkling2AttentionDecode?
     let inklingSConv: Inkling2SConv?
@@ -542,9 +547,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// embedding and head over 4-bit experts) takes 1: it drifts 0.026 /
     /// 0.022 from the 8-bit reference (all-4-bit with HotRod off: 0.037 /
     /// 0.033) for 6.4-6.7 tok/s at 3.7k. The NVFP4 build (the checkpoint's
-    /// own experts, 8-bit dense) takes 2: 0.039 / 0.028 for ~11.0 tok/s,
-    /// against the mixed build at 1: 0.031 / 0.024 for ~9.3 (same-top 95.0 /
-    /// 97.8% against 94.1 / 97.8%). A GGUF import takes the 8-bit-attention
+    /// own experts, 8-bit dense) takes 1.0 under the calibrated
+    /// `4 * Δ(sigmoid(logit) + selection_bias)` rule (2026-12-26,
+    /// docs/studies/inkling-2-mini.md: 0.0116 code KLD vs 0.0134 at old raw-logit
+    /// 2.0, -22% added KLD, at 14.84 tok/s on 48 slots with GPU expert selection
+    /// and batched controllers). A GGUF import takes the 8-bit-attention
     /// rule (1). Measured on ISTA-DASLab's GSQ-RCO IQ3_S (2026-11-29, KLD
     /// against llama.cpp on the release's own experts, c2048 x 4, prose /
     /// code, cache at --ram 10): off 0.030 / 0.026, 1 0.033 / 0.029, 2 0.037
@@ -562,7 +569,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                     nvfp4Experts: Bool = false,
                                     hyperConnections: Bool = false) -> Float {
         switch family {
-        case .inkling2: return nvfp4Experts ? 2 : (attentionBits >= 8 ? 1 : 0.25)
+        case .inkling2: return nvfp4Experts ? 1.0 : (attentionBits >= 8 ? 1.0 : 0.25)
         case .qwen38flash where hyperConnections: return 0.03
         case .gemma4: return 0.04
         default: return 1e30
@@ -719,7 +726,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 expertStride: model.routedExpertMaxByteStride,
                 slotCount: ringDepth)
             : nil
-        self.prefetchGate = (rawPrefetchEnabled ? HotRodTuning.prefetchGateThreshold : nil).map {
+        self.prefetchGate = (rawPrefetchEnabled
+            ? HotRodTuning.prefetchGateThreshold(for: runnerConfig.family) : nil).map {
             PrefetchLayerGate(numLayers: runnerConfig.numLayers, threshold: $0)
         }
         // Track A: the ANE prefill sidecar, opt-in. Only the qwen36 target
@@ -859,7 +867,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                  situActivation: situ,
                                  routedWeightBits: model.routedExpertWeightBits,
                                  routerWeightBits: model.effectiveRouterWeightBits,
-                                 eventGatedIO: expertIOSynchronization == .event,
+                                 eventGatedIO: expertIOSynchronization == .event
+                                     || (cfg.family == .inkling2 && HotRodTuning.inklingGPUSelect),
                                  specializedD: UInt32(cfg.hiddenSize),
                                  specializedF: UInt32(cfg.moeIntermediateSize),
                                  specializedNumExperts: UInt32(cfg.numExperts),
@@ -1180,9 +1189,35 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingKIn = try buf(D, label: "inkling.kIn")
             self.inklingVIn = try buf(D, label: "inkling.vIn")
             self.inklingCtrlGateIn = try buf(2 * D, label: "inkling.ctrlGateIn")
-            self.inklingCtrlGateOut = try buf(64, label: "inkling.ctrlGateOut")
+            self.inklingCtrlGateOut = try buf(3 * 64, label: "inkling.ctrlGateOut")
+            self.inklingCtrlRms = try buf(6, MemoryLayout<Float>.stride, label: "inkling.ctrlRms")
             self.inklingCtrlGainOut = try buf(D, label: "inkling.ctrlGainOut")
             self.inklingCtrlForgetOut = try buf(D, label: "inkling.ctrlForgetOut")
+            var gpuArgBufs: [MTLBuffer] = []
+            var gpuStatusBufs: [MTLBuffer] = []
+            var gpuOutBufs: [MTLBuffer] = []
+            for p in 0..<2 {
+                guard let arg = self.moe.makeEmptyRoutedArgumentBuffer(device: ctx.device) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                arg.label = "inkling.gpuSelectArg.\(p)"
+                gpuArgBufs.append(arg)
+                gpuStatusBufs.append(try buf(1, MemoryLayout<UInt32>.stride,
+                                             label: "inkling.gpuSelectStatus.\(p)"))
+                gpuOutBufs.append(try buf(cfg.topKExperts + 1, MemoryLayout<UInt32>.stride,
+                                          label: "inkling.gpuSelectOut.\(p)"))
+            }
+            self.inklingGPUSelectArgBufs = gpuArgBufs
+            self.inklingGPUSelectStatusBufs = gpuStatusBufs
+            self.inklingGPUSelectOutBufs = gpuOutBufs
+            let regretBytes = max(1, cfg.numLayers * cfg.numExperts) * MemoryLayout<Float>.stride
+            guard let regretBuf = ctx.device.makeBuffer(length: regretBytes,
+                                                        options: .storageModeShared) else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            regretBuf.label = "inkling.ghostRegret"
+            memset(regretBuf.contents(), 0, regretBytes)
+            self.inklingGhostRegretBuffer = regretBuf
 
             let qView = try model.loopCrossPassQueries()
             let kvView = try model.loopCrossPassKVQueries()
@@ -1240,8 +1275,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingVIn = nil
             self.inklingCtrlGateIn = nil
             self.inklingCtrlGateOut = nil
+            self.inklingCtrlRms = nil
             self.inklingCtrlGainOut = nil
             self.inklingCtrlForgetOut = nil
+            self.inklingGPUSelectArgBufs = []
+            self.inklingGPUSelectStatusBufs = []
+            self.inklingGPUSelectOutBufs = []
+            self.inklingGhostRegretBuffer = nil
             self.inklingMsgQueries = []
             self.inklingAttn = nil
             self.inklingSConv = nil
@@ -1807,6 +1847,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         rdadviseAdaptivePositionBytes = 0
         for L in hotRodGhostRegret.indices {
             for e in hotRodGhostRegret[L].indices { hotRodGhostRegret[L][e] = 0 }
+        }
+        if let regretBuf = inklingGhostRegretBuffer {
+            memset(regretBuf.contents(), 0, regretBuf.length)
         }
     }
 

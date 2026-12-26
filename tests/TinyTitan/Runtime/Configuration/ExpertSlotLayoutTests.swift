@@ -47,10 +47,13 @@ import Testing
                                           weightBits: 4, environment: [:])
         let qwen4 = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
                                          weightBits: 4, environment: [:])
+        let inkling = ModelProfile.resolve(modelID: "swift-inkling-2-mini", family: .inkling2,
+                                           weightBits: 4, environment: [:])
         let qwen38 = ModelProfile.resolve(modelID: "qwen3.8-flash-next-4bit", family: .qwen38flash,
                                           weightBits: 4, environment: [:])
         #expect(ornith.slotLayout == .earlyHeavy)
         #expect(qwen4.slotLayout == .qwen4Sensitivity)
+        #expect(inkling.slotLayout == .inkling2Sensitivity)
         #expect(qwen38.slotLayout == .uniform)
         let off = ModelProfile.resolve(modelID: "ornith-1.5-35b-a3b-4bit", family: .qwen36,
                                        weightBits: 4,
@@ -60,6 +63,10 @@ import Testing
                                             weightBits: 4,
                                             environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
         #expect(qwen4Off.slotLayout == .uniform)
+        let inklingOff = ModelProfile.resolve(modelID: "swift-inkling-2-mini", family: .inkling2,
+                                              weightBits: 4,
+                                              environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
+        #expect(inklingOff.slotLayout == .uniform)
     }
 
     @Test func qwen4SensitivityMatchesS2BalancedAt96AndRespectsByteBudget() {
@@ -90,5 +97,24 @@ import Testing
         let uniformCounts = ExpertSlotLayout.qwen4Sensitivity.slotCounts(
             base: 96, layers: 40, maxPerLayer: 256)
         #expect(uniformCounts.reduce(0, +) <= 96 * 40)
+    }
+
+    @Test func inkling2SensitivityMatchesI3At48AndRespectsBudget() {
+        let inklingStrides = [Int](repeating: 4_489_216, count: 24)
+        let counts48 = ExpertSlotLayout.inkling2Sensitivity.slotCounts(
+            base: 48, layers: 24, maxPerLayer: 128, slotBytes: inklingStrides)
+        #expect(counts48 == ExpertSlotLayout.inkling2Sensitivity48)
+        #expect(counts48.reduce(0, +) == 48 * 24)
+        // Below 40 slots stays uniform so coda layers are not squeezed.
+        #expect(ExpertSlotLayout.inkling2Sensitivity.slotCounts(
+            base: 32, layers: 24, maxPerLayer: 128, slotBytes: inklingStrides)
+            == [Int](repeating: 32, count: 24))
+        for base in [40, 56, 64, 72, 80] {
+            let counts = ExpertSlotLayout.inkling2Sensitivity.slotCounts(
+                base: base, layers: 24, maxPerLayer: 128, slotBytes: inklingStrides)
+            #expect(counts.count == 24)
+            #expect(counts.allSatisfy { $0 % 8 == 0 && $0 >= 24 && $0 <= 128 })
+            #expect(counts.reduce(0, +) <= base * 24)
+        }
     }
 }

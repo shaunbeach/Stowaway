@@ -2,7 +2,7 @@
 
 Notes on [thinkingmachines/Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini)
 in Stowaway: what runs, how to build it, and what it measures on a 16 GB M4 Air.
-Measurements are from 2026-11-23 to 2026-12-17; each section gives its date.
+Measurements are from 2026-11-23 to 2026-12-26; each section gives its date.
 
 ## Status
 
@@ -16,8 +16,9 @@ Measurements are from 2026-11-23 to 2026-12-17; each section gives its date.
 | Swift Inkling | a fine-tune with the same architecture. It runs with the same settings |
 | Speculative decoding | not used; two drafters were tried ([below](#tried-and-dropped)) |
 
-The recommended build is **NVFP4**: about 11 tok/s with `--hotrod`, averaged over
-a code prompt and a 3.7k-token prompt.
+The recommended build is **NVFP4**: about 14.8 tok/s with `--hotrod` at 48 slots
+(default budget 1.0 under calibrated sigmoid-bias scoring), averaged across
+1.8k-token document and short code prompts.
 
 **Golden targets:** `inkling-nvfp4`, `inkling-mixed` and `inkling-4` (all-4-bit).
 All three look for the folder `inkling-2-mini_4Bit`, so check the target that
@@ -83,20 +84,38 @@ One flip in two HotRod runs is run-to-run variation, not a cost of more slots.
 
 ## HotRod on Inkling
 
-HotRod replaces an uncached expert with the best cached one when
-`routing weight × logit gap ≤ budget`, never at rank 0, in decode only
-([HotRod](../guides/hotrod.md)). With `--hotrod` alone the budget follows the
-build: **2** on the NVFP4 build, 1 on the mixed build, 0.25 on all-4-bit.
-`--hotrod-budget` overrides it.
+HotRod replaces an uncached expert with the best resident stand-in in the same
+layer when `routing weight × gap ≤ budget`, never at rank 0, in decode only
+([HotRod](../guides/hotrod.md)). Because Inkling's sigmoid router uses a large
+learned `mlp.expert_bias` (spanning up to 0.85 in the 3× core and 0.98 in the
+coda), Inkling ranks stand-in candidates and measures the gap using the
+router's own key `4 × Δ(sigmoid(logit) + selection_bias)` (`TINYTITAN_HOTROD_SIGMOID_BIAS=off|rank|both` overrides it). With `--hotrod` alone the budget follows the
+build: **1.0** on the NVFP4 and mixed builds, **0.25** on all-4-bit.
+`--hotrod-budget` overrides it (e.g. `0.8` for tighter quality on agentic runs).
 
-Measured 2026-11-23 on the internal drive: KL from the 8-bit reference (prose /
-code) and decode speed averaged over a code prompt and a 3.7k-token prompt,
-two interleaved rounds:
+**2026-12-26 tuning pass on Swift Inkling 2 Mini NVFP4 (48 slots, internal SSD).**
+Speed is the mean of two interleaved rounds (round 2 reversed, 75 s cool-downs,
+256 tokens across cold/warm 1.8k document and two 69-token code prompts). KLD is
+teacher-forced on `ref-code6-c4096.bin` (4,094 positions, 8-bit K/V, paired
+against the pre-pass `423d5b29` baseline at uniform 48 slots and raw-logit
+budget 2.0):
 
-| Budget | Mixed: speed, KL | **NVFP4: speed, KL** |
+| Setup (48 slots) | Cold / warm / code / code2 (tok/s) | Mean tok/s | Mean KLD (`z` vs base) | Steady KLD (pos 64+) | p99 KLD | Same top | Added KLD vs off | Flips vs off |
+|---|---|---|---|---|---|---|---|---|
+| HotRod off (ref) | — | — | 0.00516 | 0.00501 | 0.1086 | 99.00% | 0 | 0 |
+| Baseline (`423d5b29`, raw-logit 2.0, uniform) | 12.72 / 12.96 / 12.34 / 12.84 | 12.72 | 0.01343 | 0.01336 | 0.2744 | 98.46% | 0.00827 | 54 |
+| Tuned stack + `rank` @ 2.0 | 15.64 / 15.88 / 15.22 / 16.04 | 15.70 (+2.98) | 0.01322 (−0.26) | 0.01307 | 0.2852 | 98.24% | 0.00806 (−2.5%) | 56 |
+| **Tuned stack + `both` @ 1.0 (default)** | **14.85 / 15.16 / 14.03 / 15.32** | **14.84 (+2.12)** | **0.01160 (−2.96)** | **0.01136 (−3.28)** | **0.2289** | **98.58%** | **0.00644 (−22.1%)** | **53** |
+| Tuned stack + `both` @ 0.8 | 14.39 / 14.65 / 14.14 / 14.93 | 14.53 (+1.81) | 0.01109 (−2.72) | 0.01054 (−3.57) | 0.2008 | 98.63% | 0.00593 (−28.2%) | 49 |
+
+Earlier pre-overhaul raw-logit budget sweep (2026-11-23, internal drive; KL from
+the 8-bit reference on 320 prose/code positions, averaged over a code prompt and
+a 3.7k-token prompt, two interleaved rounds):
+
+| Budget (raw logit) | Mixed: speed, KL | NVFP4: speed, KL |
 |---|---|---|
 | 1 | 9.3 tok/s, 0.031 / 0.024 | 9.9 tok/s, 0.029 / 0.020 |
-| **2** (NVFP4 default) | 10.7 tok/s, 0.046 / 0.030 | **11.0 tok/s, 0.039 / 0.028** |
+| 2 (former NVFP4 default) | 10.7 tok/s, 0.046 / 0.030 | 11.0 tok/s, 0.039 / 0.028 |
 | 3 | 11.2 tok/s, 0.063 / 0.044 | 11.5 tok/s, 0.049 / 0.036 |
 
 320 positions and HotRod's run-to-run variation make about ±0.003 KL noise.
@@ -138,6 +157,16 @@ Each row scores the last 1,024 positions (2026-11-28 and 2026-11-30). At 80k tok
 it is no faster (decode 7.72 against 7.55 tok/s). What it buys is memory: the server
 peaked at about 9.3 GB against 10 GB at 80k tokens under `--ram 10`.
 
+**Sensitivity-aware slot layout (`inkling2-sensitivity`, 2026-12-26).** Fitted on
+unbiased HotRod-off traces (`I3` at 48 slots: prelude `[48,48,64,48,56,64]`,
+3× core `[64,48,40,40,48,48,64,48,56,48,56,64]`, coda `[24,24,32,32,40,48]`, exact
+same 1,152-slot / 5.17 GB budget; scales proportionally for bases ≥ 40). Shifting
+slots out of low-miss coda layers into high-rank-0-miss prelude and core layers
+cut cold demand reads 26.6% (4,367 → 3,207 MiB) and code reads 6.9% and lifted
+decode +0.31 tok/s on its own (`TINYTITAN_SLOT_LAYOUT=uniform` disables it). The
+per-layer EMA prefetch gate stays off by default for Inkling because its 3× core
+relies on cache-warming prefetches (`TINYTITAN_PREFETCH_GATE=<threshold>` opts in).
+
 **Residency set** (on; `TINYTITAN_RESIDENCY_SET=0` turns it off). At 64 slots and
 HotRod 1, on against off: 11.05 against 10.78 tok/s after a cold document, 13.31
 against 13.09 after a warm one, 11.00 against 10.61 on code (2026-12-06).
@@ -163,6 +192,9 @@ Output is identical for every item unless noted. The 2026-11-23 figures use a
 | Shared K/V loads in decode attention (2026-12-16, 8-bit K/V only) | table below | `TINYTITAN_INKLING_SHARED_KV=0` |
 | Prefill experts in tiles of 64 rows (2026-12-16) | table below | |
 | Shorter reads of short prompts (2026-11-24) | [below](#short-prompts) | `TINYTITAN_INKLING_CHUNK_RETENTION=0` (the second part) |
+| GPU-side expert selection + zero-bubble fast-path (2026-12-26) | eliminates the 14.39 ms/tok router→MoE bubble (`+2.02 tok/s` alone on 48-slot HotRod; warm GPU occupancy 69.0% → 87.7%) | `TINYTITAN_INKLING_GPU_SELECT=0` |
+| Single-encoder batched 3-role controllers + 3-way RMSNorm (2026-12-26) | `inkling_ctrl_attn` 6.97 → 2.14 ms/tok (−69.3%), `inkling_sconv_attn_res_ctrl_mlp` 4.12 → 1.83 ms/tok (−55.6%); `+0.67 tok/s` alone | `TINYTITAN_INKLING_CTRL_BATCH=0` |
+| Sensitivity-aware `inkling2-sensitivity` (`I3`) slot layout (2026-12-26) | `+0.31 tok/s` alone, −26.6% cold demand reads at the same 48-slot RAM budget | `TINYTITAN_SLOT_LAYOUT=uniform` |
 
 **Shared K/V loads.** Swift Inkling in the server, `--ram-budget 11G
 --hotrod-budget 1`, 256 tokens a reply, means of three interleaved rounds, off / on:
@@ -262,14 +294,19 @@ of a cached conversation ([Images](../guides/images.md)).
 | 2 or 3 reads per layer | 2-20% slower | reads queue and arrive late |
 | Reading two visits ahead | +5% on a short prompt, -2% at 3.7k | |
 | 8-bit K/V in groups of 32 values | 0.044 and 0.036 KLD, no better | |
+| Coarser stage commits (`coarse`/`mid` or `TINYTITAN_INKLING_STAGED_COMMITS=0` with GPU select, 2026-12-26) | 15.81 vs 16.02 tok/s (and regressed without GPU select) | staged commits still keep the GPU fed ahead of misses |
+| Folding `mlpCB`/`msgCB`/`preludeCB`/`passCB` into adjacent CBs (2026-12-26) | 12.64 vs 12.73 tok/s | neutral/slower on the serial queue |
+| Fused INT8 Q+R+Gate and K+V GEMV (2026-12-26) | 12.54 vs 12.73 tok/s | one large dispatch lost overlap vs three smaller launches |
+| EMA prefetch gate (per-layer or per-step) on Inkling (2026-12-26) | code `io_ms` 8.56 vs 7.08 ms with gate off | gating starved 3×-core cache warming |
+| Slower core LFU decay (`d768/visit`) and 3-pass union prefill seeding (2026-12-26) | +5.2% and +2.0% offline misses on unbiased HotRod-off trace | faster `d256` decay adapts quicker to prompt→decode shift |
+| `I2` balanced slot layout (2026-12-26) | 12.75 vs 13.04 tok/s (`I3`) | rank-0-weighted `I3` cut misses and stalls cleanly across all prompts |
+| `L17→L6` prelude loop probe + `L0` embed probe (2026-12-26) | 12.78 vs 12.73 tok/s | within run-to-run noise |
 
 The prefetch stays at one read, one visit ahead.
 
 ## Open
 
 - Layers 20-23 at their native 8-bit (MXFP8). They need twice the expert slot.
-- Expert selection on the GPU, which could remove most of the ~14 ms a token that
-  the GPU waits between a router and its experts.
 - Upstream TinyTitan's remaining small-op fusions: ~1-2 ms of GPU a token each,
   which only shows with HotRod off.
 - `golden-baseline.sh --server inkling-mixed` reports a mismatch that is only

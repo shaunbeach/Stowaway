@@ -80,6 +80,7 @@ final class MoE {
     private let routerSelectKNSimdPSO: MTLComputePipelineState?
     private let routerTopKSimd: Bool
     private let residencyClassifyPSO: MTLComputePipelineState
+    private let gpuSelectExpertsPSO: MTLComputePipelineState
     let routerLogits: MTLBuffer
     /// Raw-logit scratch for probe routers (next-layer prediction, traces), so
     /// they never overwrite the layer's own `routerLogits`.
@@ -215,6 +216,7 @@ final class MoE {
         self.routerSelectSigmoidBiasPSO = try context.pipeline("router_topk_select_sigmoid_bias_simd")
         self.routerSelectKNSimdPSO = try? context.pipeline("router_topk_select_kn_simd")
         self.residencyClassifyPSO = try context.pipeline("moe_classify_expert_residency")
+        self.gpuSelectExpertsPSO = try context.pipeline("moe_gpu_select_experts")
         let phase1Name = routedWeightBits == 4
             ? "moe_phase1_gate_up_act_u16load" : "moe_affine_phase1_gate_up_act"
         let phase1SubsetName = routedWeightBits == 4
@@ -456,6 +458,130 @@ final class MoE {
         encoder.endEncoding()
     }
 
+    struct GPUSelectParams {
+        var numExperts: UInt32
+        var topK: UInt32
+        var slotCount: UInt32
+        var minRank: UInt32
+        var hotrodEnabled: UInt32
+        var sigmoidBiasMode: UInt32
+        var knapsackEnabled: UInt32
+        var regretPromote: UInt32
+        var budget: Float
+        var cliffMultiplier: Float
+        var layerCapMultiplier: Float
+        var hardRegretMult: Float
+        var regretDecay: Float
+    }
+
+    func encodeGPUSelectExperts(
+        commandBuffer: MTLCommandBuffer,
+        topKIndices: MTLBuffer,
+        topKWeights: MTLBuffer,
+        routerLogits: MTLBuffer,
+        selectionBias: MTLBuffer,
+        selectionBiasOffset: Int = 0,
+        residencyTable: MTLBuffer,
+        slotAddresses: MTLBuffer,
+        ghostRegret: MTLBuffer,
+        ghostRegretOffset: Int = 0,
+        routedArgOut: MTLBuffer,
+        ioStatusOut: MTLBuffer,
+        selectedOut: MTLBuffer,
+        params: GPUSelectParams
+    ) throws {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        var p = params
+        encoder.setComputePipelineState(gpuSelectExpertsPSO)
+        encoder.setBuffer(topKIndices, offset: 0, index: 0)
+        encoder.setBuffer(topKWeights, offset: 0, index: 1)
+        encoder.setBuffer(routerLogits, offset: 0, index: 2)
+        encoder.setBuffer(selectionBias, offset: selectionBiasOffset, index: 3)
+        encoder.setBuffer(residencyTable, offset: 0, index: 4)
+        encoder.setBuffer(slotAddresses, offset: 0, index: 5)
+        encoder.setBuffer(ghostRegret, offset: ghostRegretOffset, index: 6)
+        encoder.setBuffer(routedArgOut, offset: 0, index: 7)
+        encoder.setBuffer(ioStatusOut, offset: 0, index: 8)
+        encoder.setBuffer(selectedOut, offset: 0, index: 9)
+        encoder.setBytes(&p, length: MemoryLayout<GPUSelectParams>.stride, index: 10)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: 1, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+        encoder.endEncoding()
+    }
+
+    /// Encodes phase-1 and phase-2 directly from a GPU-populated argument
+    /// buffer (`moe_gpu_select_experts`) when `slotResidency` covers every
+    /// cache slot on `queue` (so no per-slot `useResource` list is needed).
+    func encodeRoutedGPUFastPath(
+        commandBuffer: MTLCommandBuffer,
+        routedArgBuffer: MTLBuffer,
+        routedOffsets: MoEExpertOffsets,
+        x: MTLBuffer,
+        acts: MTLBuffer,
+        routingWeights: MTLBuffer,
+        residual: MTLBuffer,
+        y: MTLBuffer,
+        d: UInt32,
+        f: UInt32,
+        topK: UInt32,
+        ioStatus: MTLBuffer,
+        nvfp4: Bool = false,
+        gguf: GGUFExpertFormats? = nil
+    ) throws {
+        precondition(topK == UInt32(maxStreamedExperts))
+        precondition(slotResidency != nil, "GPU fast-path requires slotResidency on queue")
+        try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
+        if let gguf {
+            try encodeGGUFPhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: [], routedOffsets: routedOffsets,
+                                 x: x, xOffset: 0, acts: acts, actsOffset: 0,
+                                 activeSlots: ggufIdentitySlots, activeCount: topK, d: d, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: 0, format: gguf.gateUp)
+        } else if useWideKernels(d: d, f: f, offsets: routedOffsets), let identitySlots {
+            try encodeWidePhase1(commandBuffer: commandBuffer, routedArgBuffer: routedArgBuffer,
+                                 routedBlobs: [], routedOffsets: routedOffsets,
+                                 x: x, xOffset: 0, acts: acts, actsOffset: 0,
+                                 activeSlots: identitySlots, activeCount: topK, d: d, f: f,
+                                 ioStatus: ioStatus, ioStatusOffset: 0, nvfp4: nvfp4)
+        } else {
+            var dimension = d
+            var intermediate = f
+            var expertCount = topK
+            guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                throw MetalError.commandEncoderFailed
+            }
+            encoder.setComputePipelineState(
+                useRealDecodeConstants(d: d, f: f) ? phase1U16SpecializedPSO : phase1U16PSO)
+            encoder.setBuffer(routedArgBuffer, offset: 0, index: 0)
+            var offsets = routedOffsets
+            encoder.setBytes(&offsets, length: MemoryLayout<MoEExpertOffsets>.stride, index: 1)
+            encoder.setBuffer(x, offset: 0, index: 2)
+            encoder.setBuffer(acts, offset: 0, index: 3)
+            encoder.setBytes(&dimension, length: MemoryLayout<UInt32>.stride, index: 4)
+            encoder.setBytes(&intermediate, length: MemoryLayout<UInt32>.stride, index: 5)
+            encoder.setBytes(&expertCount, length: MemoryLayout<UInt32>.stride, index: 6)
+            encoder.setBuffer(ioStatus, offset: 0, index: 7)
+            encoder.dispatchThreadgroups(
+                MTLSize(width: (Int(topK * f) + 15) / 16, height: 1, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
+            encoder.endEncoding()
+        }
+        try encodeRoutedPhase2Body(commandBuffer: commandBuffer,
+                                   routedArgBuffer: routedArgBuffer,
+                                   routedBlobs: [],
+                                   routedOffsets: routedOffsets,
+                                   acts: acts, actsOffset: 0,
+                                   routingWeights: routingWeights, routingWeightsOffset: 0,
+                                   residual: residual, residualOffset: 0,
+                                   y: y, yOffset: 0,
+                                   d: d, f: f,
+                                   ioStatus: ioStatus, ioStatusOffset: 0,
+                                   nvfp4: nvfp4, gguf: gguf)
+    }
+
     /// An argument buffer with no views encoded yet, for callers that
     /// re-encode per use via `writeRoutedArgumentBuffer`.
     func makeEmptyRoutedArgumentBuffer(device: MTLDevice) -> MTLBuffer? {
@@ -652,6 +778,40 @@ final class MoE {
     ) throws {
         validate(routedBlobs: routedBlobs, topK: topK)
         try requireNVFP4Support(nvfp4, d: d, f: f, offsets: routedOffsets)
+        try encodeRoutedPhase2Body(commandBuffer: commandBuffer,
+                                   routedArgBuffer: routedArgBuffer,
+                                   routedBlobs: routedBlobs,
+                                   routedOffsets: routedOffsets,
+                                   acts: acts, actsOffset: actsOffset,
+                                   routingWeights: routingWeights,
+                                   routingWeightsOffset: routingWeightsOffset,
+                                   residual: residual, residualOffset: residualOffset,
+                                   y: y, yOffset: yOffset,
+                                   d: d, f: f,
+                                   ioStatus: ioStatus, ioStatusOffset: ioStatusOffset,
+                                   nvfp4: nvfp4, gguf: gguf)
+    }
+
+    private func encodeRoutedPhase2Body(
+        commandBuffer: MTLCommandBuffer,
+        routedArgBuffer: MTLBuffer,
+        routedBlobs: [MTLBuffer],
+        routedOffsets: MoEExpertOffsets,
+        acts: MTLBuffer,
+        actsOffset: Int,
+        routingWeights: MTLBuffer,
+        routingWeightsOffset: Int,
+        residual: MTLBuffer,
+        residualOffset: Int,
+        y: MTLBuffer,
+        yOffset: Int,
+        d: UInt32,
+        f: UInt32,
+        ioStatus: MTLBuffer?,
+        ioStatusOffset: Int,
+        nvfp4: Bool,
+        gguf: GGUFExpertFormats?
+    ) throws {
         var dimension = d
         var intermediate = f
         let ggufPhase2 = try gguf.map {

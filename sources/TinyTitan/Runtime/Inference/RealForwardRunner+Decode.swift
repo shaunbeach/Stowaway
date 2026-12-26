@@ -1439,7 +1439,7 @@ extension RealForwardRunner {
 
     /// Launches next-layer speculative prefetch using the dense resident mask
     /// and the optional self-tuning adoption gate.
-    private func beginPredictivePrefetch(
+    func beginPredictivePrefetch(
         targetLayer target: Int,
         targetStep tStep: Int,
         currentLayer L: Int,
@@ -1504,14 +1504,18 @@ extension RealForwardRunner {
         let logits = routerLogitsBuffer.contents()
             .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
         let selectionBiasFn: ((Int) -> Float)?
-        if cfg.routerSigmoidBias, HotRodTuning.sigmoidBias {
+        let costUsesSelectionBias: Bool
+        let sbMode = HotRodTuning.sigmoidBiasMode(for: cfg.family)
+        if cfg.routerSigmoidBias, sbMode != .off {
             let biasView = try model.routerExpertBias(layer: layer)
             let biasPtr = biasView.buffer.contents()
                 .advanced(by: Int(biasView.offset))
                 .assumingMemoryBound(to: Float.self)
             selectionBiasFn = { biasPtr[$0] }
+            costUsesSelectionBias = sbMode == .both
         } else {
             selectionBiasFn = nil
+            costUsesSelectionBias = false
         }
         let useKnapsackDecision = HotRodTuning.knapsack || HotRodTuning.regretPromote
             || HotRodTuning.byteScale
@@ -1520,7 +1524,25 @@ extension RealForwardRunner {
                 ? layerHotRodBudgetScales[layer] : 1.0
             let effectiveBudget = hotrodBudget * byteScale
             var layerRegret: [Float]? = nil
-            if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
+            let sharedRegretBase: UnsafeMutablePointer<Float>?
+            if HotRodTuning.regretPromote, let buf = inklingGhostRegretBuffer,
+               cfg.family == .inkling2, HotRodTuning.inklingGPUSelect,
+               layer < cfg.numLayers {
+                let ptr = buf.contents().bindMemory(
+                    to: Float.self, capacity: cfg.numLayers * cfg.numExperts)
+                    .advanced(by: layer * cfg.numExperts)
+                var snapshot = [Float](repeating: 0, count: cfg.numExperts)
+                for e in 0..<cfg.numExperts {
+                    if availableMask[e] {
+                        ptr[e] = 0
+                    } else if ptr[e] > 0 {
+                        ptr[e] *= 0.985
+                    }
+                    snapshot[e] = ptr[e]
+                }
+                layerRegret = snapshot
+                sharedRegretBase = ptr
+            } else if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
                 // Decay accumulated regret (`*= 0.985`) and clear any expert now available.
                 for e in hotRodGhostRegret[layer].indices {
                     if availableMask[e] {
@@ -1530,6 +1552,9 @@ extension RealForwardRunner {
                     }
                 }
                 layerRegret = hotRodGhostRegret[layer]
+                sharedRegretBase = nil
+            } else {
+                sharedRegretBase = nil
             }
             let knapConfig = HotRodPlan.KnapsackConfig(
                 knapsackEnabled: HotRodTuning.knapsack,
@@ -1541,8 +1566,18 @@ extension RealForwardRunner {
                 minRank: hotrodMinRank, budget: effectiveBudget,
                 ghostRegret: layerRegret,
                 config: knapConfig,
-                selectionBias: selectionBiasFn)
-            if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
+                selectionBias: selectionBiasFn,
+                costUsesSelectionBias: costUsesSelectionBias)
+            if HotRodTuning.regretPromote, let ptr = sharedRegretBase {
+                for item in decision.substitutedRegrets
+                    where item.origExpert >= 0 && item.origExpert < cfg.numExperts {
+                    ptr[item.origExpert] += item.regret
+                }
+                for kept in decision.keptMissExperts
+                    where kept >= 0 && kept < cfg.numExperts {
+                    ptr[kept] = 0
+                }
+            } else if HotRodTuning.regretPromote, layer < hotRodGhostRegret.count {
                 for item in decision.substitutedRegrets
                     where item.origExpert >= 0 && item.origExpert < hotRodGhostRegret[layer].count {
                     hotRodGhostRegret[layer][item.origExpert] += item.regret
@@ -1559,7 +1594,8 @@ extension RealForwardRunner {
             isAvailable: { e in availableMask[e] },
             expertCount: cfg.numExperts,
             minRank: hotrodMinRank, budget: hotrodBudget,
-            selectionBias: selectionBiasFn)
+            selectionBias: selectionBiasFn,
+            costUsesSelectionBias: costUsesSelectionBias)
     }
 
     /// Replaces non-resident expert picks with the closest resident stand-in

@@ -305,6 +305,190 @@ kernel void inkling2_controller_gain_forget_blend(
     }
 }
 
+// Precompute RMS factors for 3 attention-side controllers (sliding: 4 TGs for
+// cur[0] + msg[0..2]; full: 6 TGs for cur[0..2] + msg[0..2]) or 1 MLP
+// controller (2 TGs for cur[0] + msg[0]). Exact 256-thread reduction of
+// `inkling2_controller_prep`.
+kernel void inkling2_controller_rms_prep(
+    device const half* cur     [[buffer(0)]],
+    device const half* message [[buffer(1)]],
+    device float*      r_out   [[buffer(2)]],
+    constant uint&     D       [[buffer(3)]],
+    constant uint&     mode    [[buffer(4)]], // 0 = 1-role, 1 = 3-role sliding, 2 = 3-role full
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint lid    [[thread_position_in_threadgroup]],
+    uint sg     [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    threadgroup float tg_scratch[8];
+    device const half* src;
+    uint out_slot;
+    if (mode == 0u) {
+        src = (tg_idx == 0u) ? cur : message;
+        out_slot = tg_idx;
+    } else if (mode == 1u) {
+        if (tg_idx == 0u) {
+            src = cur;
+            out_slot = 0u;
+        } else {
+            src = message + (tg_idx - 1u) * D;
+            out_slot = 2u + tg_idx; // slots 3, 4, 5
+        }
+    } else {
+        if (tg_idx < 3u) {
+            src = cur + tg_idx * D;
+            out_slot = tg_idx;
+        } else {
+            src = message + (tg_idx - 3u) * D;
+            out_slot = tg_idx;
+        }
+    }
+    float sum = 0.0f;
+    for (uint i = lid; i < D; i += 256u) {
+        float v = float(src[i]);
+        sum = fma(v, v, sum);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0u) tg_scratch[sg] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (lid == 0u) {
+        float total = 0.0f;
+        for (uint s = 0u; s < 8u; ++s) total += tg_scratch[s];
+        r_out[out_slot] = rsqrt(total / float(D) + 1e-6f);
+    }
+}
+
+// High-occupancy batched 3-role controller down projection: 2 rows per TG
+// (64 threads/TG), 96 TGs total across roles (0=attn, 1=k, 2=v). Bit-identical
+// to three `inkling2_controller_down_fused` dispatches when D % 64 == 0.
+kernel void inkling2_controller_down_batch3(
+    device const half*   cur      [[buffer(0)]],
+    device const half*   message  [[buffer(1)]],
+    device const bfloat* down0    [[buffer(2)]],
+    device const bfloat* down1    [[buffer(3)]],
+    device const bfloat* down2    [[buffer(4)]],
+    device const float*  r_vals   [[buffer(5)]],
+    device half*         gate_all [[buffer(6)]],
+    constant uint&       D        [[buffer(7)]],
+    constant uint&       is_full  [[buffer(8)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg     [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    const uint role = tg_idx / 32u;
+    const uint row = (tg_idx % 32u) * 2u + sg;
+    if (role >= 3u || row >= 64u) return;
+    device const bfloat* down_w = (role == 0u) ? down0 : ((role == 1u) ? down1 : down2);
+    device const half* cur_ptr = (is_full != 0u) ? (cur + role * D) : cur;
+    device const half* msg_ptr = message + role * D;
+    const float r_cur = r_vals[(is_full != 0u) ? role : 0u];
+    const float r_msg = r_vals[3u + role];
+
+    device const bfloat* rw_cur = down_w + row * (2u * D);
+    device const bfloat* rw_msg = rw_cur + D;
+    float acc = 0.0f;
+    for (uint base = 0u; base < D; base += 64u) {
+        const uint first = base + lane * 2u;
+        const half2 c2 = *((device const half2*)(cur_ptr + first));
+        acc = fma(float(rw_cur[first]), float(half(float(c2.x) * r_cur)), acc);
+        acc = fma(float(rw_cur[first + 1u]), float(half(float(c2.y) * r_cur)), acc);
+    }
+    for (uint base = 0u; base < D; base += 64u) {
+        const uint first = base + lane * 2u;
+        const half2 m2 = *((device const half2*)(msg_ptr + first));
+        acc = fma(float(rw_msg[first]), float(half(float(m2.x) * r_msg)), acc);
+        acc = fma(float(rw_msg[first + 1u]), float(half(float(m2.y) * r_msg)), acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0u) gate_all[role * 64u + row] = half(acc);
+}
+
+// High-occupancy single-role controller down projection (32 TGs of 64 threads).
+kernel void inkling2_controller_down_fast(
+    device const half*   cur      [[buffer(0)]],
+    device const half*   message  [[buffer(1)]],
+    device const bfloat* down_w   [[buffer(2)]],
+    device const float*  r_vals   [[buffer(3)]],
+    device half*         gate_out [[buffer(4)]],
+    constant uint&       D        [[buffer(5)]],
+    uint tg_idx [[threadgroup_position_in_grid]],
+    uint sg     [[simdgroup_index_in_threadgroup]],
+    uint lane   [[thread_index_in_simdgroup]]
+) {
+    const uint row = tg_idx * 2u + sg;
+    if (row >= 64u) return;
+    const float r_cur = r_vals[0];
+    const float r_msg = r_vals[1];
+    device const bfloat* rw_cur = down_w + row * (2u * D);
+    device const bfloat* rw_msg = rw_cur + D;
+    float acc = 0.0f;
+    for (uint base = 0u; base < D; base += 64u) {
+        const uint first = base + lane * 2u;
+        const half2 c2 = *((device const half2*)(cur + first));
+        acc = fma(float(rw_cur[first]), float(half(float(c2.x) * r_cur)), acc);
+        acc = fma(float(rw_cur[first + 1u]), float(half(float(c2.y) * r_cur)), acc);
+    }
+    for (uint base = 0u; base < D; base += 64u) {
+        const uint first = base + lane * 2u;
+        const half2 m2 = *((device const half2*)(message + first));
+        acc = fma(float(rw_msg[first]), float(half(float(m2.x) * r_msg)), acc);
+        acc = fma(float(rw_msg[first + 1u]), float(half(float(m2.y) * r_msg)), acc);
+    }
+    acc = simd_sum(acc);
+    if (lane == 0u) gate_out[row] = half(acc);
+}
+
+// Batched 3-role gain + forget + blend writing directly into qIn / kIn / vIn
+// (zero blitCopy on sliding layers, bit-identical to three
+// `inkling2_controller_gain_forget_blend` calls).
+kernel void inkling2_controller_gfb_batch3(
+    device const half*   cur      [[buffer(0)]],
+    device const half*   message  [[buffer(1)]],
+    device const bfloat* gain0    [[buffer(2)]],
+    device const bfloat* gain1    [[buffer(3)]],
+    device const bfloat* gain2    [[buffer(4)]],
+    device const bfloat* forget0  [[buffer(5)]],
+    device const bfloat* forget1  [[buffer(6)]],
+    device const bfloat* forget2  [[buffer(7)]],
+    device const half*   gate_all [[buffer(8)]],
+    device half*         out0     [[buffer(9)]],
+    device half*         out1     [[buffer(10)]],
+    device half*         out2     [[buffer(11)]],
+    constant uint&       D        [[buffer(12)]],
+    constant uint&       is_full  [[buffer(13)]],
+    uint2 tg_pos [[threadgroup_position_in_grid]],
+    uint sg      [[simdgroup_index_in_threadgroup]],
+    uint lane    [[thread_index_in_simdgroup]]
+) {
+    const uint row = tg_pos.x * 8u + sg;
+    const uint role = tg_pos.y;
+    if (row >= D || role >= 3u) return;
+    device const bfloat* gain_w = (role == 0u) ? gain0 : ((role == 1u) ? gain1 : gain2);
+    device const bfloat* forget_w = (role == 0u) ? forget0 : ((role == 1u) ? forget1 : forget2);
+    device const half* gate = gate_all + role * 64u;
+    device const half* cur_ptr = (is_full != 0u) ? (cur + role * D) : cur;
+    device const half* msg_ptr = message + role * D;
+    device half* out_ptr = (role == 0u) ? out0 : ((role == 1u) ? out1 : out2);
+    const uint first = lane * 2u;
+    device const bfloat* gw = gain_w + row * 64u;
+    device const bfloat* fw = forget_w + row * 64u;
+    float g = 0.0f;
+    g = fma(float(gw[first]), float(gate[first]), g);
+    g = fma(float(gw[first + 1u]), float(gate[first + 1u]), g);
+    float f = 0.0f;
+    f = fma(float(fw[first]), float(gate[first]), f);
+    f = fma(float(fw[first + 1u]), float(gate[first + 1u]), f);
+    g = simd_sum(g);
+    f = simd_sum(f);
+    if (lane == 0u) {
+        const float gt = tanh(float(half(g)));
+        const float ft = tanh(float(half(f)));
+        const float c = float(cur_ptr[row]);
+        const float m = float(msg_ptr[row]);
+        out_ptr[row] = half(fma(1.0f - ft, c, gt * m));
+    }
+}
+
 // Controller blend: cur = (1 - tanh(forget_raw)) * cur + tanh(gain_raw) * message
 kernel void inkling2_controller_blend(
     device half*         cur        [[buffer(0)]],
@@ -342,6 +526,70 @@ kernel void inkling2_sconv_static(
     state[2 * C + c] = x_val;
     constexpr float inv_sqrt_5 = 0.44721359549995793928f;
     x[c] = half((x_val + acc) * inv_sqrt_5);
+}
+
+// Fused gated 1D static ShortConv + residual add into `hidden`. Skips state
+// update and residual add when `io_status[0] == 2u` (GPU fast-path fallback).
+// Bit-identical to `inkling2_sconv_static` followed by `residual_add_fp16`.
+kernel void inkling2_sconv_static_add_gated(
+    device const half*   x         [[buffer(0)]], // [C] (h2Buf)
+    device const bfloat* w         [[buffer(1)]], // [C, 4]
+    device float*        state     [[buffer(2)]], // inout: [3, C]
+    device half*         hidden    [[buffer(3)]], // inout: [C]
+    device const uint*   io_status [[buffer(4)]], // [1]: skip when == 2u
+    constant uint&       C         [[buffer(5)]],
+    uint c [[thread_position_in_grid]]
+) {
+    if (io_status[0] == 2u || c >= C) return;
+    float x_val = float(x[c]);
+    float h0 = state[0 * C + c];
+    float h1 = state[1 * C + c];
+    float h2 = state[2 * C + c];
+    device const bfloat* wc = w + c * 4u;
+    float acc = float(wc[0]) * h0 + float(wc[1]) * h1 + float(wc[2]) * h2 + float(wc[3]) * x_val;
+    state[0 * C + c] = h1;
+    state[1 * C + c] = h2;
+    state[2 * C + c] = x_val;
+    constexpr float inv_sqrt_5 = 0.44721359549995793928f;
+    // Preserve the exact fp16 rounding boundary between sconv_static and
+    // residual_add_fp16 so fast-math cannot contract `* inv_sqrt_5` + `+ hidden`.
+    thread volatile half rounded = half((x_val + acc) * inv_sqrt_5);
+    hidden[c] = half(float(hidden[c]) + float(half(rounded)));
+}
+
+// Fused attention-exit static ShortConv + either residual add (`save_block == 0`)
+// or block save + hidden replace (`save_block != 0`, for `L % 6 == 0`).
+// Bit-identical to `inkling2_sconv_static` + residualAdd / two blitCopy calls,
+// allowing the whole MLP-prep stage to stay inside one compute encoder.
+kernel void inkling2_sconv_attn_exit(
+    device const half*   x          [[buffer(0)]], // [C] (oOut)
+    device const bfloat* w          [[buffer(1)]], // [C, 4]
+    device float*        state      [[buffer(2)]], // inout: [3, C]
+    device half*         hidden     [[buffer(3)]], // inout: [C]
+    device half*         block_dst  [[buffer(4)]], // [C] (blocksBuf + blockIdx * D)
+    constant uint&       C          [[buffer(5)]],
+    constant uint&       save_block [[buffer(6)]],
+    uint c [[thread_position_in_grid]]
+) {
+    if (c >= C) return;
+    float x_val = float(x[c]);
+    float h0 = state[0 * C + c];
+    float h1 = state[1 * C + c];
+    float h2 = state[2 * C + c];
+    device const bfloat* wc = w + c * 4u;
+    float acc = float(wc[0]) * h0 + float(wc[1]) * h1 + float(wc[2]) * h2 + float(wc[3]) * x_val;
+    state[0 * C + c] = h1;
+    state[1 * C + c] = h2;
+    state[2 * C + c] = x_val;
+    constexpr float inv_sqrt_5 = 0.44721359549995793928f;
+    thread volatile half rounded = half((x_val + acc) * inv_sqrt_5);
+    half conv_out = half(rounded);
+    if (save_block != 0u) {
+        block_dst[c] = hidden[c];
+        hidden[c] = conv_out;
+    } else {
+        hidden[c] = half(float(hidden[c]) + float(conv_out));
+    }
 }
 
 // 1D Causal Short Convolution step with dynamic projected taps and residual (1/3 scaling)

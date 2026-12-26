@@ -27,6 +27,12 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
     /// layers into narrower, high-damage early/mid layers (L0, L2, L14, L18)
     /// while staying within the uniform base's total memory budget.
     case qwen4Sensitivity = "qwen4-sensitivity"
+    /// Sensitivity- and rank-0-miss-weighted 24-layer profile (`I3`) fitted to
+    /// Inkling 2 Mini on unbiased HotRod-off traces at 48-slot budgets: moves
+    /// slots out of low-miss coda layers (L18-22) into high-rank-0-miss
+    /// prelude and 3x-core layers (L2, L5, L6, L12, L17) at the same total
+    /// cache memory budget.
+    case inkling2Sensitivity = "inkling2-sensitivity"
 
     /// Below this base the middle layers would drop too far for prefill's
     /// tiles and a top-k plan, so small budgets stay uniform.
@@ -34,6 +40,9 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
     /// Below this base (e.g. 64-slot runs) Qwen4 stays uniform so narrow
     /// layers do not squeeze below their working set.
     static let minimumBaseForQwen4Sensitivity = 80
+    /// Below this base Inkling stays uniform so coda layers do not squeeze
+    /// below 24 slots.
+    static let minimumBaseForInkling2Sensitivity = 40
     static let granularity = 8
 
     /// Measured 40-layer `S2-balanced` slot counts for Qwen4 35B-A3B UD-Q4_K_M
@@ -44,6 +53,16 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
          72,  96, 104, 120, 152,  80,  88, 112, 144,  64,
          64, 104, 120, 112,  64,  72, 112,  72,  88,  80,
          96,  72,  80,  88,  88,  96,  88,  88,  96, 104,
+    ]
+
+    /// Measured 24-layer `I3` slot counts for Inkling 2 Mini at a 48-slot base
+    /// (exact 1,152 slots = 24 * 48): prelude [48..64], 3x core [40..64], coda
+    /// [24..48].
+    static let inkling2Sensitivity48: [Int] = [
+        48, 48, 64, 48, 56, 64,
+        64, 48, 40, 40, 48, 48,
+        64, 48, 56, 48, 56, 64,
+        24, 24, 32, 32, 40, 48,
     ]
 
     /// TINYTITAN_SLOT_LAYOUT=uniform turns the layout off for an A/B.
@@ -71,9 +90,17 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
             return Self.earlyHeavyCounts(base: base, layers: layers,
                                          maxPerLayer: maxPerLayer, uniform: uniform)
         case .qwen4Sensitivity:
-            return Self.qwen4SensitivityCounts(base: base, layers: layers,
-                                               maxPerLayer: maxPerLayer,
-                                               slotBytes: slotBytes, uniform: uniform)
+            return Self.sensitivityCounts(
+                reference: Self.qwen4Sensitivity96, referenceBase: 96,
+                minBase: Self.minimumBaseForQwen4Sensitivity, floorCap: 48,
+                base: base, layers: layers, maxPerLayer: maxPerLayer,
+                slotBytes: slotBytes, uniform: uniform)
+        case .inkling2Sensitivity:
+            return Self.sensitivityCounts(
+                reference: Self.inkling2Sensitivity48, referenceBase: 48,
+                minBase: Self.minimumBaseForInkling2Sensitivity, floorCap: 24,
+                base: base, layers: layers, maxPerLayer: maxPerLayer,
+                slotBytes: slotBytes, uniform: uniform)
         }
     }
 
@@ -109,15 +136,17 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         return counts
     }
 
-    private static func qwen4SensitivityCounts(base: Int, layers: Int, maxPerLayer: Int,
-                                               slotBytes: [Int]?, uniform: [Int]) -> [Int] {
-        guard layers == Self.qwen4Sensitivity96.count,
-              base >= Self.minimumBaseForQwen4Sensitivity,
+    private static func sensitivityCounts(reference: [Int], referenceBase: Int,
+                                          minBase: Int, floorCap: Int,
+                                          base: Int, layers: Int, maxPerLayer: Int,
+                                          slotBytes: [Int]?, uniform: [Int]) -> [Int] {
+        guard layers == reference.count,
+              base >= minBase,
               base < maxPerLayer else {
             return uniform
         }
         let step = Self.granularity
-        let floorSlots = min(48, base / step * step)
+        let floorSlots = min(floorCap, base / step * step)
         let weights: [Int] = if let sb = slotBytes, sb.count == layers, sb.allSatisfy({ $0 > 0 }) {
             sb
         } else {
@@ -125,11 +154,11 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         }
         let byteBudget = base * weights.reduce(0, +)
         var counts: [Int]
-        if base == 96 {
-            counts = Self.qwen4Sensitivity96.map { min($0, maxPerLayer) }
+        if base == referenceBase {
+            counts = reference.map { min($0, maxPerLayer) }
         } else {
-            let scale = Double(base) / 96.0
-            counts = Self.qwen4Sensitivity96.map { raw in
+            let scale = Double(base) / Double(referenceBase)
+            counts = reference.map { raw in
                 let rounded = Int((Double(raw) * scale / Double(step)).rounded()) * step
                 return min(max(rounded, floorSlots), maxPerLayer)
             }
@@ -147,8 +176,8 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
             counts[victim] -= step
             usedBytes -= step * weights[victim]
         }
-        if base != 96 {
-            let priority = (0..<layers).sorted { Self.qwen4Sensitivity96[$0] > Self.qwen4Sensitivity96[$1] }
+        if base != referenceBase {
+            let priority = (0..<layers).sorted { reference[$0] > reference[$1] }
             var progressed = true
             while progressed {
                 progressed = false

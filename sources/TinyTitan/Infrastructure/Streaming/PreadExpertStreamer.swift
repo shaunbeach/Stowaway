@@ -202,6 +202,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     private let slotMemory: [SlotMemory]
     private let slotBufferOffsets: [UInt64]
     private let residencyTable: MTLBuffer
+    private let slotAddressTable: MTLBuffer
     /// Elastic slots: which slots are retired (hold no memory, never
     /// assigned), and how many. Guarded by `cacheLock`.
     private var slotRetired: [Bool]
@@ -354,6 +355,19 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 throw error
             }
             bufferOffsets.append(0)
+        }
+        guard let slotAddressTable = device.makeBuffer(
+            length: max(1, slotCount) * MemoryLayout<UInt64>.stride,
+            options: .storageModeShared)
+        else {
+            unwind()
+            throw StreamerError.bufferWrapFailed
+        }
+        self.slotAddressTable = slotAddressTable
+        let slotAddrs = slotAddressTable.contents()
+            .bindMemory(to: UInt64.self, capacity: max(1, slotCount))
+        for s in 0..<slotCount {
+            slotAddrs[s] = memory[s].buffer.map { $0.gpuAddress &+ bufferOffsets[s] } ?? 0
         }
         // Fail closed when bounded I/O was requested. Falling through to an
         // ordinary descriptor would silently create an unbounded second cache
@@ -524,6 +538,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             retiredSlotCount += 1
             memory.pointer = nil
             memory.buffer = nil
+            publishSlotAddressUnlocked(slot: slot)
             released.append((pointer, buffer, memory.isWired))
             memory.isWired = false
         }
@@ -569,6 +584,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             retiredSlotCount -= 1
             slotExpert[slot] = -1
             slotState[slot] = .empty
+            publishSlotAddressUnlocked(slot: slot)
         }
         cacheLock.unlock()
     }
@@ -776,12 +792,21 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     }
 
     /// Records rank-weighted Ghost-LFU usage and LRU recency for a decode step
-    /// whose effective experts were already planned (e.g. a DFlash pass row
-    /// whose post-HotRod picks were all covered by earlier rows).
-    public func recordDecodeRouteUsage(experts: [Int]) {
-        guard ghostLFU || lfuDecay else { return }
+    /// whose effective experts were already served from resident slots (e.g. a
+    /// DFlash pass row or a GPU-selected fast-path visit). When `executedCount`
+    /// is positive, plan/hit counters are updated to match `makeExpertCachePlan`.
+    public func recordDecodeRouteUsage(experts: [Int],
+                                       executedExperts: [Int]? = nil,
+                                       executedCount: Int = 0) {
         cacheLock.lock()
         defer { cacheLock.unlock() }
+        if executedCount > 0 {
+            statisticsPlans &+= 1
+            statisticsRequestedExperts &+= UInt64(executedCount)
+            statisticsHits &+= UInt64(executedCount)
+            telemetry?.noteLookups(hits: executedCount, misses: 0)
+        }
+        guard ghostLFU || lfuDecay || executedExperts != nil else { return }
         useClock &+= 1
         let clock = useClock
         if lfuDecay {
@@ -800,7 +825,69 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                     && experts.contains(slotExpert[slot]) {
                 slotLastUse[slot] = clock
             }
+            return
         }
+        if let executed = executedExperts {
+            for expert in executed where expert >= 0 && expert < expertUseCount.count {
+                expertUseCount[expert] &+= 1
+            }
+            for slot in 0..<slotCount
+                where (slotState[slot] == .resident || slotState[slot] == .loading)
+                    && executed.contains(slotExpert[slot]) {
+                slotLastUse[slot] = clock
+            }
+        }
+    }
+
+    /// Adopts already-completed prefetch buffers into evictable slots while
+    /// avoiding any slot currently read by an in-flight GPU fast-path command.
+    @discardableResult
+    public func adoptPrefetchedExperts(_ prefetched: [Int: UnsafeMutableRawPointer],
+                                       avoidingExperts: [Int] = []) -> Int {
+        guard !prefetched.isEmpty else { return 0 }
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        var reserved = [Bool](repeating: false, count: slotCount)
+        for slot in 0..<slotCount
+            where slotState[slot] == .loading || slotRetired[slot] || slotPinCount[slot] > 0
+                || (slotState[slot] == .resident && avoidingExperts.contains(slotExpert[slot])) {
+            reserved[slot] = true
+        }
+        var toAdopt: [(expert: Int, src: UnsafeMutableRawPointer)] = []
+        toAdopt.reserveCapacity(prefetched.count)
+        for (expert, src) in prefetched where expert >= 0 && expert < layout.expertsPerLayer {
+            let alreadyResident = (0..<slotCount).contains {
+                slotState[$0] == .resident && slotExpert[$0] == expert
+            }
+            if !alreadyResident {
+                toAdopt.append((expert: expert, src: src))
+            }
+        }
+        guard !toAdopt.isEmpty,
+              let victims = selectEvictableSlotsUnlocked(needed: toAdopt.count, reserved: reserved)
+        else { return 0 }
+        let bytes = Int(layout.expertStride)
+        let clock = useClock
+        for (idx, item) in toAdopt.enumerated() {
+            let slot = victims[idx]
+            guard let dst = slotMemory[slot].pointer else { continue }
+            if slotState[slot] == .resident, slotExpert[slot] >= 0 {
+                slotGeneration[slot] &+= 1
+                publishResidencyUnlocked(expert: slotExpert[slot], slot: slot,
+                                         state: ExpertResidencyEntry.empty,
+                                         generation: slotGeneration[slot])
+                statisticsEvictions &+= 1
+            }
+            memcpy(dst, item.src, bytes)
+            slotGeneration[slot] &+= 1
+            slotExpert[slot] = item.expert
+            slotState[slot] = .resident
+            slotLastUse[slot] = clock
+            publishResidencyUnlocked(expert: item.expert, slot: slot,
+                                     state: ExpertResidencyEntry.resident,
+                                     generation: slotGeneration[slot])
+        }
+        return toAdopt.count
     }
 
     private func makeExpertCachePlan(layer: Int,
@@ -1243,6 +1330,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public func expertResidencyResources() -> ExpertResidencyResources {
         ExpertResidencyResources(
             table: residencyTable,
+            slotAddresses: slotAddressTable,
+            slotCount: slotCount,
             poolSlotStride: UInt64(poolSlotStride),
             expertStride: layout.expertStride,
             expertCount: layout.expertsPerLayer)
@@ -1719,6 +1808,13 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// immediately after reservation; resident is written only after every
     /// byte lands. Event-driven consumers additionally wait on the batch's
     /// shared-event value, which is the CPU/GPU release/acquire boundary.
+    private func publishSlotAddressUnlocked(slot: Int) {
+        guard slot >= 0 && slot < slotCount else { return }
+        let addrs = slotAddressTable.contents()
+            .bindMemory(to: UInt64.self, capacity: max(1, slotCount))
+        addrs[slot] = slotMemory[slot].buffer.map { $0.gpuAddress &+ slotBufferOffsets[slot] } ?? 0
+    }
+
     private func publishResidencyUnlocked(expert: Int,
                                           slot: Int,
                                           state: UInt32,

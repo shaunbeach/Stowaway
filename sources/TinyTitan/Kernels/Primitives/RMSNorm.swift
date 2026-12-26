@@ -13,6 +13,7 @@ import Metal
 final class RMSNorm {
 
     private let psoBF16: MTLComputePipelineState
+    private let psoBF163: MTLComputePipelineState
     private let psoNoScale: MTLComputePipelineState
     private let psoBF16PerHead: MTLComputePipelineState
     private let psoBF16Grouped: MTLComputePipelineState
@@ -26,6 +27,7 @@ final class RMSNorm {
 
     init(context: MetalContext) throws {
         self.psoBF16     = try context.pipeline("rmsnorm_bf16w")
+        self.psoBF163    = try context.pipeline("rmsnorm_bf16w_3")
         self.psoNoScale  = try context.pipeline("rmsnorm_no_scale")
         self.psoBF16PerHead    = try context.pipeline("rmsnorm_bf16w_perhead")
         self.psoBF16Grouped    = try context.pipeline("rmsnorm_bf16w_grouped")
@@ -63,6 +65,80 @@ final class RMSNorm {
                        weight: weight, weightOffset: weightOffset,
                        out: out, outOffset: outOffset,
                        d: d, eps: eps)
+    }
+
+    /// Encode three independent BF16-weight RMSNorms in one 3-TG dispatch
+    /// (bit-identical to three `encodeBF16W` calls).
+    func encodeBF16W3(encoder enc: MTLComputeCommandEncoder,
+                      x0: MTLBuffer, x0Offset: Int = 0,
+                      x1: MTLBuffer, x1Offset: Int = 0,
+                      x2: MTLBuffer, x2Offset: Int = 0,
+                      w0: MTLBuffer, w0Offset: Int = 0,
+                      w1: MTLBuffer, w1Offset: Int = 0,
+                      w2: MTLBuffer, w2Offset: Int = 0,
+                      out0: MTLBuffer, out0Offset: Int = 0,
+                      out1: MTLBuffer, out1Offset: Int = 0,
+                      out2: MTLBuffer, out2Offset: Int = 0,
+                      d: UInt32,
+                      eps: Float) {
+        enc.setComputePipelineState(psoBF163)
+        enc.setBuffer(x0, offset: x0Offset, index: 0)
+        enc.setBuffer(x1, offset: x1Offset, index: 1)
+        enc.setBuffer(x2, offset: x2Offset, index: 2)
+        enc.setBuffer(w0, offset: w0Offset, index: 3)
+        enc.setBuffer(w1, offset: w1Offset, index: 4)
+        enc.setBuffer(w2, offset: w2Offset, index: 5)
+        enc.setBuffer(out0, offset: out0Offset, index: 6)
+        enc.setBuffer(out1, offset: out1Offset, index: 7)
+        enc.setBuffer(out2, offset: out2Offset, index: 8)
+        var dVar = d
+        var epsVar = eps
+        enc.setBytes(&dVar, length: MemoryLayout<UInt32>.size, index: 9)
+        enc.setBytes(&epsVar, length: MemoryLayout<Float>.size, index: 10)
+        let w = min(Int(psoBF163.maxTotalThreadsPerThreadgroup), 256)
+        enc.dispatchThreadgroups(MTLSize(width: 3, height: 1, depth: 1),
+                                 threadsPerThreadgroup: MTLSize(width: w, height: 1, depth: 1))
+    }
+
+    func encodeBF16W3(commandBuffer: MTLCommandBuffer,
+                      x0: MTLBuffer, x0Offset: Int = 0,
+                      x1: MTLBuffer, x1Offset: Int = 0,
+                      x2: MTLBuffer, x2Offset: Int = 0,
+                      w0: MTLBuffer, w0Offset: Int = 0,
+                      w1: MTLBuffer, w1Offset: Int = 0,
+                      w2: MTLBuffer, w2Offset: Int = 0,
+                      out0: MTLBuffer, out0Offset: Int = 0,
+                      out1: MTLBuffer, out1Offset: Int = 0,
+                      out2: MTLBuffer, out2Offset: Int = 0,
+                      d: UInt32,
+                      eps: Float) throws {
+        guard let enc = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        encodeBF16W3(encoder: enc,
+                     x0: x0, x0Offset: x0Offset, x1: x1, x1Offset: x1Offset, x2: x2, x2Offset: x2Offset,
+                     w0: w0, w0Offset: w0Offset, w1: w1, w1Offset: w1Offset, w2: w2, w2Offset: w2Offset,
+                     out0: out0, out0Offset: out0Offset, out1: out1, out1Offset: out1Offset,
+                     out2: out2, out2Offset: out2Offset, d: d, eps: eps)
+        enc.endEncoding()
+    }
+
+    func encodeBF16WInto(encoder enc: MTLComputeCommandEncoder,
+                         x: MTLBuffer, xOffset: Int = 0,
+                         weight: MTLBuffer, weightOffset: Int = 0,
+                         out: MTLBuffer, outOffset: Int = 0,
+                         d: UInt32,
+                         eps: Float) {
+        let pso = d == 2816 ? psoBF16D2816 : psoBF16
+        enc.setComputePipelineState(pso)
+        enc.setBuffer(x, offset: xOffset, index: 0)
+        enc.setBuffer(weight, offset: weightOffset, index: 1)
+        enc.setBuffer(out, offset: outOffset, index: 2)
+        var dVar = d
+        var epsVar = eps
+        enc.setBytes(&dVar, length: MemoryLayout<UInt32>.size, index: 3)
+        enc.setBytes(&epsVar, length: MemoryLayout<Float>.size, index: 4)
+        dispatchOneRow(enc: enc, pso: pso)
     }
 
     /// Encode the no-scale variant (v_norm, router internal norm).

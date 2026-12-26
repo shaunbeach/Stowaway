@@ -150,10 +150,26 @@ extension Model {
                 accountingExperts: accountingExperts, isDecodeStep: isDecodeStep))
     }
 
-    public func recordRoutedDecodeRouteUsage(layer: Int, experts: [Int]) throws {
+    public func recordRoutedDecodeRouteUsage(layer: Int,
+                                             experts: [Int],
+                                             executedExperts: [Int]? = nil,
+                                             executedCount: Int = 0) throws {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
-        streamer.recordDecodeRouteUsage(experts: experts)
+        streamer.recordDecodeRouteUsage(experts: experts,
+                                        executedExperts: executedExperts,
+                                        executedCount: executedCount)
+    }
+
+    @discardableResult
+    public func adoptPrefetchedRoutedExperts(layer: Int,
+                                             prefetched: [Int: MTLBuffer],
+                                             avoidingExperts: [Int] = []) throws -> Int {
+        guard !prefetched.isEmpty else { return 0 }
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        return streamer.adoptPrefetchedExperts(prefetched.mapValues { $0.contents() },
+                                               avoidingExperts: avoidingExperts)
     }
 
     @discardableResult
