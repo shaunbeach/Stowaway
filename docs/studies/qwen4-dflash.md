@@ -1,10 +1,16 @@
 # DFlash2 speculative decoding for Qwen4 35B-A3B
 
-**Status (2026-12-13): built, experimental, off by default.** A small drafter
+**Status (2026-12-26): built, experimental, off by default.** A small drafter
 proposes up to 7 tokens, and one pass of Qwen4 checks them.
 `TINYTITAN_DFLASH=1` turns it on. With HotRod off, the output is byte-identical
-to decoding without it, both greedy and with a fixed seed. It speeds up code. It
-does not speed up summaries of long documents, and under HotRod it slows them.
+to decoding without it, both greedy and with a fixed seed. After the HotRod
+overhaul and off-RAM embedding changes (commit `19d45581`), DFlash2 on a 16 GB
+Mac at HotRod `0.02` nets only +3.7% to +5.6% on short warm code (−1.4% cold)
+while costing 8 expert slots (96 → 88), +420 MB outside `--ram`, and +18% to
++46% more SSD reads; it also turns off under `--reasoning-budget` and slows
+long-document summaries under HotRod. It remains most interesting on a larger
+Mac (all experts resident / HotRod off) where the slot penalty and rejected-row
+SSD reads disappear.
 
 ## Results
 
@@ -29,6 +35,46 @@ These figures replace two earlier ones, both from 2026-12-12:
 
 Under HotRod the output differs from run to run with or without DFlash, because
 its stand-ins depend on timing.
+
+### Retest after HotRod Phase 1+2 and off-RAM embedding (2026-12-26)
+
+Re-measured on the M4 Air (16 GB, AC power, 2 interleaved rounds with 75 s
+cool-downs, commit `19d45581`) with `TinyTitanServer` at the post-overhaul
+agentic HotRod `0.02` setup (`--ram-budget 11.2G --prompt-cache-memory-mib 0
+--kv-bits 8 --no-mmproj --hotrod --hotrod-budget 0.02 --reasoning off`,
+`slot_layout=qwen4-sensitivity`, 256 new tokens on the code prompt: cold `T=0`
+followed by two warm `T=0.6` requests):
+
+| Request (256 new tok) | DFlash off (96 slots) | DFlash on (88 slots) | Speed Δ | SSD read (off → on) | `io_ms`/tok (off → on) | Exact hit% (off → on) |
+|---|---:|---:|---:|---:|---:|---:|
+| code cold, `T=0` | 16.53 tok/s (15.94 / 17.11) | 16.30 tok/s (16.39 / 16.21) | −1.4% | 10,961 → 12,884 MiB (+17.5%) | 5.50 → 7.75 ms | 86.3% → 77.5% |
+| code warm 1, `T=0.6` | 17.92 tok/s (17.59 / 18.25) | 18.92 tok/s (19.02 / 18.83) | +5.6% | 4,760 → 6,967 MiB (+46.4%) | 3.08 → 5.46 ms | 91.2% → 80.9% |
+| code warm 2, `T=0.6` | 17.53 tok/s (17.17 / 17.90) | 18.17 tok/s (20.09 / 16.25) | +3.7% | 5,308 → 6,682 MiB (+25.9%) | 3.91 → 5.11 ms | 90.8% → 84.2% |
+
+Why the gain shrank under HotRod on 16 GB:
+
+- **Faster baseline:** the HotRod Phase 1+2 overhaul (`qwen4-sensitivity` slots,
+  prefill seeding, unpoisoned Ghost-LFU, knapsack/regret rules) already lifted
+  plain decode at `0.02` to 17.5–17.9 tok/s warm, leaving far less stall time
+  for DFlash to hide.
+- **Off-RAM embedding slot tax:** enabling `TINYTITAN_DFLASH=1` disables
+  `OffRAMEmbedding` (`sources/TinyTitan/Infrastructure/ModelIO/ResidentWeights.swift`)
+  so the drafter can read Qwen4's 515 MiB embedding table in RAM. Under
+  `--ram-budget 11.2G`, `resident_floor` rises from 3.48G to 3.99G, dropping
+  the expert cache from **96 to 88 slots** (7.04G → 6.46G) — before counting
+  the 420 MiB drafter itself, which sits outside `--ram`.
+- **Rejected-row reads and adaptive fallback variance:** multi-row verify passes
+  fetch expert misses for rejected draft rows too (+17.5% to +46.4% SSD bytes).
+  When `DFlashAdaptiveSwitch` falls back on a noisy sampled turn (round 2 warm
+  2 fell back to 171/255 plain steps, dropping to 16.25 tok/s), the run pays
+  the 88-slot penalty without recouping it.
+- **Larger-Mac outlook (32 GB+ RAM):** the 96 → 88 slot penalty and rejected-row
+  SSD reads vanish when all experts fit in RAM (or with HotRod off, where
+  verify-pass weight sharing already gave +24% bit-identically on code). Making
+  it practical for daily server use on a larger Mac still requires lifting the
+  `--reasoning-budget` guard in
+  `sources/TinyTitan/Runtime/Generation/RawCompletion.swift` and counting the
+  drafter in `--ram`.
 
 **What decides it.** The pass wins when the tokens kept per row it runs exceed
 what a row costs, counted in plain decode steps. On code a row cost 0.47-0.52
@@ -311,7 +357,12 @@ rows, while the pass runs attention row by row unless staging is on.
 
 ## Open
 
-- Count the drafter, its rings and the state copies in the `--ram` plan.
+- Count the drafter, its rings and the state copies in the `--ram` plan (note:
+  `OffRAMEmbedding` already disables itself under `TINYTITAN_DFLASH=1`, so the
+  515 MiB embedding table is accounted for in `resident_floor`, while the
+  420 MiB drafter weights are still outside `--ram`).
+- Support `--reasoning-budget` (currently `RawCompletion.swift` turns DFlash
+  off whenever a reasoning budget is active).
 - Save the drafter's context in prompt-cache snapshots.
 - Test requests with images, or switch drafting off for them.
 - The remaining loss on long documents under HotRod.

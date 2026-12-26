@@ -175,8 +175,8 @@ never delete or reinstall a model. Run one model process at a time.
 
 Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
 (`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), run as the client runs it:
-`--ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod-budget 0.04` (96 expert
-slots). `AGENTS.local.md` lists the other installs and where they are.
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod` (96-slot-class budget,
+default 0.03; use `--hotrod-budget 0.02` for tighter agentic KLD). `AGENTS.local.md` lists the other installs and where they are.
 
 `tools/lint.sh` runs the gates CI enforces beyond the compiler (`tools/lint.sh
 <gate>` runs one): no `as!`/`try!` under `sources/` without a

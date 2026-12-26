@@ -1,7 +1,14 @@
 # DFlash2 speculative decoding for Inkling 2 Mini: study and verdict
 
-**Status (2026-12-14): stopped. The verify pass is built and byte-identical to
-decoding without it, but it is slower: 9.1 against 11.7 tok/s at HotRod 1.**
+**Status (2026-12-26): stopped and re-confirmed after the Inkling HotRod/GPU
+overhaul.** The verify pass is bit-identical to decoding without it, but
+remains slower across every regime: −7.7% to −12.3% on the server at HotRod
+`0.8` (15.4–16.6 vs 17.6–18.1 tok/s, `k<=7` and `k<=3`), −22.3% on matched
+72-slot CLI at HotRod `0.8` (13.20 vs 16.99 tok/s), and −30.1% at HotRod off
+(7.52 vs 10.76 tok/s). Even on a larger Mac with zero SSD misses, the current
+pass's GPU compute per kept token (60.3 ms) still exceeds plain decode's
+(49.2 ms) because plain decode now has GPU expert selection and batched
+controllers while the verify pass still runs routed NVFP4 MoE row by row.
 The work is not in `main`; it is kept at tag `archive/inkling-dflash2`, called the
 branch below. Everything is
 opt-in: without `TINYTITAN_DFLASH`, Inkling decodes exactly as on `main`, and
@@ -173,6 +180,70 @@ One pass at HotRod 1 (final build, T 0.6):
 - **Wall time, ms:** encode 38, wait for the attention side 307, expert reads
   70, head 22.
 - **GPU busy, ms:** attention side 146, routed experts 155.
+
+### Retest after the Inkling HotRod and GPU overhaul (2026-12-26)
+
+Re-tested by porting `archive/inkling-dflash2` onto commit `19d45581`
+(`GPU_SELECT`, `CTRL_BATCH`, `I3` slot layout, `SIGMOID_BIAS=both`, unpoisoned
+Ghost-LFU + prefill seeding), wiring the verify pass to use `CTRL_BATCH`,
+`chooseHotRodStandIns`, and unpoisoned `accountingExperts` so both arms got
+the same post-overhaul stack. All runs were 2 interleaved rounds on the M4 Air
+(AC power, 75 s cool-downs, `TINYTITAN_INKLING_KV8=1`, code prompt).
+
+**Server (`--ram-budget 11G`, HotRod `0.8`, `--reasoning minimal`, 256 new
+tokens per request):** disabling `OffRAMEmbedding` under DFlash raised
+`resident_floor` from 2.08G to 2.54G (+0.46G), dropping the cache from 80 to
+72 slots (8.03G → 7.22G), plus the 526 MB drafter outside `--ram`.
+
+| Request (256 new tok) | DFlash off (80 slots) | DFlash on `k<=7` (72 slots) | DFlash on `k<=3` (72 slots) | SSD read (off → `k<=7`) | Exact hit% (off → `k<=7`) |
+|---|---:|---:|---:|---:|---:|
+| code cold, `T=0` | 17.58 tok/s (17.37 / 17.80) | 15.42 tok/s (−12.3%) | 15.53 tok/s (−11.7%) | 11,388 → 13,942 MiB (+22.4%) | 92.2% → 86.2% |
+| code warm 1, `T=0.6` | 17.87 tok/s (17.88 / 17.87) | 16.17 tok/s (−9.5%) | 16.50 tok/s (−7.7%) | 4,424 → 6,854 MiB (+54.9%) | 94.8% → 89.9% |
+| code warm 2, `T=0.6` | 18.09 tok/s (18.13 / 18.06) | 16.56 tok/s (−8.5%) | 16.29 tok/s (−10.0%) | 4,378 → 6,058 MiB (+38.4%) | 94.7% → 92.3% |
+
+**CLI at matched 72 expert slots (128 new tokens, eliminating the 80 → 72 slot
+tax):**
+
+| Arm (72 matched slots) | DFlash off | DFlash on (`k<=7`) | Change | SSD MiB/tok (off → on) | `io_ms`/tok (off → on) | Output SHA |
+|---|---:|---:|---:|---:|---:|---|
+| HotRod `0.8`, `T=0.6`, seed 1234 | 16.99 tok/s (17.03 / 16.95) | 13.20 tok/s (13.71 / 12.70) | −22.3% | 9.85 → 18.11 (+84%) | 4.8 → 9.7 ms | differs (HotRod timing) |
+| HotRod off, `T=0` greedy | 10.76 tok/s (10.58 / 10.94) | 7.52 tok/s (7.42 / 7.63) | −30.1% | 51.0 → 72.3 (+42%) | 23.3 → 36.3 ms | `20370d9c326a` (4/4 identical) |
+
+At HotRod `0.8` (matched 72 slots, `CTRL_BATCH` enabled in both arms):
+- **Plain decode GPU budget:** 26.0 ms attention + 18.4 ms MoE + 4.8 ms head =
+  **49.2 ms GPU/tok** (58.9 ms wall including 4.8 ms I/O).
+- **DFlash verify pass (`[dflash-pass]`):** 4.51 rows/pass, 2.94 tokens kept
+  (55.4% of drafts kept), 20.2 union experts/visit; 14.8–25.4 ms encode,
+  162.6 ms wait_attn, 39.1 ms I/O, 12.7 ms head, 13.9 ms drafter GPU;
+  **GPU busy: 60.7 ms attn + 90.0 ms routed**. Including head (12.7 ms) and
+  drafter (13.9 ms), that is **60.3 ms GPU per kept token** (and 72.6 ms wall
+  per kept token even with I/O subtracted). The adaptive switch paused 2–3
+  times per 128 tokens (`kept/row` 0.44–0.47 against a row cost of 0.72–0.94).
+- At HotRod off (72 slots, greedy), each pass checked 4.45 rows, kept 3.10
+  tokens (60.9%), paused 3 times (`kept/row` 0.79 against cost 1.19–1.28),
+  and spent 98.7 ms GPU attn + 155.9 ms GPU routed + 20.0 ms head + 23.2 ms
+  drafter = **96.1 ms GPU per kept token** against 55.5 ms plain (partly
+  inflated by GPU clock drops across the 150 ms/pass SSD reads).
+- On a **48-slot** HotRod-off screening run (64 tokens, greedy, bit-identical
+  `f33b2cceca05`), DFlash dropped speed from 6.41 to 4.40 tok/s (−31.4%,
+  125.1 → 193.0 MiB/tok).
+
+**Why the gap widened — and what it means for a larger Mac (32 GB+ RAM):**
+- `CTRL_BATCH` cut the pass's attention GPU time sharply (from 25 ms/row in
+  2026-12-14 to 13.5 ms/row at HotRod `0.8`), and cut `encode_attn` from 38 ms
+  to 15–25 ms.
+- However, `GPU_SELECT` + `CTRL_BATCH` lifted plain Inkling decode from 11.7
+  to 17.0–18.1 tok/s (+50%), and plain decode now eliminates the GPU→CPU→GPU
+  sync bubble on all-hit / all-stand-in visits. The verify pass still stalls
+  the CPU at every visit (`wait_attn` 163 ms vs 61 ms GPU busy) and still runs
+  decode's single-row NVFP4 routed-MoE kernel row by row (90 ms GPU routed =
+  30.6 ms/kept tok vs 18.4 ms plain).
+- **Zero-SSD-miss verdict:** unlike Qwen4 (where eliminating SSD misses on a
+  larger Mac makes DFlash2 cleanly positive on code), Inkling DFlash2 **still
+  loses on pure GPU compute alone** (60.3 ms vs 49.2 ms GPU/tok) even if all
+  128 experts stay resident in RAM. It needs both the batched multi-row NVFP4
+  MoE kernel below and a GPU-side / zero-sync visit pipeline before it can win
+  on a larger Mac.
 
 ### Why it does not pay
 

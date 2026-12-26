@@ -100,8 +100,8 @@ it says so:
 # Gemma 4: 14.4 tokens a second after a document, 13.6 on code
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
-# Qwen4 with HotRod: 18.2 and 15.7 (14.4 and 7.1 without it)
-stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod-budget 0.04
+# Qwen4 with HotRod (default budget 0.03): 18.1 and 16.8 (14.4 and 7.1 without it)
+stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod
 ```
 
 `--no-mmproj` means text only. `--prompt-cache-ram 0` keeps saved conversations on
@@ -229,7 +229,9 @@ Every speed-up can be turned off on its own, without rebuilding: put
 | `TINYTITAN_PREFILL_RESIDENT_FIRST` | Prompt reading: experts already in RAM first (fewer SSD reads) |
 | `TINYTITAN_PREFILL_STAGING` | Prompt reading: experts read during attention (a pool size; default 192, `0` = off) |
 | `TINYTITAN_PREFILL_SHARED_OVERLAP` | Prompt reading: SSD reads start during the shared expert |
-| `TINYTITAN_SLOT_LAYOUT=uniform` | Writing: more cache slots for the early and last layers (set `uniform` to turn off) |
+| `TINYTITAN_SLOT_LAYOUT=uniform` | Writing: sensitivity-aware cache slots across layers (set `uniform` to turn off) |
+| `TINYTITAN_INKLING_GPU_SELECT` | Writing on Inkling: GPU-side expert selection and zero-bubble fast-path |
+| `TINYTITAN_INKLING_CTRL_BATCH` | Writing on Inkling: batched attention-side controllers and exit path |
 | `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
 | `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
 | `TINYTITAN_INT8_GEMV=affine` | Writing with 8-bit attention/head layers: the vectorized 8-bit kernel and the fused GDN projection (set `affine` to turn off) |

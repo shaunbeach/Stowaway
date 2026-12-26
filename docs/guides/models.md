@@ -137,10 +137,13 @@ of its own. [qwen4.md](../studies/qwen4.md) has every build and measurement.
 **DFlash speculative decoding (experimental, off by default).** With the DFlash2
 drafter installed beside the model, `TINYTITAN_DFLASH=1` drafts several tokens
 at a time and checks them in one pass. With HotRod off, the output is
-byte-identical to decoding without it. Code was written 24% faster with HotRod
-off and 8% faster at budget 0.05; a 9,200-token document was no faster with
-HotRod off and 4–15% slower at 0.05. The drafter's memory is not counted in
-`--ram`. See [qwen4-dflash.md](../studies/qwen4-dflash.md).
+byte-identical to decoding without it (+24% on code; neutral on a 9,200-token
+document). Under the post-overhaul HotRod `0.02` setup on a 16 GB Mac
+(26 December 2026), it adds only +3.7–5.6% on short warm code (−1.4% cold)
+while costing 8 expert slots (disabling off-RAM embeddings: 96 → 88), +420 MB
+outside `--ram`, and +18–46% more SSD reads; it also turns off under
+`--reasoning-budget` and slows long-document summaries under HotRod. See
+[qwen4-dflash.md](../studies/qwen4-dflash.md).
 
 ### Inkling 2 Mini
 
@@ -153,10 +156,12 @@ python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --outp
 ~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
 ```
 
-It wrote about 11 tokens a second with `--hotrod`, averaged over a code prompt
-and a 3,700-token prompt (23 November 2026). It cannot turn reasoning off; "off"
-selects its lowest level. [inkling-2-mini.md](../studies/inkling-2-mini.md) covers builds,
-quality and what was tried.
+On the NVFP4 build with `--hotrod` (default budget `1.0` under calibrated
+sigmoid-bias scoring, 8-bit K/V, 26 December 2026), it writes 15.2 tok/s after
+a warm 1,800-token document and 14.0–15.3 tok/s on short code at 48 slots
+(reaching 17.6–18.1 tok/s on code at `--ram 11` / 80 slots with budget `0.8`).
+It cannot turn reasoning off; "off" selects its lowest level.
+[inkling-2-mini.md](../studies/inkling-2-mini.md) covers builds, quality and what was tried.
 
 ### Gemma 4 26B-A4B
 
@@ -230,15 +235,20 @@ so compare it within a model, not across them.
 | Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
 |---|---|---:|---:|---:|
 | Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 96 | 0.0069¹ | 14.4 tok/s | 7.1 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.04 | 11.2 GB, 96 | 0.0134¹ | 18.2 tok/s | 15.7 tok/s |
-| Inkling 2 Mini NVFP4, HotRod 1 | 11 GB, 64 | 0.0093² | 13.3 tok/s | 11.0 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.03 (default) | 11.2 GB, 96 | 0.0109¹ | 18.1 tok/s | 16.8 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.02 | 11.2 GB, 96 | 0.0102¹ | 17.8 tok/s | 16.1 tok/s |
+| Inkling 2 Mini NVFP4, HotRod 1.0 (default) | 48 slots (`I3`, KV8) | 0.0116² | 15.2 tok/s | 14.0 tok/s |
+| Inkling 2 Mini NVFP4, HotRod 0.8 | 48 slots (`I3`, KV8) | 0.0111² | 14.7 tok/s | 14.1 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 (default) | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 10.5 GB, 48 | 0.063³ | 13.9–14.5 tok/s | 13.0–13.9 tok/s |
 
 ¹ Against Unsloth's Q8_0 (llama.cpp's logits), 4 × 4,096 tokens of C and
-Python, December 2026. ² Against llama.cpp's UD-Q4_K_XL of the same release
-(Inkling ships no 8-bit model), the same kind of code text, 6 December 2026.
+Python, 25 December 2026. ² Swift Inkling 2 Mini NVFP4 against llama.cpp's
+UD-Q4_K_XL reference over 4,094 code positions (`ref-code6-c4096.bin`, exact
+baseline 0.0052; steady pos 64+ is 0.0114 at 1.0 and 0.0105 at 0.8), 26
+December 2026; at `--ram 11` (80 slots, budget 0.8), short code reaches
+17.6–18.1 tok/s.
 ³ Against Unsloth's Q8_0 imported here, inside a chat turn, 2 × 1,024 code
 positions, 20 December 2026; noisy (± about 0.01). At 11.2 GB, Gemma pushes
 0.35–0.6 GB of other apps into swap the first time it reads a 32,000-token
