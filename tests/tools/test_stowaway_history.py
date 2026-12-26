@@ -231,6 +231,87 @@ class HistoryTests(unittest.TestCase):
         self.write(request(1))
         self.assertIn("no request has the id", self.ask("request", "--id", "x' OR 1=1", status=1)["error"])
 
+    def test_analyst_filters_sorting_and_summary(self):
+        runs = [
+            {"record": "run", "run_id": "run-off", "server_id": "srv-1", "ts_ms": NOW, "model_id": "qwen4",
+             "hotrod": False, "hotrod_budget": None, "git_sha": "aaaa1111", "slots_per_layer": [96, 96]},
+            {"record": "run", "run_id": "run-02", "server_id": "srv-2", "ts_ms": NOW + 1000, "model_id": "qwen4",
+             "hotrod": True, "hotrod_budget": 0.02, "git_sha": "bbbb2222", "slots_per_layer": [144, 112]},
+        ]
+        reqs = [
+            request(1, run_id="run-off", ts_ms=NOW + 100, decode_tok_s=10.0, ttft_ms=800,
+                    prompt_tokens=2000, completion_tokens=100, cache_tier="none", workspace="ws-a",
+                    experts={"exact_hits": 80, "hotrod_standins": 0, "misses": 20,
+                             "exact_hit_rate": 0.8, "standin_rate": 0.0, "miss_rate": 0.2},
+                    ssd={"demand_read_bytes": 1_073_741_824, "prefetch_read_bytes": 0},
+                    host={"thermal_worst": "nominal"}),
+            request(2, run_id="run-02", ts_ms=NOW + 5000, decode_tok_s=20.0, ttft_ms=200,
+                    prompt_tokens=4000, completion_tokens=300, cache_tier="ram", workspace="ws-b",
+                    itl={"count": 5, "p50_ms": 40, "p95_ms": 60, "p99_ms": 70, "max_ms": 75,
+                         "stalls": 0, "bucket_edges_ms": [20, 50], "bucket_counts": [1, 3, 1]},
+                    experts={"exact_hits": 240, "hotrod_standins": 40, "misses": 20,
+                             "exact_hit_rate": 0.8, "standin_rate": 0.1333, "miss_rate": 0.0667},
+                    ssd={"demand_read_bytes": 536_870_912, "prefetch_read_bytes": 536_870_912},
+                    host={"thermal_worst": "heavy"}),
+            request(3, run_id="run-02", ts_ms=NOW + 9000, status="failed", error_code="oom_test",
+                    decode_tok_s=None, ttft_ms=100, prompt_tokens=500, completion_tokens=0,
+                    cache_tier="disk", workspace="ws-b",
+                    ssd={"demand_read_bytes": 0, "prefetch_read_bytes": 0},
+                    host={"thermal_worst": "moderate"}),
+        ]
+        with open(os.path.join(self.folder, "server.jsonl"), "w") as handle:
+            handle.writelines(json.dumps(r) + "\n" for r in runs + reqs)
+
+        # Summary spans the full filtered set even when limit=1.
+        page = self.ask("requests", "--limit", "1")
+        s = page["summary"]
+        self.assertEqual((s["count"], s["completed"], s["prompt_tokens"], s["completion_tokens"]),
+                         (3, 2, 6500, 400))
+        self.assertAlmostEqual(s["exact_hit_rate"], 320 / 400)
+        self.assertAlmostEqual(s["standin_rate"], 40 / 400)
+        self.assertAlmostEqual(s["miss_rate"], 40 / 400)
+        self.assertAlmostEqual(s["ssd_total_gb"], 2.0)
+        self.assertEqual(s["decode_tok_s_p50"], 15.0)
+
+        # Individual filters.
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--hotrod_budget=off")["requests"]],
+                         ["req-001"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--hotrod_budget=0.02")["requests"]],
+                         ["req-003", "req-002"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--server_id=srv-1")["requests"]],
+                         ["req-001"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--run_id=run-02")["requests"]],
+                         ["req-003", "req-002"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--cache_tier=ram")["requests"]],
+                         ["req-002"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--git_sha=BBBB")["requests"]],
+                         ["req-003", "req-002"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--workspace=ws-a")["requests"]],
+                         ["req-001"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--q=OOM_TEST")["requests"]],
+                         ["req-003"])
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--from_ts", str(NOW + 2000),
+                                                            "--to_ts", str(NOW + 6000))["requests"]],
+                         ["req-002"])
+
+        # Sorting + offset pagination (NULLs sort last).
+        sorted_page = self.ask("requests", "--sort_by=decode_tok_s", "--sort_dir=asc", "--limit=2")
+        self.assertEqual([r["request_id"] for r in sorted_page["requests"]], ["req-001", "req-002"])
+        self.assertEqual(sorted_page["next"], "offset~2")
+        rest = self.ask("requests", "--sort_by=decode_tok_s", "--sort_dir=asc", "--limit=2",
+                        "--before=" + sorted_page["next"])
+        self.assertEqual([r["request_id"] for r in rest["requests"]], ["req-003"])
+
+        # Thermal sort order: heavy > moderate > nominal.
+        thermal = self.ask("requests", "--sort_by=thermal_worst", "--sort_dir=desc")
+        self.assertEqual([r["request_id"] for r in thermal["requests"]], ["req-002", "req-003", "req-001"])
+
+        # Request detail decodes JSON histogram and slots_per_layer arrays.
+        detail = self.ask("request", "--id", "req-002")
+        self.assertEqual(detail["request"]["itl_bucket_edges_ms"], [20, 50])
+        self.assertEqual(detail["request"]["itl_bucket_counts"], [1, 3, 1])
+        self.assertEqual(detail["run"]["slots_per_layer"], [144, 112])
+
 
 if __name__ == "__main__":
     unittest.main()

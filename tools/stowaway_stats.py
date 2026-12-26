@@ -28,7 +28,7 @@ import urllib.parse
 
 DEFAULT_DIR = "~/.tinytitan/telemetry"
 CACHE = ".stats.sqlite"
-CACHE_VERSION = 2            # raise it when a table below changes
+CACHE_VERSION = 3            # raise it when a table below changes
 DEFAULT_LIMIT = 50
 MOST_ROWS = 1000
 CELL_WIDTH = 120
@@ -39,11 +39,18 @@ MIN_REPLY_TOKENS = 32
 
 # column: where it is in the record ("a.b" is inside an object); None fills it here.
 RUNS = {
-    "run_id": "run_id", "ts_ms": "ts_ms", "time": None, "source": "source",
+    "run_id": "run_id", "server_id": "server_id", "server_started_ts_ms": "server_started_ts_ms",
+    "ts_ms": "ts_ms", "time": None, "source": "source",
     "backfilled": "backfilled", "model_id": "model_id", "quant": "quant",
     "manifest_sha256": "manifest_sha256", "app_version": "app_version", "git_sha": "git_sha",
     "git_dirty": "git_dirty", "built_ts_ms": "built_ts_ms", "build_uuid": "build_uuid",
-    "expert_slots": "expert_slots", "hotrod": "hotrod", "hotrod_budget": "hotrod_budget",
+    "expert_slots": "expert_slots", "base_expert_slots": "base_expert_slots",
+    "slot_layout": "slot_layout", "slots_per_layer": "slots_per_layer",
+    "hotrod": "hotrod", "hotrod_budget": "hotrod_budget", "hotrod_min_rank": "hotrod_min_rank",
+    "hotrod_knapsack": "hotrod_knapsack", "hotrod_regret_promote": "hotrod_regret_promote",
+    "hotrod_ghost_lfu": "hotrod_ghost_lfu", "hotrod_prefill_seed": "hotrod_prefill_seed",
+    "hotrod_prefetch_gate_threshold": "hotrod_prefetch_gate_threshold",
+    "hotrod_byte_scale": "hotrod_byte_scale",
     "elastic_slots": "elastic_slots", "ram_target_bytes": "ram_target_bytes",
     "max_context": "max_context", "kv_bits": "kv_bits", "thinking": "thinking",
     "reasoning_effort": "reasoning_effort", "prompt_cache_mode": "prompt_cache_mode",
@@ -52,19 +59,24 @@ RUNS = {
     "wired_limit_bytes": "wired_limit_bytes", "flags": "flags", "env": "env",
 }
 REQUESTS = {
-    "request_id": "request_id", "run_id": "run_id", "ts_ms": "ts_ms", "time": None,
+    "request_id": "request_id", "run_id": "run_id", "ts_ms": "ts_ms",
+    "started_ts_ms": "started_ts_ms", "time": None,
     "source": "source", "backfilled": "backfilled", "model_id": "model_id", "endpoint": "endpoint",
+    "workspace": "workspace", "client": "client",
     "status": "status", "finish_reason": "finish_reason", "error_code": "error_code",
     "error_phase": "error_phase", "http_status": "http_status", "streaming": "streaming",
     "shared_engine": "shared_engine", "prompt_tokens": "prompt_tokens",
     "cached_tokens": "cached_tokens", "prefill_tokens": "prefill_tokens",
     "completion_tokens": "completion_tokens", "reasoning_tokens": "reasoning_tokens",
     "tool_calls": "tool_calls", "cache_tier": "cache_tier", "queue_ms": "queue_ms",
-    "load_ms": "load_ms", "vision_ms": "vision_ms", "prefill_ms": "prefill_ms",
-    "ttft_ms": "ttft_ms", "decode_ms": "decode_ms", "total_ms": "total_ms",
+    "load_ms": "load_ms", "prepare_ms": "prepare_ms", "cache_lookup_ms": "cache_lookup_ms",
+    "vision_ms": "vision_ms", "prefill_ms": "prefill_ms",
+    "ttft_ms": "ttft_ms", "first_content_ms": "first_content_ms",
+    "decode_ms": "decode_ms", "total_ms": "total_ms",
     "prefill_tok_s": "prefill_tok_s", "decode_tok_s": "decode_tok_s",
-    "itl_p50_ms": "itl.p50_ms", "itl_p95_ms": "itl.p95_ms", "itl_p99_ms": "itl.p99_ms",
-    "itl_max_ms": "itl.max_ms", "itl_stalls": "itl.stalls",
+    "itl_count": "itl.count", "itl_p50_ms": "itl.p50_ms", "itl_p95_ms": "itl.p95_ms",
+    "itl_p99_ms": "itl.p99_ms", "itl_max_ms": "itl.max_ms", "itl_stalls": "itl.stalls",
+    "itl_bucket_edges_ms": "itl.bucket_edges_ms", "itl_bucket_counts": "itl.bucket_counts",
     "exact_hits": "experts.exact_hits", "hotrod_standins": "experts.hotrod_standins",
     "misses": "experts.misses", "exact_hit_rate": "experts.exact_hit_rate",
     "standin_rate": "experts.standin_rate", "miss_rate": "experts.miss_rate",
@@ -74,7 +86,8 @@ REQUESTS = {
     "usage_entropy_bits": "experts.usage_entropy_bits", "churn": "experts.churn",
     "demand_read_bytes": "ssd.demand_read_bytes", "prefetch_read_bytes": "ssd.prefetch_read_bytes",
     "load_p50_ms": "ssd.load_p50_ms", "load_p95_ms": "ssd.load_p95_ms",
-    "load_p99_ms": "ssd.load_p99_ms", "stages_ms": "stages_ms",
+    "load_p99_ms": "ssd.load_p99_ms", "load_exposed_ms": "ssd.load_exposed_ms",
+    "stages_ms": "stages_ms",
     "footprint_bytes": "memory.footprint_bytes", "kv_bytes": "memory.kv_bytes",
     "expert_cache_bytes": "memory.expert_cache_bytes", "swap_used_bytes": "memory.swap_used_bytes",
     "pressure": "memory.pressure", "thermal_start": "host.thermal_start",
@@ -97,20 +110,20 @@ Stowaway telemetry, SQLite. Sizes are BYTES, times MILLISECONDS, rates 0..1.
 Functions added: median(x), p95(x), p99(x). No prompt or reply text is stored.
 
 runs      one per server start and loaded model
-  run_id time model_id quant manifest_sha256 git_sha git_dirty(1=edited) app_version
-  expert_slots hotrod(0/1) hotrod_budget elastic_slots ram_target_bytes max_context
-  kv_bits thinking reasoning_effort macos_version chip port flags(JSON) env(JSON)
+  run_id server_id time model_id quant manifest_sha256 git_sha git_dirty(1=edited) app_version
+  expert_slots base_expert_slots slot_layout slots_per_layer(JSON) elastic_slots ram_target_bytes
+  hotrod(0/1) hotrod_budget hotrod_min_rank hotrod_knapsack hotrod_regret_promote hotrod_ghost_lfu
+  hotrod_prefill_seed hotrod_prefetch_gate_threshold hotrod_byte_scale
+  max_context kv_bits thinking reasoning_effort macos_version chip port flags(JSON) env(JSON)
 requests  one per request; join runs USING(run_id)
-  request_id run_id time model_id status(completed|failed|cancelled) finish_reason error_code
+  request_id run_id time started_ts_ms model_id workspace client status finish_reason error_code
   prompt_tokens cached_tokens prefill_tokens(actually read) completion_tokens reasoning_tokens
-  queue_ms load_ms prefill_ms ttft_ms decode_ms total_ms prefill_tok_s decode_tok_s
-  itl_p50_ms itl_p95_ms itl_p99_ms itl_max_ms itl_stalls     gaps between tokens; stall >= 500 ms
-  exact_hit_rate standin_rate miss_rate                      shares of expert lookups; add up to 1
-  exact_hits hotrod_standins misses evictions reloads prefetch_issued prefetch_used
-  usage_entropy_bits(higher = more experts in use) churn(0 = same experts each token)
-  demand_read_bytes prefetch_read_bytes load_p50_ms load_p95_ms load_p99_ms   SSD
-  footprint_bytes kv_bytes swap_used_bytes pressure(normal|warning|critical)
-  thermal_start thermal_worst(nominal|moderate|heavy|trapping) power_source low_power_mode
+  queue_ms load_ms prepare_ms cache_lookup_ms prefill_ms ttft_ms first_content_ms decode_ms total_ms
+  prefill_tok_s decode_tok_s itl_count itl_p50_ms itl_p95_ms itl_p99_ms itl_max_ms itl_stalls
+  exact_hit_rate standin_rate miss_rate exact_hits hotrod_standins misses evictions reloads
+  prefetch_issued prefetch_used usage_entropy_bits churn demand_read_bytes prefetch_read_bytes
+  load_p50_ms load_p95_ms load_p99_ms load_exposed_ms footprint_bytes kv_bytes swap_used_bytes
+  pressure thermal_start thermal_worst power_source low_power_mode
 layers    one per request and layer: request_id layer exact_hits hotrod_standins misses
   demand_read_bytes prefetch_read_bytes active_slots distinct_experts usage_entropy_bits churn
 samples   every 5 s from the app or the monitor: run_id time model_id running live_tok_s footprint_bytes
@@ -132,11 +145,12 @@ Speed: use status='completed' AND completion_tokens >= 32, and compare like prom
 
 # The columns that hold text; in any other, text is damage and reads as NULL.
 TEXTS = {
-    "run_id", "request_id", "time", "source", "model_id", "quant", "manifest_sha256", "app_version",
-    "git_sha", "build_uuid", "thinking", "reasoning_effort", "prompt_cache_mode", "macos_version",
-    "hardware_model", "chip", "flags", "env", "endpoint", "status", "finish_reason", "error_code",
-    "error_phase", "cache_tier", "stages_ms", "pressure", "thermal_start", "thermal_worst",
-    "thermal_level", "power_source",
+    "run_id", "server_id", "request_id", "time", "source", "model_id", "quant", "manifest_sha256",
+    "app_version", "git_sha", "build_uuid", "slot_layout", "slots_per_layer", "thinking",
+    "reasoning_effort", "prompt_cache_mode", "macos_version", "hardware_model", "chip", "flags",
+    "env", "endpoint", "workspace", "client", "status", "finish_reason", "error_code",
+    "error_phase", "cache_tier", "itl_bucket_edges_ms", "itl_bucket_counts", "stages_ms",
+    "pressure", "thermal_start", "thermal_worst", "thermal_level", "power_source",
 }
 
 
@@ -201,13 +215,20 @@ def create_tables(connection):
     table("samples_read", SAMPLES)
     connection.execute("CREATE INDEX runs_id ON runs_read (run_id)")
     connection.execute("CREATE INDEX requests_id ON requests_read (request_id)")
-    connection.execute("CREATE INDEX layers_id ON layers_read (request_id)")
-    connection.execute("CREATE INDEX samples_time ON samples_read (ts_ms)")
-    connection.execute("CREATE VIEW runs AS SELECT %s FROM runs_read WHERE rowid IN "
-                       "(SELECT min(rowid) FROM runs_read GROUP BY run_id)" % ", ".join(RUNS))
-    connection.execute("CREATE VIEW requests AS SELECT %s FROM requests_read" % ", ".join(REQUESTS))
-    connection.execute("CREATE VIEW layers AS SELECT request_id, layer, %s FROM layers_read" % ", ".join(LAYERS))
-    connection.execute("CREATE VIEW samples AS SELECT %s FROM samples_read" % ", ".join(SAMPLES))
+    connection.execute("CREATE INDEX layers_id ON layers_read (request_id, layer)")
+    connection.execute("CREATE INDEX samples_time ON samples_read (ts_ms, port)")
+    connection.execute("CREATE VIEW runs AS SELECT %s FROM runs_read WHERE run_id IS NULL OR rowid IN "
+                       "(SELECT min(rowid) FROM runs_read WHERE run_id IS NOT NULL GROUP BY run_id)"
+                       % ", ".join(RUNS))
+    connection.execute("CREATE VIEW requests AS SELECT %s FROM requests_read WHERE request_id IS NULL OR rowid IN "
+                       "(SELECT min(rowid) FROM requests_read WHERE request_id IS NOT NULL GROUP BY request_id)"
+                       % ", ".join(REQUESTS))
+    connection.execute("CREATE VIEW layers AS SELECT request_id, layer, %s FROM layers_read "
+                       "WHERE request_id IS NULL OR rowid IN "
+                       "(SELECT min(rowid) FROM layers_read WHERE request_id IS NOT NULL GROUP BY request_id, layer)"
+                       % ", ".join(LAYERS))
+    connection.execute("CREATE VIEW samples AS SELECT %s FROM samples_read WHERE rowid IN "
+                       "(SELECT min(rowid) FROM samples_read GROUP BY ts_ms, port)" % ", ".join(SAMPLES))
     connection.execute("PRAGMA user_version = %d" % CACHE_VERSION)
 
 
@@ -332,7 +353,7 @@ def cached_version(path):
 
 def open_database(folder):
     """The records as a read-only database. Kept in the folder; built in memory
-    where that cannot be written, which is slower and gives the same answers.
+    only where the folder cannot be written, never on a transient lock.
 
     The connection that adds new records is closed before a query is run. The
     query gets one of its own that SQLite itself opened for reading only."""
@@ -340,9 +361,12 @@ def open_database(folder):
         raise StatsError("no telemetry records in %s; a Stowaway server writes them unless "
                          "it runs with --telemetry-records off" % folder)
     path = os.path.join(folder, CACHE)
-    if update_cache(path, folder):
+    state = update_cache(path, folder)
+    if state in ("ok", "busy-existing"):
         connection = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(path)),
                                      uri=True, timeout=30, isolation_level=None)
+    elif state == "busy":
+        raise StatsError("telemetry cache is busy; retry in a moment")
     else:
         connection = sqlite3.connect(":memory:", isolation_level=None)
         refresh(connection, folder)
@@ -352,32 +376,53 @@ def open_database(folder):
     return connection
 
 
-def update_cache(path, folder):
-    """Whether the file at `path` now holds what the folder's records say."""
-    for attempt in range(2):
+def update_cache(path, folder, retries=5, base_delay=0.05):
+    """Refreshes the SQLite cache at `path`.
+
+    Returns:
+      - "ok": cache updated on disk
+      - "busy-existing": writer lock busy, but a valid current-version cache exists on disk
+      - "busy": writer lock busy and no valid cache exists yet
+      - "unwritable": folder/file cannot be written (caller may use :memory:)
+    """
+    rebuilt = False
+    for attempt in range(retries):
         try:
             if cached_version(path) not in (None, 0, CACHE_VERSION):
-                os.unlink(path)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
         except OSError:
-            return False
+            return "unwritable"
+        connection = None
         try:
-            connection = sqlite3.connect(path, timeout=30, isolation_level=None)
+            connection = sqlite3.connect(path, timeout=2, isolation_level=None)
+            connection.execute("PRAGMA busy_timeout = 2000")
             # Only a copy of the records: a lost one is built again.
             connection.execute("PRAGMA synchronous = OFF")
             connection.execute("BEGIN IMMEDIATE")
             refresh(connection, folder)
             connection.execute("COMMIT")
-            return True
+            return "ok"
         except sqlite3.DatabaseError as error:
-            if attempt or not ("not a database" in str(error) or "malformed" in str(error)):
-                return False
-            os.unlink(path)
+            message = str(error).lower()
+            if "locked" in message or "busy" in message:
+                if attempt + 1 < retries:
+                    time.sleep(base_delay * (2 ** attempt))
+                    continue
+                return "busy-existing" if cached_version(path) == CACHE_VERSION else "busy"
+            if ("not a database" in message or "malformed" in message) and not rebuilt:
+                rebuilt = True
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+                continue
+            return "unwritable"
         except OSError:
-            return False
+            return "unwritable"
         finally:
-            connection.close()
-    return False
+            if connection is not None:
+                connection.close()
+    return "busy-existing" if cached_version(path) == CACHE_VERSION else "busy"
 
 
 def only_reading(action, first, second, database, trigger):

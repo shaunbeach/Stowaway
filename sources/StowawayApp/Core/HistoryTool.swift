@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// Asks `tools/stowaway_history.py` about the recorded requests.
 ///
@@ -7,7 +8,11 @@ import Foundation
 public struct HistoryTool: Sendable {
     /// What the page may ask, and the options each question takes.
     static let questions: [String: Set<String>] = [
-        "requests": ["limit", "model", "status", "setup", "before"],
+        "requests": [
+            "limit", "model", "status", "setup", "before",
+            "from_ts", "to_ts", "run_id", "server_id", "hotrod_budget",
+            "cache_tier", "git_sha", "workspace", "q", "sort_by", "sort_dir",
+        ],
         "request": ["id"],
         "setups": [],
         "trends": ["model", "setup", "prompt", "days"],
@@ -15,14 +20,19 @@ public struct HistoryTool: Sendable {
         "explore": ["model", "prompt"],
     ]
     static let longestAnswer: TimeInterval = 30
+    public static let maxOutputBytes = 64 * 1_048_576
 
     let python: URL
     let script: URL
+    let maxOutputBytes: Int
 
     /// The Mac's own Python comes with the Command Line Tools that built this.
-    public init(script: URL, python: URL = URL(fileURLWithPath: "/usr/bin/python3")) {
+    public init(script: URL,
+                python: URL = URL(fileURLWithPath: "/usr/bin/python3"),
+                maxOutputBytes: Int = HistoryTool.maxOutputBytes) {
         self.script = script
         self.python = python
+        self.maxOutputBytes = maxOutputBytes
     }
 
     /// The program's arguments for `/history/<question>?<option>=<value>`; nil
@@ -45,15 +55,50 @@ public struct HistoryTool: Sendable {
         var json: Data
     }
 
-    func answer(_ arguments: [String]) async -> Answer {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: run(arguments))
+    private final class RunningProcess: Sendable {
+        struct State {
+            var process: Process?
+            var cancelled = false
+        }
+        private let state = Mutex(State())
+
+        func attach(_ process: Process) -> Bool {
+            state.withLock { state in
+                if state.cancelled { return false }
+                state.process = process
+                return true
             }
+        }
+
+        func cancel() {
+            let process = state.withLock { state -> Process? in
+                state.cancelled = true
+                let current = state.process
+                state.process = nil
+                return current
+            }
+            if let process, process.isRunning { process.terminate() }
+        }
+
+        func clear() { state.withLock { $0.process = nil } }
+        var isCancelled: Bool { state.withLock { $0.cancelled } }
+    }
+
+    func answer(_ arguments: [String]) async -> Answer {
+        let tracker = RunningProcess()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: run(arguments, tracker: tracker))
+                }
+            }
+        } onCancel: {
+            tracker.cancel()
         }
     }
 
-    private func run(_ arguments: [String]) -> Answer {
+    private func run(_ arguments: [String], tracker: RunningProcess) -> Answer {
+        if tracker.isCancelled { return .failure("Cancelled.") }
         let process = Process()
         process.executableURL = python
         // -B: no __pycache__ inside the signed app.
@@ -66,11 +111,31 @@ public struct HistoryTool: Sendable {
         } catch {
             return .failure("Python could not be started: \(error.localizedDescription)")
         }
-        let stop = DispatchWorkItem { process.terminate() }
+        if !tracker.attach(process) {
+            process.terminate()
+            process.waitUntilExit()
+            return .failure("Cancelled.")
+        }
+        defer { tracker.clear() }
+        let stop = DispatchWorkItem { if process.isRunning { process.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.longestAnswer, execute: stop)
-        let json = (try? output.fileHandleForReading.readToEnd()) ?? Data()
+        defer { stop.cancel() }
+
+        var json = Data()
+        var overflowed = false
+        let handle = output.fileHandleForReading
+        while let chunk = try? handle.read(upToCount: 65_536), !chunk.isEmpty {
+            if json.count + chunk.count > maxOutputBytes {
+                overflowed = true
+                if process.isRunning { process.terminate() }
+                break
+            }
+            json.append(chunk)
+        }
+        try? handle.close()
         process.waitUntilExit()
-        stop.cancel()
+        if tracker.isCancelled { return .failure("Cancelled.") }
+        if overflowed { return .failure("History output exceeded size limit.") }
         guard !json.isEmpty else { return .failure("The history could not be read.") }
         return Answer(succeeded: process.terminationStatus == 0, json: json)
     }

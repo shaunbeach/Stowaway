@@ -38,6 +38,10 @@ struct PageSchemeHandlerTests {
             == ["compare", "--a=set~m~1~0.04~88", "--b=build~m~1a2b", "--prompt=long"])
         #expect(try ask("/history/requests?limit=100&setup=set~m~0~-~88") == ["requests", "--limit=100", "--setup=set~m~0~-~88"])
         #expect(try ask("/history/explore?model=m&prompt=long") == ["explore", "--model=m", "--prompt=long"])
+        #expect(try ask("/history/requests?from_ts=10&to_ts=20&run_id=r1&server_id=s1&hotrod_budget=off&cache_tier=ram&git_sha=ab12&workspace=ws&q=err&sort_by=ttft_ms&sort_dir=asc")
+            == ["requests", "--from_ts=10", "--to_ts=20", "--run_id=r1", "--server_id=s1",
+                "--hotrod_budget=off", "--cache_tier=ram", "--git_sha=ab12", "--workspace=ws",
+                "--q=err", "--sort_by=ttft_ms", "--sort_dir=asc"])
         // A value cannot become an option of its own.
         #expect(try ask("/history/request?id=--dir%3D%2Fetc") == ["request", "--id=--dir=/etc"])
     }
@@ -80,6 +84,34 @@ struct PageSchemeHandlerTests {
         let answer = await HistoryTool(script: nowhere, python: nowhere).answer(["requests"])
         #expect(!answer.succeeded)
         #expect(String(decoding: answer.json, as: UTF8.self).contains("Python could not be started"))
+    }
+
+    @Test func cancellingHistoryTaskTerminatesSubprocess() async throws {
+        let script = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sleep-history-\(UUID().uuidString).py")
+        try Data("import time\ntime.sleep(30)\n".utf8).write(to: script)
+        defer { try? FileManager.default.removeItem(at: script) }
+
+        let tool = HistoryTool(script: script)
+        let started = ContinuousClock.now
+        let task = Task { await tool.answer(["requests"]) }
+        try await Task.sleep(for: .milliseconds(150))
+        task.cancel()
+        let answer = await task.value
+        let elapsed = started.duration(to: .now)
+        #expect(!answer.succeeded)
+        #expect(elapsed < .seconds(5))
+    }
+
+    @Test func oversizedHistoryOutputIsCapped() async throws {
+        let script = FileManager.default.temporaryDirectory
+            .appendingPathComponent("big-history-\(UUID().uuidString).py")
+        try Data("import sys\nsys.stdout.write('x' * 200000)\n".utf8).write(to: script)
+        defer { try? FileManager.default.removeItem(at: script) }
+
+        let answer = await HistoryTool(script: script, maxOutputBytes: 4096).answer(["requests"])
+        #expect(!answer.succeeded)
+        #expect(String(decoding: answer.json, as: UTF8.self).contains("size limit"))
     }
 
     @Test func anInstalledAppUsesItsOwnFilesAndACheckoutItsOwn() throws {

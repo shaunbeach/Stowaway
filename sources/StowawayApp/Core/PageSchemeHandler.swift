@@ -13,8 +13,9 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
     private let page: DashboardFiles
     private let history: HistoryTool
     private let watch: MacWatch
-    /// The questions still wanted: WebKit forbids answering a stopped one.
-    private var waiting: Set<ObjectIdentifier> = []
+    /// The questions still wanted: WebKit forbids answering a stopped one, and
+    /// cancelling its task terminates any backing Python subprocess.
+    private var waiting: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     public init(resources: AppResources, watch: MacWatch) {
         self.watch = watch
@@ -31,10 +32,10 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
     public func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         let id = ObjectIdentifier(task)
-        waiting.insert(id)
-        Task {
+        waiting[id] = Task {
             let response = await response(to: url)
-            guard waiting.remove(id) != nil,
+            guard waiting.removeValue(forKey: id) != nil,
+                  !Task.isCancelled,
                   let head = HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1",
                                              headerFields: ["Content-Type": response.contentType,
                                                             "Content-Length": String(response.body.count),
@@ -46,7 +47,7 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
     }
 
     public func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
-        waiting.remove(ObjectIdentifier(task))
+        waiting.removeValue(forKey: ObjectIdentifier(task))?.cancel()
     }
 
     func response(to url: URL) async -> Response {

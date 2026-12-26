@@ -298,6 +298,71 @@ class StatsTests(unittest.TestCase):
         self.assertEqual([(row["hotrod"], row["tok_s"], row["read_bytes_per_token"])
                           for row in json.loads(out)["rows"]], [("off", 9.0, 50.0), (0.04, 20.0, 50.0)])
 
+    def test_v3_ingests_new_run_and_request_fields(self):
+        self.assertEqual(stats.CACHE_VERSION, 3)
+        self.write("server.jsonl", [
+            run("run-v3", server_id="srv-1", server_started_ts_ms=NOW - 5000,
+                slots_per_layer=[144, 112], slot_layout="qwen4-sensitivity",
+                base_expert_slots=96, hotrod_min_rank=1, hotrod_knapsack=True,
+                hotrod_regret_promote=True, hotrod_ghost_lfu=True,
+                hotrod_prefill_seed=True, hotrod_prefetch_gate_threshold=0.15,
+                hotrod_byte_scale=True),
+            request(1, run_id="run-v3", started_ts_ms=NOW - 100, workspace="proj-a", client="codex",
+                    prepare_ms=1.2, cache_lookup_ms=2.3, first_content_ms=5100.0,
+                    itl={"count": 99, "p50_ms": 50, "p95_ms": 80, "p99_ms": 90, "max_ms": 600,
+                         "stalls": 1, "bucket_edges_ms": [5, 10], "bucket_counts": [1, 2, 3]},
+                    ssd={"demand_read_bytes": 4000, "prefetch_read_bytes": 1000, "load_exposed_ms": 42.5}),
+        ])
+        run_row = self.rows("SELECT server_id, server_started_ts_ms, slots_per_layer, slot_layout, "
+                            "base_expert_slots, hotrod_min_rank, hotrod_knapsack, hotrod_regret_promote, "
+                            "hotrod_ghost_lfu, hotrod_prefill_seed, hotrod_prefetch_gate_threshold, "
+                            "hotrod_byte_scale FROM runs")[0]
+        self.assertEqual(run_row["server_id"], "srv-1")
+        self.assertEqual(run_row["slot_layout"], "qwen4-sensitivity")
+        self.assertEqual(run_row["base_expert_slots"], 96)
+        self.assertEqual(json.loads(run_row["slots_per_layer"]), [144, 112])
+        self.assertEqual(run_row["hotrod_min_rank"], 1)
+        self.assertEqual(run_row["hotrod_knapsack"], 1)
+        self.assertEqual(run_row["hotrod_prefetch_gate_threshold"], 0.15)
+
+        req_row = self.rows("SELECT started_ts_ms, workspace, client, prepare_ms, cache_lookup_ms, "
+                            "first_content_ms, itl_count, itl_bucket_edges_ms, itl_bucket_counts, "
+                            "load_exposed_ms FROM requests")[0]
+        self.assertEqual(req_row["workspace"], "proj-a")
+        self.assertEqual(req_row["client"], "codex")
+        self.assertEqual(req_row["prepare_ms"], 1.2)
+        self.assertEqual(req_row["cache_lookup_ms"], 2.3)
+        self.assertEqual(req_row["first_content_ms"], 5100.0)
+        self.assertEqual(req_row["itl_count"], 99)
+        self.assertEqual(json.loads(req_row["itl_bucket_edges_ms"]), [5, 10])
+        self.assertEqual(json.loads(req_row["itl_bucket_counts"]), [1, 2, 3])
+        self.assertEqual(req_row["load_exposed_ms"], 42.5)
+
+    def test_views_deduplicate_requests_layers_and_samples(self):
+        sample = {"record": "sample", "ts_ms": NOW + 5000, "port": 8081, "run_id": "run-a", "gpu_temp_c": 70.0}
+        self.write("server.jsonl", [run("run-a"), request(1), sample])
+        self.write("backfill.jsonl", [run("run-a"), request(1), sample])
+        self.assertEqual(len(self.rows("SELECT * FROM runs")), 1)
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+        self.assertEqual(len(self.rows("SELECT * FROM layers")), 2)
+        self.assertEqual(len(self.rows("SELECT * FROM samples")), 1)
+
+    def test_busy_cache_uses_disk_instead_of_memory_fallback(self):
+        self.write("server.jsonl", [run("run-a"), request(1)])
+        # Build the cache first.
+        self.assertEqual(len(self.rows("SELECT * FROM requests")), 1)
+        cache = os.path.join(self.folder, stats.CACHE)
+        locker = sqlite3.connect(cache, isolation_level=None)
+        self.addCleanup(locker.close)
+        locker.execute("BEGIN EXCLUSIVE")
+        try:
+            self.assertEqual(stats.update_cache(cache, self.folder, retries=1, base_delay=0.01), "busy-existing")
+        finally:
+            locker.execute("ROLLBACK")
+        # Non-writable path where sqlite3.connect fails must not raise UnboundLocalError.
+        self.assertEqual(stats.update_cache(os.path.join(self.folder, "missing", "x.db"), self.folder, retries=1),
+                         "unwritable")
+
     def test_no_records_is_said_plainly(self):
         status, out, err = self.call("recent")
         self.assertEqual((status, out), (1, ""))

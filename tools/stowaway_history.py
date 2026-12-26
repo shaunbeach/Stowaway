@@ -28,9 +28,28 @@ import stowaway_stats as stats
 
 MOST_ROWS = 500
 STATUSES = ("completed", "cancelled", "failed")
-LISTED = ("request_id", "ts_ms", "model_id", "status", "finish_reason", "backfilled", "prompt_tokens",
-          "cached_tokens", "completion_tokens", "ttft_ms", "total_ms", "decode_tok_s", "exact_hit_rate",
-          "standin_rate", "miss_rate", "thermal_worst")
+CACHE_TIERS = ("live", "ram", "disk", "none")
+LISTED = (
+    "q.request_id", "q.run_id", "q.ts_ms", "q.started_ts_ms", "q.model_id",
+    "q.status", "q.finish_reason", "q.error_code", "q.backfilled",
+    "q.prompt_tokens", "q.cached_tokens", "q.completion_tokens",
+    "q.ttft_ms", "q.total_ms", "q.decode_tok_s", "q.exact_hit_rate",
+    "q.standin_rate", "q.miss_rate", "q.demand_read_bytes", "q.prefetch_read_bytes",
+    "q.cache_tier", "q.workspace", "q.client", "q.thermal_worst",
+    "r.server_id", "r.hotrod", "r.hotrod_budget", "r.git_sha",
+)
+SORT_COLUMNS = {
+    "ts_ms": "q.ts_ms",
+    "decode_tok_s": "q.decode_tok_s",
+    "ttft_ms": "q.ttft_ms",
+    "prompt_tokens": "q.prompt_tokens",
+    "standin_rate": "q.standin_rate",
+    "ssd_read_bytes": "(ifnull(q.demand_read_bytes, 0) + ifnull(q.prefetch_read_bytes, 0))",
+    "thermal_worst": ("CASE q.thermal_worst WHEN 'nominal' THEN 1 WHEN 'moderate' THEN 2 "
+                      "WHEN 'heavy' THEN 3 WHEN 'trapping' THEN 4 WHEN 'sleeping' THEN 5 ELSE 0 END"),
+}
+SORT_DIRS = ("desc", "asc")
+GIB = 1_073_741_824
 # How many like replies the usual speed is taken from, and the fewest that make one.
 USUAL_FROM, USUAL_LEAST = 200, 10
 # Samples come every five seconds: this far off one still tells of a short request.
@@ -58,12 +77,21 @@ def rows(connection, sql, parameters=()):
 
 
 def cursor(text):
-    """The last row a page has: its time and id. Times can be shared."""
-    time, _, name = text.partition("~")
-    return float(time), name
+    """Pagination cursor: either `offset~N` (custom sorts) or `ts_ms~request_id`."""
+    head, _, rest = text.partition("~")
+    if head == "offset":
+        value = int(rest)
+        if value < 0:
+            raise ValueError("negative offset")
+        return ("offset", value)
+    return ("keyset", float(head), rest)
 
 
-def requests(connection, options):
+def escape_like(text):
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def filter_where(options):
     where, parameters = ["q.ts_ms IS NOT NULL"], []
     if options.model:
         where.append("q.model_id = ?")
@@ -74,23 +102,188 @@ def requests(connection, options):
     if options.setup:
         condition, values = setup_where(options.setup)
         where, parameters = where + [condition], parameters + values
-    source = "FROM requests q LEFT JOIN runs r USING(run_id) WHERE "
-    total = rows(connection, "SELECT count(*) AS n " + source + " AND ".join(where), parameters)[0]["n"]
-    if options.before:
-        time, name = options.before
-        where.append("(q.ts_ms < ? OR (q.ts_ms = ? AND q.request_id < ?))")
-        parameters += [time, time, name]
-    found = rows(connection, "SELECT %s %s %s ORDER BY q.ts_ms DESC, q.request_id DESC LIMIT ?"
-                 % (", ".join("q." + name for name in LISTED), source, " AND ".join(where)),
-                 parameters + [options.limit + 1])
-    shown = found[:options.limit]
-    last = shown[-1] if len(found) > options.limit else None
+    if options.from_ts is not None:
+        where.append("q.ts_ms >= ?")
+        parameters.append(options.from_ts)
+    if options.to_ts is not None:
+        where.append("q.ts_ms <= ?")
+        parameters.append(options.to_ts)
+    if options.run_id:
+        where.append("q.run_id = ?")
+        parameters.append(options.run_id)
+    if options.server_id:
+        where.append("r.server_id = ?")
+        parameters.append(options.server_id)
+    if options.hotrod_budget is not None:
+        raw = options.hotrod_budget.strip().lower()
+        if raw == "off":
+            where.append("r.hotrod = 0")
+        elif raw == "unbounded":
+            where.append("r.hotrod = 1 AND r.hotrod_budget IS NULL")
+        else:
+            try:
+                budget = float(raw)
+            except ValueError:
+                raise stats.StatsError("invalid hotrod_budget: %s" % options.hotrod_budget)
+            where.append("r.hotrod_budget = ?")
+            parameters.append(budget)
+    if options.cache_tier:
+        where.append("q.cache_tier = ?")
+        parameters.append(options.cache_tier)
+    if options.git_sha:
+        where.append("lower(r.git_sha) LIKE ? ESCAPE '\\'")
+        parameters.append(escape_like(options.git_sha.strip().lower()) + "%")
+    if options.workspace:
+        where.append("q.workspace = ?")
+        parameters.append(options.workspace)
+    if options.q:
+        needle = "%" + escape_like(options.q.strip().lower()) + "%"
+        where.append(
+            "(lower(ifnull(q.request_id, '')) LIKE ? ESCAPE '\\' "
+            "OR lower(ifnull(q.run_id, '')) LIKE ? ESCAPE '\\' "
+            "OR lower(ifnull(r.git_sha, '')) LIKE ? ESCAPE '\\' "
+            "OR lower(ifnull(q.error_code, '')) LIKE ? ESCAPE '\\')"
+        )
+        parameters += [needle, needle, needle, needle]
+    return where, parameters
+
+
+def filtered_summary(connection, source, where_sql, parameters):
+    row = rows(connection, """
+        SELECT count(*) AS count,
+               sum(CASE WHEN q.status = 'completed' THEN 1 ELSE 0 END) AS completed,
+               ifnull(sum(q.prompt_tokens), 0) AS prompt_tokens,
+               ifnull(sum(q.completion_tokens), 0) AS completion_tokens,
+               median(CASE WHEN q.status = 'completed' THEN q.decode_tok_s END) AS decode_tok_s_p50,
+               p95(CASE WHEN q.status = 'completed' THEN q.decode_tok_s END) AS decode_tok_s_p95,
+               median(q.ttft_ms) AS ttft_ms_p50,
+               p95(q.ttft_ms) AS ttft_ms_p95,
+               sum(q.exact_hits) AS exact_hits,
+               sum(q.hotrod_standins) AS hotrod_standins,
+               sum(q.misses) AS misses,
+               avg(q.exact_hit_rate) AS avg_exact_hit_rate,
+               avg(q.standin_rate) AS avg_standin_rate,
+               avg(q.miss_rate) AS avg_miss_rate,
+               ifnull(sum(q.demand_read_bytes), 0) AS ssd_demand_bytes,
+               ifnull(sum(q.prefetch_read_bytes), 0) AS ssd_prefetch_bytes
+        %s %s""" % (source, where_sql), parameters)[0]
+    exact = row["exact_hits"] or 0
+    standins = row["hotrod_standins"] or 0
+    misses = row["misses"] or 0
+    total_lookups = exact + standins + misses
+    if total_lookups > 0:
+        exact_rate = exact / total_lookups
+        standin_rate = standins / total_lookups
+        miss_rate = misses / total_lookups
+    else:
+        exact_rate = row["avg_exact_hit_rate"]
+        standin_rate = row["avg_standin_rate"]
+        miss_rate = row["avg_miss_rate"]
+    demand = row["ssd_demand_bytes"] or 0
+    prefetch = row["ssd_prefetch_bytes"] or 0
     return {
-        "requests": shown, "total": total,
-        "next": last and "%r~%s" % (last["ts_ms"], last["request_id"]),
+        "count": row["count"],
+        "completed": row["completed"] or 0,
+        "prompt_tokens": row["prompt_tokens"],
+        "completion_tokens": row["completion_tokens"],
+        "decode_tok_s_p50": row["decode_tok_s_p50"],
+        "decode_tok_s_p95": row["decode_tok_s_p95"],
+        "ttft_ms_p50": row["ttft_ms_p50"],
+        "ttft_ms_p95": row["ttft_ms_p95"],
+        "exact_hit_rate": exact_rate,
+        "standin_rate": standin_rate,
+        "miss_rate": miss_rate,
+        "ssd_demand_bytes": demand,
+        "ssd_prefetch_bytes": prefetch,
+        "ssd_total_gb": (demand + prefetch) / GIB,
+    }
+
+
+def request_facets(connection):
+    return {
+        "runs": rows(connection, """
+            SELECT r.run_id, r.server_id, r.model_id, r.hotrod, r.hotrod_budget, r.git_sha,
+                   min(q.ts_ms) AS first_ms, max(q.ts_ms) AS last_ms, count(*) AS requests
+            FROM requests q LEFT JOIN runs r USING(run_id)
+            WHERE q.run_id IS NOT NULL
+            GROUP BY r.run_id ORDER BY last_ms DESC LIMIT 50"""),
+        "hotrod_budgets": rows(connection, """
+            SELECT CASE WHEN r.hotrod = 0 THEN 'off'
+                        WHEN r.hotrod_budget IS NULL AND r.hotrod = 1 THEN 'unbounded'
+                        ELSE printf('%g', r.hotrod_budget) END AS budget,
+                   count(*) AS requests
+            FROM requests q LEFT JOIN runs r USING(run_id)
+            WHERE r.hotrod IS NOT NULL OR r.hotrod_budget IS NOT NULL
+            GROUP BY 1 ORDER BY requests DESC"""),
+        "cache_tiers": [row["cache_tier"] for row in rows(connection, """
+            SELECT DISTINCT cache_tier FROM requests WHERE cache_tier IS NOT NULL ORDER BY 1""")],
+        "workspaces": [row["workspace"] for row in rows(connection, """
+            SELECT DISTINCT workspace FROM requests WHERE workspace IS NOT NULL ORDER BY 1""")],
+    }
+
+
+def requests(connection, options):
+    where, parameters = filter_where(options)
+    source = "FROM requests q LEFT JOIN runs r USING(run_id) WHERE "
+    where_sql = " AND ".join(where)
+    summary = filtered_summary(connection, source, where_sql, parameters)
+    total = summary["count"]
+
+    sort_by = options.sort_by or "ts_ms"
+    sort_dir = (options.sort_dir or "desc").lower()
+    sort_expr = SORT_COLUMNS[sort_by]
+    direction = "ASC" if sort_dir == "asc" else "DESC"
+    default_order = sort_by == "ts_ms" and sort_dir == "desc"
+
+    page_where = list(where)
+    page_params = list(parameters)
+    offset = 0
+    if options.before:
+        if options.before[0] == "offset":
+            offset = options.before[1]
+        elif default_order:
+            _, ts, name = options.before
+            page_where.append("(q.ts_ms < ? OR (q.ts_ms = ? AND q.request_id < ?))")
+            page_params += [ts, ts, name]
+
+    if default_order:
+        order_sql = "ORDER BY q.ts_ms DESC, q.request_id DESC"
+        limit_sql = "LIMIT ?"
+        query_params = page_params + [options.limit + 1]
+    else:
+        order_sql = ("ORDER BY CASE WHEN %s IS NULL THEN 1 ELSE 0 END ASC, "
+                     "%s %s, q.ts_ms DESC, q.request_id DESC") % (sort_expr, sort_expr, direction)
+        limit_sql = "LIMIT ? OFFSET ?"
+        query_params = page_params + [options.limit + 1, offset]
+
+    found = rows(connection, "SELECT %s %s %s %s %s"
+                 % (", ".join(LISTED), source, " AND ".join(page_where), order_sql, limit_sql),
+                 query_params)
+    shown = found[:options.limit]
+    has_more = len(found) > options.limit
+    if not has_more or not shown:
+        next_cursor = None
+    elif default_order:
+        last = shown[-1]
+        next_cursor = "%r~%s" % (last["ts_ms"], last["request_id"])
+    else:
+        next_cursor = "offset~%d" % (offset + len(shown))
+    return {
+        "requests": shown, "total": total, "summary": summary,
+        "next": next_cursor,
         "models": rows(connection, "SELECT model_id, count(*) AS requests FROM requests "
                                    "WHERE model_id IS NOT NULL GROUP BY model_id ORDER BY max(ts_ms) DESC"),
+        "facets": request_facets(connection),
     }
+
+
+def parse_json_field(row, key):
+    value = row.get(key)
+    if isinstance(value, str):
+        try:
+            row[key] = json.loads(value)
+        except ValueError:
+            row[key] = None
 
 
 def request(connection, options):
@@ -98,11 +291,15 @@ def request(connection, options):
     if not found:
         raise stats.StatsError("no request has the id %s" % options.id)
     one = found[0]
-    one["stages_ms"] = json.loads(one["stages_ms"]) if one["stages_ms"] else None
+    for key in ("stages_ms", "itl_bucket_edges_ms", "itl_bucket_counts"):
+        parse_json_field(one, key)
     run = rows(connection, "SELECT * FROM runs WHERE run_id = ? LIMIT 1", [one["run_id"]])
+    run_row = run[0] if run else None
+    if run_row:
+        parse_json_field(run_row, "slots_per_layer")
     layers = rows(connection, "SELECT * FROM layers WHERE request_id = ? ORDER BY layer", [options.id])
-    return {"request": one, "run": run[0] if run else None, "layers": layers, "heat": heat(connection, one),
-            "usual": usual(connection, one, run[0] if run else {})}
+    return {"request": one, "run": run_row, "layers": layers, "heat": heat(connection, one),
+            "usual": usual(connection, one, run_row or {})}
 
 
 def heat(connection, one):
@@ -387,6 +584,17 @@ def parse(argv):
     several.add_argument("--status", choices=STATUSES)
     several.add_argument("--setup")
     several.add_argument("--before", type=cursor, help="the `next` of the page before")
+    several.add_argument("--from_ts", type=float)
+    several.add_argument("--to_ts", type=float)
+    several.add_argument("--run_id")
+    several.add_argument("--server_id")
+    several.add_argument("--hotrod_budget")
+    several.add_argument("--cache_tier", choices=CACHE_TIERS)
+    several.add_argument("--git_sha")
+    several.add_argument("--workspace")
+    several.add_argument("--q")
+    several.add_argument("--sort_by", choices=tuple(SORT_COLUMNS), default="ts_ms")
+    several.add_argument("--sort_dir", choices=SORT_DIRS, default="desc")
     several.set_defaults(action=requests)
     single = commands.add_parser("request")
     single.add_argument("--id", required=True)
