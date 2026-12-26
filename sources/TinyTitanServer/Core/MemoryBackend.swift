@@ -136,9 +136,11 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
         // thoughts reach the client and nothing else.
         var transcript = ""
         var thoughts = ""
+        var accumulatedTimings: GenerationTimings?
         var rounds = 0
         while true {
             let completion = try await gated(current, onEvent: filteredEvents)
+            accumulatedTimings = Self.mergeTimings(accumulatedTimings, completion.timings)
             let memoryCalls = completion.toolCalls.filter { MemoryTools.isMemoryTool($0.name) }
             let otherCalls = completion.toolCalls.filter { !MemoryTools.isMemoryTool($0.name) }
             transcript += completion.content
@@ -156,7 +158,8 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
                                               in: context)
                 }
                 let finished = Self.settled(completion, content: transcript,
-                                            reasoning: thoughts, toolCalls: otherCalls)
+                                            reasoning: thoughts, toolCalls: otherCalls,
+                                            timings: accumulatedTimings)
                 await journal(request: request, completion: finished, context: context,
                               conversation: conversation, startedAt: startedAt)
                 return finished
@@ -171,28 +174,23 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
             // tools stay in the request so the prompt prefix does not move;
             // any tool call it makes anyway is dropped.
             if rounds >= configuration.maximumToolRounds {
-                var messages = current.messages
-                messages.append(ServerMemory.assistantMessage(content: completion.content,
-                                                              calls: memoryCalls))
-                for call in memoryCalls {
-                    let result = await service.execute(
-                        name: call.name,
-                        arguments: ServerMemory.arguments(from: call.arguments),
-                        in: context)
-                    messages.append(ServerMemory.toolResultMessage(call: call, result: result))
-                }
+                var messages = await appendToolResults(
+                    to: current.messages, content: completion.content, calls: memoryCalls,
+                    in: context, round: nil)
                 messages.append(GFTokenizer.Message(
                     role: .user,
                     content: "Your memory tool rounds for this turn are used up. Answer the "
                         + "original request now, in full, without calling any tools."))
                 current = current.replacingMessages(messages, tools: current.tools)
                 let last = try await gated(current, onEvent: filteredEvents)
+                accumulatedTimings = Self.mergeTimings(accumulatedTimings, last.timings)
                 transcript += last.content
                 thoughts += last.reasoning
                 let finished = Self.settled(
                     last, content: transcript, reasoning: thoughts,
                     toolCalls: last.toolCalls.filter { !MemoryTools.isMemoryTool($0.name) },
-                    finishReason: transcript.isEmpty ? "length" : last.finishReason)
+                    finishReason: transcript.isEmpty ? "length" : last.finishReason,
+                    timings: accumulatedTimings)
                 ServerLog.memory("tool rounds exhausted; answered without tools "
                                  + "session=\(context.session.id)")
                 await journal(request: request, completion: finished, context: context,
@@ -201,21 +199,35 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
             }
 
             rounds += 1
-            var messages = current.messages
-            messages.append(ServerMemory.assistantMessage(content: completion.content,
-                                                          calls: memoryCalls))
-            for call in memoryCalls {
-                let result = await service.execute(
-                    name: call.name,
-                    arguments: ServerMemory.arguments(from: call.arguments),
-                    in: context)
-                messages.append(ServerMemory.toolResultMessage(call: call, result: result))
-                ServerLog.memory("tool=\(call.name) "
-                                 + (result.isFailure ? "failed" : "ok")
-                                 + " round=\(rounds) session=\(context.session.id)")
-            }
+            let messages = await appendToolResults(
+                to: current.messages, content: completion.content, calls: memoryCalls,
+                in: context, round: rounds)
             current = current.replacingMessages(messages, tools: current.tools)
         }
+    }
+
+    private func appendToolResults(
+        to existing: [GFTokenizer.Message],
+        content: String,
+        calls: [ParsedToolCall],
+        in context: MemorySessionContext,
+        round: Int?
+    ) async -> [GFTokenizer.Message] {
+        var messages = existing
+        messages.append(ServerMemory.assistantMessage(content: content, calls: calls))
+        for call in calls {
+            let result = await service.execute(
+                name: call.name,
+                arguments: ServerMemory.arguments(from: call.arguments),
+                in: context)
+            messages.append(ServerMemory.toolResultMessage(call: call, result: result))
+            if let round {
+                ServerLog.memory("tool=\(call.name) "
+                                 + (result.isFailure ? "failed" : "ok")
+                                 + " round=\(round) session=\(context.session.id)")
+            }
+        }
+        return messages
     }
 
     /// The completion a memory turn returns: the whole turn's visible text
@@ -227,11 +239,20 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
     /// once silenced the whole feature whenever memory was on. The stop
     /// string that ended the last round is kept for the same reason: without
     /// it a Messages client saw `end_turn` for a turn its stop sequence ended.
+    private static func mergeTimings(
+        _ accumulated: GenerationTimings?,
+        _ next: GenerationTimings?
+    ) -> GenerationTimings? {
+        guard let next else { return accumulated }
+        return accumulated.map { $0.accumulating(next) } ?? next
+    }
+
     static func settled(_ completion: ServerCompletion,
                         content: String,
                         reasoning: String,
                         toolCalls: [ParsedToolCall],
-                        finishReason: String? = nil) -> ServerCompletion {
+                        finishReason: String? = nil,
+                        timings: GenerationTimings? = nil) -> ServerCompletion {
         ServerCompletion(content: content,
                          toolCalls: toolCalls,
                          finishReason: finishReason ?? completion.finishReason,
@@ -240,7 +261,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
                          stopSequence: completion.stopSequence,
                          reasoning: reasoning,
                          unrequestedReasoning: completion.unrequestedReasoning,
-                         timings: completion.timings)
+                         timings: timings ?? completion.timings)
     }
 
     /// Writes the turn to the journal after the completion is settled.

@@ -175,7 +175,7 @@ public func run(args: Args,
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
             expertIOSynchronization: try RuntimeExpertIOSynchronization.environmentValue(),
             expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
-            hotrodMode: args.hotrod,
+            hotrodMode: args.hotrod ? true : nil,
             hotrodMinRank: args.hotrodMinRank,
             hotrodBudget: args.hotrodBudget)
 
@@ -268,7 +268,7 @@ public func run(args: Args,
             ropeScalingMode: args.ropeScalingMode,
             yarnContextTokens: args.ropeScalingMode == .yarn
                 ? args.maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
-            hotrodMode: args.hotrod,
+            hotrodMode: args.hotrod ? true : nil,
             hotrodMinRank: args.hotrodMinRank,
             hotrodBudget: args.hotrodBudget)
         let runner = try RealForwardRunner(

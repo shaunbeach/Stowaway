@@ -85,8 +85,9 @@ on with the run.
 | `manifest_sha256`, `source_snapshot_hash` | SHA-256 of its `manifest.json`, as in the model history, and what it was converted from |
 | `quant`, `expert_formats` | how the routed experts are stored: summed up, and per layer |
 | `num_layers`, `layer_types`, `num_experts`, `active_experts` | its shape |
-| `expert_slots`, `slots_per_layer`, `elastic_slots` | the expert cache: the most slots any layer has, each layer's, and whether they shrink as the conversation grows |
-| `hotrod`, `hotrod_budget`, `hotrod_min_rank` | [HotRod](../guides/hotrod.md); the budget is null when it is off |
+| `expert_slots`, `base_expert_slots`, `slot_layout`, `slots_per_layer`, `elastic_slots` | the expert cache: the most slots any layer has, the uniform base before layout redistribution, the active layout (`uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom`), each layer's count, and whether they shrink as the conversation grows |
+| `hotrod`, `hotrod_budget`, `hotrod_min_rank` | [HotRod](../guides/hotrod.md); budget and min rank are null when it is off |
+| `hotrod_knapsack`, `hotrod_regret_promote`, `hotrod_ghost_lfu`, `hotrod_prefill_seed`, `hotrod_prefetch_gate_threshold`, `hotrod_byte_scale` | active HotRod and expert-cache overhaul levers |
 | `ram_target_bytes`, `max_context`, `kv_bits`, `prompt_cache_mode`, `sequences` | what the load came to, after every default. `sequences` is how many requests can run at once |
 | `thinking`, `reasoning_effort` | the server's default; a request can ask for another |
 | `macos_version`, `macos_build`, `hardware_model`, `chip`, `ram_bytes`, `wired_limit_bytes` | the Mac |
@@ -98,6 +99,7 @@ One for each generation, finished, failed or cancelled.
 | Field | Meaning |
 | --- | --- |
 | `request_id`, `endpoint`, `model_id`, `streaming`, `started_ts_ms` | the request. The id is the one in the response |
+| `workspace`, `client` | `X-TinyTitan-Workspace` header and sanitized client tag (`X-TinyTitan-Client` or `User-Agent` product name), when sent |
 | `status` | `completed`, `failed` or `cancelled` |
 | `finish_reason`, `error_phase`, `error_code`, `http_status` | how it ended. An error's message is left out, since it can quote the request |
 | `prompt_tokens`, `cached_tokens`, `prefill_tokens` | all of the prompt, what a cached state covered, and what was read |

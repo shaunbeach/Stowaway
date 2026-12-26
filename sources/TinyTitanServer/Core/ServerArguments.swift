@@ -627,11 +627,13 @@ public struct ServerArguments: Equatable, Sendable {
                 guard let parsed = Int(value), parsed >= 0 else {
                     throw ServerArgumentError.invalid("--hotrod-min-rank must be non-negative")
                 }
+                hotrod = true
                 hotrodMinRank = parsed
             case "--hotrod-budget":
-                guard let parsed = Float(value), parsed >= 0 else {
-                    throw ServerArgumentError.invalid("--hotrod-budget must be non-negative")
+                guard let parsed = Float(value), parsed.isFinite, parsed >= 0 else {
+                    throw ServerArgumentError.invalid("--hotrod-budget must be a finite non-negative number")
                 }
+                hotrod = true
                 hotrodBudget = parsed
             case "--reasoning-budget":
                 guard let parsed = Int(value), parsed >= -1 else {

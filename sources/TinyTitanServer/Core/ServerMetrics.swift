@@ -71,10 +71,12 @@ public final class ServerMetrics: Sendable {
 
     func recordCompleted(id: String, endpoint: String, model: String, streaming: Bool,
                          arrivedAt: ContinuousClock.Instant? = nil,
+                         workspace: String? = nil, client: String? = nil,
                          completion: ServerCompletion, timings: RequestTimings) {
         let progress = inFlight.takeEnded(id: id)
         recorder?.record(RequestOutcome(id: id, endpoint: endpoint, model: model,
                                         streaming: streaming, arrivedAt: arrivedAt,
+                                        workspace: workspace, client: client,
                                         ending: .completed(completion, timings)),
                          progress: progress)
         let record = Record(
@@ -115,10 +117,12 @@ public final class ServerMetrics: Sendable {
 
     func recordFailed(id: String, endpoint: String, model: String, streaming: Bool,
                       arrivedAt: ContinuousClock.Instant? = nil,
+                      workspace: String? = nil, client: String? = nil,
                       phase: String, status: UInt, code: String, cancelled: Bool) {
         let progress = inFlight.takeEnded(id: id)
         recorder?.record(RequestOutcome(id: id, endpoint: endpoint, model: model,
                                         streaming: streaming, arrivedAt: arrivedAt,
+                                        workspace: workspace, client: client,
                                         ending: cancelled ? .cancelled(phase: phase)
                                             : .failed(phase: phase, status: status, code: code)),
                          progress: progress)

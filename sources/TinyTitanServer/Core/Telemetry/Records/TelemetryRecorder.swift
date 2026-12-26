@@ -10,18 +10,25 @@ public final class TelemetryRecorder: Sendable {
     static let schemaVersion = 1
 
     private struct Run {
-        /// Nil for requests no loaded model served.
-        var loaded: LoadedModelTelemetry?
+        /// Weak so unloading a model lets its `LoadedModelTelemetry` deallocate.
+        weak var loaded: LoadedModelTelemetry?
+        /// True when this entry represents a loaded model (distinguishing an
+        /// unloaded weak reference from an explicit `loaded == nil` entry).
+        var hadLoaded: Bool
         var modelID: String?
         var id: String
         var line: Data
     }
 
     private struct State {
+        static let maximumCachedRuns = 64
         var runs: [Run] = []
         /// A run's id by what defines it: unloading an idle model and loading
         /// it again with the same settings continues the run.
         var ids: [Data: String] = [:]
+        var idOrder: [Data] = []
+        /// Run IDs already announced to `RecordStore` by `currentRunID` / `recordRun`.
+        var announcedRunIDs: Set<String> = []
     }
 
     private let store: RecordStore
@@ -45,15 +52,19 @@ public final class TelemetryRecorder: Sendable {
     }
 
     /// The run a request would belong to now, for a monitor to join its own
-    /// samples to; nil before a model is loaded.
+    /// samples to; nil before a model is loaded. Announces the run record once
+    /// so samples recorded before the first request never carry an orphan `run_id`.
     var currentRunID: String? {
-        LoadedModelTelemetry.current.loaded.map { run(for: $0, modelID: nil).id }
+        guard let loaded = LoadedModelTelemetry.current.loaded else { return nil }
+        let (run, needsAnnounce) = resolveRun(for: loaded, modelID: nil, announce: true)
+        if needsAnnounce { store.append(runID: run.id, run: run.line) }
+        return run.id
     }
 
     /// Writes the current run's record without waiting for its first request.
     public func recordRun() {
         guard let loaded = LoadedModelTelemetry.current.loaded else { return }
-        let run = run(for: loaded, modelID: nil)
+        let (run, _) = resolveRun(for: loaded, modelID: nil, announce: true)
         store.append(runID: run.id, run: run.line)
     }
 
@@ -65,7 +76,7 @@ public final class TelemetryRecorder: Sendable {
         if case .completed = outcome.ending {} else {
             loaded = loaded ?? LoadedModelTelemetry.current.loaded
         }
-        let run = run(for: loaded, modelID: outcome.model)
+        let (run, _) = resolveRun(for: loaded, modelID: outcome.model, announce: false)
         var fields = RequestRecord.fields(outcome, progress: progress)
         fields["run_id"] = run.id
         guard let line = Self.line("request", fields) else { return }
@@ -75,24 +86,49 @@ public final class TelemetryRecorder: Sendable {
     /// Waits until everything recorded so far is on disk.
     public func flush() { store.flush() }
 
-    private func run(for loaded: LoadedModelTelemetry?, modelID: String?) -> Run {
+    private func resolveRun(for loaded: LoadedModelTelemetry?,
+                            modelID: String?,
+                            announce: Bool) -> (Run, Bool) {
         state.withLock { state in
+            // Drop stale weak entries whose model has already unloaded.
+            state.runs.removeAll { $0.hadLoaded && $0.loaded == nil }
             if let known = state.runs.first(where: {
-                loaded == nil ? $0.loaded == nil && $0.modelID == modelID : $0.loaded === loaded
-            }) { return known }
+                loaded == nil
+                    ? !$0.hadLoaded && $0.modelID == modelID
+                    : $0.loaded === loaded
+            }) {
+                let needsAnnounce = announce && state.announcedRunIDs.insert(known.id).inserted
+                return (known, needsAnnounce)
+            }
             var fields = RunRecord.fields(facts: facts, loaded: loaded, modelID: modelID)
             fields["port"] = orNull(port)
             fields["server_id"] = serverID
             fields["server_started_ts_ms"] = RunRecord.milliseconds(startedAt)
             let identity = Self.line("run", fields) ?? Data()
-            let id = state.ids[identity] ?? UUID().uuidString.lowercased()
-            state.ids[identity] = id
+            let id: String
+            if let existing = state.ids[identity] {
+                id = existing
+            } else {
+                id = UUID().uuidString.lowercased()
+                state.ids[identity] = id
+                state.idOrder.append(identity)
+                if state.idOrder.count > State.maximumCachedRuns {
+                    let evicted = state.idOrder.removeFirst()
+                    if let oldID = state.ids.removeValue(forKey: evicted) {
+                        state.announcedRunIDs.remove(oldID)
+                    }
+                }
+            }
             fields["run_id"] = id
             fields["ts_ms"] = RunRecord.milliseconds(Date())
-            let run = Run(loaded: loaded, modelID: modelID, id: id,
+            let run = Run(loaded: loaded, hadLoaded: loaded != nil, modelID: modelID, id: id,
                           line: Self.line("run", fields) ?? Data("{}".utf8))
             state.runs.append(run)
-            return run
+            if state.runs.count > State.maximumCachedRuns {
+                state.runs.removeFirst(state.runs.count - State.maximumCachedRuns)
+            }
+            let needsAnnounce = announce && state.announcedRunIDs.insert(id).inserted
+            return (run, needsAnnounce)
         }
     }
 

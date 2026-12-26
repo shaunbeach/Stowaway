@@ -119,6 +119,9 @@ public struct ModelSessionPlan: Sendable {
     public let ramCoveredContext: Int?
     /// The prompt cache's RAM size may shrink under a small `--ram` target.
     public let promptCacheRAMIsAdjustable: Bool
+    /// The API model id advertised to clients (`--model-id` or catalog entry
+    /// id); nil defaults to the install's derived id.
+    public let advertisedModelID: String?
 
     public init(modelDirectory: URL,
                 maxContext: Int,
@@ -144,7 +147,8 @@ public struct ModelSessionPlan: Sendable {
                 hotrodBudget: Float? = nil,
                 reasoningBudget: ReasoningBudget? = nil,
                 ramCoveredContext: Int? = nil,
-                promptCacheRAMIsAdjustable: Bool = false) {
+                promptCacheRAMIsAdjustable: Bool = false,
+                advertisedModelID: String? = nil) {
         self.modelDirectory = modelDirectory
         self.maxContext = maxContext
         self.slots = slots
@@ -170,6 +174,7 @@ public struct ModelSessionPlan: Sendable {
         self.reasoningBudget = reasoningBudget
         self.ramCoveredContext = ramCoveredContext
         self.promptCacheRAMIsAdjustable = promptCacheRAMIsAdjustable
+        self.advertisedModelID = advertisedModelID
     }
 
     /// The one place a plan is built from the server's arguments.
@@ -184,7 +189,8 @@ public struct ModelSessionPlan: Sendable {
                             thinking: ModelThinkingMode,
                             reasoningEffort: ModelReasoningEffort?,
                             mtpModelDirectory: URL?,
-                            chatTemplate: String? = nil) -> ModelSessionPlan {
+                            chatTemplate: String? = nil,
+                            advertisedModelID: String? = nil) -> ModelSessionPlan {
         ModelSessionPlan(
             modelDirectory: modelDirectory,
             maxContext: arguments.maxContext,
@@ -218,7 +224,8 @@ public struct ModelSessionPlan: Sendable {
             hotrodBudget: arguments.hotrodBudget,
             reasoningBudget: arguments.reasoningBudget,
             ramCoveredContext: arguments.ramCoveredContext,
-            promptCacheRAMIsAdjustable: arguments.promptCacheRAMIsAdjustable)
+            promptCacheRAMIsAdjustable: arguments.promptCacheRAMIsAdjustable,
+            advertisedModelID: advertisedModelID ?? arguments.modelIDOverride)
     }
 
     public func makeSession(
@@ -250,6 +257,7 @@ public struct ModelSessionPlan: Sendable {
             reasoningBudget: reasoningBudget,
             ramCoveredContext: ramCoveredContext,
             promptCacheRAMIsAdjustable: promptCacheRAMIsAdjustable,
+            advertisedModelID: advertisedModelID,
             reusingContext: reusingContext)
     }
 

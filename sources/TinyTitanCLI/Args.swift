@@ -264,12 +264,14 @@ extension Args {
                 guard let parsed = Int(value), parsed >= 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
+                hotrod = true
                 hotrodMinRank = parsed
             case "--hotrod-budget":
                 let value = try takeValue(argv, &index, flag: flag)
-                guard let parsed = Float(value), parsed >= 0 else {
+                guard let parsed = Float(value), parsed.isFinite, parsed >= 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
+                hotrod = true
                 hotrodBudget = parsed
             case "--concise":
                 concise = true

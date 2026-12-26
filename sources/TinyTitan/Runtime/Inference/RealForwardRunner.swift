@@ -528,6 +528,29 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let hotrodMode: Bool
     let hotrodMinRank: Int
     let hotrodBudget: Float
+    /// Whether HotRod stand-in substitution is active on this runner.
+    public var isHotRodActive: Bool { hotrodMode }
+    /// Effective HotRod minimum rank when HotRod is active, else nil.
+    public var activeHotRodMinRank: Int? { hotrodMode ? hotrodMinRank : nil }
+    /// Snapshot of active HotRod & expert-cache overhaul levers for telemetry.
+    public struct HotRodTelemetryFlags: Sendable, Equatable {
+        public let knapsack: Bool
+        public let regretPromote: Bool
+        public let ghostLFU: Bool
+        public let prefillSeed: Bool
+        public let prefetchGateThreshold: Double?
+        public let byteScale: Bool
+    }
+    public var hotrodTelemetryFlags: HotRodTelemetryFlags {
+        HotRodTelemetryFlags(
+            knapsack: HotRodTuning.knapsack,
+            regretPromote: HotRodTuning.regretPromote,
+            ghostLFU: HotRodTuning.ghostLFU,
+            prefillSeed: HotRodTuning.prefillSeed,
+            prefetchGateThreshold: HotRodTuning.prefetchGateThreshold(for: cfg.family)
+                .flatMap { Double("\($0)") },
+            byteScale: HotRodTuning.byteScale)
+    }
     /// Expert-cache slots in each layer, for diagnostics and verification.
     public var expertSlotCounts: [Int] { model.expertSlotCounts }
     /// Per-layer budget multiplier from expert byte stride (`stride[L] / meanStride`,
@@ -1554,9 +1577,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             try? drainQueueForInklingState(inklingSConvState)
             memset(inklingSConvState.contents(), 0, inklingSConvState.length)
         }
+        try? settleInklingSpunBuffers()
         resetPLEState()
         qsaIndexer?.reset()
         resetTransientState()
+        resetHotRodGhostRegret()
         clearVisionState()
     }
 
@@ -1831,6 +1856,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 }
             }
             resetTransientState()
+            resetHotRodGhostRegret()
             setRopePositionOffset(descriptor.ropePositionOffset ?? 0, slot: 0)
             if descriptor.holdsImages == true { visionKVSlots.insert(0) }
         } catch {
@@ -1845,6 +1871,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         rdadviseAdaptiveState.reset()
         rdadviseAdaptivePosition = -1
         rdadviseAdaptivePositionBytes = 0
+    }
+
+    /// Clears HotRod's cross-token anti-starvation regret. Only called on a
+    /// full runner reset or snapshot restore (after any Inkling GPU queue
+    /// drain), never between DFlash verify blocks or per-slot resets.
+    func resetHotRodGhostRegret() {
         for L in hotRodGhostRegret.indices {
             for e in hotRodGhostRegret[L].indices { hotRodGhostRegret[L][e] = 0 }
         }

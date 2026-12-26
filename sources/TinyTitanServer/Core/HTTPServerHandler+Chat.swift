@@ -15,7 +15,8 @@ import TinyTitan
 extension ServerHTTPHandler {
     func handleCompletion(body: ByteBuffer,
                                   context: ChannelHandlerContext,
-                                  workspace: String? = nil) {
+                                  workspace: String? = nil,
+                                  client: String? = nil) {
         do {
             // One copy out of the ByteBuffer, not two: a [UInt8] hop would
             // duplicate a body of up to `maximumBodyBytes` before decoding.
@@ -80,7 +81,8 @@ extension ServerHTTPHandler {
                     }
                     let timings = self.settleRequest(
                         id: responseID, surface: .chat, streaming: request.stream,
-                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
+                        arrivedAt: started, admittedAt: admittedAt,
+                        workspace: workspace, client: client, completion: completion)
                     if request.stream, let outbox {
                         streamState.stop()
                         self.finishStream(contextBox.value,
@@ -107,7 +109,9 @@ extension ServerHTTPHandler {
                                             outbox: outbox,
                                             streamState: streamState,
                                             surface: .chat,
-                                            arrivedAt: started)
+                                            arrivedAt: started,
+                                            workspace: workspace,
+                                            client: client)
                 }
                 if let drainer {
                     await Self.awaitDrainer(drainer)

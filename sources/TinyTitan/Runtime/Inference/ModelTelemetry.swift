@@ -98,6 +98,17 @@ public struct LayerTelemetrySnapshot: Sendable, Equatable {
                                prefetchBytesRead: prefetchBytesRead &- baseline.prefetchBytesRead,
                                activeSlots: activeSlots)
     }
+
+    /// Combines two consecutive intervals (e.g. multi-round tool turns); keeps
+    /// the newer interval's `activeSlots`.
+    public func adding(_ other: LayerTelemetrySnapshot) -> LayerTelemetrySnapshot {
+        LayerTelemetrySnapshot(hits: hits &+ other.hits,
+                               misses: misses &+ other.misses,
+                               standIns: standIns &+ other.standIns,
+                               demandBytesRead: demandBytesRead &+ other.demandBytesRead,
+                               prefetchBytesRead: prefetchBytesRead &+ other.prefetchBytesRead,
+                               activeSlots: other.activeSlots)
+    }
 }
 
 /// Why expert bytes were read from the SSD.

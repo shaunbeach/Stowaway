@@ -643,7 +643,8 @@ extension RealForwardRunner {
             // as soon as its router has run, so the SSD works while the GPU
             // runs the later rows' attention. Otherwise the rows are split
             // into groups below and each group's union is read in turn.
-            let earlyFetch = N * cfg.topKExperts <= (model.routedExpertCacheSlotCount(layer: L) ?? Int.max)
+            let activeSlots = model.routedExpertActiveSlotCount(layer: L) ?? Int.max
+            let earlyFetch = N * cfg.topKExperts <= activeSlots
             var early = EarlyFetch()
             let tWait = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let previousLeases = pendingLeases
@@ -701,18 +702,21 @@ extension RealForwardRunner {
 
             // Every row's picks; rows in order, grouped so a group's union
             // fits the layer's cache, each union loaded once.
+            var rowOriginalExperts: [[Int]] = []
             var rowExperts: [[Int]] = []
             var earlier = Set<Int>()
             for r in 0..<N {
+                let ptr = rows.indices[r].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
                 if !earlyFetch {
+                    rowOriginalExperts.append(
+                        (0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) })
                     // (Early fetches applied them as each row's reads began.)
                     try applyPassStandIns(row: r, layer: L, rows: rows, alsoAvailable: earlier)
                 }
-                let ptr = rows.indices[r].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
                 rowExperts.append((0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) })
                 earlier.formUnion(rowExperts[r])
             }
-            let slots = model.routedExpertCacheSlotCount(layer: L) ?? Int.max
+            let slots = activeSlots
             var groups: [Range<Int>] = []
             var start = 0
             var seen = Set<Int>()
@@ -830,7 +834,15 @@ extension RealForwardRunner {
                     routedCB = last
                 } else {
                     let blobs: [TensorView]
-                    if let plan = try model.planRoutedExperts(layer: L, experts: union) {
+                    let firstOriginals = group.first.map { rowOriginalExperts[$0] }
+                    if let plan = try model.planRoutedExperts(
+                        layer: L, experts: union,
+                        accountingExperts: firstOriginals, isDecodeStep: true) {
+                        for r in group.dropFirst() {
+                            try model.recordRoutedDecodeRouteUsage(
+                                layer: L, experts: rowOriginalExperts[r],
+                                executedExperts: rowExperts[r])
+                        }
                         pendingLeases.append(try model.pinRoutedExperts(for: plan))
                         blobs = plan.misses.isEmpty
                             ? try model.routedExpertBuffers(for: plan)

@@ -48,6 +48,11 @@ public struct Model {
     /// `ExpertSlotLayout`, never more in total than that count times the
     /// layer count.
     public let expertSlotCounts: [Int]
+    /// Uniform base slot count before non-uniform `ExpertSlotLayout` redistribution.
+    public let baseExpertCacheSlots: Int
+    /// Active slot layout name (`uniform`, `early-heavy`, `qwen4-sensitivity`,
+    /// `inkling2-sensitivity`, or `custom` for `TINYTITAN_LAYER_SLOTS`).
+    public let expertSlotLayoutName: String
     /// Per-layer expert traffic and the stores' sizes for `/v1/telemetry`.
     public let telemetry: ModelTelemetry
     public let expertCachePolicy: ExpertCachePolicy
@@ -284,6 +289,7 @@ public struct Model {
         self.streamingMode = streamingMode
         switch streamingMode {
         case .pread(let slotCount):
+            self.baseExpertCacheSlots = slotCount
             let slotBytes = packedExpertsLayout.layers.map(Self.expertSlotBytes)
             let profileLayout = ModelProfile.resolve(
                 modelID: manifest.modelID, family: config.family,
@@ -292,16 +298,21 @@ public struct Model {
                 PreadExpertStreamer.elasticSlotsEnabled
                     && (profileLayout == .qwen4Sensitivity || profileLayout == .inkling2Sensitivity)
                 ? .uniform : profileLayout
-            self.expertSlotCounts = try ExpertLayerSlots.fromEnvironment()?.resolved(
-                base: slotCount,
-                slotBytes: slotBytes,
-                minimum: RuntimeConfiguration.minimumExpertCacheSlots(topK: config.topKExperts),
-                maximum: packedExpertsLayout.expertsPerLayer,
-                elasticSlots: PreadExpertStreamer.elasticSlotsEnabled)
-                ?? layout.slotCounts(
+            if let explicit = try ExpertLayerSlots.fromEnvironment() {
+                self.expertSlotLayoutName = "custom"
+                self.expertSlotCounts = try explicit.resolved(
+                    base: slotCount,
+                    slotBytes: slotBytes,
+                    minimum: RuntimeConfiguration.minimumExpertCacheSlots(topK: config.topKExperts),
+                    maximum: packedExpertsLayout.expertsPerLayer,
+                    elasticSlots: PreadExpertStreamer.elasticSlotsEnabled)
+            } else {
+                self.expertSlotLayoutName = layout.rawValue
+                self.expertSlotCounts = layout.slotCounts(
                     base: slotCount, layers: packedExpertsLayout.numLayers,
                     maxPerLayer: packedExpertsLayout.expertsPerLayer,
                     slotBytes: slotBytes)
+            }
         }
         self.telemetry = Self.makeTelemetry(config: config, layout: packedExpertsLayout,
                                             slotCounts: expertSlotCounts)

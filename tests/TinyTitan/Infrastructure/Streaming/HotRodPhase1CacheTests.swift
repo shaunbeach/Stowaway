@@ -198,4 +198,75 @@ import Testing
         #expect(copied == 0)
         #expect(streamer.residentExperts() == [0, 1, 2])
     }
+
+    @Test func recordDecodeRouteUsageUpdatesCountsWhenGhostLFUDisabled() throws {
+        let url = try Self.writeSyntheticLayer()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let device = try MetalContext().device
+        let streamer = try PreadExpertStreamer(
+            layout: Self.makeLayout(path: url.path), device: device, slotCount: 2,
+            cachePolicy: .lfu, ghostLFU: false, lfuDecay: false)
+
+        _ = try streamer.loadExpertsCached(experts: [0, 1])
+        // Bump expert 0 via recordDecodeRouteUsage with executedExperts: nil (DFlash all-hit path).
+        for _ in 0..<5 {
+            streamer.recordDecodeRouteUsage(experts: [0])
+        }
+        // Loading expert 2 must evict expert 1, keeping the bumped expert 0.
+        let plan = try streamer.planExpertsCached(experts: [2])
+        _ = try streamer.executeExpertCachePlan(plan)
+        #expect(streamer.residentExperts() == [0, 2])
+    }
+
+    @Test func adoptAndSeedDoNotDuplicateLoadingOrPinnedExperts() throws {
+        let url = try Self.writeSyntheticLayer()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let device = try MetalContext().device
+        let streamer = try PreadExpertStreamer(
+            layout: Self.makeLayout(path: url.path), device: device, slotCount: 3,
+            ghostLFU: true, lfuDecay: true)
+
+        // Pin expert 0 in a resident slot, and put expert 3 into .loading via planExpertsCached.
+        let pinPlan = try streamer.planExpertsCached(experts: [0])
+        _ = try streamer.executeExpertCachePlan(pinPlan)
+        let lease = try streamer.pin(pinPlan)
+        defer { lease.release() }
+
+        let loadingPlan = try streamer.planExpertsCached(experts: [3])
+        #expect(loadingPlan.misses.count == 1)
+
+        let buf0 = try #require(device.makeBuffer(length: Self.expertStride, options: .storageModeShared))
+        let buf3 = try #require(device.makeBuffer(length: Self.expertStride, options: .storageModeShared))
+        memset(buf0.contents(), Int32(Self.tagByte(0)), Self.expertStride)
+        memset(buf3.contents(), Int32(Self.tagByte(3)), Self.expertStride)
+
+        // adoptPrefetchedExperts must skip expert 3 while it is .loading.
+        let adopted = withExtendedLifetime(buf3) {
+            streamer.adoptPrefetchedExperts([3: buf3.contents()])
+        }
+        #expect(adopted == 0)
+
+        // seedFromPrefill must not duplicate pinned expert 0 or .loading expert 3.
+        var scores = [Double](repeating: 0, count: Self.numExperts)
+        scores[0] = 100
+        scores[3] = 90
+        let copied = withExtendedLifetime((buf0, buf3)) {
+            streamer.seedFromPrefill(
+                scores: scores, sumRecency: 10,
+                stagedPointers: [0: buf0.contents(), 3: buf3.contents()])
+        }
+        #expect(copied == 0)
+
+        // Complete the loading plan so the streamer finishes cleanly.
+        _ = try streamer.executeExpertCachePlan(loadingPlan)
+        #expect(streamer.residentExperts() == [0, 3])
+    }
+
+    @Test func prefetchRingSkipDeferredAndSummaryLock() throws {
+        let device = try MetalContext().device
+        let ring = try ExpertPrefetchRing(device: device, expertStride: 4096, slotCount: 2)
+        ring.skipDeferred(3)
+        #expect(ring.matchedInFlightSkipped == 3)
+        #expect(ring.summary.contains("prefetch_ring begins=0"))
+    }
 }

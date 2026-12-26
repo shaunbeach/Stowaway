@@ -554,6 +554,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             reasoningBudget: ReasoningBudget? = nil,
                             ramCoveredContext: Int? = nil,
                             promptCacheRAMIsAdjustable: Bool = false,
+                            advertisedModelID: String? = nil,
                             reusingContext: MetalContext? = nil) async throws -> ServerModelSession {
         try GFTokenizer.requireModelDirectory(modelDirectory)
         let tokenizerFolder = GFTokenizer.tokenizerFolder(forModelDirectory: modelDirectory)
@@ -591,7 +592,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
             expertIOSynchronization: try RuntimeExpertIOSynchronization.environmentValue(),
             expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
-            hotrodMode: hotrod,
+            hotrodMode: hotrod ? true : nil,
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget)
         let slotOverride = ProcessInfo.processInfo.environment["TINYTITAN_EXPERT_CACHE_SLOTS"]
@@ -791,7 +792,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             ropeScalingMode: ropeScalingMode,
             yarnContextTokens: ropeScalingMode == .yarn
                 ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
-            hotrodMode: hotrod,
+            hotrodMode: hotrod ? true : nil,
             hotrodMinRank: hotrodMinRank,
             hotrodBudget: hotrodBudget)
         // The requested width is capped by what the worst-case per-slot stores
@@ -958,8 +959,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             promptCacheMode: effectivePromptCacheMode.rawValue,
             thinking: thinkingMode.rawValue,
             reasoningEffort: reasoningEffort?.rawValue,
-            hotrodMinRank: hotrodMinRank,
-            sequences: effectiveSlots)
+            hotrod: runner.isHotRodActive,
+            hotrodMinRank: runner.activeHotRodMinRank,
+            sequences: effectiveSlots,
+            slotLayout: model.config.numExperts == 0 ? nil : model.expertSlotLayoutName,
+            baseExpertSlots: model.config.numExperts == 0 ? nil : model.baseExpertCacheSlots,
+            hotrodFlags: model.config.numExperts == 0 ? nil : runner.hotrodTelemetryFlags)
         let session = ServerModelSession(context: context,
                                   model: model,
                                   tokenizer: tokenizer,
@@ -1024,7 +1029,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         ledger.kvBytes = runner.kvAllocatedBytes
         ServerMemoryLedger.publish(ledger)
         LoadedModelTelemetry.publish(
-            name: session.defaultModelID, arch: model.config,
+            name: advertisedModelID ?? session.defaultModelID, arch: model.config,
             slotsPerLayer: model.telemetry.layers.map(\.snapshot.activeSlots),
             maxContext: maxContext, runner: runner, ledger: ledger, counters: model.telemetry,
             details: details)

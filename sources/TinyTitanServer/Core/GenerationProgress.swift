@@ -80,14 +80,23 @@ final class GenerationProgress: Sendable {
     var observations: Observations { state.withLock { $0 } }
 
     /// What the engine did for this request; the session says so as it ends,
-    /// also when it throws.
-    func noteEngine(_ usage: EngineUsage) { state.withLock { $0.engine = usage } }
+    /// also when it throws. Accumulates across multi-round tool loops.
+    func noteEngine(_ usage: EngineUsage) {
+        state.withLock {
+            $0.engine = $0.engine.map { $0.merging(usage) } ?? usage
+        }
+    }
     func notePowerSource(_ source: String?) { state.withLock { $0.powerSource = source } }
     func noteOverlap() { state.withLock { $0.overlapped = true } }
 
-    /// Prefill is about to start, `cached` tokens into the prompt.
+    /// Prefill is about to start, `cached` tokens into the prompt. Clears
+    /// `lastTokenAt` so a second tool-loop round does not measure tool
+    /// execution + prefill time as an inter-token latency stall.
     func beginPrefill(cached: Int, at now: ContinuousClock.Instant = .now) {
-        state.withLock { $0.snapshot.prefillStart = (cached, now) }
+        state.withLock {
+            $0.snapshot.prefillStart = (cached, now)
+            $0.snapshot.lastTokenAt = nil
+        }
     }
 
     /// Prefill has reached position `done` of the prompt's `total` tokens. A

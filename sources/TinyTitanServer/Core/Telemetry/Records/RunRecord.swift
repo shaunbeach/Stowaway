@@ -58,8 +58,12 @@ struct LoadedModelDetails: Sendable, Equatable {
     var promptCacheMode: String
     var thinking: String
     var reasoningEffort: String?
+    var hotrod: Bool? = nil
     var hotrodMinRank: Int?
     var sequences: Int
+    var slotLayout: String? = nil
+    var baseExpertSlots: Int? = nil
+    var hotrodFlags: RealForwardRunner.HotRodTelemetryFlags? = nil
 
     /// `iq4_xs+q5_k x40`, the most common format first.
     var quant: String {
@@ -138,12 +142,20 @@ enum RunRecord {
             "layer_types": orNull(loaded?.model.layerTypes),
             // The most any layer has; a dense layer has none.
             "expert_slots": orNull(config?.slotsPerLayer.max()),
+            "base_expert_slots": orNull(details?.baseExpertSlots),
+            "slot_layout": orNull(details?.slotLayout),
             "slots_per_layer": orNull(config?.slotsPerLayer),
             "elastic_slots": orNull(config?.elasticSlots),
             // Null with HotRod off, and `hotrod` says which null it is.
-            "hotrod": orNull(config.map { $0.hotrodBudget != nil }),
+            "hotrod": orNull(details?.hotrod ?? config.map { $0.hotrodBudget != nil }),
             "hotrod_budget": orNull(config?.hotrodBudget),
             "hotrod_min_rank": orNull(details?.hotrodMinRank),
+            "hotrod_knapsack": orNull(details?.hotrodFlags?.knapsack),
+            "hotrod_regret_promote": orNull(details?.hotrodFlags?.regretPromote),
+            "hotrod_ghost_lfu": orNull(details?.hotrodFlags?.ghostLFU),
+            "hotrod_prefill_seed": orNull(details?.hotrodFlags?.prefillSeed),
+            "hotrod_prefetch_gate_threshold": orNull(details?.hotrodFlags?.prefetchGateThreshold),
+            "hotrod_byte_scale": orNull(details?.hotrodFlags?.byteScale),
             "ram_target_bytes": orNull(config?.ramCapBytes),
             "max_context": orNull(config?.maxContext),
             "kv_bits": orNull(details?.kvBits),

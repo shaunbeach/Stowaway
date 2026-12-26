@@ -15,14 +15,19 @@ extension RealForwardRunner {
     /// `inklingSpinner`. Every one finished before a later spinner wait
     /// returned, so the blocking wait here returns at once; it is what
     /// surfaces a buffer error.
-    private func settleInklingSpunBuffers() throws {
+    func settleInklingSpunBuffers() throws {
         guard !inklingSpunBuffers.isEmpty else { return }
         let settled = inklingSpunBuffers
         inklingSpunBuffers.removeAll(keepingCapacity: true)
         for (role, cb) in settled {
             try waitForCompletion(cb)
-            if role != "head_fused", cb.gpuEndTime > cb.gpuStartTime {
-                totalInklingAttnGPUNanos &+= UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+            if cb.gpuEndTime > cb.gpuStartTime {
+                let nanos = UInt64((cb.gpuEndTime - cb.gpuStartTime) * 1e9)
+                if role == "moe_fast_skip" {
+                    totalInklingMoEGPUNanos &+= nanos
+                } else if role != "head_fused" {
+                    totalInklingAttnGPUNanos &+= nanos
+                }
             }
             recordKernelGPU(role: role, cb)
         }
@@ -541,6 +546,7 @@ extension RealForwardRunner {
         } else {
             try waitForCompletion(cb)
             totalInklingAttnWaitNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait0
+            try settleInklingSpunBuffers()
             for stage in staged + [(role: routerRole, cb: cb)] {
                 try waitForCompletion(stage.cb)
                 if stage.cb.gpuEndTime > stage.cb.gpuStartTime {
@@ -906,15 +912,21 @@ extension RealForwardRunner {
         if let predictivePrefetch {
             let inspection = predictivePrefetch.inspectLayer(
                 layer: L, experts: originalExperts, awaitMinRank: 0)
+            if !inspection.deferredPending.isEmpty {
+                predictivePrefetch.skipDeferred(inspection.deferredPending.count)
+            }
             let warmMatches = inspection.completed.filter { originalExperts.contains($0.key) }
+            var adopted = 0
             if !warmMatches.isEmpty {
-                let adopted = try model.adoptPrefetchedRoutedExperts(
+                adopted = try model.adoptPrefetchedRoutedExperts(
                     layer: L, prefetched: warmMatches, avoidingExperts: selectedExperts)
-                predictivePrefetch.consume(layer: L, experts: Set(warmMatches.keys))
-                if adopted > 0 { totalPrefetchAdopted &+= UInt64(adopted) }
+                if adopted > 0 {
+                    predictivePrefetch.consume(layer: L, experts: Set(warmMatches.keys))
+                    totalPrefetchAdopted &+= UInt64(adopted)
+                }
             }
             if let gate = prefetchGate {
-                gate.recordOutcome(layer: L, adopted: warmMatches.count,
+                gate.recordOutcome(layer: L, adopted: adopted,
                                    wrong: inspection.wrongCount)
             }
         }
@@ -1001,6 +1013,11 @@ extension RealForwardRunner {
         embedCB.commit()
 
         var pending: PendingRoutedCommand?
+        defer {
+            if let p = pending {
+                try? finishPendingRoutedCommand(p, waitIfNeeded: true)
+            }
+        }
         var numBlocks: UInt32 = 0
         var step = 0
 
@@ -1154,8 +1171,11 @@ extension RealForwardRunner {
             if inklingSpinner != nil {
                 inklingSpunBuffers.append((role: "head_fused", cb: headCB))
             } else {
+                try settleInklingSpunBuffers()
                 recordKernelGPU(role: "head_fused", headCB)
             }
+        } else if inklingSpinner == nil {
+            try settleInklingSpunBuffers()
         }
 
         kv?.advance(slot: slot, by: 1)

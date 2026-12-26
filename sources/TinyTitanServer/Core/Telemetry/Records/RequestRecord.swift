@@ -17,6 +17,8 @@ struct RequestOutcome {
     var model: String
     var streaming: Bool
     var arrivedAt: ContinuousClock.Instant?
+    var workspace: String? = nil
+    var client: String? = nil
     var ending: Ending
 }
 
@@ -36,6 +38,8 @@ enum RequestRecord {
             "model_id": outcome.model,
             "streaming": outcome.streaming,
             "shared_engine": orNull(observed?.overlapped),
+            "workspace": orNull(outcome.workspace),
+            "client": orNull(outcome.client),
         ]
         fields.merge(ending(outcome.ending)) { $1 }
         switch outcome.ending {

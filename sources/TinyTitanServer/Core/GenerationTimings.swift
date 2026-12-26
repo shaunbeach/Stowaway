@@ -109,6 +109,46 @@ public struct GenerationTimings: Equatable, Sendable {
         self.draftedTokens = draftedTokens
         self.acceptedDraftTokens = acceptedDraftTokens
     }
+
+    /// Combines consecutive rounds of one request (e.g. a multi-round memory
+    /// tool turn), preserving first-token instants from the earlier round and
+    /// summing work and counters across both rounds.
+    public func accumulating(_ next: GenerationTimings) -> GenerationTimings {
+        let drafted: Int? = switch (draftedTokens, next.draftedTokens) {
+        case (let a?, let b?): a + b
+        case (let a?, nil): a
+        case (nil, let b?): b
+        case (nil, nil): nil
+        }
+        let accepted: Int? = switch (acceptedDraftTokens, next.acceptedDraftTokens) {
+        case (let a?, let b?): a + b
+        case (let a?, nil): a
+        case (nil, let b?): b
+        case (nil, nil): nil
+        }
+        return GenerationTimings(
+            sessionStartedAt: sessionStartedAt,
+            generationStartedAt: generationStartedAt,
+            firstTokenAt: firstTokenAt ?? next.firstTokenAt,
+            firstContentAt: firstContentAt ?? next.firstContentAt,
+            finishedAt: next.finishedAt,
+            prepareSeconds: prepareSeconds + next.prepareSeconds,
+            cacheLookupSeconds: cacheLookupSeconds + next.cacheLookupSeconds,
+            visionSeconds: visionSeconds + next.visionSeconds,
+            prefillSeconds: prefillSeconds + next.prefillSeconds,
+            decodeSeconds: decodeSeconds + next.decodeSeconds,
+            promptTokens: next.promptTokens,
+            cachedTokens: next.cachedTokens,
+            prefilledTokens: prefilledTokens + next.prefilledTokens,
+            generatedTokens: generatedTokens + next.generatedTokens,
+            cacheTier: cacheTier ?? next.cacheTier,
+            expertHits: expertHits &+ next.expertHits,
+            expertMisses: expertMisses &+ next.expertMisses,
+            expertBytesRead: expertBytesRead &+ next.expertBytesRead,
+            expertStandIns: expertStandIns &+ next.expertStandIns,
+            draftedTokens: drafted,
+            acceptedDraftTokens: accepted)
+    }
 }
 
 /// The first-token instants of one generation, written from the token

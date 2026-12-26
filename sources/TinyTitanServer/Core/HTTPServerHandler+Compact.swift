@@ -20,7 +20,10 @@ extension ServerHTTPHandler {
     /// item and is decoded on the way back in by
     /// `ResponsesAPIMapper.chatMessages` — the round trip is the whole feature,
     /// and it needs no server-side state to work.
-    func handleCompact(body: ByteBuffer, context: ChannelHandlerContext) {
+    func handleCompact(body: ByteBuffer,
+                       context: ChannelHandlerContext,
+                       workspace: String? = nil,
+                       client: String? = nil) {
         do {
             let decoded = try JSONDecoder().decode(
                 CompactionRequest.self, from: Data(body.readableBytesView))
@@ -45,6 +48,7 @@ extension ServerHTTPHandler {
             let created = Int(Date().timeIntervalSince1970)
             let contextBox = SendableContext(context)
             activeTask = childChannels.startTask {
+                let started = ContinuousClock.now
                 ServerLog.accepted(id: resourceID, streaming: false)
                 do {
                     let result = try await self.compacted(
@@ -72,7 +76,11 @@ extension ServerHTTPHandler {
                 } catch {
                     self.handleAsyncFailure(error, context: contextBox.value, id: resourceID,
                                             phase: "compact", stream: false, outbox: nil,
-                                            streamState: StreamState(), surface: .responses)
+                                            streamState: StreamState(), surface: .responses,
+                                            arrivedAt: started,
+                                            endpoint: "/v1/responses/compact",
+                                            model: target.id,
+                                            workspace: workspace, client: client)
                 }
             }
         } catch let error as ServerRequestError {

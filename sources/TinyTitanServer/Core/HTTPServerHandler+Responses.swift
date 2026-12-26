@@ -58,7 +58,8 @@ extension ServerHTTPHandler {
     /// previous_response_id and the retrieval endpoints can serve it.
     func handleResponses(body: ByteBuffer,
                                  context: ChannelHandlerContext,
-                                 workspace: String? = nil) {
+                                 workspace: String? = nil,
+                                 client: String? = nil) {
         do {
             let decoded = try JSONDecoder().decode(
                 ResponsesAPIRequest.self, from: Data(body.readableBytesView))
@@ -130,7 +131,8 @@ extension ServerHTTPHandler {
                     }
                     self.settleRequest(
                         id: responseID, surface: .responses, streaming: request.stream,
-                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
+                        arrivedAt: started, admittedAt: admittedAt,
+                        workspace: workspace, client: client, completion: completion)
                     let final: [String: Any]
                     if request.stream, let outbox {
                         streamState.stop()
@@ -155,6 +157,7 @@ extension ServerHTTPHandler {
                         phase: phaseState.value, stream: request.stream, outbox: outbox,
                         streamState: streamState,
                         surface: .responses, arrivedAt: started,
+                        workspace: workspace, client: client,
                         failureFrames: self.responsesFailureFrames(
                             id: responseID, created: created, echo: echo, itemState: itemState))
                 }

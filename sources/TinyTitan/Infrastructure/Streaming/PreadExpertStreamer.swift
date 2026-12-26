@@ -806,7 +806,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             statisticsHits &+= UInt64(executedCount)
             telemetry?.noteLookups(hits: executedCount, misses: 0)
         }
-        guard ghostLFU || lfuDecay || executedExperts != nil else { return }
+        guard !experts.isEmpty || !(executedExperts?.isEmpty ?? true) else { return }
         useClock &+= 1
         let clock = useClock
         if lfuDecay {
@@ -827,15 +827,14 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             }
             return
         }
-        if let executed = executedExperts {
-            for expert in executed where expert >= 0 && expert < expertUseCount.count {
-                expertUseCount[expert] &+= 1
-            }
-            for slot in 0..<slotCount
-                where (slotState[slot] == .resident || slotState[slot] == .loading)
-                    && executed.contains(slotExpert[slot]) {
-                slotLastUse[slot] = clock
-            }
+        let counted = executedExperts ?? experts
+        for expert in counted where expert >= 0 && expert < expertUseCount.count {
+            expertUseCount[expert] &+= 1
+        }
+        for slot in 0..<slotCount
+            where (slotState[slot] == .resident || slotState[slot] == .loading)
+                && counted.contains(slotExpert[slot]) {
+            slotLastUse[slot] = clock
         }
     }
 
@@ -856,10 +855,10 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         var toAdopt: [(expert: Int, src: UnsafeMutableRawPointer)] = []
         toAdopt.reserveCapacity(prefetched.count)
         for (expert, src) in prefetched where expert >= 0 && expert < layout.expertsPerLayer {
-            let alreadyResident = (0..<slotCount).contains {
-                slotState[$0] == .resident && slotExpert[$0] == expert
+            let alreadyPresent = (0..<slotCount).contains {
+                (slotState[$0] == .resident || slotState[$0] == .loading) && slotExpert[$0] == expert
             }
-            if !alreadyResident {
+            if !alreadyPresent {
                 toAdopt.append((expert: expert, src: src))
             }
         }
@@ -1598,9 +1597,15 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             if ra != rb { return ra }
             return a < b
         }
+        var existingExperts = Set<Int>()
+        existingExperts.reserveCapacity(slotCount)
+        for slot in 0..<slotCount
+            where (slotState[slot] == .resident || slotState[slot] == .loading) && slotExpert[slot] >= 0 {
+            existingExperts.insert(slotExpert[slot])
+        }
         let desired = Array(candidates.prefix(seedableSlots.count))
         let desiredSet = Set(desired)
-        let incoming = desired.filter { residentSlot[$0] == nil && stagedPointers[$0] != nil }
+        let incoming = desired.filter { !existingExperts.contains($0) && stagedPointers[$0] != nil }
         var victims = seedableSlots.filter { slot in
             slotState[slot] == .empty || !desiredSet.contains(slotExpert[slot])
         }

@@ -34,6 +34,13 @@ final class LoadedModelTelemetry: Sendable {
         shared.withLock { $0 = ($0.generation + 1, loaded) }
     }
 
+    /// Clears the loaded model when it unloads or switches to a backend that
+    /// does not publish expert telemetry (e.g. the CPU engine), bumping the
+    /// generation so live SSE subscribers drop stale model metadata.
+    static func clear() {
+        shared.withLock { $0 = ($0.generation + 1, nil) }
+    }
+
     static func publish(name: String, arch: ArchConfig, slotsPerLayer: [Int], maxContext: Int,
                         runner: RealForwardRunner, ledger: ServerMemoryLedger,
                         counters: ModelTelemetry, details: LoadedModelDetails) {

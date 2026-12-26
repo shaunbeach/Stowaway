@@ -35,6 +35,10 @@ extension ServerHTTPHandler {
             .lowercased().hasPrefix("application/json") == true
         // S28: only the two read routes answer HEAD; see `refuseUnsupportedHEAD`.
         if refuseUnsupportedHEAD(head, path: path, context: context) { return }
+        // From the *local* head: `self.head` is cleared when `.end` arrives,
+        // before this runs.
+        let workspace = WorkspaceHeader.value(in: head)
+        let client = ClientHeader.value(in: head)
         switch (head.method, path) {
         case (.GET, "/health"):
             writeJSON(context, status: .ok, object: ["status": "ok"])
@@ -58,65 +62,29 @@ extension ServerHTTPHandler {
             let response = OpenAIModelList(
                 object: "list",
                 data: [
-                    .init(id: modelID,
-                          object: "model",
-                          created: nil,
-                          ownedBy: "tinytitan",
-                          capabilities: inputCapabilities),
-                    .init(id: modelID + "-fast",
-                          object: "model",
-                          created: nil,
-                          ownedBy: "tinytitan",
-                          capabilities: inputCapabilities),
+                    .init(id: modelID, object: "model", created: nil,
+                          ownedBy: "tinytitan", capabilities: inputCapabilities),
+                    .init(id: modelID + "-fast", object: "model", created: nil,
+                          ownedBy: "tinytitan", capabilities: inputCapabilities),
                 ])
             writeCodable(context, status: .ok, response)
         case (.HEAD, "/health"), (.HEAD, "/v1/models"):
             // S28: HEAD is answered with headers only.
             writeHeadOnly(context, status: .ok)
         case (.POST, "/v1/chat/completions"):
-            guard jsonBody else {
-                writeUnsupportedMediaType(context, surface: .chat)
-                return
-            }
-            handleCompletion(
-                body: body,
-                context: context,
-                // From the *local* head: `self.head` is cleared when `.end`
-                // arrives, before this runs. Reading it here returned nil
-                // every time, which is a fix that compiles, ships and does
-                // nothing -- caught only because the isolation scenario
-                // refuses to run until it sees the header take effect.
-                workspace: WorkspaceHeader.value(in: head))
+            guard jsonBody else { writeUnsupportedMediaType(context, surface: .chat); return }
+            handleCompletion(body: body, context: context, workspace: workspace, client: client)
         case (.POST, "/v1/responses"):
-            guard jsonBody else {
-                writeUnsupportedMediaType(context, surface: .responses)
-                return
-            }
-            handleResponses(
-                body: body,
-                context: context,
-                workspace: WorkspaceHeader.value(in: head))
+            guard jsonBody else { writeUnsupportedMediaType(context, surface: .responses); return }
+            handleResponses(body: body, context: context, workspace: workspace, client: client)
         case (.POST, "/v1/responses/compact"):
-            // The spec's compaction endpoint: a conversation in, a compacted
-            // window out. No model state and no stored response, so it is a
-            // plain JSON route rather than anything the response store sees.
-            guard jsonBody else {
-                writeUnsupportedMediaType(context, surface: .responses)
-                return
-            }
-            handleCompact(body: body, context: context)
+            guard jsonBody else { writeUnsupportedMediaType(context, surface: .responses); return }
+            handleCompact(body: body, context: context, workspace: workspace, client: client)
         case (.POST, "/v1/messages"):
-            guard jsonBody else {
-                writeUnsupportedMediaType(context, surface: .anthropic)
-                return
-            }
-            handleMessages(body: body, context: context,
-                           workspace: WorkspaceHeader.value(in: head))
+            guard jsonBody else { writeUnsupportedMediaType(context, surface: .anthropic); return }
+            handleMessages(body: body, context: context, workspace: workspace, client: client)
         case (.POST, "/v1/messages/count_tokens"):
-            guard jsonBody else {
-                writeUnsupportedMediaType(context, surface: .anthropic)
-                return
-            }
+            guard jsonBody else { writeUnsupportedMediaType(context, surface: .anthropic); return }
             handleCountTokens(body: body, context: context)
         case (.POST, "/v1/models/unload"):
             routeUnload(head: head, anthropic: anthropic, context: context)

@@ -143,13 +143,15 @@ final class ExpertPrefetchRing: @unchecked Sendable {
 
     /// One line for the stats footer.
     var summary: String {
-        let b = Double(max(1, begins))
-        let n = Double(max(1, reclaimedOps))
-        return String(format: "prefetch_ring begins=%d free=%.2f submitted=%.2f inflight=%.2f held=%.2f "
-                      + "spec_ops=%d spec_queue_ms=%.2f spec_load_ms=%.2f",
-                      begins, Double(observedFree) / b, Double(observedSubmitted) / b,
-                      Double(observedInFlight) / b, Double(observedHeld) / b,
-                      reclaimedOps, Double(reclaimedQueueNanos) / n / 1e6, Double(reclaimedLoadNanos) / n / 1e6)
+        lock.withLock {
+            let b = Double(max(1, begins))
+            let n = Double(max(1, reclaimedOps))
+            return String(format: "prefetch_ring begins=%d free=%.2f submitted=%.2f inflight=%.2f held=%.2f "
+                          + "spec_ops=%d spec_queue_ms=%.2f spec_load_ms=%.2f",
+                          begins, Double(observedFree) / b, Double(observedSubmitted) / b,
+                          Double(observedInFlight) / b, Double(observedHeld) / b,
+                          reclaimedOps, Double(reclaimedQueueNanos) / n / 1e6, Double(reclaimedLoadNanos) / n / 1e6)
+        }
     }
 
     public private(set) var matchedCompleted = 0
@@ -283,6 +285,15 @@ final class ExpertPrefetchRing: @unchecked Sendable {
             }
         }
         return resolved
+    }
+
+    /// Marks `count` deferred in-flight prefetches as skipped without waiting
+    /// (used when a GPU fast-path already resolved the layer without host I/O).
+    func skipDeferred(_ count: Int) {
+        guard count > 0 else { return }
+        lock.withLock {
+            matchedInFlightSkipped += count
+        }
     }
 
     func readyBuffers(

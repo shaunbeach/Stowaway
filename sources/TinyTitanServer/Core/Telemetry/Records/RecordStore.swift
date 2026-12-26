@@ -24,8 +24,10 @@ final class RecordStore: Sendable {
     let totalLimit: Int
 
     private struct State {
+        static let maximumTrackedRuns = 64
         /// The files that hold each run's line, by inode.
         var runFiles: [String: Set<UInt64>] = [:]
+        var runOrder: [String] = []
         var reported = false
     }
 
@@ -99,7 +101,18 @@ final class RecordStore: Sendable {
             bytes.append(0x0A)
         }
         try Self.writeAll(bytes, to: descriptor)
-        if needsRun { state.withLock { _ = $0.runFiles[runID, default: []].insert(inode) } }
+        if needsRun {
+            state.withLock { state in
+                if state.runFiles[runID] == nil {
+                    state.runOrder.append(runID)
+                }
+                state.runFiles[runID, default: []].insert(inode)
+                while state.runOrder.count > State.maximumTrackedRuns {
+                    let oldest = state.runOrder.removeFirst()
+                    state.runFiles.removeValue(forKey: oldest)
+                }
+            }
+        }
     }
 
     private static func writeAll(_ bytes: Data, to descriptor: Int32) throws {
@@ -131,7 +144,18 @@ final class RecordStore: Sendable {
         guard rename(file.path, directory.appending(path: name).path) == 0 else {
             throw POSIXError.current
         }
-        try prune()
+        let removedInodes = try prune()
+        if !removedInodes.isEmpty {
+            state.withLock { state in
+                for key in Array(state.runFiles.keys) {
+                    state.runFiles[key]?.subtract(removedInodes)
+                    if state.runFiles[key]?.isEmpty == true {
+                        state.runFiles.removeValue(forKey: key)
+                        state.runOrder.removeAll { $0 == key }
+                    }
+                }
+            }
+        }
     }
 
     /// The names of the server's full files, oldest first.
@@ -142,19 +166,25 @@ final class RecordStore: Sendable {
             .sorted { $0.dropLast(6) < $1.dropLast(6) }
     }
 
-    /// Deletes the oldest finished files until a full new one still fits.
-    private func prune() throws {
+    /// Deletes the oldest finished files until a full new one still fits,
+    /// returning the inodes of deleted files so `runFiles` can drop them.
+    private func prune() throws -> Set<UInt64> {
         var files = try finishedFiles().map { name in
             var status = stat()
             let path = directory.appending(path: name).path
-            return (path: path, size: lstat(path, &status) == 0 ? Int(status.st_size) : 0)
+            let ok = lstat(path, &status) == 0
+            return (path: path, size: ok ? Int(status.st_size) : 0,
+                    inode: ok ? UInt64(status.st_ino) : nil)
         }
         var total = files.reduce(0) { $0 + $1.size }
+        var removed: Set<UInt64> = []
         while total + fileLimit > totalLimit, !files.isEmpty {
             let oldest = files.removeFirst()
             unlink(oldest.path)
+            if let inode = oldest.inode { removed.insert(inode) }
             total -= oldest.size
         }
+        return removed
     }
 }
 

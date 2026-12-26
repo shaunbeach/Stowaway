@@ -125,6 +125,11 @@ extension RealForwardRunner {
             ? Float(cfg.hiddenSize).squareRoot()
             : 1.0
         var pendingRoutedCommand: PendingRoutedCommand?
+        defer {
+            if let pending = pendingRoutedCommand {
+                try? finishPendingRoutedCommand(pending, waitIfNeeded: true)
+            }
+        }
 
         /// Drain a routed layer's command buffers, surfacing any `.error`
         /// (R1/R2): the routed-CB failure must fail the generation rather than

@@ -83,7 +83,8 @@ extension ServerHTTPHandler {
     /// Messages API's own object and event shapes.
     func handleMessages(body: ByteBuffer,
                                 context: ChannelHandlerContext,
-                                workspace: String? = nil) {
+                                workspace: String? = nil,
+                                client: String? = nil) {
         let requestID = AnthropicBuilder.requestID()
         do {
             let decoded = try JSONDecoder().decode(
@@ -158,7 +159,8 @@ extension ServerHTTPHandler {
                     }
                     self.settleRequest(
                         id: messageID, surface: .anthropic, streaming: request.stream,
-                        arrivedAt: started, admittedAt: admittedAt, completion: completion)
+                        arrivedAt: started, admittedAt: admittedAt,
+                        workspace: workspace, client: client, completion: completion)
                     if request.stream, let outbox {
                         streamState.stop()
                         self.finishAnthropicStream(
@@ -181,7 +183,8 @@ extension ServerHTTPHandler {
                         error, context: contextBox.value, id: messageID,
                         phase: phaseState.value, stream: request.stream, outbox: outbox,
                         streamState: streamState,
-                        surface: .anthropic, requestID: requestID, arrivedAt: started)
+                        surface: .anthropic, requestID: requestID, arrivedAt: started,
+                        workspace: workspace, client: client)
                 }
                 if let drainer {
                     await Self.awaitDrainer(drainer)

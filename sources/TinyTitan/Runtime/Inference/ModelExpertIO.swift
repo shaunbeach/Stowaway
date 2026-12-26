@@ -224,6 +224,17 @@ extension Model {
         return expertSlotCounts[layer]
     }
 
+    /// One layer's currently active (non-retired) slot count; reflects elastic
+    /// slot retirements once the layer streamer is open.
+    public func routedExpertActiveSlotCount(layer: Int) -> Int? {
+        guard case .pread = streamingMode, expertSlotCounts.indices.contains(layer) else {
+            return nil
+        }
+        return streamersQueue.sync {
+            streamersBox.streamers[layer]?.activeSlotCount ?? expertSlotCounts[layer]
+        }
+    }
+
     public func routedExpertBuffers(for plan: RoutedExpertFetchPlan) throws -> [TensorView] {
         try ensureLayerOpened(plan.layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[plan.layer]! }

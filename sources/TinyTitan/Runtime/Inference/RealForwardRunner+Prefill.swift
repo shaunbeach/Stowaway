@@ -1258,7 +1258,7 @@ extension RealForwardRunner {
                                                                topK: cfg.topKExperts)
                 let schedulerConfig: PrefillRoutedTileSchedulerConfig
                 let routeTileExpertCount: Int
-                if let slotCount = model.routedExpertCacheSlotCount(layer: L) {
+                if let slotCount = model.routedExpertActiveSlotCount(layer: L) {
                     guard let fitted = Self.prefillRoutedTileSchedulerConfig.fitting(
                         slotCount: slotCount) else {
                         throw PrefillError.chunkedUnsupported(
@@ -1586,7 +1586,14 @@ extension RealForwardRunner {
                 tailCB.commit()
                 // Overlap prompt-aware cache seeding (memcpy from staged prefill
                 // buffers into cache slots, 0 extra SSD reads) with tailCB on GPU.
-                try seedCacheAfterPrefillLayer(layer: L, tokenCount: t)
+                // Capture any seeding error so `tailCB` is always awaited with
+                // `metadata` kept alive before unwinding.
+                var seedError: Error?
+                do {
+                    try seedCacheAfterPrefillLayer(layer: L, tokenCount: t)
+                } catch {
+                    seedError = error
+                }
                 withExtendedLifetime(metadata) {
                     do {
                         try waitForCompletion(tailCB)
@@ -1596,7 +1603,7 @@ extension RealForwardRunner {
                         tailError = error
                     }
                 }
-                if let error = tailError {
+                if let error = tailError ?? seedError {
                     tailError = nil
                     throw error
                 }

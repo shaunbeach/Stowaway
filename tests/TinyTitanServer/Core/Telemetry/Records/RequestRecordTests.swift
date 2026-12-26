@@ -28,13 +28,13 @@ private struct ReportingBackend: ServerInferenceBackend {
         onEvent: @escaping @Sendable (ServerInferenceEvent) -> Void
     ) async throws -> ServerCompletion {
         let started = ContinuousClock.now
-        let progress = try #require(GenerationProgress.current)
-        defer { progress.noteEngine(Self.usage) }
-        progress.beginPrefill(cached: 800)
-        progress.notePrefill(done: 1_000, total: 1_000)
+        let progress = GenerationProgress.current
+        defer { progress?.noteEngine(Self.usage) }
+        progress?.beginPrefill(cached: 800)
+        progress?.notePrefill(done: 1_000, total: 1_000)
         for _ in 0..<3 {
             try await Task.sleep(for: .milliseconds(4))
-            progress.noteToken(reasoning: true)
+            progress?.noteToken(reasoning: true)
         }
         onEvent(.content("the reply text"))
         switch ending {
@@ -166,5 +166,156 @@ struct RequestRecordTests {
         for field in ["total_ms", "ttft_ms", "prompt_tokens", "itl", "layers", "shared_engine"] {
             #expect(requests[0][field] is NSNull, "\(field)")
         }
+    }
+
+    @Test func workspaceClientHeadersAndRunMetadataAreRecorded() async throws {
+        let folder = RecordFolder()
+        let recorder = TelemetryRecorder(
+            store: RecordStore(directory: folder.url),
+            facts: RunFacts(arguments: ["--hotrod"], environment: [:]), port: 9)
+        let server = TinyTitanHTTPServer(modelID: "test-model", queueLimit: 1,
+                                         backend: ReportingBackend(ending: .finish), recorder: recorder)
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 2
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("stowaway-dev", forHTTPHeaderField: "x-tinytitan-workspace")
+        request.setValue("codex-cli/1.2.3 (darwin)", forHTTPHeaderField: "user-agent")
+        request.httpBody = Data(#"""
+        {"model":"test-model","stream":false,"messages":[{"role":"user","content":"hi"}]}
+        """#.utf8)
+        _ = try await URLSession.shared.data(for: request)
+        try await server.shutdown()
+        recorder.flush()
+        let req = try #require(try folder.records().last)
+        #expect(req["workspace"] as? String == "stowaway-dev")
+        #expect(req["client"] as? String == "codex-cli")
+    }
+
+    @Test func loadedModelTelemetryClearAndCurrentRunIDAnnouncesRun() throws {
+        let folder = RecordFolder()
+        let recorder = TelemetryRecorder(
+            store: RecordStore(directory: folder.url),
+            facts: RunFacts(arguments: [], environment: [:]), port: 8081)
+        let counters = ModelTelemetry(layers: [LayerTelemetry(slots: 64, slotBytes: 4096)])
+        let details = LoadedModelDetails(
+            manifestSHA256: "abc", sourceSnapshotHash: "def", family: "qwen38flash",
+            expertFormats: ["gguf_q4_k"], kvBits: 8, promptCacheMode: "multi-prefix",
+            thinking: "off", reasoningEffort: nil, hotrod: true, hotrodMinRank: 1,
+            sequences: 1, slotLayout: "qwen4-sensitivity", baseExpertSlots: 96,
+            hotrodFlags: .init(knapsack: true, regretPromote: true, ghostLFU: true,
+                               prefillSeed: true, prefetchGateThreshold: 0.15, byteScale: true))
+        let loaded = LoadedModelTelemetry(
+            model: .init(name: "custom-model", architecture: "qwen4_moe", numLayers: 1,
+                         numExperts: 256, activeExperts: 8, layerTypes: ["deltanet"]),
+            config: .init(hotrodBudget: 0.03, elasticSlots: false, ramCapBytes: nil,
+                          maxContext: 32768, slotsPerLayer: [144]),
+            pinnedBytes: 1024, counters: counters, details: details)
+        let beforeGen = LoadedModelTelemetry.current.generation
+        LoadedModelTelemetry.publish(loaded)
+        defer { LoadedModelTelemetry.clear() }
+        let runID = try #require(recorder.currentRunID)
+        #expect(recorder.currentRunID == runID)
+        recorder.flush()
+        let records = try folder.records()
+        #expect(records.count == 1)
+        let run = records[0]
+        #expect(run["run_id"] as? String == runID)
+        #expect(run["model_id"] as? String == "custom-model")
+        #expect(run["expert_slots"] as? Int == 144)
+        #expect(run["base_expert_slots"] as? Int == 96)
+        #expect(run["slot_layout"] as? String == "qwen4-sensitivity")
+        #expect(run["hotrod"] as? Bool == true)
+        #expect(run["hotrod_min_rank"] as? Int == 1)
+        #expect(run["hotrod_knapsack"] as? Bool == true)
+        #expect(run["hotrod_regret_promote"] as? Bool == true)
+        #expect(run["hotrod_ghost_lfu"] as? Bool == true)
+        #expect(run["hotrod_prefill_seed"] as? Bool == true)
+        #expect(run["hotrod_prefetch_gate_threshold"] as? Double == 0.15)
+        #expect(run["hotrod_byte_scale"] as? Bool == true)
+
+        LoadedModelTelemetry.clear()
+        #expect(LoadedModelTelemetry.current.loaded == nil)
+        #expect(LoadedModelTelemetry.current.generation == beforeGen + 2)
+        #expect(recorder.currentRunID == nil)
+    }
+
+    @Test func multiRoundProgressAccumulatesEngineUsageAndResetsITLBetweenRounds() throws {
+        let progress = GenerationProgress(id: "req-multi", model: "test-model")
+        let t0 = ContinuousClock.now
+        progress.beginPrefill(cached: 0, at: t0)
+        progress.noteToken(reasoning: false, at: t0 + .milliseconds(10))
+        progress.noteToken(reasoning: false, at: t0 + .milliseconds(20))
+        progress.noteEngine(ReportingBackend.usage)
+
+        // Simulate a 2-second memory tool call + round-2 prefill before round-2 tokens.
+        progress.beginPrefill(cached: 100, at: t0 + .seconds(2))
+        progress.noteToken(reasoning: false, at: t0 + .seconds(2) + .milliseconds(15))
+        progress.noteToken(reasoning: false, at: t0 + .seconds(2) + .milliseconds(25))
+        progress.noteEngine(ReportingBackend.usage)
+
+        let obs = progress.observations
+        let summary = try #require(obs.latency.summary)
+        #expect(summary.count == 2)
+        #expect(summary.max < 50)
+        #expect(summary.stalls == 0)
+
+        let engine = try #require(obs.engine)
+        #expect(engine.prefetchIssued == 14)
+        #expect(engine.prefetchUsed == 6)
+        #expect(engine.layers[0].hits == 180)
+        #expect(engine.layers[0].demandBytesRead == 2_000)
+        #expect(engine.stageMilliseconds["ssd_load"] == 25.0)
+    }
+
+    @Test func serverArgumentsHotRodBudgetImpliesHotRodAndRejectsInfinity() throws {
+        let parsed = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "0.02"])
+        #expect(parsed.hotrod == true)
+        #expect(parsed.hotrodBudget == 0.02)
+
+        let parsedRank = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-min-rank", "2"])
+        #expect(parsedRank.hotrod == true)
+        #expect(parsedRank.hotrodMinRank == 2)
+
+        #expect(throws: ServerArgumentError.self) {
+            _ = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "inf"])
+        }
+        #expect(throws: ServerArgumentError.self) {
+            _ = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "nan"])
+        }
+    }
+
+    @Test func compactFailureRecordsCompactEndpointModelAndTiming() async throws {
+        let folder = RecordFolder()
+        let recorder = TelemetryRecorder(
+            store: RecordStore(directory: folder.url),
+            facts: RunFacts(arguments: [], environment: [:]), port: 9)
+        let server = TinyTitanHTTPServer(modelID: "compact-model", queueLimit: 1,
+                                         backend: ReportingBackend(ending: .fail), recorder: recorder)
+        let channel = try await server.start(port: 0)
+        let port = try #require(channel.localAddress?.port)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/v1/responses/compact")!)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 2
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue("ws-compact", forHTTPHeaderField: "x-tinytitan-workspace")
+        request.setValue("curl/8.7.1", forHTTPHeaderField: "user-agent")
+        request.httpBody = Data(#"""
+        {"model":"compact-model","input":[{"role":"user","content":"hello"}]}
+        """#.utf8)
+        _ = try? await URLSession.shared.data(for: request)
+        try await server.shutdown()
+        recorder.flush()
+        let req = try #require(try folder.records().last)
+        #expect(req["endpoint"] as? String == "/v1/responses/compact")
+        #expect(req["model_id"] as? String == "compact-model")
+        #expect(req["status"] as? String == "failed")
+        #expect(req["error_phase"] as? String == "compact")
+        #expect(req["started_ts_ms"] is Int)
+        #expect((req["total_ms"] as? Double ?? -1) >= 0)
+        #expect(req["workspace"] as? String == "ws-compact")
+        #expect(req["client"] as? String == "curl")
     }
 }

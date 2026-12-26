@@ -29,6 +29,8 @@ extension ServerHTTPHandler {
                        streaming: Bool,
                        arrivedAt: ContinuousClock.Instant,
                        admittedAt: ContinuousClock.Instant,
+                       workspace: String? = nil,
+                       client: String? = nil,
                        completion: ServerCompletion) -> RequestTimings {
         let completedAt = ContinuousClock.now
         let timings = RequestTimings(arrivedAt: arrivedAt, admittedAt: admittedAt,
@@ -39,6 +41,7 @@ extension ServerHTTPHandler {
         metrics.recordCompleted(id: id, endpoint: Self.metricsEndpoint(surface),
                                 model: responseModelID, streaming: streaming,
                                 arrivedAt: arrivedAt,
+                                workspace: workspace, client: client,
                                 completion: completion, timings: timings)
         return timings
     }

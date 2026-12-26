@@ -127,7 +127,7 @@ public struct ExpertStreamingStatistics: Sendable, Equatable {
         latencyHistogram: [UInt64](repeating: 0, count: 17),
         residentSlots: 0, loadingSlots: 0, pinnedSlots: 0, peakLoadingSlots: 0)
 
-    func adding(_ other: ExpertStreamingStatistics) -> ExpertStreamingStatistics {
+    public func adding(_ other: ExpertStreamingStatistics) -> ExpertStreamingStatistics {
         ExpertStreamingStatistics(
             plans: plans &+ other.plans,
             requestedExperts: requestedExperts &+ other.requestedExperts,

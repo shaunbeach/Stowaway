@@ -258,3 +258,32 @@ enum WorkspaceHeader {
     }
 }
 
+/// The client product tag for telemetry records, from `X-TinyTitan-Client` or
+/// the leading product name of `User-Agent` (sanitized to a short identifier
+/// without free-form text or version details).
+enum ClientHeader {
+    static let explicitName = "x-tinytitan-client"
+    static let maximumCharacters = 64
+
+    static func value(in head: HTTPRequestHead?) -> String? {
+        if let raw = head?.headers.first(name: explicitName),
+           let sanitized = sanitize(raw) {
+            return sanitized
+        }
+        guard let ua = head?.headers.first(name: "user-agent") else { return nil }
+        let token = ua.trimmingCharacters(in: .whitespaces)
+            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "/" })
+            .first.map(String.init) ?? ""
+        return sanitize(token)
+    }
+
+    static func sanitize(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        let filtered = String(trimmed.prefix(maximumCharacters).filter { ch in
+            ch.isASCII && (ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-")
+        })
+        return filtered.isEmpty ? nil : filtered
+    }
+}
+

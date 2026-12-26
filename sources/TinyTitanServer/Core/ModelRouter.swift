@@ -326,6 +326,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
             if !switching, inFlight == 0, let released = resident {
                 resident = nil
                 ServerMemoryLedger.clear()
+        LoadedModelTelemetry.clear()
                 ServerLog.residency("unloaded \(released.id)")
                 return true
             }
@@ -345,6 +346,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         reaper = nil
         resident = nil
         ServerMemoryLedger.clear()
+        LoadedModelTelemetry.clear()
     }
 
     public var residentModelID: String? { resident?.id }
@@ -397,6 +399,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
             // last one, so the old weights are gone before the new ones load.
             resident = nil
             ServerMemoryLedger.clear()
+        LoadedModelTelemetry.clear()
             ServerLog.residency("unloaded \(previous.id) to load \(entry.id)")
         }
         // Unstructured, so a client that disconnects mid-load does not abort a
@@ -468,6 +471,7 @@ public actor ModelRouter: ServerInferenceBackend, ResidencyManaging, PromptToken
         }
         resident = nil          // the last reference: the weights go here
         ServerMemoryLedger.clear()
+        LoadedModelTelemetry.clear()
         ServerLog.residency("unloaded \(released.id) after "
             + "\(idleTimeout.map { "\($0.components.seconds)" } ?? "?") s idle")
     }
@@ -534,7 +538,8 @@ extension ModelRouter {
                     modelDirectory: entry.path,
                     thinking: reasoning.thinking,
                     reasoningEffort: reasoning.effort,
-                    mtpModelDirectory: nil)
+                    mtpModelDirectory: nil,
+                    advertisedModelID: entry.id)
                 return try await plan.makeSession(reusingContext: try await metal.context())
             case .cpu:
                 return try await CPUModelBackend(
