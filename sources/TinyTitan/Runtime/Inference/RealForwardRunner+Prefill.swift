@@ -1586,13 +1586,22 @@ extension RealForwardRunner {
                 tailCB.commit()
                 // Overlap prompt-aware cache seeding (memcpy from staged prefill
                 // buffers into cache slots, 0 extra SSD reads) with tailCB on GPU.
-                // Capture any seeding error so `tailCB` is always awaited with
+                // Always clear the stager's active layer binding once seeding
+                // finishes (even if seeding is off or throws) so a subsequent
+                // short unstaged chunk cannot match this layer's stale state.
+                // Capture any error so `tailCB` is always awaited with
                 // `metadata` kept alive before unwinding.
                 var seedError: Error?
                 do {
                     try seedCacheAfterPrefillLayer(layer: L, tokenCount: t)
+                    if prefillStager?.layer == L {
+                        try prefillStager?.finishLayer()
+                    }
                 } catch {
                     seedError = error
+                    if prefillStager?.layer == L {
+                        try? prefillStager?.finishLayer()
+                    }
                 }
                 withExtendedLifetime(metadata) {
                     do {
@@ -1657,10 +1666,16 @@ extension RealForwardRunner {
 
     /// Issues this layer's staged reads: the experts not resident in its
     /// cache, in the order the resident-first tiles will consume them. Only
-    /// for chunks long enough to route nearly every expert.
+    /// for chunks long enough to route nearly every expert; shorter chunks
+    /// clear any leftover layer binding so they never read stale staging state.
     func beginPrefillStaging(layer L: Int, tokenCount t: Int) throws {
-        guard let stager = prefillStager, cfg.numExperts > 0,
-              t >= PrefillExpertStager.minimumChunkTokens(for: cfg.family) else { return }
+        guard let stager = prefillStager, cfg.numExperts > 0 else { return }
+        guard t >= PrefillExpertStager.minimumChunkTokens(for: cfg.family) else {
+            if stager.layer != -1 {
+                try stager.finishLayer()
+            }
+            return
+        }
         let resident = Set(try model.routedExpertResidentIDs(layer: L))
         let offsets = model.routedExpertPhysicalOffsets(layer: L)
         let order = (0..<cfg.numExperts)

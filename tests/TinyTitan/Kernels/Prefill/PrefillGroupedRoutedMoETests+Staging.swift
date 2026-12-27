@@ -1,5 +1,7 @@
+import Foundation
 import Metal
 import Testing
+import TinyTitanValidationSupport
 
 @testable import TinyTitan
 
@@ -69,5 +71,93 @@ extension PrefillGroupedRoutedMoETests {
     for family: ModelFamily in [.qwen36, .gemma4, .lfm2moe, .flint, .maxwell] {
       #expect(PrefillExpertStager.minimumChunkTokens(for: family) == 256)
     }
+  }
+
+  /// Regression: `completedPointers(forLayer:)` drains and clears `operations`
+  /// via `finishOutstandingReads()`. Calling `views(for:layer:)` afterward
+  /// must not trap on empty `operations`, and `finishLayer()` must clear the
+  /// active layer binding while keeping cumulative counters across chunks.
+  @Test func completedPointersAndFinishLayerPreventStaleCrossChunkLookup() async throws {
+    let dir = try ModelLoaderTests.writeToySynthetic()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let model = try Model.load(
+      directoryURL: dir,
+      device: device,
+      expecting: .qwenToy(),
+      streamingMode: .pread(slotCount: 16))
+
+    let stager = PrefillExpertStager(capacity: 4)
+    try stager.begin(model: model, device: device, layer: 1, experts: [1, 3, 5])
+    let pointers = try stager.completedPointers(forLayer: 1)
+    #expect(Set(pointers.keys) == [1, 3, 5])
+
+    // `operations` was emptied by `completedPointers`; `views` must not trap.
+    let viewsAfterDrain = try await stager.views(for: [1, 3], layer: 1)
+    #expect(Set(viewsAfterDrain.keys) == [1, 3])
+    for expert in [1, 3] {
+      let view = try #require(viewsAfterDrain[expert])
+      #expect(Self.byte(view, at: 0) == 1)
+      #expect(Self.byte(view, at: 1) == UInt8(expert))
+    }
+
+    let stagedBefore = stager.stagedCount
+    let usedBefore = stager.usedCount
+    try stager.finishLayer()
+    #expect(stager.layer == -1)
+    #expect(stager.stagedExperts(in: [1, 3, 5], layer: 1).isEmpty)
+    #expect(try await stager.views(for: [1, 3, 5], layer: 1).isEmpty)
+    #expect(try stager.completedPointers(forLayer: 1).isEmpty)
+    // Pool counters survive across chunks until `release()`.
+    #expect(stager.stagedCount == stagedBefore)
+    #expect(stager.usedCount == usedBefore)
+
+    stager.release()
+    #expect(stager.stagedCount == 0 && stager.usedCount == 0)
+  }
+
+  /// End-to-end regression for the multi-chunk crash where chunk 1 stages and
+  /// seeds the expert cache on the last routed layer (`t >= minimumChunkTokens`)
+  /// and chunk 2 is a short remainder (`t < minimumChunkTokens`) that skips
+  /// staging and reaches that same layer without `release()` running in between.
+  @Test func stagedChunkFollowedByUnstagedTailChunkDoesNotTrap() async throws {
+    let dir = try QwenToySynthetic.write(weightBits: 4)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ctx = try MetalContext()
+    let arch = ArchConfig.qwenToy()
+    let model = try Model.load(
+      directoryURL: dir,
+      device: ctx.device,
+      expecting: arch,
+      streamingMode: .pread(slotCount: 4))
+    let runtime = try RuntimeConfiguration(
+      prefillChunkTokens: 256,
+      forceLogitsHead: true)
+    let runner = try RealForwardRunner(
+      model: model,
+      context: ctx,
+      maxContext: 512,
+      slots: 1,
+      runtimeConfiguration: runtime)
+    let logits = try #require(ctx.device.makeBuffer(
+      length: arch.vocabSize * MemoryLayout<UInt16>.stride,
+      options: .storageModeShared))
+
+    // Chunk 1 = 256 tokens (>= minimumChunkTokens for qwen36) -> stages + seeds.
+    // Chunk 2 = 4 tokens (< 256) -> skips staging and visits the last routed layer.
+    let tokens: [Int32] = (0..<260).map { Int32(($0 * 13 + 7) % 1000 + 1) }
+    var progress: [Int] = []
+    let result = try await runner.prefillChunked(
+      tokens: tokens[...],
+      startPosition: 0,
+      outputMode: .logits,
+      config: .production(chunkTokens: 256),
+      into: logits,
+      onProgress: { progress.append($0) })
+    #expect(result == PrefillResult(newPosition: 260, seed: .logitsWritten))
+    #expect(progress == [256, 260])
+    #expect(runner.prefillStager?.layer == -1)
+    let values = Fp16Buffer.read(logits, count: arch.vocabSize)
+    #expect(values.allSatisfy { $0.isFinite })
   }
 }

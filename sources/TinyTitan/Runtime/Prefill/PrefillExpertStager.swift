@@ -23,6 +23,17 @@ import Metal
 /// Lifetime: the pool is refilled for a layer only after every read issued
 /// for the previous layer has finished, and the runner drains a layer's
 /// tiles before its tail, so no buffer is rewritten while a tile can read it.
+///
+/// Layer/chunk boundary invariant: `finishLayer()` must run once a layer's
+/// tiles and optional cache seeding (`completedPointers(forLayer:)`) are
+/// complete, before the next chunk can start without calling `begin(...)`.
+/// `completedPointers(forLayer:)` drains and clears `operations` via
+/// `finishOutstandingReads()`. If `layer` and `staged` remained populated
+/// across chunks, a subsequent tail chunk shorter than
+/// `minimumChunkTokens(for:)` would skip `begin(...)` on every layer, match
+/// `layer == self.layer` on the previous chunk's last routed layer, and trap
+/// in `views(for:layer:)` indexing empty `operations` (or, with cache seeding
+/// disabled, falsely bypass the cache and double-count misses).
 final class PrefillExpertStager {
     /// TINYTITAN_PREFILL_STAGING=<experts> sizes the pool; 0 turns staging
     /// off. Each entry is one expert stride (1.69 MiB on the 35B-A3B models),
@@ -91,9 +102,7 @@ final class PrefillExpertStager {
     /// Starts reading `experts` (at most `capacity`) of `layer`. Waits first
     /// for every read still running from the previous layer.
     func begin(model: Model, device: MTLDevice, layer: Int, experts: [Int]) throws {
-        try finishOutstandingReads()
-        staged.removeAll(keepingCapacity: true)
-        operations.removeAll(keepingCapacity: true)
+        try finishLayer()
         self.layer = layer
         telemetry = model.telemetry.layers[layer]
         let chosen = Array(experts.prefix(capacity))
@@ -144,7 +153,14 @@ final class PrefillExpertStager {
         var views: [Int: TensorView] = [:]
         for expert in experts {
             guard layer == self.layer, let entry = staged[expert] else { continue }
-            try await operations[entry.batch].completion()
+            // `finishOutstandingReads()` (invoked by `completedPointers`)
+            // waits for every batch and clears `operations` once all reads
+            // succeed, so an out-of-range batch index here means that batch
+            // already completed. Failed waits drop `staged`/`layer` in
+            // `finishOutstandingReads()`, preventing reads of partial buffers.
+            if entry.batch < operations.count {
+                try await operations[entry.batch].completion()
+            }
             views[expert] = Model.routedExpertView(buffer: buffers[entry.index], offset: 0,
                                                    size: UInt64(stride), layer: layer,
                                                    expert: expert)
@@ -157,6 +173,10 @@ final class PrefillExpertStager {
     /// Raw pointers to every expert staged for `layer`, once all staged reads
     /// have landed. Used to seed the expert cache from already-read buffers
     /// without issuing any additional SSD I/O.
+    ///
+    /// Callers must finish the layer (`finishLayer()`) once the returned
+    /// pointers are copied so stale `layer`/`staged` entries cannot carry into
+    /// a later unstaged chunk.
     func completedPointers(forLayer layer: Int) throws -> [Int: UnsafeMutableRawPointer] {
         guard layer == self.layer, !staged.isEmpty else { return [:] }
         try finishOutstandingReads()
@@ -168,6 +188,24 @@ final class PrefillExpertStager {
         return result
     }
 
+    /// Ends the current layer's staging window: waits for any unread batches
+    /// and clears the layer binding (`layer = -1`, `staged`, `operations`,
+    /// `telemetry`) while keeping the Metal buffer pool allocated and
+    /// preserving cumulative `stagedCount`/`usedCount` across prefill chunks.
+    func finishLayer() throws {
+        var finishError: Error?
+        do {
+            try finishOutstandingReads()
+        } catch {
+            finishError = error
+        }
+        staged.removeAll(keepingCapacity: true)
+        operations.removeAll(keepingCapacity: true)
+        layer = -1
+        telemetry = nil
+        if let finishError { throw finishError }
+    }
+
     /// Waits for every issued read, so no buffer is still being written.
     func finishOutstandingReads() throws {
         var firstError: Error?
@@ -175,18 +213,22 @@ final class PrefillExpertStager {
             do { try operation.wait() } catch { firstError = firstError ?? error }
         }
         operations.removeAll(keepingCapacity: true)
-        if let firstError { throw firstError }
+        if let firstError {
+            // A failed read leaves staged buffers incomplete; drop the active
+            // layer binding so no subsequent lookup can serve partial bytes.
+            staged.removeAll(keepingCapacity: true)
+            layer = -1
+            telemetry = nil
+            throw firstError
+        }
     }
 
     /// End of a prefill: wait for stray reads, then give the memory back so
     /// decode runs with the footprint it had before staging existed.
     func release() {
-        try? finishOutstandingReads()
-        staged.removeAll()
+        try? finishLayer()
         buffers.removeAll()
         bufferLength = 0
-        layer = -1
-        telemetry = nil
         stagedCount = 0
         usedCount = 0
     }

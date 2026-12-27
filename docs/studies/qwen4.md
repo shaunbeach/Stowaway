@@ -129,6 +129,35 @@ WikiText KLD from 0.0401 to 0.0367 with HotRod off. Output changes only when a
 query sees more than 2,051 keys, so the golden `longdoc` file was captured again.
 Qwen3.8-Flash-Next shares the code and was not tested.
 
+### Prefill staging lifecycle across chunks
+
+On 2026-12-27, multi-chunk prefills with a short final remainder chunk
+(`0 < prefill_tokens % 4096 < 512` on Qwen4, or below `minimumChunkTokens(for:)`
+on any routed-MoE family) trapped with `Index out of range` in
+`PrefillExpertStager.views(for:layer:)`:
+
+1. On the last routed layer of a staged chunk (`t >= minimumChunkTokens`),
+   HotRod prefill cache seeding (`seedCacheAfterPrefillLayer`) called
+   `PrefillExpertStager.completedPointers(forLayer:)`, which drained and
+   cleared `operations` via `finishOutstandingReads()` while leaving `layer`
+   and `staged` populated.
+2. `runPrefillChunked` only released the stager after all chunks finished, so
+   a subsequent short tail chunk (`t < minimumChunkTokens`) skipped
+   `beginPrefillStaging` on every layer, matched `layer == self.layer` on the
+   previous chunk's last routed layer, and indexed the empty `operations` array
+   in `views(for:layer:)`. (The golden `longdoc` prompt did not reach this
+   path because its second chunk is ~3,900 tokens, well above 512.)
+3. Even with `TINYTITAN_PREFILL_SEED=0`, leaving `layer` and `staged` set
+   across chunks caused a short tail chunk's last routed layer to bypass the
+   expert cache and double-count misses.
+
+The fix adds `PrefillExpertStager.finishLayer()` to clear `layer`, `staged`,
+`operations` and `telemetry` after each routed layer finishes seeding (and when
+`beginPrefillStaging` skips a short chunk) while keeping the Metal buffer pool
+and cumulative counters intact, guards `operations` indexing in
+`views(for:layer:)` after completed waits, and clears the active layer binding
+if a read wait throws. Output is unchanged.
+
 ### Writing code
 
 Six C and Python tasks with hidden tests, one answer each plus one fix turn, greedy,
