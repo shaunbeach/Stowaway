@@ -581,11 +581,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
     /// at 2; HotRod gains that install little speed (decode is GPU-bound in
     /// the IQ kernels), so it is best run without. Qwen4 35B-A3B (the
-    /// hyper-connection build of the Qwen3.8 family) takes 0.03: after the
+    /// hyper-connection build of the Qwen3.8 family) takes 0.02: after the
     /// HotRod & cache overhaul on UD-Q4_K_M at 96 slots (2026-12-25,
-    /// docs/studies/qwen4.md), 0.03 scores 0.0545 WikiText / 0.0109 code KLD
-    /// (-37% / -34% added KLD vs pre-overhaul 0.04) while running faster
-    /// (17.7 / 18.1 / 16.8 tok/s cold/warm/code). Gemma 4 takes 0.04. Families
+    /// docs/studies/qwen4.md), 0.02 scores 0.0494 WikiText / 0.0102 code KLD
+    /// (-55% / -46% added KLD vs pre-overhaul 0.04) while running faster
+    /// (17.2 / 17.8 / 16.1 tok/s cold/warm/code). Gemma 4 takes 0.04. Families
     /// not yet measured keep the former unbounded budget; `--hotrod-budget 1e30`
     /// restores it.
     static func defaultHotRodBudget(for family: ModelFamily, attentionBits: Int = 4,
@@ -593,7 +593,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                     hyperConnections: Bool = false) -> Float {
         switch family {
         case .inkling2: return nvfp4Experts ? 1.0 : (attentionBits >= 8 ? 1.0 : 0.25)
-        case .qwen38flash where hyperConnections: return 0.03
+        case .qwen38flash where hyperConnections: return 0.02
         case .gemma4: return 0.04
         default: return 1e30
         }

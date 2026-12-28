@@ -23,9 +23,10 @@ Unsloth's UD-Q4_K_M, started with:
   moving slots out of wider late layers into high-damage early/mid layers;
   `TINYTITAN_SLOT_LAYOUT=uniform` restores uniform slots). Until 2026-12-16 the
   same line planned 88 before the token-embedding table (515 MiB) moved to disk.
-- **`--hotrod` defaults to budget `0.03`** (since 2026-12-25, tightened from
-  `0.05` after the HotRod & cache overhaul). Use `--hotrod-budget 0.02` for
-  tighter agentic coding, or leave HotRod off for exact, repeatable output.
+- **`--hotrod` defaults to budget `0.02`** (96 slots, `qwen4-sensitivity`,
+  lowered from `0.03` on 2026-12-28 after the 2026-12-25 HotRod & cache
+  overhaul tightened it from `0.05`). Leave HotRod off for exact, repeatable
+  output.
 - **`--ram 11.2` is above the launcher's 10 GB recommendation**, and the launcher
   says so.
 - **With images** (no `--no-mmproj`), it plans 88 slots at `--ram 11.3`, and 80 at
@@ -62,8 +63,8 @@ leaves fewer missing experts to replace. So every row names its slots.
 | HotRod budget | Slots | KLD, code | Same top token | KLD, WikiText | Same top token | Measured |
 |---|---|---|---|---|---|---|
 | off | any | **0.0069** | 98.4% | **0.0367** | 92.5% | 2026-12-05/06, 2026-12-21, 2026-12-25 |
-| **0.02** (overhaul + `qwen4-sensitivity`) | 96 | **0.0102** | 98.2% | **0.0494** | 91.4% | 2026-12-25 |
-| **0.03** (default with `--hotrod`) | 96 | **0.0109** | 98.1% | **0.0545** | 91.1% | 2026-12-25 |
+| **0.02** (default with `--hotrod`; overhaul + `qwen4-sensitivity`) | 96 | **0.0102** | 98.2% | **0.0494** | 91.4% | 2026-12-25 |
+| 0.03 (overhaul + `qwen4-sensitivity`) | 96 | 0.0109 | 98.1% | 0.0545 | 91.1% | 2026-12-25 |
 | **0.04** (overhaul + `qwen4-sensitivity`) | 96 | **0.0122** | 98.0% | **0.0570** | 90.8% | 2026-12-25 |
 | 0.02 (pre-overhaul, uniform) | 96 | 0.0108 | 98.2% | 0.0540 | 91.2% | 2026-12-25 |
 | 0.03 (pre-overhaul, uniform) | 96 | 0.0117 | 98.0% | 0.0620 | 90.4% | 2026-12-25 |
@@ -89,14 +90,15 @@ against Unsloth's Q8_0 (`off` = 0.0367 WikiText / 0.0069 code):
 |---|---|---:|---:|---|---|
 | Pre-overhaul `0.04` (uniform) | 16.07 / 18.60 / 15.63 / 17.40 | 24,727 | 25.9 | 0.0649 (+0.0282) | 0.0129 (+0.0060) |
 | Overhaul `0.04` + `qwen4-sensitivity` | 17.91 / 18.45 / 17.44 / 18.54 | 16,622 | 13.9 | 0.0570 (+0.0203, −28%) | 0.0122 (+0.0053, −12%) |
-| **Overhaul `0.03` (shipped default)** | **17.70 / 18.09 / 16.75 / 18.18** | **18,582** | **13.4** | **0.0545 (+0.0178, −37%)** | **0.0109 (+0.0040, −34%)** |
-| Overhaul `0.02` + `qwen4-sensitivity` | 17.21 / 17.80 / 16.07 / 17.64 | 22,452 | 14.0 | 0.0494 (+0.0127, −55%) | 0.0102 (+0.0032, −46%) |
+| Overhaul `0.03` + `qwen4-sensitivity` | 17.70 / 18.09 / 16.75 / 18.18 | 18,582 | 13.4 | 0.0545 (+0.0178, −37%) | 0.0109 (+0.0040, −34%) |
+| **Overhaul `0.02` (shipped default)** | **17.21 / 17.80 / 16.07 / 17.64** | **22,452** | **14.0** | **0.0494 (+0.0127, −55%)** | **0.0102 (+0.0032, −46%)** |
 
 Every point on the new `0.02 / 0.03 / 0.04` curve beats the old `0.04` baseline on
-both KLD and cold/code decode speed. Even at `0.02`, added KLD drops by **55% on
-WikiText** (`z = −10.8`) and **46% on code** (`z = −6.1`) while running +7.1% faster
-cold and +2.9% faster on the first code turn with 46% fewer speculative prefetches.
-The shipped `0.03` default combines six changes that all leave HotRod-off output
+both KLD and cold/code decode speed. At the default `0.02` budget, added KLD drops by
+**55% on WikiText** (`z = −10.8`) and **46% on code** (`z = −6.1`) while running
++7.1% faster cold and +2.9% faster on the first code turn with 46% fewer
+speculative prefetches. The 2026-12-25 overhaul (originally shipped at `0.03`,
+default lowered to `0.02` on 2026-12-28) combines six changes that all leave HotRod-off output
 byte-identical: overlap-aware prefill seeding from staged experts, unpoisoned
 rank-weighted Ghost-LFU with 256-step halving decay, decoupled direct prefetch with
 post-commit launch and completed non-top-k exposure, a per-layer EMA prefetch
@@ -173,16 +175,16 @@ buffer. With one answer each, that is a hint and not a measurement.
 
 | Setup | Cold / warm / code, tok/s |
 |---|---|
-| **HotRod 0.03 (shipped default), 96 slots (`qwen4-sensitivity`)** (2026-12-25) | 17.70 / 18.09 / 16.75 |
+| **HotRod 0.02 (shipped default), 96 slots (`qwen4-sensitivity`)** (2026-12-25) | **17.21 / 17.80 / 16.07** |
+| HotRod 0.03, 96 slots (`qwen4-sensitivity`) (2026-12-25) | 17.70 / 18.09 / 16.75 |
 | HotRod 0.04, 96 slots (`qwen4-sensitivity`) (2026-12-25) | 17.91 / 18.45 / 17.44 |
-| HotRod 0.02, 96 slots (`qwen4-sensitivity`) (2026-12-25) | 17.21 / 17.80 / 16.07 |
 | HotRod 0.04, 96 slots, pre-overhaul (2026-12-21) | 15.69 / 18.24 / 15.65 |
 | HotRod off, 96 slots (2026-12-21) | 11.41 / 14.44 / 7.08 |
 | HotRod 0.04, elastic slots, 88 slots (2026-12-15, 4 rounds) | 15.53 / 18.20 / 13.76 |
 | HotRod off, 88 slots (2026-12-15) | 10.54 / 13.61 / 6.34 |
 
-HotRod at the default `0.03` budget writes 2.4× as fast as exact mode from the code
-prompt, 1.55× after a cold document and 1.25× after a warm one.
+HotRod at the default `0.02` budget writes 2.3× as fast as exact mode from the code
+prompt, 1.5× after a cold document and 1.23× after a warm one.
 
 With 96 slots instead of 88, replies in the same chats went from 17.00 to 17.21
 tok/s, with identical output (2026-12-16). After a 37,025-token prompt, replies run

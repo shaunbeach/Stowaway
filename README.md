@@ -75,14 +75,14 @@ fan, on macOS 26.
 
 | Model | Setup | Exact, document / code | HotRod, document / code | Loss on code, exact → HotRod |
 |---|---|---:|---:|---:|
-| Qwen4 35B-A3B | UD-Q4_K_M, `--ram 11.2`, 96 slots | 14.4 / 7.1 tok/s | 18.1 / 16.8 tok/s | 0.0069 → 0.0109 |
+| Qwen4 35B-A3B | UD-Q4_K_M, `--ram 11.2`, 96 slots | 14.4 / 7.1 tok/s | 17.8 / 16.1 tok/s | 0.0069 → 0.0102 |
 | Gemma 4 26B-A4B | UD-Q4_K_XL, `--ram 11.2`, 64 slots | 14.4 / 13.6 tok/s | 15.9 / 16.1 tok/s | 0.029 → 0.045 |
 | Inkling 2 Mini | NVFP4, 48 slots | not measured | 15.2 / 14.0 tok/s | 0.0052 → 0.0116 |
 
 *Document* is after a 1,800-token document with a warm expert cache. *Code* is from
 a prompt of about 70 tokens. Each figure is the mean of two interleaved rounds of
 256 tokens at temperature 0, with 75-second cool-downs, in December 2026. Each
-model ran with its default `--hotrod` budget (0.03 for Qwen4, 0.04 for Gemma 4,
+model ran with its default `--hotrod` budget (0.02 for Qwen4, 0.04 for Gemma 4,
 1.0 for Inkling under calibrated sigmoid-bias scoring). Inkling ran with an opt-in
 8-bit K/V cache (at `--ram 11` / 80 slots and budget 0.8 it reaches 17.6–18.1
 tok/s on code). All three ran with `--prompt-cache-ram 0`, and Qwen4 and Gemma with
@@ -165,7 +165,7 @@ The faster setups measured above use more memory, and the launcher warns about i
 # Gemma 4, exact: 14.4 tok/s after a document, 13.6 on code
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
-# Qwen4 with HotRod (default budget 0.03): 18.1 and 16.8 tok/s
+# Qwen4 with HotRod (default budget 0.02): 17.8 and 16.1 tok/s
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod
 ```
 

@@ -120,12 +120,12 @@ and for a short code prompt:
 | HotRod | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
 |---|---:|---:|---:|---|---|
 | off | 96 | 0.0069 | 0.0367 | 11.4 / 14.4 / 7.1 | 21 / 25 December |
-| `--hotrod-budget 0.02` | 96 | 0.0102 | 0.0494 | 17.2 / 17.8 / 16.1 | 25 December |
-| `--hotrod` (`0.03` default) | 96 | 0.0109 | 0.0545 | 17.7 / 18.1 / 16.8 | 25 December |
+| **`--hotrod` (`0.02` default)** | **96** | **0.0102** | **0.0494** | **17.2 / 17.8 / 16.1** | 25 December |
+| `--hotrod-budget 0.03` | 96 | 0.0109 | 0.0545 | 17.7 / 18.1 / 16.8 | 25 December |
 | `--hotrod-budget 0.04` | 96 | 0.0122 | 0.0570 | 17.9 / 18.5 / 17.4 | 25 December |
 
-From a short code prompt, the default `0.03` budget writes 2.4× as fast as exact
-mode; after a warm document, 1.25×. At 96-slot-class budgets, Qwen4 spreads the
+From a short code prompt, the default `0.02` budget writes 2.3× as fast as exact
+mode; after a warm document, 1.24×. At 96-slot-class budgets, Qwen4 spreads the
 same total memory across layers using the `qwen4-sensitivity` layout. The same
 arguments have given 96 slots instead of 88 since 16 December, when the
 token-embedding table moved to disk, where it is read a row at a time.
@@ -235,8 +235,8 @@ so compare it within a model, not across them.
 | Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
 |---|---|---:|---:|---:|
 | Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 96 | 0.0069¹ | 14.4 tok/s | 7.1 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.03 (default) | 11.2 GB, 96 | 0.0109¹ | 18.1 tok/s | 16.8 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.02 | 11.2 GB, 96 | 0.0102¹ | 17.8 tok/s | 16.1 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.02 (default) | 11.2 GB, 96 | 0.0102¹ | 17.8 tok/s | 16.1 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.03 | 11.2 GB, 96 | 0.0109¹ | 18.1 tok/s | 16.8 tok/s |
 | Inkling 2 Mini NVFP4, HotRod 1.0 (default) | 48 slots (`I3`, KV8) | 0.0116² | 15.2 tok/s | 14.0 tok/s |
 | Inkling 2 Mini NVFP4, HotRod 0.8 | 48 slots (`I3`, KV8) | 0.0111² | 14.7 tok/s | 14.1 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |

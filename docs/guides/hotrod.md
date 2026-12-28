@@ -57,7 +57,7 @@ scale depends on the model family, so each has its own default:
 
 | Model | Default with `--hotrod` |
 |---|---|
-| Qwen4 35B-A3B | 0.03 |
+| Qwen4 35B-A3B | 0.02 |
 | Gemma 4 26B-A4B | 0.04 |
 | Inkling 2 Mini | 1.0 (NVFP4 and mixed), 0.25 (all 4-bit) |
 | Every other family | Unbounded: anything past the minimum rank may be replaced |
@@ -74,8 +74,8 @@ On Qwen4 35B-A3B UD-Q4_K_M at `--ram 11.2 --prompt-cache-ram 0 --no-mmproj`
 | Budget | Slots a layer | KLD, code | KLD, WikiText | tok/s, short code prompt |
 |---|---:|---:|---:|---:|
 | off | 96 | 0.0069 | 0.0367 | 7.1 |
-| 0.02 | 96 | 0.0102 | 0.0494 | 16.1 |
-| **0.03 (default)** | **96** | **0.0109** | **0.0545** | **16.8** |
+| **0.02 (default)** | **96** | **0.0102** | **0.0494** | **16.1** |
+| 0.03 | 96 | 0.0109 | 0.0545 | 16.8 |
 | 0.04 | 96 | 0.0122 | 0.0570 | 17.4 |
 
 A larger expert cache also lowers the loss, because fewer experts are missing in

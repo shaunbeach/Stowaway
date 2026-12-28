@@ -78,12 +78,12 @@ test('presets switch HotRod budget cleanly while keeping edited fields', () => {
   const daily = applyPreset(edited, 'daily', sampleRun)
   assert.equal(daily.baseUrl, 'http://localhost:8082/v1')
   assert.equal(daily.contextWindow, 65536)
-  assert.match(buildCliCommand(daily), /--hotrod-budget 0\.03 --slot-layout cpp-code/)
+  assert.match(buildCliCommand(daily), /--hotrod-budget 0\.02 --slot-layout cpp-code/)
 
-  const agentic = applyPreset(daily, 'agentic', sampleRun)
-  assert.match(buildCliCommand(agentic), /--hotrod-budget 0\.02 --slot-layout cpp-code/)
+  const fast = applyPreset(daily, 'fast', sampleRun)
+  assert.match(buildCliCommand(fast), /--hotrod-budget 0\.03 --slot-layout cpp-code/)
 
-  const precise = applyPreset(agentic, 'precise', sampleRun)
+  const precise = applyPreset(fast, 'precise', sampleRun)
   const preciseCli = buildCliCommand(precise)
   assert.ok(!preciseCli.includes('--hotrod'))
   assert.match(preciseCli, /--slot-layout cpp-code/)

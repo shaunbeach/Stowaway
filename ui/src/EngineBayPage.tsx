@@ -246,7 +246,7 @@ export function EngineBayPage({
       slotsPerLayer: slots,
       uniformBase: state.uniformBase || DEFAULT_UNIFORM_BASE,
       modelName: state.modelName,
-      hotrodBudget: state.hotrod.budget ?? 0.03,
+      hotrodBudget: state.hotrod.budget ?? 0.02,
       ramTargetGb: state.flywheel.ramTargetGb ?? 11.2,
     })
     if (parsed.frames.length === 0) {

@@ -8,8 +8,8 @@ import type { SavedLayoutSummary } from './layouts.ts'
 
 const PRESETS: { id: ExportPreset; label: string }[] = [
   { id: 'from-run', label: 'From Run' },
-  { id: 'agentic', label: 'Agentic (0.02)' },
-  { id: 'daily', label: 'Daily (0.03)' },
+  { id: 'daily', label: 'Daily (0.02)' },
+  { id: 'fast', label: 'Fast (0.03)' },
   { id: 'precise', label: 'Precise (Off)' },
 ]
 

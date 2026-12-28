@@ -3,7 +3,7 @@
 
 import type { LayoutFitRun, RunLaunchConfig } from './explore.ts'
 
-export type ExportPreset = 'from-run' | 'agentic' | 'daily' | 'precise'
+export type ExportPreset = 'from-run' | 'daily' | 'fast' | 'precise'
 export type ExportFormat = 'cli' | 'yaml' | 'json'
 
 export const DEFAULT_REASONING_BUDGET_MESSAGE = 'Okay, time to stop thinking and write the answer.'
@@ -122,10 +122,10 @@ export function applyPreset(
   preset: ExportPreset,
   run: LayoutFitRun | null,
 ): ExportBuildConfig {
-  if (preset === 'agentic') {
+  if (preset === 'daily') {
     return { ...config, hotrod: true, hotrodBudget: 0.02, hotrodMinRank: null }
   }
-  if (preset === 'daily') {
+  if (preset === 'fast') {
     return { ...config, hotrod: true, hotrodBudget: 0.03, hotrodMinRank: null }
   }
   if (preset === 'precise') {

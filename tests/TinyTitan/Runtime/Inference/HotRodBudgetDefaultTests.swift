@@ -5,7 +5,7 @@ import Testing
 /// Inkling 2, per build: the all-4-bit build keeps 0.25, the mixed build
 /// (8-bit attention) and the NVFP4 build take 1.0 (recalibrated under
 /// `4 * Δ(sigmoid + bias)`); Qwen4 (the hyper-connection Qwen3.8 build) takes
-/// 0.03, Gemma 4 takes 0.04, and unmeasured families stay unbounded.
+/// 0.02, Gemma 4 takes 0.04, and unmeasured families stay unbounded.
 @Suite struct HotRodBudgetDefaultTests {
     @Test func inklingFollowsTheAttentionWidth() {
         #expect(RealForwardRunner.defaultHotRodBudget(for: .inkling2, attentionBits: 4) == 0.25)
@@ -23,9 +23,9 @@ import Testing
         #expect(HotRodTuning.prefetchGateThreshold(for: .qwen38flash) == 0.15)
     }
 
-    @Test func qwen4TakesThreePercent() {
+    @Test func qwen4TakesTwoPercent() {
         #expect(RealForwardRunner.defaultHotRodBudget(for: .qwen38flash, attentionBits: 8,
-                                                      hyperConnections: true) == 0.03)
+                                                      hyperConnections: true) == 0.02)
     }
 
     @Test func gemma4TakesFourPercent() {

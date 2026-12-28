@@ -266,7 +266,7 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
     flowSpeed: 0.76,
     flowIntensity: 0.34,
     hotrodActive: true,
-    hotrodBudget: 0.03,
+    hotrodBudget: 0.02,
     hotrodGlow: 0.88,
     heatBias: 0.36,
     ramFill: 0.84,
@@ -542,8 +542,8 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         healthy: 'Cheap tail-rank misses pass the gate cleanly while high-impact misses still read from SSD.',
         bottleneck: 'Too-loose budgets or `--hotrod-min-rank 0` approve costly substitutions that increase drift.',
         tuning: [
-          { flag: '--hotrod-budget 0.02', effect: 'Agentic preset: strictest KLD budget for coding & tool use.' },
-          { flag: '--hotrod-budget 0.03', effect: 'Daily default on Qwen4: balanced speed and fidelity.' },
+          { flag: '--hotrod-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding & tool use.' },
+          { flag: '--hotrod-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
         ],
       },
     },
@@ -581,7 +581,7 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         subtitle: 'HotRod Path · Step 4 of 4 · Anti-Starvation & Quality Cap',
         whatItIs:
           'Per-layer regret is capped at 2.5× budget per token, and repeatedly substituted experts accumulate decayed ghost regret until Stowaway promotes them into RAM — preventing any layer from starving or drifting.',
-        healthy: 'Added KL divergence stays tiny (~0.011 on code at budget 0.03, ~0.010 at 0.02).',
+        healthy: 'Added KL divergence stays tiny (~0.010 on code at budget 0.02, ~0.011 at 0.03).',
         bottleneck: 'High stand-in rates on sensitive early layers (L0, L2, L14, L18) raise KLD fastest.',
         tuning: [
           { flag: '--hotrod-budget 0.02', effect: 'Cuts added KLD ~55% on WikiText and ~46% on code vs. pre-overhaul.' },
@@ -1051,8 +1051,8 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     bottleneck:
       'Over-aggressive budgets (or `--hotrod-min-rank 0`) light the manifold crimson and raise KLD, which can cause code drift or repetition loops. Turning HotRod off eliminates stand-ins completely at the cost of lower tok/s.',
     tuning: [
-      { flag: '--hotrod-budget 0.02', effect: 'Agentic preset: tightest KLD for strict coding and multi-step tool use.' },
-      { flag: '--hotrod-budget 0.03', effect: 'Daily default on Qwen4: balanced speed and accuracy.' },
+      { flag: '--hotrod-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding and multi-step tool use.' },
+      { flag: '--hotrod-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
       { flag: 'Omit --hotrod', effect: 'Precise mode: 100% exact bit-reproducible output with zero stand-ins.' },
       { flag: '--hotrod-min-rank <n>', effect: 'Default 1 keeps the #1 (rank-0) expert always exact.' },
     ],
