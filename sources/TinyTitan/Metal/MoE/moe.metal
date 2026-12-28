@@ -262,7 +262,7 @@ kernel void moe_gpu_select_experts(
         const float layer_cap = (params.knapsack_enabled != 0u)
             ? (params.layer_cap_multiplier * params.budget)
             : INFINITY;
-        const float hard_th = (params.regret_promote != 0u)
+        const float hard_th = (params.regret_promote != 0u && params.budget > 0.0f)
             ? (params.hard_regret_mult * params.budget)
             : INFINITY;
         float total_regret = 0.0f;

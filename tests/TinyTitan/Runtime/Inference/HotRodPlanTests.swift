@@ -176,4 +176,19 @@ import Testing
         #expect(r.substitutions == 0)
         #expect(r.keptMissExperts == [1, 2])
     }
+
+    @Test func zeroBudgetAllowsExactZeroGapTieWithRegretPromoteEnabled() {
+        // Expert 1 (missing) ties expert 10 (resident) at logit 4.0 -> gap = 0, regret = 0.
+        // With budget == 0 and regretPromote enabled, hardTh/piggyTh must not block r == 0 ties.
+        let logits: [Int: Float] = [0: 5.0, 1: 4.0, 10: 4.0]
+        var mask = [Bool](repeating: false, count: 16)
+        mask[0] = true; mask[10] = true
+        let r = HotRodPlan.applyStandInsKnapsack(
+            experts: [0, 1], weight: { _ in 0.1 }, logit: { logits[$0] ?? -10 },
+            isAvailable: { mask[$0] }, expertCount: 16, minRank: 1, budget: 0.0,
+            ghostRegret: [Float](repeating: 0, count: 16))
+        #expect(r.experts == [0, 10])
+        #expect(r.substitutions == 1)
+        #expect(r.keptMissExperts.isEmpty)
+    }
 }

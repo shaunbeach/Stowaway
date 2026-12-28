@@ -281,13 +281,17 @@ extension RealForwardRunner {
         let ptr = rows.indices[row].contents().bindMemory(to: UInt32.self, capacity: cfg.topKExperts)
         let originalExperts = (0..<cfg.topKExperts).map { min(Int(ptr[$0]), cfg.numExperts - 1) }
         try applyPassStandIns(row: row, layer: L, rows: rows, alsoAvailable: early.seen)
+        var executedExperts: [Int] = []
+        executedExperts.reserveCapacity(cfg.topKExperts)
         var fresh: [Int] = []
         for k in 0..<cfg.topKExperts {
             let e = min(Int(ptr[k]), cfg.numExperts - 1)
+            executedExperts.append(e)
             if early.seen.insert(e).inserted { fresh.append(e) }
         }
         guard !fresh.isEmpty else {
-            try model.recordRoutedDecodeRouteUsage(layer: L, experts: originalExperts)
+            try model.recordRoutedDecodeRouteUsage(
+                layer: L, experts: originalExperts, executedExperts: executedExperts)
             return
         }
         if let plan = try model.planRoutedExperts(

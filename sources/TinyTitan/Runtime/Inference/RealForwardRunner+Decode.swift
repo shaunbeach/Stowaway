@@ -432,6 +432,8 @@ extension RealForwardRunner {
                     outWeights: prefetchPrediction2Weights,
                     numExperts: UInt32(cfg.numExperts), d: D,
                     topK: UInt32(cfg.topKExperts),
+                    selectionBias: try cfg.routerSigmoidBias
+                        ? model.routerExpertBias(layer: L + 2).asBufferOffset : nil,
                     logits: moe.predictionLogits)
             }
             if let residencyResources {

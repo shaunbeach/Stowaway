@@ -508,7 +508,7 @@ extension RealForwardRunner {
             && inklingGPUSelectArgBufs.count == 2
             && inklingGhostRegretBuffer != nil
             && cfg.numExperts <= 512
-            && cfg.topKExperts <= moe.maxStreamedExperts
+            && cfg.topKExperts == moe.maxStreamedExperts
             && !Self.layerTrace
             && routeTraceFD < 0
             && prefetchTraceFD < 0

@@ -268,5 +268,31 @@ struct Inkling2FastPathTests {
         for i in 0..<k {
             #expect(gpuArgPtr[i] == refArgPtr[i], "Arg buffer pointer mismatch at rank \(i)")
         }
+
+        // 3. HotRod budget == 0 with regretPromote enabled must allow an exact zero-gap tie.
+        // Set missing experts 4 and 15 to tie resident experts 0 and 5 on raw logit (mode 0).
+        var tieLogits = [Float](repeating: -10.0, count: n)
+        for e in residentIDs { tieLogits[e] = -5.0 }
+        tieLogits[3] = 5.0
+        tieLogits[4] = 4.0; tieLogits[0] = 4.0
+        tieLogits[15] = 3.0; tieLogits[5] = 3.0
+        let tieLogitBuf = try #require(ctx.device.makeBuffer(
+            bytes: tieLogits, length: n * 4, options: .storageModeShared))
+        memset(regretBuf.contents(), 0, n * 4)
+        let cbZero = try #require(ctx.queue.makeCommandBuffer())
+        try moe.encodeGPUSelectExperts(
+            commandBuffer: cbZero, topKIndices: idxBuf, topKWeights: wBuf,
+            routerLogits: tieLogitBuf, selectionBias: biasBuf,
+            residencyTable: resBuf, slotAddresses: slotAddrBuf, ghostRegret: regretBuf,
+            routedArgOut: argBuf, ioStatusOut: statusBuf, selectedOut: outBuf,
+            params: MoE.GPUSelectParams(
+                numExperts: UInt32(n), topK: UInt32(k), slotCount: UInt32(slotCount),
+                minRank: 1, hotrodEnabled: 1, sigmoidBiasMode: 0,
+                knapsackEnabled: 1, regretPromote: 1, budget: 0.0,
+                cliffMultiplier: 1.35, layerCapMultiplier: 2.5, hardRegretMult: 4.0, regretDecay: 0.985))
+        cbZero.commit()
+        cbZero.waitUntilCompleted()
+        #expect(statusBuf.contents().load(as: UInt32.self) == 1)
+        #expect(Int(outPtr[k]) == 2)
     }
 }

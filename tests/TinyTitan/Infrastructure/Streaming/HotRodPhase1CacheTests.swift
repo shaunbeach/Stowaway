@@ -269,4 +269,42 @@ import Testing
         #expect(ring.matchedInFlightSkipped == 3)
         #expect(ring.summary.contains("prefetch_ring begins=0"))
     }
+
+    @Test func expertIOSchedulerCapsSpeculativeWorkersSoDemandNeverStarves() {
+        let scheduler = ExpertIOScheduler(workerCount: 4, maxConcurrentSpeculative: 2)
+        defer { scheduler.shutdown() }
+        let specStarted = DispatchSemaphore(value: 0)
+        let releaseSpec = DispatchSemaphore(value: 0)
+        let demandDone = DispatchSemaphore(value: 0)
+        let specFinished = DispatchSemaphore(value: 0)
+
+        // Submit 4 blocking speculative jobs; only 2 may run concurrently,
+        // leaving 2 workers free for demand work.
+        for _ in 0..<4 {
+            scheduler.submit(priority: .speculative) {
+                specStarted.signal()
+                releaseSpec.wait()
+                specFinished.signal()
+            }
+        }
+        #expect(specStarted.wait(timeout: .now() + 2) == .success)
+        #expect(specStarted.wait(timeout: .now() + 2) == .success)
+        // A 3rd speculative job must NOT start while 2 are active.
+        #expect(specStarted.wait(timeout: .now() + 0.05) == .timedOut)
+
+        // Two demand jobs must complete immediately without waiting for speculative work.
+        for _ in 0..<2 {
+            scheduler.submit(priority: .demand) {
+                demandDone.signal()
+            }
+        }
+        #expect(demandDone.wait(timeout: .now() + 2) == .success)
+        #expect(demandDone.wait(timeout: .now() + 2) == .success)
+
+        // Release all 4 speculative jobs so the scheduler drains cleanly.
+        for _ in 0..<4 { releaseSpec.signal() }
+        for _ in 0..<4 {
+            #expect(specFinished.wait(timeout: .now() + 2) == .success)
+        }
+    }
 }

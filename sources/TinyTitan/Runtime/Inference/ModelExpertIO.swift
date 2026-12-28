@@ -209,11 +209,18 @@ extension Model {
         return RoutedExpertFetchPlan(layer: layer, cachePlan: cachePlan)
     }
 
-    /// The smallest layer's slot count: what a check that must hold on every
-    /// layer (the MTP pair plan's 2 x top-k) has to compare against.
+    /// The smallest routed layer's slot count: what a check that must hold on
+    /// every routed layer (the MTP pair plan's 2 x top-k) has to compare against.
     public func routedExpertCacheSlotCount() -> Int? {
         guard case .pread = streamingMode else { return nil }
-        return expertSlotCounts.min()
+        let routedMin = expertSlotCounts.enumerated().compactMap { layer, count -> Int? in
+            guard packedExpertsLayout.layers.indices.contains(layer),
+                  !packedExpertsLayout.layers[layer].experts.isEmpty else {
+                return nil
+            }
+            return count
+        }.min()
+        return routedMin ?? expertSlotCounts.min()
     }
 
     /// One layer's slot count; layers differ under non-uniform `ExpertSlotLayout` profiles.

@@ -106,8 +106,10 @@ scaling, and the byte-budgeted `qwen4-sensitivity` slot layout.
 
 - **Going from 88 to 96 slots left the loss on code unchanged** at budget 0.04
   before the overhaul. On WikiText it measured 5% lower.
-- **Each 0.01 step down from 0.05 lowers KLD by about 8%.** 0.04 is within 2-4% of
-  0.05's speed. 0.03 is 13% slower on the code prompt.
+- **Before the overhaul, each 0.01 step down from 0.05 lowered KLD by about 8%**
+  (0.04 within 2–4% of 0.05's speed, 0.03 13% slower on code). After the
+  2026-12-25 overhaul above, `0.03` is within 4.0% of `0.04` on short code
+  (16.75 vs 17.44 tok/s) while cutting added KLD 37% on WikiText and 34% on code.
 - **There is no best point.** Between off and 0.05 the code prompt gains about 2.5%
   speed for every 0.001 of KLD given up.
 - **Large mistakes are rare.** At 6,065 of the code positions the Q8_0 is nearly

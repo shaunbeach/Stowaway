@@ -255,8 +255,10 @@ enum HotRodPlan {
             return g[e]
         }
 
-        let hardTh = config.regretPromoteEnabled ? config.hardRegretMultiplier * budget : Float.infinity
-        let piggyTh = config.regretPromoteEnabled ? config.piggybackRegretMultiplier * budget : Float.infinity
+        let hardTh = (config.regretPromoteEnabled && budget > 0)
+            ? config.hardRegretMultiplier * budget : Float.infinity
+        let piggyTh = (config.regretPromoteEnabled && budget > 0)
+            ? config.piggybackRegretMultiplier * budget : Float.infinity
         let layerCap = config.knapsackEnabled ? config.layerCapMultiplier * budget : Float.infinity
 
         var hasForcedMiss = false

@@ -73,8 +73,11 @@ Why the gain shrank under HotRod on 16 GB:
   verify-pass weight sharing already gave +24% bit-identically on code). Making
   it practical for daily server use on a larger Mac still requires lifting the
   `--reasoning-budget` guard in
-  `sources/TinyTitan/Runtime/Generation/RawCompletion.swift` and counting the
-  drafter in `--ram`.
+  `sources/TinyTitan/Runtime/Generation/RawCompletion.swift`, counting the
+  drafter in `--ram`, and (when paired with HotRod on partially resident models)
+  snapshotting/rolling back `hotRodGhostRegret` and Ghost-LFU
+  (`expertUseCount` / `decodeStepCount`) for rejected draft rows so
+  low-acceptance verify passes do not over-decay regret and LFU counts.
 
 **What decides it.** The pass wins when the tokens kept per row it runs exceed
 what a row costs, counted in plain decode steps. On code a row cost 0.47-0.52

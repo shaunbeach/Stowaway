@@ -163,17 +163,23 @@ enum ExpertIOPriority: Sendable {
 
 /// Persistent bounded submission service. The C pread backend owns the actual
 /// fixed reader threads; this service gives queued demand batches precedence
-/// over queued speculative batches.
-/// unchecked-invariant: both queues are read and mutated only under `condition`.
+/// over queued speculative batches and caps concurrent speculative work so at
+/// least two workers remain free for demand reads.
+/// unchecked-invariant: queues and `activeSpeculative` are read and mutated only under `condition`.
 final class ExpertIOScheduler: @unchecked Sendable {
-    static let shared = ExpertIOScheduler(workerCount: 4)
+    static let shared = ExpertIOScheduler(workerCount: 4, maxConcurrentSpeculative: 2)
 
     private let condition = NSCondition()
+    private let maxConcurrentSpeculative: Int
+    private var activeSpeculative = 0
+    private var shuttingDown = false
     private var demandQueue: [@Sendable () -> Void] = []
     private var speculativeQueue: [@Sendable () -> Void] = []
 
-    init(workerCount: Int) {
+    init(workerCount: Int, maxConcurrentSpeculative: Int? = nil) {
         precondition(workerCount > 0)
+        let defaultCap = workerCount >= 3 ? workerCount - 2 : 1
+        self.maxConcurrentSpeculative = max(1, min(workerCount, maxConcurrentSpeculative ?? defaultCap))
         for index in 0..<workerCount {
             DispatchQueue(label: "TinyTitan.expert-io.\(index)", qos: .userInitiated)
                 .async { [weak self] in
@@ -198,16 +204,45 @@ final class ExpertIOScheduler: @unchecked Sendable {
         condition.unlock()
     }
 
+    /// Stops idle worker loops (for unit tests constructing isolated schedulers).
+    func shutdown() {
+        condition.lock()
+        shuttingDown = true
+        condition.broadcast()
+        condition.unlock()
+    }
+
     private func runWorker() {
         while true {
             condition.lock()
-            while demandQueue.isEmpty && speculativeQueue.isEmpty {
+            while !shuttingDown
+                && demandQueue.isEmpty
+                && (speculativeQueue.isEmpty || activeSpeculative >= maxConcurrentSpeculative) {
                 condition.wait()
             }
-            let work = demandQueue.isEmpty
-                ? speculativeQueue.removeFirst() : demandQueue.removeFirst()
+            if shuttingDown && demandQueue.isEmpty
+                && (speculativeQueue.isEmpty || activeSpeculative >= maxConcurrentSpeculative) {
+                condition.unlock()
+                return
+            }
+            let work: @Sendable () -> Void
+            let isSpeculative: Bool
+            if !demandQueue.isEmpty {
+                work = demandQueue.removeFirst()
+                isSpeculative = false
+            } else {
+                work = speculativeQueue.removeFirst()
+                activeSpeculative += 1
+                isSpeculative = true
+            }
             condition.unlock()
             work()
+            if isSpeculative {
+                condition.lock()
+                activeSpeculative -= 1
+                condition.signal()
+                condition.unlock()
+            }
         }
     }
 }
