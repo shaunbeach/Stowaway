@@ -136,10 +136,10 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         return counts
     }
 
-    private static func sensitivityCounts(reference: [Int], referenceBase: Int,
-                                          minBase: Int, floorCap: Int,
-                                          base: Int, layers: Int, maxPerLayer: Int,
-                                          slotBytes: [Int]?, uniform: [Int]) -> [Int] {
+    static func sensitivityCounts(reference: [Int], referenceBase: Int,
+                                  minBase: Int, floorCap: Int,
+                                  base: Int, layers: Int, maxPerLayer: Int,
+                                  slotBytes: [Int]?, uniform: [Int]) -> [Int] {
         guard layers == reference.count,
               base >= minBase,
               base < maxPerLayer else {
@@ -147,18 +147,25 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         }
         let step = Self.granularity
         let floorSlots = min(floorCap, base / step * step)
-        let weights: [Int] = if let sb = slotBytes, sb.count == layers, sb.allSatisfy({ $0 > 0 }) {
+        // Preserve exact per-layer byte strides on mixed dense+MoE models
+        // (dense layers carry 0 bytes/slot and stay at 0 slots).
+        let weights: [Int] = if let sb = slotBytes, sb.count == layers,
+                                sb.allSatisfy({ $0 >= 0 }),
+                                sb.contains(where: { $0 > 0 }) {
             sb
         } else {
-            [Int](repeating: 1, count: layers)
+            reference.map { $0 > 0 ? 1 : 0 }
         }
         let byteBudget = base * weights.reduce(0, +)
         var counts: [Int]
         if base == referenceBase {
-            counts = reference.map { min($0, maxPerLayer) }
+            counts = zip(reference, weights).map { raw, w in
+                w == 0 ? 0 : min(raw, maxPerLayer)
+            }
         } else {
             let scale = Double(base) / Double(referenceBase)
-            counts = reference.map { raw in
+            counts = zip(reference, weights).map { raw, w in
+                guard w > 0 else { return 0 }
                 let rounded = Int((Double(raw) * scale / Double(step)).rounded()) * step
                 return min(max(rounded, floorSlots), maxPerLayer)
             }
@@ -166,7 +173,7 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         var usedBytes = zip(counts, weights).reduce(0) { $0 + $1.0 * $1.1 }
         while usedBytes > byteBudget {
             guard let victim = (0..<layers)
-                .filter({ counts[$0] - step >= floorSlots })
+                .filter({ weights[$0] > 0 && counts[$0] - step >= floorSlots })
                 .max(by: { a, b in
                     if counts[a] != counts[b] { return counts[a] < counts[b] }
                     return weights[a] < weights[b]
@@ -177,7 +184,9 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
             usedBytes -= step * weights[victim]
         }
         if base != referenceBase {
-            let priority = (0..<layers).sorted { reference[$0] > reference[$1] }
+            let priority = (0..<layers)
+                .filter { weights[$0] > 0 }
+                .sorted { reference[$0] > reference[$1] }
             var progressed = true
             while progressed {
                 progressed = false

@@ -197,7 +197,8 @@ public func run(args: Args,
             expecting: expectedArch,
             streamingMode: .pread(slotCount: loadRuntime.expertCacheSlots),
             expertCachePolicy: loadRuntime.modelExpertCachePolicy,
-            integrityPolicy: .resolved(directoryURL: modelURL))
+            integrityPolicy: .resolved(directoryURL: modelURL),
+            slotLayoutOverride: args.slotLayout)
         let prefillChunkTokens: Int
         switch args.prefillChunk {
         case .fixed(let tokens):

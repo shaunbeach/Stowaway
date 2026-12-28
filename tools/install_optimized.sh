@@ -96,6 +96,21 @@ else
   echo "Left your own $stats_path as it is."
 fi
 
+# The `stowaway-layouts` command: fit, save and manage custom slot layouts.
+layouts_path="$(dirname "$command_path")/stowaway-layouts"
+if [ ! -e "$layouts_path" ] || grep -qF "$marker" "$layouts_path" 2>/dev/null; then
+  cat > "$layouts_path.new" <<EOF
+#!/bin/sh
+$marker Run it again to update.
+exec python3 "$repo/tools/slot_layout_tool.py" "\$@"
+EOF
+  chmod +x "$layouts_path.new"
+  mv "$layouts_path.new" "$layouts_path"
+  echo "Manage custom slot layouts with: stowaway-layouts --help"
+else
+  echo "Left your own $layouts_path as it is."
+fi
+
 # The `stowaway-app` command: the window with the live readings and the history.
 app_path="$(dirname "$command_path")/stowaway-app"
 if [ ! -e "$app_path" ] || grep -qF "$marker" "$app_path" 2>/dev/null; then

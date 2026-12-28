@@ -7,6 +7,8 @@
     stowaway_history.py trends --model ID [--setup ID] [--prompt SIZE] [--days N]
     stowaway_history.py compare --a SETUP --b SETUP [--prompt SIZE]
     stowaway_history.py explore --model ID [--prompt SIZE]
+    stowaway_history.py layout_fit --model ID [--prompt SIZE] [--day YYYY-MM-DD] [--run_id ID]
+    stowaway_history.py run_replay --run_id ID [--limit N]
 
 A setup is a model with its HotRod budget and expert slots, or with the commit
 Stowaway was built from: the things a speed depends on.
@@ -55,7 +57,12 @@ USUAL_FROM, USUAL_LEAST = 200, 10
 # Samples come every five seconds: this far off one still tells of a short request.
 SAMPLE_MS = 2500
 # Fewer replies than this say nothing about a setup or a day.
-SETUP_LEAST, DAY_LEAST = 10, 3
+SETUP_LEAST, DAY_LEAST, LAYOUT_LEAST = 10, 3, 5
+# Decode-focused replies: short prompt read and enough written tokens that
+# decode misses are not drowned out by prefill.
+DECODE_PREFILL_MAX, DECODE_COMPLETION_MIN = 256, 64
+# Runs need this many replies to count in cross-run routing stability.
+RUN_STABILITY_LEAST = 10
 PROMPTS = {"short": "q.prompt_tokens < 8192", "medium": "q.prompt_tokens >= 8192 AND q.prompt_tokens < 32768",
            "long": "q.prompt_tokens >= 32768"}
 DAY_MS = 86_400_000
@@ -458,7 +465,8 @@ def explore(connection, options):
           AND q.prefill_tokens IS NOT NULL AND %s""" % where, parameters)
     return {"setups": tradeoff(options.model, replies), "heat": by_heat(replies),
             "waits": {"prompt": waits(waited, "prompt_tokens", PROMPT_ENDS),
-                      "read": waits(waited, "prefill_tokens", READ_ENDS)}}
+                      "read": waits(waited, "prefill_tokens", READ_ENDS)},
+            "layout_fit": layout_fit(connection, where, parameters)}
 
 
 def grouped(found, *names):
@@ -567,6 +575,463 @@ def waits(replies, name, ends):
     return found
 
 
+def pearson(xs, ys):
+    n = len(xs)
+    if n < 2 or n != len(ys):
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    dx = [x - mx for x in xs]
+    dy = [y - my for y in ys]
+    den = math.sqrt(sum(a * a for a in dx) * sum(b * b for b in dy))
+    return sum(a * b for a, b in zip(dx, dy)) / den if den > 0 else None
+
+
+def stdev(values):
+    if len(values) < 2:
+        return None
+    mean = sum(values) / len(values)
+    return math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1))
+
+
+def infer_layout(slot_layout, slots_per_layer, request_rows):
+    """Name a run's slot layout, falling back to `slots_per_layer` or per-layer
+    active slots for older records written before `slot_layout` was logged."""
+    if slot_layout:
+        return slot_layout
+    counts = None
+    if isinstance(slots_per_layer, str):
+        try:
+            parsed = json.loads(slots_per_layer)
+            if isinstance(parsed, list) and parsed:
+                counts = parsed
+        except ValueError:
+            counts = None
+    if counts is None:
+        counts = [row["active_slots"] for row in request_rows if row["active_slots"] is not None]
+    if not counts:
+        return "unknown"
+    return "uniform" if len(set(counts)) == 1 else "uneven"
+
+
+def summarize_layout_scope(by_request, min_replies=LAYOUT_LEAST):
+    """Per-layer working-set pressure, SSD demand share, and cross-job stability
+    for one set of replies sharing a slot layout."""
+    if len(by_request) < min_replies:
+        return None
+    layer_ids = sorted({row["layer"] for rows_list in by_request.values() for row in rows_list
+                        if row["layer"] is not None})
+    num_layers = len(layer_ids)
+    if num_layers < 2:
+        return None
+
+    slots_by = {layer: [] for layer in layer_ids}
+    ent_by = {layer: [] for layer in layer_ids}
+    churn_by = {layer: [] for layer in layer_ids}
+    hits_by = {layer: 0 for layer in layer_ids}
+    standins_by = {layer: 0 for layer in layer_ids}
+    misses_by = {layer: 0 for layer in layer_ids}
+    demand_by = {layer: 0 for layer in layer_ids}
+    req_entropy = {}
+    run_entropy = {}
+    runs = set()
+
+    for req_id, req_rows in by_request.items():
+        run_id = req_rows[0]["run_id"]
+        if run_id:
+            runs.add(run_id)
+        ent_map = {}
+        for row in req_rows:
+            layer = row["layer"]
+            if layer not in slots_by:
+                continue
+            if row["active_slots"] is not None:
+                slots_by[layer].append(row["active_slots"])
+            if row["usage_entropy_bits"] is not None:
+                ent_by[layer].append(row["usage_entropy_bits"])
+                ent_map[layer] = row["usage_entropy_bits"]
+            if row["churn"] is not None:
+                churn_by[layer].append(row["churn"])
+            hits_by[layer] += row["exact_hits"] or 0
+            standins_by[layer] += row["hotrod_standins"] or 0
+            misses_by[layer] += row["misses"] or 0
+            demand_by[layer] += row["demand_read_bytes"] or 0
+        if len(ent_map) == num_layers:
+            vec = [ent_map[layer] for layer in layer_ids]
+            req_entropy[req_id] = vec
+            if run_id:
+                run_entropy.setdefault(run_id, []).append(vec)
+
+    stability_r = stability_p10 = run_stability_r = None
+    if len(req_entropy) >= 3:
+        mean_vec = [sum(vec[i] for vec in req_entropy.values()) / len(req_entropy)
+                    for i in range(num_layers)]
+        corrs = [r for r in (pearson(vec, mean_vec) for vec in req_entropy.values()) if r is not None]
+        if corrs:
+            stability_r = round(stats.percentile(corrs, 0.5), 3)
+            stability_p10 = round(stats.percentile(corrs, 0.1), 3)
+        big_runs = [vecs for vecs in run_entropy.values() if len(vecs) >= RUN_STABILITY_LEAST]
+        if len(big_runs) >= 2:
+            run_means = [[sum(v[i] for v in vecs) / len(vecs) for i in range(num_layers)]
+                         for vecs in big_runs]
+            pair_r = [r for i in range(len(run_means)) for j in range(i + 1, len(run_means))
+                      for r in (pearson(run_means[i], run_means[j]),) if r is not None]
+            if pair_r:
+                run_stability_r = round(stats.percentile(pair_r, 0.5), 3)
+
+    total_demand = sum(demand_by.values())
+    shares = [demand_by[layer] / total_demand for layer in layer_ids] if total_demand > 0 else []
+    demand_cv = None
+    top5_demand_share = None
+    if shares:
+        mean_share = 1.0 / num_layers
+        sd_share = stdev(shares)
+        demand_cv = round(sd_share / mean_share, 3) if sd_share is not None else 0.0
+        top_k = min(5, num_layers)
+        top5_demand_share = round(sum(sorted(shares, reverse=True)[:top_k]), 4)
+
+    layers_out = []
+    for layer in layer_ids:
+        med_slots = stats.percentile(slots_by[layer], 0.5)
+        slots_int = int(round(med_slots)) if med_slots is not None else None
+        ent_vals = ent_by[layer]
+        eff = round(2.0 ** (sum(ent_vals) / len(ent_vals)), 1) if ent_vals else None
+        ent_sd = round(stdev(ent_vals), 3) if len(ent_vals) >= 2 else None
+        pressure = round(eff / slots_int, 3) if eff is not None and slots_int else None
+        dem_share = (demand_by[layer] / total_demand) if total_demand > 0 else None
+        dem_ratio = round(dem_share * num_layers, 3) if dem_share is not None else None
+        lookups = hits_by[layer] + standins_by[layer] + misses_by[layer]
+        miss_rate = round(misses_by[layer] / lookups, 4) if lookups > 0 else None
+        standin_rate = round(standins_by[layer] / lookups, 4) if lookups > 0 else None
+        churn_vals = churn_by[layer]
+        mean_churn = round(sum(churn_vals) / len(churn_vals), 4) if churn_vals else None
+        if dem_ratio is not None and dem_ratio >= 1.35 and (pressure is None or pressure >= 1.0):
+            status = "tight"
+        elif pressure is not None and pressure <= 0.78 and (dem_ratio is None or dem_ratio <= 0.72):
+            status = "spare"
+        else:
+            status = "balanced"
+        layers_out.append({
+            "layer": layer,
+            "slots": slots_int,
+            "effective_experts": eff,
+            "pressure": pressure,
+            "demand_share": round(dem_share, 5) if dem_share is not None else None,
+            "demand_ratio": dem_ratio,
+            "miss_rate": miss_rate,
+            "standin_rate": standin_rate,
+            "churn": mean_churn,
+            "entropy_sd": ent_sd,
+            "status": status,
+        })
+
+    return {
+        "replies": len(by_request),
+        "runs": len(runs),
+        "num_layers": num_layers,
+        "stability_r": stability_r,
+        "stability_p10": stability_p10,
+        "run_stability_r": run_stability_r,
+        "demand_cv": demand_cv,
+        "top5_demand_share": top5_demand_share,
+        "layers": layers_out,
+    }
+
+
+def parse_run_launch(row):
+    """Extract launch parameters from a `runs` row and its recorded `flags` array
+    for pre-filling Stowaway.app's Export Build sheet."""
+    flags = []
+    raw_flags = row.get("flags")
+    if isinstance(raw_flags, str):
+        try:
+            parsed = json.loads(raw_flags)
+            if isinstance(parsed, list):
+                flags = [str(x) for x in parsed]
+        except ValueError:
+            flags = []
+    elif isinstance(raw_flags, list):
+        flags = [str(x) for x in raw_flags]
+
+    def flag_value(name):
+        for i, tok in enumerate(flags):
+            if tok == name and i + 1 < len(flags):
+                return flags[i + 1]
+            if tok.startswith(name + "="):
+                return tok.split("=", 1)[1]
+        return None
+
+    ram_gb = None
+    ram_flag = flag_value("--ram-budget") or flag_value("--ram")
+    if ram_flag:
+        try:
+            ram_gb = round(float(ram_flag.rstrip("Gg")), 1)
+        except ValueError:
+            ram_gb = None
+    if ram_gb is None and row.get("ram_target_bytes"):
+        ram_gb = round(row["ram_target_bytes"] / float(GIB), 1)
+
+    prompt_cache_ram_mib = None
+    pc_flag = flag_value("--prompt-cache-memory-mib") or flag_value("--prompt-cache-ram")
+    if pc_flag is not None:
+        try:
+            prompt_cache_ram_mib = int(pc_flag)
+        except ValueError:
+            prompt_cache_ram_mib = None
+
+    reasoning_budget = None
+    rb_flag = flag_value("--reasoning-budget")
+    if rb_flag is not None:
+        try:
+            reasoning_budget = int(rb_flag)
+        except ValueError:
+            reasoning_budget = None
+
+    rb_msg = flag_value("--reasoning-budget-message")
+    if rb_msg and rb_msg.startswith("<") and rb_msg.endswith("characters>"):
+        rb_msg = None
+
+    thinking = flag_value("--reasoning") or row.get("reasoning_effort") or row.get("thinking")
+    concurrency = row.get("sequences")
+    if concurrency is None:
+        seq_flag = flag_value("--max-concurrent-sequences") or flag_value("--concurrency")
+        if seq_flag is not None:
+            try:
+                concurrency = int(seq_flag)
+            except ValueError:
+                concurrency = None
+
+    port = row.get("port")
+    if port is None:
+        port_flag = flag_value("--port")
+        if port_flag is not None:
+            try:
+                port = int(port_flag)
+            except ValueError:
+                port = None
+
+    return {
+        "ram_gb": ram_gb,
+        "prompt_cache_ram_mib": prompt_cache_ram_mib,
+        "hotrod": row.get("hotrod"),
+        "hotrod_budget": row.get("hotrod_budget"),
+        "hotrod_min_rank": row.get("hotrod_min_rank"),
+        "reasoning_budget": reasoning_budget,
+        "reasoning_budget_message": rb_msg,
+        "no_mmproj": "--no-mmproj" in flags,
+        "thinking": thinking,
+        "concurrency": concurrency,
+        "port": port,
+        "max_context": row.get("max_context"),
+        "kv_bits": row.get("kv_bits"),
+    }
+
+
+def layout_fit(connection, where, parameters, day=None, run_id=None):
+    """Per-layer slot-layout fit across recorded replies of one model,
+    optionally narrowed to a single day or server run."""
+    found = rows(connection, """
+        SELECT q.request_id, q.run_id, date(q.time) AS day, q.ts_ms,
+               q.prefill_tokens, q.completion_tokens,
+               r.slot_layout, r.slots_per_layer, r.hotrod, r.hotrod_budget,
+               r.hotrod_min_rank, r.ram_target_bytes, r.max_context, r.kv_bits,
+               r.thinking, r.reasoning_effort, r.sequences, r.port, r.flags,
+               l.layer, l.active_slots, l.exact_hits, l.hotrod_standins, l.misses,
+               l.demand_read_bytes, l.usage_entropy_bits, l.churn
+        FROM layers l
+        JOIN requests q ON l.request_id = q.request_id
+        LEFT JOIN runs r ON q.run_id = r.run_id
+        WHERE q.%s AND %s""" % (stats.SPEED, where), parameters)
+    if not found:
+        return {"layouts": [], "days": [], "runs": [], "uniform_cv": None}
+    by_request = {}
+    for row in found:
+        by_request.setdefault(row["request_id"], []).append(row)
+
+    # Available days, runs, and model-wide uniform baseline stay visible even
+    # when narrowed to a single day or run.
+    day_info = {}
+    run_info = {}
+    uniform_all = {}
+    for req_id, req_rows in by_request.items():
+        first = req_rows[0]
+        name = infer_layout(first["slot_layout"], first["slots_per_layer"], req_rows)
+        req_day = first["day"]
+        req_run = first["run_id"]
+        ts = first["ts_ms"]
+        if req_day:
+            entry = day_info.setdefault(req_day, {"day": req_day, "replies": 0, "runs": set()})
+            entry["replies"] += 1
+            if req_run:
+                entry["runs"].add(req_run)
+        if req_run:
+            entry = run_info.setdefault(req_run, {
+                "run_id": req_run, "day": req_day, "first_ms": ts, "last_ms": ts,
+                "replies": 0, "layout": name,
+                "hotrod": first["hotrod"], "hotrod_budget": first["hotrod_budget"],
+                "launch": parse_run_launch(first),
+            })
+            entry["replies"] += 1
+            if ts is not None:
+                entry["first_ms"] = ts if entry["first_ms"] is None else min(entry["first_ms"], ts)
+                entry["last_ms"] = ts if entry["last_ms"] is None else max(entry["last_ms"], ts)
+        if name == "uniform":
+            uniform_all[req_id] = req_rows
+
+    days_out = [
+        {"day": item["day"], "replies": item["replies"], "runs": len(item["runs"])}
+        for item in sorted(day_info.values(), key=lambda x: x["day"], reverse=True)
+    ]
+    runs_out = sorted(run_info.values(), key=lambda x: (x["last_ms"] or 0, x["run_id"]), reverse=True)
+
+    uniform_cv = None
+    if len(uniform_all) >= LAYOUT_LEAST:
+        uni_all_scope = summarize_layout_scope(uniform_all, LAYOUT_LEAST)
+        uni_dec_map = {
+            rid: rlist for rid, rlist in uniform_all.items()
+            if (rlist[0]["prefill_tokens"] is not None
+                and rlist[0]["prefill_tokens"] <= DECODE_PREFILL_MAX
+                and (rlist[0]["completion_tokens"] or 0) >= DECODE_COMPLETION_MIN)
+        }
+        uni_dec_scope = summarize_layout_scope(uni_dec_map, LAYOUT_LEAST)
+        if uni_all_scope:
+            uniform_cv = {
+                "all": uni_all_scope["demand_cv"],
+                "decode": uni_dec_scope["demand_cv"] if uni_dec_scope else None,
+            }
+
+    filtered = {
+        req_id: req_rows for req_id, req_rows in by_request.items()
+        if (not day or req_rows[0]["day"] == day) and (not run_id or req_rows[0]["run_id"] == run_id)
+    }
+    by_layout = {}
+    for req_id, req_rows in filtered.items():
+        first = req_rows[0]
+        name = infer_layout(first["slot_layout"], first["slots_per_layer"], req_rows)
+        by_layout.setdefault(name, {})[req_id] = req_rows
+
+    min_replies = 1 if (day or run_id) else LAYOUT_LEAST
+    layouts = []
+    for name, req_map in by_layout.items():
+        all_scope = summarize_layout_scope(req_map, min_replies)
+        if not all_scope:
+            continue
+        decode_map = {
+            req_id: req_rows for req_id, req_rows in req_map.items()
+            if (req_rows[0]["prefill_tokens"] is not None
+                and req_rows[0]["prefill_tokens"] <= DECODE_PREFILL_MAX
+                and (req_rows[0]["completion_tokens"] or 0) >= DECODE_COMPLETION_MIN)
+        }
+        decode_scope = summarize_layout_scope(decode_map, min_replies)
+        layouts.append({"layout": name, "all": all_scope, "decode": decode_scope})
+
+    # Put named non-uniform layouts first, then uniform, then inferred/other,
+    # breaking ties by reply count.
+    def order(item):
+        name = item["layout"]
+        rank = 1 if name == "uniform" else (2 if name in ("uneven", "unknown") else 0)
+        return (rank, -item["all"]["replies"], name)
+
+    layouts.sort(key=order)
+    return {"layouts": layouts, "days": days_out, "runs": runs_out, "uniform_cv": uniform_cv}
+
+
+def layout_fit_command(connection, options):
+    where, parameters = "q.model_id = ?", [options.model]
+    if options.prompt:
+        where += " AND " + PROMPTS[options.prompt]
+    return layout_fit(connection, where, parameters, day=options.day, run_id=options.run_id)
+
+
+def run_replay(connection, options):
+    """Chronological per-request frames (with per-layer hit/bypass/miss counts)
+    for one server run so Engine Bay can scrub smoothly in memory."""
+    run_rows = rows(connection, "SELECT * FROM runs WHERE run_id = ? LIMIT 1", [options.run_id])
+    if not run_rows:
+        raise stats.StatsError("no run has the id %s" % options.run_id)
+    run_row = run_rows[0]
+    parse_json_field(run_row, "slots_per_layer")
+
+    req_rows = rows(connection, """
+        SELECT q.request_id, q.ts_ms, q.time, q.prompt_tokens, q.prefill_tokens, q.completion_tokens,
+               q.decode_tok_s, q.decode_ms, q.total_ms, q.demand_read_bytes, q.prefetch_read_bytes,
+               q.exact_hit_rate, q.standin_rate, q.miss_rate,
+               q.footprint_bytes, q.kv_bytes, q.pressure
+        FROM requests q
+        WHERE q.run_id = ? AND q.status = 'completed'
+        ORDER BY q.ts_ms ASC, q.request_id ASC
+        LIMIT ?""", [options.run_id, options.limit])
+
+    by_req_layers = {}
+    if req_rows:
+        ids = [r["request_id"] for r in req_rows if r["request_id"] is not None]
+        if ids:
+            placeholders = ",".join("?" for _ in ids)
+            layer_rows = rows(connection, """
+                SELECT request_id, layer, active_slots, exact_hits, hotrod_standins,
+                       misses, demand_read_bytes, usage_entropy_bits
+                FROM layers
+                WHERE request_id IN (%s)
+                ORDER BY request_id, layer""" % placeholders, ids)
+            for lrow in layer_rows:
+                by_req_layers.setdefault(lrow["request_id"], []).append({
+                    "layer": lrow["layer"],
+                    "slots": lrow["active_slots"],
+                    "hits": lrow["exact_hits"] or 0,
+                    "standins": lrow["hotrod_standins"] or 0,
+                    "misses": lrow["misses"] or 0,
+                    "demand_bytes": lrow["demand_read_bytes"] or 0,
+                    "entropy": lrow["usage_entropy_bits"],
+                })
+
+    first_layers = next(iter(by_req_layers.values()), [])
+    layout_name = infer_layout(
+        run_row.get("slot_layout"),
+        json.dumps(run_row["slots_per_layer"]) if isinstance(run_row.get("slots_per_layer"), list) else None,
+        [{"active_slots": row["slots"]} for row in first_layers],
+    )
+    frames = []
+    for req in req_rows:
+        layers = by_req_layers.get(req["request_id"], [])
+        if not layers:
+            continue
+        frames.append({
+            "request_id": req["request_id"],
+            "ts_ms": req["ts_ms"],
+            "time": req["time"],
+            "prompt_tokens": req["prompt_tokens"],
+            "prefill_tokens": req["prefill_tokens"],
+            "completion_tokens": req["completion_tokens"],
+            "decode_tok_s": req["decode_tok_s"],
+            "decode_ms": req["decode_ms"],
+            "total_ms": req["total_ms"],
+            "demand_read_bytes": req["demand_read_bytes"],
+            "prefetch_read_bytes": req["prefetch_read_bytes"],
+            "exact_hit_rate": req["exact_hit_rate"],
+            "standin_rate": req["standin_rate"],
+            "miss_rate": req["miss_rate"],
+            "footprint_bytes": req["footprint_bytes"],
+            "kv_bytes": req["kv_bytes"],
+            "pressure": req["pressure"],
+            "layers": layers,
+        })
+
+    return {
+        "run": {
+            "run_id": run_row["run_id"],
+            "model_id": run_row["model_id"],
+            "slot_layout": layout_name,
+            "base_expert_slots": run_row.get("base_expert_slots"),
+            "slots_per_layer": run_row.get("slots_per_layer"),
+            "hotrod": run_row.get("hotrod"),
+            "hotrod_budget": run_row.get("hotrod_budget"),
+            "ram_target_bytes": run_row.get("ram_target_bytes"),
+            "launch": parse_run_launch(run_row),
+        },
+        "frames": frames,
+    }
+
+
 def limit(text):
     value = int(text)
     if not 1 <= value <= MOST_ROWS:
@@ -612,7 +1077,16 @@ def parse(argv):
     open_ended = commands.add_parser("explore")
     open_ended.add_argument("--model", required=True)
     open_ended.set_defaults(action=explore)
-    for command in (over_time, pair, open_ended):
+    fit_cmd = commands.add_parser("layout_fit")
+    fit_cmd.add_argument("--model", required=True)
+    fit_cmd.add_argument("--day")
+    fit_cmd.add_argument("--run_id")
+    fit_cmd.set_defaults(action=layout_fit_command)
+    replay_cmd = commands.add_parser("run_replay")
+    replay_cmd.add_argument("--run_id", required=True)
+    replay_cmd.add_argument("--limit", type=limit, default=200)
+    replay_cmd.set_defaults(action=run_replay)
+    for command in (over_time, pair, open_ended, fit_cmd):
         command.add_argument("--prompt", choices=PROMPTS)
     options = parser.parse_args(argv)
     place = options.dir or os.environ.get("TINYTITAN_TELEMETRY_RECORDS")

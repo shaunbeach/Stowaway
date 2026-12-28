@@ -56,10 +56,92 @@ export interface WaitGroup {
 }
 
 export type WaitsBy = 'read' | 'prompt'
-export interface Exploration { setups: SetupPoint[]; heat: HeatAnswer; waits: Record<WaitsBy, WaitGroup[]> }
+export type LayerFitStatus = 'tight' | 'spare' | 'balanced'
+
+export interface LayerFitRow {
+  layer: number
+  slots: Measured
+  effective_experts: Measured
+  pressure: Measured
+  demand_share: Measured
+  demand_ratio: Measured
+  miss_rate: Measured
+  standin_rate: Measured
+  churn: Measured
+  entropy_sd: Measured
+  status: LayerFitStatus
+}
+
+export interface LayoutFitScope {
+  replies: number
+  runs: number
+  num_layers: number
+  stability_r: Measured
+  stability_p10: Measured
+  run_stability_r: Measured
+  demand_cv: Measured
+  top5_demand_share: Measured
+  layers: LayerFitRow[]
+}
+
+export interface LayoutFitEntry {
+  layout: string
+  all: LayoutFitScope
+  decode: LayoutFitScope | null
+}
+
+export interface LayoutFitDay { day: string; replies: number; runs: number }
+
+export interface RunLaunchConfig {
+  ram_gb: Measured
+  prompt_cache_ram_mib: Measured
+  hotrod: Measured
+  hotrod_budget: Measured
+  hotrod_min_rank: Measured
+  reasoning_budget: Measured
+  reasoning_budget_message: string | null
+  no_mmproj: boolean
+  thinking: string | null
+  concurrency: Measured
+  port: Measured
+  max_context: Measured
+  kv_bits: Measured
+}
+
+export interface LayoutFitRun {
+  run_id: string
+  day: string | null
+  first_ms: Measured
+  last_ms: Measured
+  replies: number
+  layout: string
+  hotrod: Measured
+  hotrod_budget: Measured
+  launch?: RunLaunchConfig
+}
+
+export interface LayoutFitAnswer {
+  layouts: LayoutFitEntry[]
+  days?: LayoutFitDay[]
+  runs?: LayoutFitRun[]
+  uniform_cv?: { all: Measured; decode: Measured } | null
+}
+
+export interface Exploration {
+  setups: SetupPoint[]
+  heat: HeatAnswer
+  waits: Record<WaitsBy, WaitGroup[]>
+  layout_fit?: LayoutFitAnswer
+}
 
 export const askExploration = (model: string, prompt: PromptSize, signal: AbortSignal) =>
   ask<Exploration>('explore', { model, ...(prompt && { prompt }) }, signal)
+
+export const askLayoutFit = (
+  model: string, prompt: PromptSize, day: string, runId: string, signal: AbortSignal,
+) => ask<LayoutFitAnswer>('layout_fit', {
+  model, ...(prompt && { prompt }), ...(day && { day }), ...(runId && { run_id: runId }),
+}, signal)
 
 // HotRod's settings
 
@@ -212,4 +294,68 @@ export function waitScale(groups: WaitGroup[]): { at: (ms: number) => number; ti
   const [low, high] = [Math.log(Math.min(...known) / 1.6), Math.log(Math.max(...known) * 1.6)]
   const at = (ms: number) => ((Math.log(Math.max(ms, 1)) - low) / (high - low)) * 100
   return { at, ticks: TICKS.filter((tick) => at(tick) > 4 && at(tick) < 96) }
+}
+
+// Slot layout fit
+
+export const layoutLabel = (name: string): string =>
+  ({ uniform: 'Uniform', uneven: 'Uneven (earlier)', unknown: 'Unrecorded' }[name] ?? name)
+
+export const stabilityCue = (r: Measured): string =>
+  r === null ? 'Not recorded' : r >= 0.85 ? 'Very steady across jobs' : r >= 0.7 ? 'Fairly steady across jobs' : 'Varies by job'
+
+export const layerList = (rows: LayerFitRow[], max = 5): string =>
+  rows.length === 0 ? 'None'
+    : rows.slice(0, max).map(({ layer }) => `L${layer}`).join(', ') + (rows.length > max ? ` +${rows.length - max}` : '')
+
+export function layoutFitWords(entry: LayoutFitEntry, scope: LayoutFitScope, uniformCv: Measured): {
+  headline: string
+  notes: string[]
+  tight: LayerFitRow[]
+  spare: LayerFitRow[]
+  cvChange: number | null
+} {
+  const tight = scope.layers.filter(({ status }) => status === 'tight')
+    .sort((a, b) => (b.demand_ratio ?? 0) - (a.demand_ratio ?? 0) || a.layer - b.layer)
+  const spare = scope.layers.filter(({ status }) => status === 'spare')
+    .sort((a, b) => (a.pressure ?? 99) - (b.pressure ?? 99) || a.layer - b.layer)
+  const cvChange = entry.layout !== 'uniform' && uniformCv !== null && uniformCv > 0 && scope.demand_cv !== null
+    ? (scope.demand_cv - uniformCv) / uniformCv : null
+
+  const label = layoutLabel(entry.layout)
+  const stability = scope.stability_r === null ? null
+    : scope.stability_r >= 0.85 ? `Layer routing stays steady across jobs (r = ${fixed(scope.stability_r, 2)})`
+      : scope.stability_r >= 0.7 ? `Layer routing is fairly steady across jobs (r = ${fixed(scope.stability_r, 2)})`
+        : `Jobs spread experts differently across layers (r = ${fixed(scope.stability_r, 2)})`
+
+  let balance: string
+  if (cvChange !== null && Math.abs(cvChange) >= 0.05) {
+    const pct = Math.round(Math.abs(cvChange) * 100)
+    balance = cvChange < 0
+      ? `${label} spreads SSD reads ${pct}% more evenly than uniform`
+      : `${label} is ${pct}% less even on SSD reads than uniform`
+  } else if (tight.length === 0) {
+    balance = `SSD reads are balanced across all ${scope.num_layers} layers`
+  } else if (spare.length > 0) {
+    balance = `${tight.length} ${tight.length === 1 ? 'layer is' : 'layers are'} tight on SSD reads while ${spare.length} ${spare.length === 1 ? 'has' : 'have'} spare slots`
+  } else {
+    balance = `${tight.length} ${tight.length === 1 ? 'layer is' : 'layers are'} tight on SSD reads`
+  }
+
+  const headline = stability ? `${stability}, and ${balance}.` : `${balance.replace(/^./, (c) => c.toUpperCase())}.`
+  const notes: string[] = []
+  if (tight.length > 0 && spare.length > 0) {
+    notes.push(`Tightest: ${layerList(tight, 6)}. Most headroom: ${layerList(spare, 6)}.`)
+  } else if (tight.length > 0) {
+    notes.push(`Tightest: ${layerList(tight, 6)}.`)
+  }
+  if (scope.stability_r !== null) {
+    const parts = [
+      scope.run_stability_r !== null ? `across server runs r = ${fixed(scope.run_stability_r, 2)}` : null,
+      scope.stability_p10 !== null ? `10th-percentile reply r = ${fixed(scope.stability_p10, 2)}` : null,
+    ].filter(Boolean)
+    if (parts.length > 0) notes.push(`Routing shape agreement: ${parts.join(', ')}.`)
+  }
+  notes.push('Tight: ≥1.35× fair share of SSD demand bytes and effective working set ≥1.0× slots. Spare: working set ≤0.78× slots and ≤0.72× fair share.')
+  return { headline, notes, tight, spare, cvChange }
 }

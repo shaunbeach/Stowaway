@@ -1,5 +1,6 @@
 import { Component, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ComparePage } from './ComparePage.tsx'
+import { EngineBayPage } from './EngineBayPage.tsx'
 import { ExplorePage } from './ExplorePage.tsx'
 import { LayersPage } from './LayersPage.tsx'
 import { LivePage } from './LivePage.tsx'
@@ -17,7 +18,7 @@ const SERVER_KEY = 'stowaway.server'
 const PAGE_KEY = 'stowaway.page'
 /** The pages of live readings. The others show records, which need no server. */
 const LIVE_PAGES: PageName[] = ['live', 'layers']
-const PAGES: PageName[] = hasHistory ? [...LIVE_PAGES, 'requests', 'trends', 'compare', 'explore'] : LIVE_PAGES
+const PAGES: PageName[] = hasHistory ? [...LIVE_PAGES, 'requests', 'trends', 'compare', 'explore', 'engine'] : [...LIVE_PAGES, 'engine']
 
 const known = (name: string | null) => PAGES.find((page) => page === name) ?? 'live'
 
@@ -41,6 +42,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: string |
 export function App() {
   const [server, setServer] = useState(() => localStorage.getItem(SERVER_KEY) ?? '')
   const [page, setPage] = useState<PageName>(() => known(localStorage.getItem(PAGE_KEY)))
+  const [engineLoaded, setEngineLoaded] = useState(() => page === 'engine')
   const streamURL = telemetryURL(server || DEFAULT_SERVER) ?? '/v1/telemetry'
   const { feed, connection, startRecording, stopRecording, discardRecording, recordMac, reset } = useTelemetry(streamURL)
   const mac = useMac(page === 'live' || (feed.recording?.running ?? false), localPort(streamURL))
@@ -58,6 +60,7 @@ export function App() {
 
   const show = (name: PageName) => {
     localStorage.setItem(PAGE_KEY, name)
+    if (name === 'engine') setEngineLoaded(true)
     setPage(name)
   }
   // The app's View menu.
@@ -105,6 +108,11 @@ export function App() {
           <div className="page" hidden={page !== 'explore'}>
             <ExplorePage news={replies} shown={page === 'explore'}
               onSetup={(to) => { setSent(({ times }) => ({ to, times: times + 1 })); show('requests') }} />
+          </div>
+        )}
+        {engineLoaded && (
+          <div className="page" hidden={page !== 'engine'}>
+            <EngineBayPage shown={page === 'engine'} news={replies} feed={feed} mac={mac} />
           </div>
         )}
         </ErrorBoundary>

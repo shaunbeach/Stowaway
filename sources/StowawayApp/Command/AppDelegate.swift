@@ -9,7 +9,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The page's own names for its tabs (`ui/src/App.tsx`).
     static let pages = [(name: "live", title: "Live"), (name: "layers", title: "Layers"),
                         (name: "requests", title: "Requests"), (name: "trends", title: "Trends"),
-                        (name: "compare", title: "Compare"), (name: "explore", title: "Explore")]
+                        (name: "compare", title: "Compare"), (name: "explore", title: "Explore"),
+                        (name: "engine", title: "Engine Bay")]
 
     private static let themeKey = "theme"
     private static let recordKey = "recordSamples"

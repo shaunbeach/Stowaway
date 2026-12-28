@@ -12,6 +12,7 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
 
     private let page: DashboardFiles
     private let history: HistoryTool
+    private let layouts: LayoutTool
     private let watch: MacWatch
     /// The questions still wanted: WebKit forbids answering a stopped one, and
     /// cancelling its task terminates any backing Python subprocess.
@@ -21,6 +22,7 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
         self.watch = watch
         page = resources.page
         history = HistoryTool(script: resources.historyScript)
+        layouts = LayoutTool(script: resources.layoutScript)
     }
 
     struct Response: Equatable, Sendable {
@@ -57,6 +59,14 @@ public final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
             let answer = await watch.answer(following: port)
             return Response(status: 200, contentType: "application/json",
                             body: (try? JSONEncoder().encode(answer)) ?? Data("{}".utf8))
+        }
+        if url.path.hasPrefix("/layouts/") {
+            guard let arguments = LayoutTool.arguments(for: url) else {
+                return Response(status: 400, contentType: "application/json",
+                                body: HistoryTool.Answer.failure("No such layout action.").json)
+            }
+            let answer = await layouts.answer(arguments)
+            return Response(status: answer.succeeded ? 200 : 400, contentType: "application/json", body: answer.json)
         }
         guard url.path.hasPrefix("/history/") else {
             guard let file = page.file(at: url.path.isEmpty ? "/" : url.path) else {

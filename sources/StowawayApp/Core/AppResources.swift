@@ -8,6 +8,7 @@ import StowawayPage
 public struct AppResources: Sendable {
     public let page: DashboardFiles
     public let historyScript: URL
+    public let layoutScript: URL
 
     public init?(bundled: URL? = Bundle.main.resourceURL, executable: URL? = Bundle.main.executableURL) {
         if let bundled, let found = AppResources(page: bundled.appendingPathComponent("page"),
@@ -29,9 +30,12 @@ public struct AppResources: Sendable {
 
     private init?(page: URL, tools: URL) {
         let script = tools.appendingPathComponent("stowaway_history.py")
+        let layouts = tools.appendingPathComponent("slot_layout_tool.py")
         guard let files = DashboardFiles(directory: page),
-              FileManager.default.fileExists(atPath: script.path) else { return nil }
+              FileManager.default.fileExists(atPath: script.path),
+              FileManager.default.fileExists(atPath: layouts.path) else { return nil }
         self.page = files
         historyScript = script
+        layoutScript = layouts
     }
 }

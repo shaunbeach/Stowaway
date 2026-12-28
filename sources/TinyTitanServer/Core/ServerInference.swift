@@ -551,6 +551,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             hotrod: Bool = false,
                             hotrodMinRank: Int? = nil,
                             hotrodBudget: Float? = nil,
+                            slotLayout: String? = nil,
                             reasoningBudget: ReasoningBudget? = nil,
                             ramCoveredContext: Int? = nil,
                             promptCacheRAMIsAdjustable: Bool = false,
@@ -761,7 +762,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             expecting: expectedArch,
             streamingMode: .pread(slotCount: loadSlots),
             expertCachePolicy: loadRuntime.modelExpertCachePolicy,
-            integrityPolicy: .resolved(directoryURL: modelDirectory))
+            integrityPolicy: .resolved(directoryURL: modelDirectory),
+            slotLayoutOverride: slotLayout)
         let effectiveKVPrecision = KVCachePrecision.effective(
             requested: kvCachePrecision, family: model.config.family)
         if effectiveKVPrecision != kvCachePrecision {

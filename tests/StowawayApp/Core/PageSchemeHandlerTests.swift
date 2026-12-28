@@ -22,6 +22,12 @@ struct PageSchemeHandlerTests {
                 print(json.dumps({"error": "none"})); sys.exit(1)
             print(json.dumps(sys.argv[1:]))
             """.utf8).write(to: folder.appendingPathComponent("tools/stowaway_history.py"))
+        try Data("""
+            import json, sys
+            if "fail-me" in sys.argv:
+                print(json.dumps({"error": "layout error"})); sys.exit(1)
+            print(json.dumps({"argv": sys.argv[1:]}))
+            """.utf8).write(to: folder.appendingPathComponent("tools/slot_layout_tool.py"))
         return folder
     }
 
@@ -38,6 +44,10 @@ struct PageSchemeHandlerTests {
             == ["compare", "--a=set~m~1~0.04~88", "--b=build~m~1a2b", "--prompt=long"])
         #expect(try ask("/history/requests?limit=100&setup=set~m~0~-~88") == ["requests", "--limit=100", "--setup=set~m~0~-~88"])
         #expect(try ask("/history/explore?model=m&prompt=long") == ["explore", "--model=m", "--prompt=long"])
+        #expect(try ask("/history/layout_fit?model=m&prompt=short&day=2026-12-27&run_id=r1")
+            == ["layout_fit", "--model=m", "--prompt=short", "--day=2026-12-27", "--run_id=r1"])
+        #expect(try ask("/history/run_replay?run_id=r1&limit=50")
+            == ["run_replay", "--run_id=r1", "--limit=50"])
         #expect(try ask("/history/requests?from_ts=10&to_ts=20&run_id=r1&server_id=s1&hotrod_budget=off&cache_tier=ram&git_sha=ab12&workspace=ws&q=err&sort_by=ttft_ms&sort_dir=asc")
             == ["requests", "--from_ts=10", "--to_ts=20", "--run_id=r1", "--server_id=s1",
                 "--hotrod_budget=off", "--cache_tier=ram", "--git_sha=ab12", "--workspace=ws",
@@ -77,6 +87,47 @@ struct PageSchemeHandlerTests {
         let fields = try #require(try JSONSerialization.jsonObject(with: mac.body) as? [String: Any])
         #expect(fields["recording"] as? String == "off")
         #expect((fields["ram_bytes"] as? Int ?? 0) > 0)
+
+        let preview = await handler.response(
+            to: try Self.url("/layouts/preview?model=qwen4&day=2026-12-27&max_shift=24&objective=balanced"))
+        #expect(preview.status == 200)
+        let previewBody = try JSONDecoder().decode([String: [String]].self, from: preview.body)
+        #expect(previewBody["argv"] == [
+            "fit", "--model=qwen4", "--from-telemetry", "--json",
+            "--day=2026-12-27", "--max-shift=24", "--objective=balanced",
+        ])
+
+        let saved = await handler.response(
+            to: try Self.url("/layouts/save?model=qwen4&name=cpp-code&notes=C%2B%2B%20day&run_id=r1&force=1"))
+        #expect(saved.status == 200)
+        let savedBody = try JSONDecoder().decode([String: [String]].self, from: saved.body)
+        #expect(savedBody["argv"] == [
+            "fit", "--model=qwen4", "--from-telemetry", "--json",
+            "--save=cpp-code", "--notes=C++ day", "--force", "--run-id=r1",
+        ])
+
+        let failed = await handler.response(to: try Self.url("/layouts/delete?name=fail-me"))
+        #expect(failed.status == 400)
+        #expect(try JSONDecoder().decode([String: String].self, from: failed.body) == ["error": "layout error"])
+        #expect(await handler.response(to: try Self.url("/layouts/unknown")).status == 400)
+    }
+
+    @Test func layoutActionsBecomeSafeArguments() throws {
+        let ask = { (text: String) in LayoutTool.arguments(for: try Self.url(text)) }
+        #expect(try ask("/layouts/list") == ["list", "--json"])
+        #expect(try ask("/layouts/show?name=cpp-code") == ["show", "cpp-code", "--json"])
+        #expect(try ask("/layouts/delete?name=cpp-code") == ["delete", "cpp-code", "--json"])
+        #expect(try ask("/layouts/preview?model=m&all_replies=1")
+            == ["fit", "--model=m", "--from-telemetry", "--json", "--all-replies"])
+        for bad in [
+            "/layouts/", "/layouts/fit?model=m", "/layouts/show",
+            "/layouts/show?name=../etc", "/layouts/delete?name=--force",
+            "/layouts/delete?name=has%20space", "/layouts/preview",
+            "/layouts/save?model=m", "/layouts/save?model=m&name=a/b",
+            "/layouts/list?extra=1",
+        ] {
+            #expect(try ask(bad) == nil, "\(bad)")
+        }
     }
 
     @Test func aMissingPythonIsSaid() async {

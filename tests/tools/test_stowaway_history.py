@@ -191,7 +191,8 @@ class HistoryTests(unittest.TestCase):
         self.write(request(1))
         self.assertEqual(self.ask("explore", "--model", "none"),
                          {"setups": [], "heat": {"levels": [], "settings": [], "together": None, "held": None},
-                          "waits": {"prompt": [], "read": []}})
+                          "waits": {"prompt": [], "read": []},
+                          "layout_fit": {"layouts": [], "days": [], "runs": [], "uniform_cv": None}})
 
     def test_an_unknown_setup_is_an_error_in_words(self):
         self.write_two_setups()
@@ -311,6 +312,137 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(detail["request"]["itl_bucket_edges_ms"], [20, 50])
         self.assertEqual(detail["request"]["itl_bucket_counts"], [1, 3, 1])
         self.assertEqual(detail["run"]["slots_per_layer"], [144, 112])
+
+    def test_explore_layout_fit_classifies_tight_spare_and_stability(self):
+        runs = [
+            {"record": "run", "run_id": "run-sens", "ts_ms": NOW, "model_id": "qwen4",
+             "slot_layout": "qwen4-sensitivity", "slots_per_layer": [128, 64, 96, 64],
+             "hotrod": True, "hotrod_budget": 0.02, "ram_target_bytes": 12_133_282_611,
+             "thinking": "on", "reasoning_effort": "high", "sequences": 1, "port": 8081,
+             "flags": ["--ram-budget", "11.3G", "--prompt-cache-memory-mib", "0",
+                       "--no-mmproj", "--reasoning-budget", "16384",
+                       "--reasoning-budget-message", "<49 characters>", "--reasoning", "high"]},
+            # Older run with no slot_layout name: inferred as uniform from slots_per_layer.
+            {"record": "run", "run_id": "run-uni", "ts_ms": NOW - DAY, "model_id": "qwen4",
+             "slots_per_layer": [88, 88, 88, 88]},
+        ]
+        # Layer 0 (128 slots, ent 6.0 => 64 eff => pressure 0.50, low demand) => spare
+        # Layer 1 (64 slots, ent 6.5 => 90.5 eff => pressure 1.41, high demand) => tight
+        # Layer 2 (96 slots, ent 6.4 => 84.4 eff => pressure 0.88, mid demand) => balanced
+        # Layer 3 (64 slots, ent 6.0 => 64 eff => pressure 1.00, mid demand) => balanced
+        sens_reqs = [
+            request(n, run_id="run-sens", ts_ms=NOW + n * 100, prefill_tokens=100, completion_tokens=120,
+                    layers={
+                        "active_slots": [128, 64, 96, 64],
+                        "exact_hits": [90, 50, 75, 70],
+                        "hotrod_standins": [5, 10, 10, 10],
+                        "misses": [5, 40, 15, 20],
+                        "demand_read_bytes": [100, 600, 250, 250],
+                        "usage_entropy_bits": [6.0 + n * 0.01, 6.5 + n * 0.01, 6.4, 6.0],
+                        "churn": [0.5, 0.7, 0.6, 0.6],
+                    })
+            for n in range(6)
+        ]
+        # Uniform run with one heavily skewed layer (layer 0 takes 70% of demand bytes).
+        uni_reqs = [
+            request(100 + n, run_id="run-uni", ts_ms=NOW - DAY + n * 100, prefill_tokens=100, completion_tokens=120,
+                    layers={
+                        "active_slots": [88, 88, 88, 88],
+                        "exact_hits": [40, 85, 85, 85],
+                        "hotrod_standins": [10, 5, 5, 5],
+                        "misses": [50, 10, 10, 10],
+                        "demand_read_bytes": [700, 100, 100, 100],
+                        "usage_entropy_bits": [6.8, 5.5, 5.5, 5.5],
+                        "churn": [0.8, 0.5, 0.5, 0.5],
+                    })
+            for n in range(6)
+        ]
+        with open(os.path.join(self.folder, "server.jsonl"), "w") as handle:
+            handle.writelines(json.dumps(r) + "\n" for r in runs + sens_reqs + uni_reqs)
+
+        fit = self.ask("explore", "--model", "qwen4")["layout_fit"]
+        self.assertEqual([item["layout"] for item in fit["layouts"]], ["qwen4-sensitivity", "uniform"])
+        sens = fit["layouts"][0]["decode"]
+        uni = fit["layouts"][1]["decode"]
+        self.assertIsNotNone(sens)
+        self.assertEqual((sens["replies"], sens["runs"], sens["num_layers"]), (6, 1, 4))
+        self.assertGreater(sens["stability_r"], 0.95)
+        self.assertLess(sens["demand_cv"], uni["demand_cv"])
+        self.assertEqual([row["status"] for row in sens["layers"]], ["spare", "tight", "balanced", "balanced"])
+        self.assertEqual(len(fit["days"]), 2)
+        self.assertEqual(len(fit["runs"]), 2)
+        self.assertEqual(fit["uniform_cv"]["decode"], uni["demand_cv"])
+
+        # Narrowing to one day or one run via layout_fit keeps the day/run list
+        # and model-wide uniform baseline, and works even on a single reply.
+        first_day = fit["days"][0]["day"]
+        by_day = self.ask("layout_fit", "--model", "qwen4", "--day", first_day)
+        self.assertEqual([item["layout"] for item in by_day["layouts"]], ["qwen4-sensitivity"])
+        self.assertEqual(len(by_day["days"]), 2)
+        self.assertEqual(by_day["uniform_cv"]["decode"], uni["demand_cv"])
+
+        by_run = self.ask("layout_fit", "--model", "qwen4", "--run_id", "run-uni")
+        self.assertEqual([item["layout"] for item in by_run["layouts"]], ["uniform"])
+        self.assertEqual(by_run["layouts"][0]["decode"]["replies"], 6)
+        sens_run = next(r for r in by_run["runs"] if r["run_id"] == "run-sens")
+        self.assertEqual(sens_run["launch"]["ram_gb"], 11.3)
+        self.assertEqual(sens_run["launch"]["prompt_cache_ram_mib"], 0)
+        self.assertEqual(sens_run["launch"]["reasoning_budget"], 16384)
+        self.assertIsNone(sens_run["launch"]["reasoning_budget_message"])
+        self.assertTrue(sens_run["launch"]["no_mmproj"])
+        self.assertEqual(sens_run["launch"]["thinking"], "high")
+        self.assertEqual(sens_run["launch"]["port"], 8081)
+
+    def test_run_replay_returns_chronological_frames_and_layers(self):
+        run = {
+            "record": "run", "run_id": "run-replay", "ts_ms": NOW, "model_id": "qwen4",
+            "slot_layout": "qwen4-sensitivity", "base_expert_slots": 96,
+            "slots_per_layer": [144, 64], "hotrod": True, "hotrod_budget": 0.02,
+            "ram_target_bytes": 12_025_908_428,
+            "flags": ["--ram-budget", "11.2G", "--prompt-cache-memory-mib", "0"],
+        }
+        reqs = [
+            # Write out-of-order to verify run_replay sorts chronologically (ASC).
+            request(2, run_id="run-replay", ts_ms=NOW + 2000, completion_tokens=90,
+                    decode_tok_s=14.2, experts={"demand_read_bytes": 500_000_000},
+                    memory={"footprint_bytes": 10_800_000_000, "kv_bytes": 512_000_000},
+                    layers={
+                        "active_slots": [144, 64],
+                        "exact_hits": [70, 50],
+                        "hotrod_standins": [10, 15],
+                        "misses": [20, 35],
+                        "demand_read_bytes": [150_000_000, 350_000_000],
+                        "usage_entropy_bits": [6.1, 6.7],
+                    }),
+            request(1, run_id="run-replay", ts_ms=NOW + 1000, completion_tokens=60,
+                    decode_tok_s=19.8, experts={"demand_read_bytes": 120_000_000},
+                    memory={"footprint_bytes": 9_400_000_000, "kv_bytes": 128_000_000},
+                    layers={
+                        "active_slots": [144, 64],
+                        "exact_hits": [92, 84],
+                        "hotrod_standins": [0, 0],
+                        "misses": [8, 16],
+                        "demand_read_bytes": [40_000_000, 80_000_000],
+                        "usage_entropy_bits": [5.5, 5.9],
+                    }),
+        ]
+        with open(os.path.join(self.folder, "server.jsonl"), "w") as handle:
+            handle.writelines(json.dumps(r) + "\n" for r in [run] + reqs)
+
+        replay = self.ask("run_replay", "--run_id", "run-replay", "--limit", "10")
+        self.assertEqual(replay["run"]["run_id"], "run-replay")
+        self.assertEqual(replay["run"]["slot_layout"], "qwen4-sensitivity")
+        self.assertEqual(replay["run"]["slots_per_layer"], [144, 64])
+        self.assertEqual(replay["run"]["hotrod_budget"], 0.02)
+        self.assertEqual([f["request_id"] for f in replay["frames"]], ["req-001", "req-002"])
+        self.assertEqual(replay["frames"][0]["layers"][0]["hits"], 92)
+        self.assertEqual(replay["frames"][1]["layers"][1]["standins"], 15)
+        self.assertEqual(replay["frames"][1]["layers"][1]["misses"], 35)
+        self.assertLess(replay["frames"][0]["kv_bytes"], replay["frames"][1]["kv_bytes"])
+
+        # Unknown run fails cleanly with status 1 and an error payload.
+        missing = self.ask("run_replay", "--run_id", "no-such-run", status=1)
+        self.assertIn("no-such-run", missing["error"])
 
 
 if __name__ == "__main__":

@@ -39,10 +39,17 @@ struct ExpertLayerSlots: Sendable, Equatable {
             throw Self.failure("cannot be combined with TINYTITAN_ELASTIC_SLOTS=1")
         }
         let step = ExpertSlotLayout.granularity
-        for (layer, count) in counts.enumerated()
-        where count % step != 0 || count < minimum || count > maximum {
-            throw Self.failure("layer \(layer) has \(count) slots; "
-                + "allowed: multiples of \(step) from \(minimum) to \(maximum)")
+        for (layer, count) in counts.enumerated() {
+            if slotBytes[layer] == 0 {
+                guard count == 0 else {
+                    throw Self.failure("layer \(layer) is dense (0 bytes/slot) and must have 0 slots, got \(count)")
+                }
+                continue
+            }
+            guard count % step == 0 && count >= minimum && count <= maximum else {
+                throw Self.failure("layer \(layer) has \(count) slots; "
+                    + "allowed: multiples of \(step) from \(minimum) to \(maximum)")
+            }
         }
         let wanted = zip(counts, slotBytes).reduce(0) { $0 + $1.0 * $1.1 }
         let budget = base * slotBytes.reduce(0, +)

@@ -95,10 +95,15 @@ at 80. Details are in [qwen4.md](../studies/qwen4.md) and
 ```bash
 stowaway --hotrod                             # the family's default budget
 stowaway --ram 10 --hotrod-budget 0.04        # an explicit budget; implies --hotrod
+stowaway --slot-layout cpp-code --hotrod      # a saved or built-in per-layer slot layout
 TINYTITAN_HOTROD=1 stowaway                   # the same switch for existing scripts
 ```
 
-`TinyTitanCLI` and `TinyTitanServer` take `--hotrod`, `--hotrod-min-rank` and
-`--hotrod-budget` too. The rule lives in `HotRodPlan.swift`, and the defaults in
-`RealForwardRunner.defaultHotRodBudget`. Chat Completions responses and
-`GET /metrics` report stand-ins separately from exact cache hits.
+`TinyTitanCLI` and `TinyTitanServer` take `--hotrod`, `--hotrod-min-rank`,
+`--hotrod-budget` and `--slot-layout` too. The rule lives in `HotRodPlan.swift`,
+and the defaults in `RealForwardRunner.defaultHotRodBudget`. Custom per-layer
+layouts can be fitted from route traces (`--from-trace`) or recorded telemetry
+(`--from-telemetry`) and saved under `~/.tinytitan/slot-layouts/<name>.json`
+with `stowaway-layouts` ([slot_layout_tool.py](../../tools/slot_layout_tool.py)).
+Chat Completions responses and `GET /metrics` report stand-ins separately from
+exact cache hits.

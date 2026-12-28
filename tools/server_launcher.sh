@@ -68,6 +68,10 @@
 #              docs/guides/hotrod.md). `--hotrod-budget <x>` caps how far a
 #              stand-in may stray and `--hotrod-min-rank <n>` (default 1) keeps
 #              the top picks exact; either one implies --hotrod
+#   --slot-layout <name>  expert-cache slot layout: a built-in name (`uniform`,
+#              `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`), a
+#              saved profile in `~/.tinytitan/slot-layouts/<name>.json` created
+#              by `stowaway-layouts`, or a path to a `.json` layout file
 #   --yarn          enable YaRN context scaling
 #   --port <n>      default 8080 (TINYTITAN_PORT overrides)
 #   --concurrency <n>  generations served at once through one model (default 1:
@@ -213,6 +217,7 @@ HOTROD=0; HOTROD_MIN_RANK=""; HOTROD_BUDGET=""
 if [[ "${TINYTITAN_HOTROD:-}" == "1" || "${TINYTITAN_HOTROD:-}" == "true" ]]; then HOTROD=1; fi
 NO_MMPROJ=0
 REASONING_BUDGET=""; REASONING_BUDGET_MESSAGE=""; REASONING_BUDGET_MESSAGE_SET=0
+SLOT_LAYOUT="${TINYTITAN_SLOT_LAYOUT:-}"
 # Defined before the argument parse, which takes a positional thinking level
 # by asking this; defined after it (as it was), the call failed with its
 # error discarded and every positional level was silently dropped.
@@ -291,6 +296,7 @@ while [[ $# -gt 0 ]]; do
     --hotrod)   HOTROD=1; shift ;;
     --hotrod-min-rank) HOTROD=1; HOTROD_MIN_RANK="${2:?--hotrod-min-rank needs a number}"; shift 2 ;;
     --hotrod-budget) HOTROD=1; HOTROD_BUDGET="${2:?--hotrod-budget needs a number}"; shift 2 ;;
+    --slot-layout) SLOT_LAYOUT="${2:?--slot-layout needs a layout name or path}"; shift 2 ;;
     --reasoning-budget) REASONING_BUDGET="${2:?--reasoning-budget needs a token count (-1 no limit)}"; shift 2 ;;
     --reasoning-budget-message)
       [[ $# -ge 2 ]] || { echo "--reasoning-budget-message needs a value" >&2; exit 2; }
@@ -1223,6 +1229,11 @@ if (( HOTROD )); then
     server_cmd+=(--hotrod-budget "$HOTROD_BUDGET")
     runtime_note="$runtime_note (budget $HOTROD_BUDGET)"
   fi
+fi
+
+if [[ -n "${SLOT_LAYOUT:-}" ]]; then
+  server_cmd+=(--slot-layout "$SLOT_LAYOUT")
+  runtime_note="$runtime_note | slot layout $SLOT_LAYOUT"
 fi
 
 if (( NO_MMPROJ )); then

@@ -18,6 +18,8 @@ public struct HistoryTool: Sendable {
         "trends": ["model", "setup", "prompt", "days"],
         "compare": ["a", "b", "prompt"],
         "explore": ["model", "prompt"],
+        "layout_fit": ["model", "prompt", "day", "run_id"],
+        "run_replay": ["run_id", "limit"],
     ]
     static let longestAnswer: TimeInterval = 30
     public static let maxOutputBytes = 64 * 1_048_576

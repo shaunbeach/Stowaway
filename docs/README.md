@@ -21,6 +21,7 @@ four folders:
 | [images](guides/images.md) | Setting up image input, resolution, cost and limits |
 | [hotrod](guides/hotrod.md) | HotRod, the faster approximate mode: how it works and how to tune it |
 | [app](guides/app.md) | The Stowaway app: live readings, layers, every past request, trends and comparisons |
+| [reading-statistics](guides/reading-statistics.md) | What every Stowaway statistic means, its exact formula, and how the numbers connect |
 | [profiling](guides/profiling.md) | `stowaway-stats`: finding what limits a model's speed, and asking the model itself |
 | [reasoning-budget](guides/reasoning-budget.md) | Capping how long a model thinks |
 | [add-model-errors](guides/add-model-errors.md) | Every `add-model` error code and its fix |

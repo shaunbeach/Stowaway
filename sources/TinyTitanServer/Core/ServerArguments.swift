@@ -103,6 +103,9 @@ public struct ServerArguments: Equatable, Sendable {
     public let hotrod: Bool
     public let hotrodMinRank: Int?
     public let hotrodBudget: Float?
+    /// `--slot-layout`: built-in layout name, saved layout under
+    /// `~/.tinytitan/slot-layouts/<name>.json`, or explicit `.json` file path.
+    public var slotLayout: String? = nil
     /// The explicit `--reasoning` level; nil when the older flags were used.
     public let reasoningLevel: ReasoningLevel?
 
@@ -382,6 +385,7 @@ public struct ServerArguments: Equatable, Sendable {
         var hotrod = false
         var hotrodMinRank: Int?
         var hotrodBudget: Float?
+        var slotLayout: String?
         var reasoningBudgetTokens = -1
         var reasoningBudgetMessage: String?
         var reasoningLevel: ReasoningLevel?
@@ -635,6 +639,12 @@ public struct ServerArguments: Equatable, Sendable {
                 }
                 hotrod = true
                 hotrodBudget = parsed
+            case "--slot-layout":
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    throw ServerArgumentError.invalid("--slot-layout cannot be empty")
+                }
+                slotLayout = trimmed
             case "--reasoning-budget":
                 guard let parsed = Int(value), parsed >= -1 else {
                     throw ServerArgumentError.invalid(
@@ -755,6 +765,7 @@ public struct ServerArguments: Equatable, Sendable {
                                hotrodBudget: hotrodBudget,
                                reasoningLevel: reasoningLevel)
         arguments.mockTelemetry = mockTelemetry
+        arguments.slotLayout = slotLayout
         // "0" as well: it is how the other TINYTITAN_ switches are turned off.
         arguments.telemetryRecordsDirectory = ["off", "0"].contains(telemetryRecords)
             ? nil : NSString(string: telemetryRecords).expandingTildeInPath

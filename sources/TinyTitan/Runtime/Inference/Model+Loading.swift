@@ -28,6 +28,7 @@ extension Model {
                             streamingMode: ExpertStreamingMode = .pread(slotCount: 32),
                             expertCachePolicy: ExpertCachePolicy = PreadExpertStreamer.cachePolicyDefault,
                             integrityPolicy: ModelIntegrityPolicy? = nil,
+                            slotLayoutOverride: String? = nil,
                             loadStats: UnsafeMutablePointer<ModelLoadStats>? = nil) throws -> Model {
         var stats = ModelLoadStats()
         defer {
@@ -216,6 +217,7 @@ extension Model {
             streamingMode: streamingMode,
             expertCachePolicy: expertCachePolicy,
             integrityPolicy: resolvedIntegrityPolicy,
+            slotLayoutOverride: slotLayoutOverride,
             residentWeights: residentWeights,
             residentIndex: residentIndex,
             packedExpertsLayout: layout,

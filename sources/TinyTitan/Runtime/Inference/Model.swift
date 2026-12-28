@@ -275,6 +275,7 @@ public struct Model {
          streamingMode: ExpertStreamingMode,
          expertCachePolicy: ExpertCachePolicy,
          integrityPolicy: ModelIntegrityPolicy,
+         slotLayoutOverride: String? = nil,
          residentWeights: ResidentWeights,
          residentIndex: ResidentIndex,
          packedExpertsLayout: PackedExpertsLayout,
@@ -291,28 +292,19 @@ public struct Model {
         case .pread(let slotCount):
             self.baseExpertCacheSlots = slotCount
             let slotBytes = packedExpertsLayout.layers.map(Self.expertSlotBytes)
-            let profileLayout = ModelProfile.resolve(
-                modelID: manifest.modelID, family: config.family,
-                weightBits: manifest.quant?.routedExpert.weightBits ?? 4).slotLayout
-            let layout: ExpertSlotLayout =
-                PreadExpertStreamer.elasticSlotsEnabled
-                    && (profileLayout == .qwen4Sensitivity || profileLayout == .inkling2Sensitivity)
-                ? .uniform : profileLayout
-            if let explicit = try ExpertLayerSlots.fromEnvironment() {
-                self.expertSlotLayoutName = "custom"
-                self.expertSlotCounts = try explicit.resolved(
-                    base: slotCount,
-                    slotBytes: slotBytes,
-                    minimum: RuntimeConfiguration.minimumExpertCacheSlots(topK: config.topKExperts),
-                    maximum: packedExpertsLayout.expertsPerLayer,
-                    elasticSlots: PreadExpertStreamer.elasticSlotsEnabled)
-            } else {
-                self.expertSlotLayoutName = layout.rawValue
-                self.expertSlotCounts = layout.slotCounts(
-                    base: slotCount, layers: packedExpertsLayout.numLayers,
-                    maxPerLayer: packedExpertsLayout.expertsPerLayer,
-                    slotBytes: slotBytes)
-            }
+            let minimumSlots = RuntimeConfiguration.minimumExpertCacheSlots(topK: config.topKExperts)
+            let resolved = try NamedSlotLayout.resolve(
+                override: slotLayoutOverride,
+                modelID: manifest.modelID,
+                family: config.family,
+                weightBits: manifest.quant?.routedExpert.weightBits ?? 4,
+                baseSlots: slotCount,
+                slotBytes: slotBytes,
+                minimumSlots: minimumSlots,
+                maxPerLayer: packedExpertsLayout.expertsPerLayer,
+                elasticSlots: PreadExpertStreamer.elasticSlotsEnabled)
+            self.expertSlotLayoutName = resolved.name
+            self.expertSlotCounts = resolved.counts
         }
         self.telemetry = Self.makeTelemetry(config: config, layout: packedExpertsLayout,
                                             slotCounts: expertSlotCounts)

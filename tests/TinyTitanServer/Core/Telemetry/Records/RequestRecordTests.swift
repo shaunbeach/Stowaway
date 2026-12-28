@@ -285,6 +285,12 @@ struct RequestRecordTests {
         #expect(throws: ServerArgumentError.self) {
             _ = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "nan"])
         }
+
+        let withLayout = try ServerArguments.parse(["--model", "/tmp/m", "--slot-layout", "cpp-code"])
+        #expect(withLayout.slotLayout == "cpp-code")
+        #expect(throws: ServerArgumentError.self) {
+            _ = try ServerArguments.parse(["--model", "/tmp/m", "--slot-layout", "   "])
+        }
     }
 
     @Test func compactFailureRecordsCompactEndpointModelAndTiming() async throws {

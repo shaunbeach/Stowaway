@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  frontier, groupLabel, heatWords, labelSides, placeable, settingTones, tradeHeadline, waitHeadline, waitScale,
-  type HeatAnswer, type SetupPoint, type WaitGroup,
+  frontier, groupLabel, heatWords, labelSides, layerList, layoutFitWords, layoutLabel, placeable, settingTones,
+  stabilityCue, tradeHeadline, waitHeadline, waitScale,
+  type HeatAnswer, type LayerFitRow, type LayoutFitEntry, type LayoutFitScope, type SetupPoint, type WaitGroup,
 } from './explore.ts'
 
 const point = (budget: number | null, decode_tok_s: number, standin_rate: number | null, fields: Partial<SetupPoint> = {}): SetupPoint => ({
@@ -77,4 +78,36 @@ test('waits are told by the group that waits most for its size', () => {
   const { at, ticks } = waitScale(groups)
   assert.ok(at(1000) > 0 && at(600_000) < 100 && at(10_000) > at(1000))
   assert.deepEqual(ticks, [10_000, 60_000, 600_000].filter((tick) => at(tick) < 96).concat(at(1000) > 4 ? [1000] : []).sort((a, b) => a - b))
+})
+
+const fitRow = (layer: number, status: LayerFitRow['status'], demand_ratio: number, pressure: number): LayerFitRow => ({
+  layer, slots: 88, effective_experts: 88 * pressure, pressure, demand_share: demand_ratio / 4, demand_ratio,
+  miss_rate: 0.05, standin_rate: 0.08, churn: 0.6, entropy_sd: 0.12, status,
+})
+
+const fitScope = (overrides: Partial<LayoutFitScope> = {}): LayoutFitScope => ({
+  replies: 100, runs: 5, num_layers: 4, stability_r: 0.9, stability_p10: 0.74, run_stability_r: 0.96,
+  demand_cv: 0.4, top5_demand_share: 0.5,
+  layers: [fitRow(0, 'spare', 0.5, 0.6), fitRow(1, 'tight', 1.6, 1.2), fitRow(2, 'balanced', 0.95, 0.9), fitRow(3, 'balanced', 0.95, 0.9)],
+  ...overrides,
+})
+
+test('slot layout fit summarizes stability, uniform comparison, and tight/spare layers', () => {
+  assert.equal(layoutLabel('uniform'), 'Uniform')
+  assert.equal(layoutLabel('qwen4-sensitivity'), 'qwen4-sensitivity')
+  assert.equal(stabilityCue(0.9), 'Very steady across jobs')
+  assert.equal(stabilityCue(0.6), 'Varies by job')
+  assert.equal(layerList([fitRow(3, 'tight', 1.5, 1.1), fitRow(7, 'tight', 1.4, 1.1)]), 'L3, L7')
+
+  const sens: LayoutFitEntry = { layout: 'qwen4-sensitivity', all: fitScope(), decode: fitScope() }
+  const compared = layoutFitWords(sens, sens.decode!, 0.8)
+  assert.equal(compared.headline,
+    'Layer routing stays steady across jobs (r = 0.90), and qwen4-sensitivity spreads SSD reads 50% more evenly than uniform.')
+  assert.equal(compared.tight.map((r) => r.layer)[0], 1)
+  assert.equal(compared.spare.map((r) => r.layer)[0], 0)
+  assert.match(compared.notes[0] ?? '', /Tightest: L1.*Most headroom: L0/)
+
+  const varied = layoutFitWords(sens, fitScope({ stability_r: 0.62 }), null)
+  assert.equal(varied.headline,
+    'Jobs spread experts differently across layers (r = 0.62), and 1 layer is tight on SSD reads while 1 has spare slots.')
 })

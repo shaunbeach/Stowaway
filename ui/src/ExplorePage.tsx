@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { ReadingHistory } from './NoServer.tsx'
 import { LineChart, type Series } from './LineChart.tsx'
+import { SlotFit } from './SlotFit.tsx'
 import { TradeOff } from './TradeOff.tsx'
 import { Waits } from './Waits.tsx'
 import { fixed, whole } from './format.ts'
@@ -42,15 +43,19 @@ export function ExplorePage({ shown, news, onSetup }: { shown: boolean; news: nu
       {!problem && list && models.length === 0 && (
         <section className="empty"><h2>Nothing to explore yet</h2><p>This fills in once a model has written ten replies.</p></section>
       )}
-      {answer && model && <Findings answer={answer} toneOf={settingTones(setups.filter((setup) => setup.model_id === model))} onSetup={onSetup} />}
+      {answer && model && (
+        <Findings answer={answer} model={model} prompt={chosen.prompt} news={news}
+          toneOf={settingTones(setups.filter((setup) => setup.model_id === model))} onSetup={onSetup} />
+      )}
     </>
   )
 }
 
-function Findings({ answer: { setups, heat, waits }, toneOf, onSetup }: {
-  answer: Exploration; toneOf: (setting: HotRodSetting) => string; onSetup: (setup: SetupFacts) => void
+function Findings({ answer: { setups, heat, waits, layout_fit }, model, prompt, news, toneOf, onSetup }: {
+  answer: Exploration; model: string; prompt: PromptSize; news: number
+  toneOf: (setting: HotRodSetting) => string; onSetup: (setup: SetupFacts) => void
 }) {
-  if (setups.length === 0 && waits.read.length === 0) {
+  if (setups.length === 0 && waits.read.length === 0 && (layout_fit?.layouts.length ?? 0) === 0) {
     return <section className="empty"><h2>No replies like these</h2><p>Try all prompts.</p></section>
   }
   return (
@@ -60,6 +65,7 @@ function Findings({ answer: { setups, heat, waits }, toneOf, onSetup }: {
         <Heat heat={heat} toneOf={toneOf} />
         <FirstToken waits={waits} />
       </section>
+      <SlotFit key={`${model}~${prompt}`} model={model} prompt={prompt} fit={layout_fit} news={news} />
     </div>
   )
 }

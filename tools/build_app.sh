@@ -23,7 +23,7 @@ rm -rf "$new"
 mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources/tools"
 cp "$program" "$new/Contents/MacOS/Stowaway"
 cp -R ui/dist "$new/Contents/Resources/page"
-cp tools/stowaway_history.py tools/stowaway_stats.py "$new/Contents/Resources/tools/"
+cp tools/stowaway_history.py tools/stowaway_stats.py tools/slot_layout_tool.py "$new/Contents/Resources/tools/"
 cp sources/StowawayApp/AppIcon.icns "$new/Contents/Resources/"
 # Loopback only: the readings come over plain http from this Mac.
 cat > "$new/Contents/Info.plist" <<PLIST

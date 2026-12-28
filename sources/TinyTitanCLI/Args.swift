@@ -43,6 +43,9 @@ public struct Args: Equatable, Sendable {
     public var hotrod: Bool
     public var hotrodMinRank: Int?
     public var hotrodBudget: Float?
+    /// `--slot-layout`: built-in layout name, saved layout under
+    /// `~/.tinytitan/slot-layouts/<name>.json`, or explicit `.json` file path.
+    public var slotLayout: String?
     /// `--kld-base`: score against this llama.cpp logits file instead of
     /// generating; `--kld-chunks` caps how many of its chunks are scored.
     public var kldBase: String?
@@ -76,6 +79,7 @@ public struct Args: Equatable, Sendable {
                 hotrod: Bool = false,
                 hotrodMinRank: Int? = nil,
                 hotrodBudget: Float? = nil,
+                slotLayout: String? = nil,
                 kldBase: String? = nil,
                 kldChunks: Int? = nil) {
         self.model = model
@@ -102,6 +106,7 @@ public struct Args: Equatable, Sendable {
         self.hotrod = hotrod
         self.hotrodMinRank = hotrodMinRank
         self.hotrodBudget = hotrodBudget
+        self.slotLayout = slotLayout
         self.seed = seed
         self.stops = stops
         self.quiet = quiet
@@ -244,6 +249,7 @@ extension Args {
         var hotrod = false
         var hotrodMinRank: Int?
         var hotrodBudget: Float?
+        var slotLayout: String?
         var kldBase: String?
         var kldChunks: Int?
 
@@ -273,6 +279,12 @@ extension Args {
                 }
                 hotrod = true
                 hotrodBudget = parsed
+            case "--slot-layout":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard !value.isEmpty, !value.allSatisfy(\.isWhitespace) else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                slotLayout = value
             case "--concise":
                 concise = true
                 index += 1
@@ -464,6 +476,7 @@ extension Args {
                     hotrod: hotrod,
                     hotrodMinRank: hotrodMinRank,
                     hotrodBudget: hotrodBudget,
+                    slotLayout: slotLayout,
                     kldBase: kldBase,
                     kldChunks: kldChunks)
     }

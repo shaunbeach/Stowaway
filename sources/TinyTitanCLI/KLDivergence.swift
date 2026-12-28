@@ -330,7 +330,8 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
         directoryURL: modelURL, device: context.device, expecting: expectedArch,
         streamingMode: .pread(slotCount: loadRuntime.expertCacheSlots),
         expertCachePolicy: loadRuntime.modelExpertCachePolicy,
-        integrityPolicy: .resolved(directoryURL: modelURL))
+        integrityPolicy: .resolved(directoryURL: modelURL),
+        slotLayoutOverride: args.slotLayout)
     let runtime = try RuntimeConfiguration(
         expertCacheSlots: loadRuntime.expertCacheSlots,
         expertCachePolicy: loadRuntime.expertCachePolicy,

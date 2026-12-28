@@ -126,6 +126,7 @@ public enum RuntimeConfigurationError: Error, CustomStringConvertible, Equatable
     case invalidExpertIOSynchronization(String)
     case invalidExpertIOSubmission(String)
     case invalidExpertLayerSlots(String)
+    case invalidSlotLayout(String)
 
     public var description: String {
         switch self {
@@ -149,6 +150,8 @@ public enum RuntimeConfigurationError: Error, CustomStringConvertible, Equatable
             return "unsupported expert I/O submission '\(value)'; allowed: deferred, immediate"
         case .invalidExpertLayerSlots(let detail):
             return "\(ExpertLayerSlots.environmentKey): \(detail)"
+        case .invalidSlotLayout(let detail):
+            return "slot layout: \(detail)"
         }
     }
 }
