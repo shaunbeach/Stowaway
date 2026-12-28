@@ -479,9 +479,7 @@ extension RealForwardRunner {
         // row's next layer). Anything it still holds is reclaimed here.
         predictivePrefetch?.beginToken()
         model.setExpertCachePinned(true)
-        try kv.reserve(tokens: p + N, slot: 0)
-        try qsaIndexer?.reserve(tokens: p + N)
-        noteStoresReserved()
+        try reserveStores(tokens: p + N, slot: 0)
         let rows = try ensurePassRows(N)
         rows.passes += 1
         rows.rowsRun += N

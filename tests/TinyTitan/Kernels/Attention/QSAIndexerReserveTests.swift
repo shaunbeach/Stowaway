@@ -119,4 +119,94 @@ struct QSAIndexerReserveTests {
         #expect(QSAIndexer.plannedBytes(config: .qwen36MTP, tokens: 32_768,
                                         maxContext: 262_144) == 0)
     }
+
+    private static func waitUntilEmpty(_ buffers: [MTLBuffer], on queue: MTLCommandQueue) {
+        let marker = queue.makeCommandBuffer()
+        marker?.commit()
+        marker?.waitUntilCompleted()
+        for buffer in buffers {
+            var state = MTLPurgeableState.nonVolatile
+            for _ in 0..<200 {
+                state = buffer.setPurgeableState(.keepCurrent)
+                if state == .empty { break }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            #expect(state == .empty)
+        }
+    }
+
+    @Test("willGrow reports only genuine capacity increases")
+    func willGrowMatchesReservation() throws {
+        let indexer = try Self.makeIndexer(capacity: 40_000)
+        #expect(!indexer.willGrow(forTokens: 1))
+        #expect(!indexer.willGrow(forTokens: 8_192))
+        #expect(indexer.willGrow(forTokens: 8_193))
+        try indexer.reserve(tokens: 40_000)
+        #expect(!indexer.willGrow(forTokens: 40_000))
+        #expect(!indexer.willGrow(forTokens: 50_000))
+    }
+
+    @Test("Replaced layer buffers are emptied on retireQueue while still referenced")
+    func reserveRetiresReplacedLayerBuffers() throws {
+        let ctx = try MetalContext()
+        let indexer = try QSAIndexer(context: ctx, config: Self.config,
+                                     ropeTheta: 10_000_000, rotaryDim: 64, capacity: 262_144)
+        indexer.retireQueue = ctx.queue
+        _ = try indexer.rawKeyDestination(layer: 3, startPosition: 0)
+        let old = try #require(indexer.debugLayerBuffers(layer: 3))
+        #expect(old.raw.heap == nil && old.raw.hazardTrackingMode != .untracked)
+        #expect(old.pooled.heap == nil && old.pooled.hazardTrackingMode != .untracked)
+
+        try indexer.reserve(tokens: KVCacheManager.initialCapacityTokens + 1)
+        let replacement = try #require(indexer.debugLayerBuffers(layer: 3))
+        #expect(replacement.raw !== old.raw)
+        #expect(replacement.pooled !== old.pooled)
+
+        Self.waitUntilEmpty([old.raw, old.pooled], on: ctx.queue)
+        #expect(replacement.raw.setPurgeableState(.keepCurrent) != .empty)
+        #expect(replacement.pooled.setPurgeableState(.keepCurrent) != .empty)
+    }
+
+    @Test("reset empties removed layer buffers on retireQueue")
+    func resetRetiresLayerBuffers() throws {
+        let ctx = try MetalContext()
+        let indexer = try QSAIndexer(context: ctx, config: Self.config,
+                                     ropeTheta: 10_000_000, rotaryDim: 64, capacity: 65_536)
+        indexer.retireQueue = ctx.queue
+        _ = try indexer.rawKeyDestination(layer: 3, startPosition: 0)
+        _ = try indexer.rawKeyDestination(layer: 7, startPosition: 0)
+        let first = try #require(indexer.debugLayerBuffers(layer: 3))
+        let second = try #require(indexer.debugLayerBuffers(layer: 7))
+
+        indexer.reset()
+        #expect(indexer.allocatedBytes == 0)
+        Self.waitUntilEmpty([first.raw, first.pooled, second.raw, second.pooled], on: ctx.queue)
+    }
+
+    @Test("Growing selection scratch empties replaced buffers on retireQueue")
+    func scratchGrowthRetiresReplacedBuffers() throws {
+        let ctx = try MetalContext()
+        // Use a capacity large enough that initial `scoresBuf` and `keepBuf`
+        // exceed one VM page; Metal ignores `setPurgeableState(.empty)` on
+        // sub-page buffers.
+        let indexer = try QSAIndexer(context: ctx, config: Self.config,
+                                     ropeTheta: 10_000_000, rotaryDim: 64, capacity: 32_768)
+        indexer.retireQueue = ctx.queue
+        let oldScores = indexer.scoresForTesting
+        let oldKeep = indexer.keepMask
+        #expect(oldScores.heap == nil && oldScores.hazardTrackingMode != .untracked)
+        #expect(oldKeep.heap == nil && oldKeep.hazardTrackingMode != .untracked)
+
+        _ = try indexer.prepareSelectionScratch(blocks: 251, tokens: 64, groupRows: 64)
+        let newScores = indexer.scoresForTesting
+        #expect(newScores !== oldScores)
+        Self.waitUntilEmpty([oldScores], on: ctx.queue)
+        #expect(newScores.setPurgeableState(.keepCurrent) != .empty)
+
+        _ = indexer.selectKeysPrefill(startPosition: 1_000, tokens: 64)
+        let newKeep = indexer.keepMask
+        #expect(newKeep !== oldKeep)
+        Self.waitUntilEmpty([oldKeep], on: ctx.queue)
+        #expect(newKeep.setPurgeableState(.keepCurrent) != .empty)
+    }
 }

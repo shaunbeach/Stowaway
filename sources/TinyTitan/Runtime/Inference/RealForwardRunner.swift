@@ -992,6 +992,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                              capacity: maxContext,
                              weightBits: model.qsaIndexerWeightBits)
             : nil
+        // Replaced indexer buffers are emptied through this queue once the GPU
+        // is done with them (QSAIndexer.retireQueue).
+        self.qsaIndexer?.retireQueue = context.queue
         if cfg.ple.enabled {
             let constants = try PLEConstants.load(
                 directoryURL: model.directoryURL)
@@ -1580,6 +1583,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         try? settleInklingSpunBuffers()
         resetPLEState()
         qsaIndexer?.reset()
+        noteStoresReserved()
         resetTransientState()
         resetHotRodGhostRegret()
         clearVisionState()
@@ -1820,6 +1824,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             }
             try snapshot.payload.withUnsafeBytes { bytes in
                 var offset = 0
+                prepareElasticExpertSlots(forTokens: descriptor.position, slot: 0)
                 try kv.restoreSnapshot(
                     position: descriptor.position,
                     segmentLengths: descriptor.kvSegmentLengths,
@@ -1855,6 +1860,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     throw InferenceStateSnapshotError.invalidLayout
                 }
             }
+            noteStoresReserved()
             resetTransientState()
             resetHotRodGhostRegret()
             setRopePositionOffset(descriptor.ropePositionOffset ?? 0, slot: 0)

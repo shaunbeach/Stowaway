@@ -326,6 +326,32 @@ the "off" run read all 62,556 tokens. At equal K/V sizes the "on" run was still
 lower: 11,247-11,415 MiB against 11,759-11,906 MiB at 880 MiB of K/V. On short chats
 no slot is given up, and the speed is the same.
 
+**Pre-reserve retirement and active indexer buffer retirement (2026-12-28).** Slots
+now retire *before* growing `reserve` or cold snapshot restore allocates larger
+K/V or indexer buffers, `QSAIndexer` actively empties replaced/dropped buffers on
+`retireQueue` (matching `KVCacheManager`), and `reset()` / `restoreInferenceState`
+sync elastic slots and `kv_bytes` telemetry. Verified on a synthetic 133,369-token
+prompt (`TINYTITAN_ELASTIC_SLOTS=1`, `--ram-budget 11.2G`, disk-only prompt cache,
+`--kv-bits 8`, `--hotrod`, `--reasoning off`, crossing 128k into the 144k bucket;
+base commit `16776fa2`):
+
+| Phase | Slots | `kv_mib` | `expert_cache_mib` | Settled footprint | Peak footprint |
+|---|---|---|---|---:|---:|
+| Baseline (loaded) | 96 / 96 | 85 | 7,212.0 | 2,746.7 MiB | — |
+| Prefill 0 → 133,369 tok (1,041.6 s) | 96 → 93 → 90 → 87 → 84 → 81 → 78 → 75 | 1,980 | 5,634.4 | 11,518.0 MiB | 13,243.4 MiB |
+| Disk snapshot save (1,853.6 MiB) | 75 / 96 | 1,980 | 5,634.4 | — | 13,296.6 MiB |
+| `reset()` (29-tok prompt) | 96 / 96 | 110 | 7,212.0 | 11,164.3 MiB | 11,268.1 MiB |
+| Cold SSD restore (133,372 cached, 11.6 s) | 96 → 75 (pre-retired before restore) | 1,980 | 5,634.4 | 11,527.5 MiB | 14,677.4 MiB |
+| Final `reset()` (27-tok prompt) | 96 / 96 | 110 | 7,212.0 | 11,161.2 MiB | 11,448.0 MiB |
+
+Every 16k step retired cleanly by 3 slots (zero duplicate logs or busy retries),
+and both resets restored all 96 slots and dropped `kv_mib` from 1,980 to 110.
+System wired memory peaked at 13,435.8 MiB (13,412.6 MiB during prefill). Swap
+(`vm.swapusage`) started at 1,781.6 MiB, peaked transiently at 3,616.8 MiB
+(+1,835.2 MiB) while the 1,853.6 MiB SSD snapshot payload was read into memory
+beside the live stores, and settled at 1,647.6 MiB (−133.9 MiB vs baseline) after
+the final reset.
+
 ## Tried and dropped
 
 The `archive/` tags named here were not published.
@@ -378,8 +404,12 @@ calibrated and hybrid builds.
   (2026-12-06). Not explained.
 - **Short turns.** At 86-101 new tokens the GPU is busy for 1.8-2.0 of ~4.2 s. Expert
   reads are the likely rest, not measured.
-- **Elastic slots react late.** When the K/V grows, both stores exist for a moment,
-  which caused the one sample over target. Freeing slots first is not built.
+- **Transient peaks during snapshot restore and long prefill.** Pre-reserve
+  elastic slot retirement and active `QSAIndexer` buffer retirement (`retireQueue`)
+  are implemented (2026-12-28). However, cold-restoring a 1.85 GiB SSD snapshot at
+  133k+ tokens still peaks transiently at 14.3 GiB footprint / +1.8 GiB swap while
+  the payload is buffered beside the live stores, and long prefill peaks around
+  13.2 GiB footprint during chunked resize/scratch churn.
 - **6-bit for some tensors only**, or rounded with an importance matrix, was not
   tried.
 

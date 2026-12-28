@@ -400,6 +400,18 @@ public final class KVCacheManager {
         try reserve(tokens: tokens, slot: 0)
     }
 
+    /// Whether `reserve(tokens:slot:)` will grow any linear layer. Zero
+    /// allocations, just an integer check per layer.
+    public func willGrow(forTokens tokens: Int) -> Bool {
+        let needed = min(max(tokens, 1), maxContext)
+        for layer in 0..<kinds.count {
+            guard kinds[layer] != .linear else { continue }
+            if fp16RingEnabled && kinds[layer] == .swa { continue }
+            if capacityTokens[layer] < needed { return true }
+        }
+        return false
+    }
+
     /// Resizes the stores so slot `slot` can hold `tokens`, copying every
     /// slot's live rows. All slots share one allocation per layer, so a resize
     /// is all-or-nothing even though only one cursor motivated it. A store

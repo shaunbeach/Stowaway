@@ -80,6 +80,11 @@ public final class QSAIndexer {
     private let mrope: PrefillRoPE
     private let gemv: SlotGEMV
 
+    /// The queue the runner encodes indexer work on. When set, replaced or
+    /// dropped buffers are emptied as soon as that queue has finished every
+    /// use of them, instead of trusting the last reference to go away.
+    var retireQueue: MTLCommandQueue?
+
     /// `[heads * headDim]` query scratch, normed and roped in place.
     private let queryBuf: MTLBuffer
     /// One token's raw key, before it joins the cache.
@@ -192,15 +197,23 @@ public final class QSAIndexer {
     /// rankings instead of whatever the scoring kernel happens to produce.
     var scoresForTesting: MTLBuffer { scoresBuf }
 
+    /// The raw-key and pooled-block buffers for one layer, for tests.
+    func debugLayerBuffers(layer: Int) -> (raw: MTLBuffer, pooled: MTLBuffer)? {
+        guard let raw = rawKeys[layer], let pool = pooled[layer] else { return nil }
+        return (raw, pool)
+    }
+
     /// The selection buffer the attention reads, or nil when every visible
     /// key is kept and the mask would be a no-op.
     var keepMask: MTLBuffer { keepBuf }
 
     /// Drops every layer's caches; the next sequence starts at the initial size.
     func reset() {
+        let retired = Array(rawKeys.values) + Array(pooled.values)
         rawKeys.removeAll()
         pooled.removeAll()
         reservedTokens = Self.initialTokens(capacity: capacity)
+        retire(retired)
     }
 
     /// Bytes one layer's raw-key and pooled-block caches take for `tokens`.
@@ -243,6 +256,12 @@ public final class QSAIndexer {
         KVCacheManager.capacity(toHold: 1, maxContext: capacity)
     }
 
+    /// Whether `reserve(tokens:)` will grow the reserved caches.
+    func willGrow(forTokens tokens: Int) -> Bool {
+        let needed = min(max(tokens, 1), capacity)
+        return reservedTokens < needed
+    }
+
     /// Makes room for positions `0..<tokens` in every layer's caches, copying
     /// what they hold, and gives memory back when they hold far more than the
     /// sequence needs. The same sizes and slack as the K/V cache's `reserve`,
@@ -274,8 +293,35 @@ public final class QSAIndexer {
                    min((kept / compressRatio + 1) * headDim * f16, oldPool.length, pool.length))
             rawKeys[layer] = raw
             pooled[layer] = pool
+            retire([oldRaw, oldPool])
         }
         reservedTokens = target
+    }
+
+    /// Empties `buffers` once `retireQueue` has finished with them. A one-word
+    /// blit fill into each is ordered after every earlier read and write of
+    /// that buffer on the queue (buffers are hazard-tracked), so its
+    /// completion means the GPU is done with them; their pages are then
+    /// discarded at once (`.empty`), not whenever the object is released.
+    private func retire(_ buffers: [MTLBuffer]) {
+        let eligible = buffers.filter {
+            $0.length >= 4 && $0.heap == nil && $0.hazardTrackingMode != .untracked
+        }
+        guard !eligible.isEmpty, let queue = retireQueue,
+              let commandBuffer = queue.makeCommandBuffer(),
+              let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+        for buffer in eligible {
+            blit.fill(buffer: buffer, range: 0..<4, value: 0)
+        }
+        blit.endEncoding()
+        commandBuffer.label = "qsa.retire"
+        // Handed to the completion handler and touched only there: nothing
+        // else holds these buffers' role any more.
+        nonisolated(unsafe) let retired = eligible
+        commandBuffer.addCompletedHandler { _ in
+            for buffer in retired { _ = buffer.setPurgeableState(.empty) }
+        }
+        commandBuffer.commit()
     }
 
     private func makeLayerBuffers(_ layer: Int, tokens: Int) throws
@@ -825,7 +871,9 @@ public final class QSAIndexer {
             throw MetalError.bufferAllocationFailed("QSA indexer chunk queries")
         }
         made.label = "qsa.chunkQueries"
+        let replaced = queryRowsBuf
         queryRowsBuf = made
+        if let replaced { retire([replaced]) }
     }
 
     private func growScoreScratch(count: Int) throws {
@@ -836,18 +884,22 @@ public final class QSAIndexer {
             throw MetalError.bufferAllocationFailed("QSA indexer chunk scores")
         }
         made.label = "qsa.scores"
+        let replaced = scoresBuf
         scoresBuf = made
+        retire([replaced])
     }
 
     private func growCompactScratch(rows: Int, width: Int) throws {
         let idxBytes = rows * width * MemoryLayout<UInt32>.stride
         let cntBytes = rows * MemoryLayout<UInt32>.stride
+        var retired: [MTLBuffer] = []
         if keepIndexBuf == nil || keepIndexBuf!.length < idxBytes {
             guard let made = ctx.device.makeBuffer(length: idxBytes,
                                                    options: .storageModeShared) else {
                 throw MetalError.bufferAllocationFailed("QSA selection indices")
             }
             made.label = "qsa.keep.indices"
+            if let old = keepIndexBuf { retired.append(old) }
             keepIndexBuf = made
         }
         if keepCountBuf == nil || keepCountBuf!.length < cntBytes {
@@ -856,8 +908,10 @@ public final class QSAIndexer {
                 throw MetalError.bufferAllocationFailed("QSA selection counts")
             }
             made.label = "qsa.keep.counts"
+            if let old = keepCountBuf { retired.append(old) }
             keepCountBuf = made
         }
+        if !retired.isEmpty { retire(retired) }
     }
 
     private func growKeepScratch(count: Int) throws {
@@ -867,7 +921,9 @@ public final class QSAIndexer {
             throw MetalError.bufferAllocationFailed("QSA indexer chunk selection")
         }
         made.label = "qsa.keep"
+        let replaced = keepBuf
         keepBuf = made
+        retire([replaced])
     }
 
     /// Turns the scored blocks into the per-key selection the attention reads.
