@@ -354,6 +354,75 @@ System wired memory peaked at 13,435.8 MiB (13,412.6 MiB during prefill). Swap
 beside the live stores, and settled at 1,647.6 MiB (−133.9 MiB vs baseline) after
 the final reset.
 
+## 80-slot vision HotRod `0.02` baseline & decode admission bypass (2026-12-28)
+
+### 80-slot vision (`mmproj-F16.gguf`) HotRod `0.02` baseline
+
+Captured on the current overhaul + `qwen4-sensitivity` build (`--ram-budget 11.2G`,
+`--prompt-cache-mode off`, `--kv-bits 8`, `mmproj-F16.gguf` loaded at `0.84G`,
+`slots=80`, `estimate=10.68G`, HotRod `0.02`, `T=0`, 4 × 4,096-token KLD against
+Unsloth `Q8_0` plus single-round server sanity check with 75 s cool-down):
+
+| Setup | Slots | Cold / warm / code, tok/s | Exact hit % (ALL 768 tok) | Stand-ins / tok | WikiText KLD (top-1, PPL) | Code KLD (top-1, PPL) |
+|---|---:|---|---:|---:|---|---|
+| **Vision + HotRod `0.02`** (2026-12-28) | **80** | **16.01 / 16.70 / 14.70** | **87.25%** | **26.25** | **0.0539** (90.85%, 5.6639) | **0.0107** (98.29%, 1.2844) |
+| Text-only HotRod `0.02` (2026-12-25) | 96 | 17.21 / 17.80 / 16.07 | — | — | 0.0494 (91.4%) | 0.0102 (98.2%) |
+| Prior default HotRod `0.03` (2026-12-25) | 96 | 17.70 / 18.09 / 16.75 | — | — | 0.0545 (91.1%) | 0.0109 (98.1%) |
+
+With the 0.84 GB vision projector loaded, 80-slot HotRod `0.02` stays ahead of the
+prior 96-slot HotRod `0.03` default on both WikiText (`0.0539` vs `0.0545`) and code
+(`0.0107` vs `0.0109`), and closely tracks 96-slot text-only `0.02` (`0.0494` /
+`0.0102`).
+
+### Decode admission bypass — negative result
+
+**Verdict: Rejected / Not Merged.** Tested on unmerged branch `feat/admission-bypass`
+(`7c6cf56e`; raw logs and full breakdown archived in
+`~/Documents/stowaway-bench/qwen4-admission-bypass-2026-12-28/summary.md`).
+
+- **Mechanism tested:** An Orochi-inspired, decode-only shared-scratch admission
+  filter (`TINYTITAN_ADMISSION_BYPASS=off | lfu | 2hit`, default `off`) in
+  `PreadExpertStreamer` that routes low-value SSD misses through a model-wide 8-slot
+  `MTLBuffer` scratch ring (`17.6 MiB`) instead of evicting resident cache slots.
+  The memory planner absorbed `17.6 MiB` without dropping a slot rung (`96` text-only,
+  `80` with `mmproj-F16.gguf` at `--ram-budget 11.2G`), and `admissionScratchFallbacks`
+  was `0` on every run.
+- **Stage 1 — Exact-mode parity & telemetry (96 slots, HotRod off, `T=0`, 256 tok):**
+  Byte-identical token output across `off`, `lfu`, and `2hit` on both `doc`
+  (`1,833 → 256` tok) and `code` (`71 → 256` tok, immediately after `doc`), yet both
+  admission modes reduced exact hit % and increased SSD reads:
+
+| Mode | Prompt | tok/s | Exact hit % | SSD MiB read | Bypassed / Admitted (bypass %) | Fallbacks |
+|---|---|---:|---:|---:|---|---:|
+| `off` | `doc` / `code` | 12.89 / 9.55 | **91.69% / 87.54%** | **13,087 / 20,419** | 0 / 0 (0.0%) | 0 |
+| `lfu` | `doc` / `code` | 12.91 / 9.28 | 91.35% / 86.65% | 13,612 (+525) / 21,826 (+1,407) | 2,628 / 2,317 (53.1%) · 6,816 / 2,431 (73.7%) | 0 |
+| `2hit` | `doc` / `code` | 12.59 / 9.32 | 91.22% / 87.08% | 13,831 (+744) / 21,133 (+714) | 2,633 / 2,425 (52.1%) · 3,545 / 5,332 (39.9%) | 0 |
+
+- **Stage 2 — 80-slot vision + HotRod `0.02` KLD (`4 × 4,096` tok, 8,188 positions vs
+  `Q8_0`) and server telemetry (`cold` / `warm` / `code`, 768 total decode tok):**
+
+| Mode | WikiText KLD (p99, top-1, PPL) | Code KLD (p99, top-1, PPL) | Cold / warm / code tok/s | Exact hit % (ALL) | Stand-ins/tok (ALL) | SSD MiB (ALL) | Bypass % |
+|---|---|---|---|---:|---:|---:|---:|
+| `off` | **0.0539** (0.5678, 90.85%, 5.6639) | 0.0107 (0.1872, **98.29%**, **1.2844**) | 16.01 / 16.70 / **14.70** | **87.25%** | **26.25** | **23,297** | 0.0% |
+| `lfu` | 0.0552 (0.6023, 91.05%, **5.6398**; `z=+1.33`) | 0.0111 (0.1779, 98.18%, 1.2863; `z=+1.25`) | **16.05 / 16.97** / 14.21 | 87.01% | 26.63 | 23,905 (+608) | 49.8% |
+| `2hit` | 0.0546 (**0.5498**, **91.07%**, 5.6530; `z=+0.64`) | **0.0105** (**0.1748**, 98.17%, 1.2863; `z=−0.62`) | 15.61 / 16.63 / 13.94 | 86.78% | 26.84 | 24,701 (+1,403) | 37.3% |
+
+- **Key takeaways (do not re-test TinyLFU / 2-hit decode admission bypass):**
+  1. **Lost even in exact mode (HotRod off):** Both `lfu` and `2hit` lowered exact
+     hit % and added `+525` to `+1,407 MiB` of SSD reads because newly missed MoE
+     experts exhibit short-term burst reuse over adjacent decode tokens; delaying
+     admission forces extra SSD re-reads.
+  2. **HotRod `0.02` already filters the tail:** Ranks 4–7 absorb ~94% of HotRod
+     stand-ins (`151,048 / 161,011` on WikiText, `232,391 / 258,185` on code), so
+     misses surviving HotRod to hit the SSD are mostly higher-rank or regret-promoted
+     experts the decode stream needs again soon.
+  3. **Stickiness vs. wash:** `lfu` only edged out `off` in zero-shift steady state
+     (`warm` doc `91.14%` vs `91.04%` exact hit; WikiText Chunk 1 `0.0494` vs
+     `0.0504`) and showed clear topic-shift / chunk-boundary stickiness—bouncing
+     `60.5%–73.7%` of misses on `doc → code` and losing WikiText Chunks 2–4
+     (`+0.0035`, `+0.0017`, `+0.0012`)—while `2hit` was a statistical wash on KLD
+     (`|z| ≤ 0.64`) at the cost of `+1,403 MiB` extra SSD reads.
+
 ## Tried and dropped
 
 The `archive/` tags named here were not published.
@@ -379,6 +448,7 @@ The `archive/` tags named here were not published.
 | Never replacing the top two picks; weighting a stand-in by its own score | 0.0135-0.0143 code at 0.05, against 0.0137 and 0.0140 for the normal rule | within run-to-run variation |
 | Leaving a missing expert out | 0.0181 code at 0.05 | clearly worse than a stand-in |
 | **Decode** | | |
+| Shared-scratch decode admission bypass (`TINYTITAN_ADMISSION_BYPASS=lfu\|2hit`, unmerged branch `feat/admission-bypass` @ `7c6cf56e`) (12-28) | Exact mode: −0.34 to −0.89 pp hit %, +525 to +1,407 MiB SSD reads. 80-slot vision HR `0.02`: `lfu` KLD +7.8% WikiText / +10.0% code; `2hit` KLD wash (`\|z\| ≤ 0.64`), +1,403 MiB SSD reads | HotRod `0.02` already absorbs ~94% of rank 4–7 tail misses; surviving misses have short-term burst reuse, and `lfu` sticks on topic/chunk shifts ([above](#decode-admission-bypass--negative-result)) |
 | Prompt-lookup drafts | not better | too little of a reply repeats earlier text |
 | More slots in early layers (`TINYTITAN_SLOT_LAYOUT`) | hit rate 0.7280 against 0.7283 on code | no gain |
 | Spinning without sleeping | warm 16.5 → 14.9 tok/s, code 15.0 → 12.0 | the GPU's own work gets slower |
