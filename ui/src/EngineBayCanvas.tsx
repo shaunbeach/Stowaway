@@ -7,6 +7,15 @@ import {
   type CutawayState, type EngineBayState, type EngineSelection,
   type GuidedPathId, type PartId, type PathMode, type PathStep, type SubsystemId,
 } from './engineBay.ts'
+import {
+  createLiveSmoother, ingestLiveSnapshot, isLiveSmootherSettled, stepLiveSmoother,
+  type LiveTickSnapshot,
+} from './engineBayLive.ts'
+import {
+  engineContextGuard,
+  type EngineSceneResources,
+  type TeardownReport,
+} from './engineBayTeardown.ts'
 
 export interface CameraGoal {
   pos: [number, number, number]
@@ -14,9 +23,28 @@ export interface CameraGoal {
   nonce: number
 }
 
+export interface EngineCanvasDiagnostics {
+  geometries: number
+  textures: number
+  drawCalls: number
+  triangles: number
+  pixelRatio: number
+  targetFps: number
+  renderedFrames: number
+  skippedFrames: number
+  activeContexts: number
+  lowFootprint: boolean
+}
+
 interface Props {
   shown: boolean
   state: EngineBayState
+  /** Enables 16 GB-friendly Live rendering profile (pixelRatio 1, ~15 fps, low-power, no mipmaps/transmission). */
+  lowFootprint: boolean
+  /** Single latest SSE snapshot in Live mode (null in Inspect/Replay). */
+  liveSnapshot: LiveTickSnapshot | null
+  /** Pause scene animations when Replay transport is paused (allows skipping redundant renders). */
+  animationPaused?: boolean
   pathMode: PathMode
   pathStepIndex: number
   pullApart: number
@@ -27,6 +55,9 @@ interface Props {
   hiddenParts: Partial<Record<PartId, boolean>>
   selection: EngineSelection | null
   cameraGoal: CameraGoal | null
+  diagnosticsEnabled?: boolean
+  onDiagnostics?: (diag: EngineCanvasDiagnostics) => void
+  onTeardown?: (report: TeardownReport) => void
   onSelect: (selection: EngineSelection | null) => void
   onHover: (selection: EngineSelection | null) => void
   onSelectStep: (index: number) => void
@@ -53,6 +84,9 @@ interface GhostableEntry {
 
 const DEFAULT_CAM_POS = new THREE.Vector3(1.2, 8.6, 16.2)
 const DEFAULT_CAM_TARGET = new THREE.Vector3(0, 0.7, 0)
+const LIVE_TARGET_FPS = 15
+const LIVE_FRAME_INTERVAL_MS = 1000 / LIVE_TARGET_FPS
+const LIVE_IDLE_FRAME_INTERVAL_MS = 125
 
 function isDarkTheme(): boolean {
   const attr = document.documentElement.dataset.theme
@@ -75,8 +109,9 @@ function thermalRingColor(heat: number, out: THREE.Color): THREE.Color {
   return out.setHSL(0.03 - t * 0.03, 0.84, 0.48 - t * 0.04)
 }
 
-function createRadialGridTexture(dark: boolean): THREE.CanvasTexture {
-  const size = 1024
+function createRadialGridTexture(dark: boolean, lowFootprint: boolean): THREE.CanvasTexture {
+  const size = lowFootprint ? 512 : 1024
+  const scale = size / 1024
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -89,23 +124,25 @@ function createRadialGridTexture(dark: boolean): THREE.CanvasTexture {
   ctx.save()
   ctx.strokeStyle = `rgba(${lineRgb}, ${dark ? 0.16 : 0.18})`
   ctx.lineWidth = 1
-  for (let p = 0; p <= size; p += 32) {
+  const step = Math.round(32 * scale)
+  for (let p = 0; p <= size; p += step) {
     ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, size); ctx.stroke()
     ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(size, p); ctx.stroke()
   }
   for (let r = 80; r <= 480; r += 80) {
     ctx.beginPath()
-    ctx.arc(cx, cy, r, 0, Math.PI * 2)
+    ctx.arc(cx, cy, r * scale, 0, Math.PI * 2)
     ctx.strokeStyle = `rgba(${lineRgb}, ${r % 160 === 0 ? 0.36 : 0.20})`
     ctx.lineWidth = r % 160 === 0 ? 1.5 : 1
     ctx.stroke()
   }
   for (let a = 0; a < 24; a++) {
     const ang = (a / 24) * Math.PI * 2
-    const inner = a % 6 === 0 ? 36 : 160
+    const inner = (a % 6 === 0 ? 36 : 160) * scale
+    const outer = 485 * scale
     ctx.beginPath()
     ctx.moveTo(cx + Math.cos(ang) * inner, cy + Math.sin(ang) * inner)
-    ctx.lineTo(cx + Math.cos(ang) * 485, cy + Math.sin(ang) * 485)
+    ctx.lineTo(cx + Math.cos(ang) * outer, cy + Math.sin(ang) * outer)
     ctx.strokeStyle = `rgba(${lineRgb}, ${a % 6 === 0 ? 0.30 : 0.12})`
     ctx.lineWidth = a % 6 === 0 ? 1.2 : 0.8
     ctx.stroke()
@@ -120,27 +157,38 @@ function createRadialGridTexture(dark: boolean): THREE.CanvasTexture {
   ctx.restore()
 
   const tex = new THREE.CanvasTexture(canvas)
-  tex.anisotropy = 4
+  if (lowFootprint) {
+    tex.generateMipmaps = false
+    tex.minFilter = THREE.LinearFilter
+    tex.magFilter = THREE.LinearFilter
+    tex.anisotropy = 1
+  } else {
+    tex.anisotropy = 4
+  }
   return tex
 }
 
-function createContactShadowTexture(): THREE.CanvasTexture {
+function createContactShadowTexture(lowFootprint: boolean): THREE.CanvasTexture {
+  const w = lowFootprint ? 256 : 512
+  const h = lowFootprint ? 128 : 256
+  const scale = w / 512
   const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 256
+  canvas.width = w
+  canvas.height = h
   const ctx = canvas.getContext('2d')!
-  ctx.clearRect(0, 0, 512, 256)
+  ctx.clearRect(0, 0, w, h)
   const drawSpot = (x: number, y: number, rx: number, ry: number, alpha: number) => {
     ctx.save()
-    ctx.translate(x, y)
+    ctx.translate(x * scale, y * scale)
     ctx.scale(1, ry / rx)
-    const g = ctx.createRadialGradient(0, 0, rx * 0.1, 0, 0, rx)
+    const rScaled = rx * scale
+    const g = ctx.createRadialGradient(0, 0, rScaled * 0.1, 0, 0, rScaled)
     g.addColorStop(0, `rgba(0,0,0,${alpha})`)
     g.addColorStop(0.6, `rgba(0,0,0,${alpha * 0.45})`)
     g.addColorStop(1, 'rgba(0,0,0,0)')
     ctx.fillStyle = g
     ctx.beginPath()
-    ctx.arc(0, 0, rx, 0, Math.PI * 2)
+    ctx.arc(0, 0, rScaled, 0, Math.PI * 2)
     ctx.fill()
     ctx.restore()
   }
@@ -148,7 +196,13 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   drawSpot(256, 128, 128, 62, 0.62)
   drawSpot(256, 178, 56, 30, 0.34)
   drawSpot(428, 128, 72, 48, 0.50)
-  return new THREE.CanvasTexture(canvas)
+
+  const tex = new THREE.CanvasTexture(canvas)
+  // Soft radial contact shadow never benefits from mipmaps.
+  tex.generateMipmaps = false
+  tex.minFilter = THREE.LinearFilter
+  tex.magFilter = THREE.LinearFilter
+  return tex
 }
 
 function createVoluteGeometry(): THREE.BufferGeometry {
@@ -216,13 +270,17 @@ function isGuidedPath(mode: PathMode): mode is GuidedPathId {
 }
 
 export function EngineBayCanvas({
-  shown, state, pathMode, pathStepIndex, pullApart, speedScale, xray, cutaway, scrubLayer,
-  hiddenParts, selection, cameraGoal, onSelect, onHover, onSelectStep,
+  shown, state, lowFootprint, liveSnapshot, animationPaused = false,
+  pathMode, pathStepIndex, pullApart, speedScale, xray, cutaway, scrubLayer,
+  hiddenParts, selection, cameraGoal, diagnosticsEnabled = false,
+  onDiagnostics, onTeardown, onSelect, onHover, onSelectStep,
 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const badgeElsRef = useRef<(HTMLButtonElement | null)[]>([])
 
   const stateRef = useRef(state)
+  const lowFootprintRef = useRef(lowFootprint)
+  const animationPausedRef = useRef(animationPaused)
   const pathModeRef = useRef(pathMode)
   const pathStepRef = useRef(pathStepIndex)
   const pullApartRef = useRef(pullApart)
@@ -233,10 +291,19 @@ export function EngineBayCanvas({
   const hiddenPartsRef = useRef(hiddenParts)
   const selectionRef = useRef(selection)
   const shownRef = useRef(shown)
+  const diagEnabledRef = useRef(diagnosticsEnabled)
+  const onDiagnosticsRef = useRef(onDiagnostics)
+  const onTeardownRef = useRef(onTeardown)
   const onSelectRef = useRef(onSelect)
   const onHoverRef = useRef(onHover)
 
+  // Fixed-size zero-growth smoother for Live mode (~1 KB total, never grows).
+  const liveSmootherRef = useRef(createLiveSmoother(state.cylinders.length))
+  const dirtyRef = useRef(true)
+
   stateRef.current = state
+  lowFootprintRef.current = lowFootprint
+  animationPausedRef.current = animationPaused
   pathModeRef.current = pathMode
   pathStepRef.current = pathStepIndex
   pullApartRef.current = pullApart
@@ -247,6 +314,9 @@ export function EngineBayCanvas({
   hiddenPartsRef.current = hiddenParts
   selectionRef.current = selection
   shownRef.current = shown
+  diagEnabledRef.current = diagnosticsEnabled
+  onDiagnosticsRef.current = onDiagnostics
+  onTeardownRef.current = onTeardown
   onSelectRef.current = onSelect
   onHoverRef.current = onHover
 
@@ -255,17 +325,31 @@ export function EngineBayCanvas({
   const resumeLoopRef = useRef<(() => void) | null>(null)
   const pauseLoopRef = useRef<(() => void) | null>(null)
 
+  // Mark scene dirty whenever interactive visual props change.
+  useEffect(() => {
+    dirtyRef.current = true
+  }, [state, pathMode, pathStepIndex, pullApart, speedScale, xray, cutaway, scrubLayer, hiddenParts, selection, animationPaused])
+
+  // Ingest single latest Live SSE snapshot into fixed-size smoother.
+  useEffect(() => {
+    if (!liveSnapshot) return
+    ingestLiveSnapshot(liveSmootherRef.current, liveSnapshot)
+    dirtyRef.current = true
+  }, [liveSnapshot])
+
   useEffect(() => {
     if (cameraGoal) {
       activeGoalRef.current = {
         pos: new THREE.Vector3(...cameraGoal.pos),
         target: new THREE.Vector3(...cameraGoal.target),
       }
+      dirtyRef.current = true
     }
   }, [cameraGoal])
 
   useEffect(() => {
     rebuildCylindersRef.current?.(state.cylinders.length)
+    dirtyRef.current = true
   }, [state.cylinders.length])
 
   useEffect(() => {
@@ -283,16 +367,44 @@ export function EngineBayCanvas({
 
     let renderer: THREE.WebGLRenderer
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'default' })
+      renderer = new THREE.WebGLRenderer({
+        antialias: !lowFootprint,
+        alpha: false,
+        preserveDrawingBuffer: false,
+        powerPreference: lowFootprint ? 'low-power' : 'default',
+      })
     } catch {
       return
     }
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+    const pixelRatio = lowFootprint ? 1 : Math.min(window.devicePixelRatio || 1, 2)
+    renderer.setPixelRatio(pixelRatio)
     renderer.setSize(Math.max(1, host.clientWidth), Math.max(1, host.clientHeight))
+    renderer.shadowMap.enabled = false
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = 1.08
     renderer.localClippingEnabled = true
     host.appendChild(renderer.domElement)
+
+    // Register immediately with single-context guard so StrictMode or rapid
+    // Start/Stop races can never keep two WebGL contexts alive simultaneously.
+    const resources: EngineSceneResources = {
+      disposed: false,
+      renderer,
+      scene,
+      camera,
+      controls: null,
+      canvas: renderer.domElement,
+      pmrem: null,
+      renderTargets: [],
+      extraGeometries: [],
+      extraTextures: [],
+      rafId: null,
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      timers: [],
+      clearTimer: (id) => clearInterval(id),
+      unsubscribers: [],
+    }
+    engineContextGuard.acquire(resources)
 
     const pmrem = new THREE.PMREMGenerator(renderer)
     const roomEnv = new RoomEnvironment()
@@ -300,6 +412,7 @@ export function EngineBayCanvas({
     scene.environment = envTarget.texture
     roomEnv.dispose()
     pmrem.dispose()
+    resources.renderTargets.push(envTarget)
 
     const controls = new OrbitControls(camera, renderer.domElement)
     controls.enableDamping = true
@@ -309,10 +422,31 @@ export function EngineBayCanvas({
     controls.maxDistance = 36
     controls.maxPolarAngle = Math.PI * 0.72
     controls.update()
-    // Yield camera animation immediately when user grabs the viewport.
-    controls.addEventListener('start', () => { activeGoalRef.current = null })
+    resources.controls = controls
 
-    // Studio three-point lighting.
+    let cameraInteracting = false
+    const onControlStart = () => {
+      activeGoalRef.current = null
+      cameraInteracting = true
+      dirtyRef.current = true
+    }
+    const onControlEnd = () => {
+      cameraInteracting = false
+      dirtyRef.current = true
+    }
+    const onControlChange = () => {
+      dirtyRef.current = true
+    }
+    controls.addEventListener('start', onControlStart)
+    controls.addEventListener('end', onControlEnd)
+    controls.addEventListener('change', onControlChange)
+    resources.unsubscribers.push(() => {
+      controls.removeEventListener('start', onControlStart)
+      controls.removeEventListener('end', onControlEnd)
+      controls.removeEventListener('change', onControlChange)
+    })
+
+    // Studio three-point lighting (no real-time shadow maps).
     const hemi = new THREE.HemisphereLight(0xcbd5e1, 0x0f172a, 0.45)
     scene.add(hemi)
     const keyLight = new THREE.DirectionalLight(0xe2f1ff, 1.45)
@@ -326,14 +460,14 @@ export function EngineBayCanvas({
     scene.add(rimLight)
 
     // Grounding: radial technical floor grid + soft contact shadow + exponential fog.
-    let floorTex = createRadialGridTexture(isDarkTheme())
+    let floorTex = createRadialGridTexture(isDarkTheme(), lowFootprint)
     const floorMat = new THREE.MeshBasicMaterial({ map: floorTex, transparent: true, depthWrite: false })
     const floorPlane = new THREE.Mesh(new THREE.PlaneGeometry(42, 42), floorMat)
     floorPlane.rotation.x = -Math.PI / 2
     floorPlane.position.y = -1.62
     scene.add(floorPlane)
 
-    const shadowTex = createContactShadowTexture()
+    const shadowTex = createContactShadowTexture(lowFootprint)
     const shadowMat = new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.72, depthWrite: false })
     const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(24, 9), shadowMat)
     shadowPlane.rotation.x = -Math.PI / 2
@@ -350,11 +484,12 @@ export function EngineBayCanvas({
       hemi.intensity = dark ? 0.42 : 0.72
       shadowMat.opacity = dark ? 0.78 : 0.36
       edgeMat.color.setHex(dark ? 0x64748b : 0x475569)
-      const nextTex = createRadialGridTexture(dark)
+      const nextTex = createRadialGridTexture(dark, lowFootprint)
       floorMat.map = nextTex
       floorMat.needsUpdate = true
       floorTex.dispose()
       floorTex = nextTex
+      dirtyRef.current = true
     }
     applyTheme()
 
@@ -362,21 +497,26 @@ export function EngineBayCanvas({
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
     mq?.addEventListener?.('change', applyTheme)
+    resources.unsubscribers.push(() => {
+      themeObserver.disconnect()
+      mq?.removeEventListener?.('change', applyTheme)
+    })
 
     // Local clipping plane for the `Inside` slice slider across the 40-layer block.
     const blockClipPlane = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 12)
     const clipIndicatorMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 })
+    const clipPlaneGeo = new THREE.PlaneGeometry(4.2, 3.8)
     const clipIndicator = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.PlaneGeometry(4.2, 3.8)),
+      new THREE.EdgesGeometry(clipPlaneGeo),
       clipIndicatorMat,
     )
+    clipPlaneGeo.dispose()
     clipIndicator.rotation.y = Math.PI / 2
     clipIndicator.position.set(4.4, 0.5, 0)
     clipIndicator.visible = false
     scene.add(clipIndicator)
 
-    // Ghosting registry: every subsystem gets its own clone of base materials so
-    // any subsystem can be cleanly ghosted out without affecting the active path!
+    // Ghosting registry: every subsystem gets its own clone of base materials.
     const ghostables: GhostableEntry[] = []
     const registerMat = <T extends THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>(
       mat: T, subsystem: SubsystemId, isXrayHousing = false,
@@ -510,7 +650,7 @@ export function EngineBayCanvas({
       new THREE.Vector3(-5.25, 1.02, 0.82),
       new THREE.Vector3(-4.10, 1.32, 0.92),
     ])
-    const fuelPipeMat = registerMat(new THREE.MeshPhysicalMaterial({
+    const fuelPipeMat = registerMat(new THREE.MeshStandardMaterial({
       color: 0x334155, metalness: 0.35, roughness: 0.18, transparent: true, opacity: 0.48,
       emissive: 0x0ea5e9, emissiveIntensity: 0.15,
     }), 'fuel_lines')
@@ -561,13 +701,11 @@ export function EngineBayCanvas({
     const blockAlumMat = makeBrushedAlum('engine_block', true)
     const blockCastMat = makeCastAlum('engine_block', false, true)
 
-    // Internal backbone crankshaft visible when front/top covers are removed!
     const internalCrank = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 8.0, 18), blockAlumMat)
     internalCrank.rotation.z = Math.PI / 2
     internalCrank.position.set(0, -0.52, 0)
     blockHousingGroup.add(internalCrank)
 
-    // Back wall + bottom oil sump (always stays on housing unless block_housing part is hidden).
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(8.3, 1.28, 1.55), blockGunmetalMat)
     backWall.position.set(0, -0.52, -0.85)
     addCadEdges(backWall, edgeMat)
@@ -578,7 +716,6 @@ export function EngineBayCanvas({
     addCadEdges(sump, edgeMat)
     blockHousingGroup.add(sump)
 
-    // Removable Front Cover (`cutaway.frontOff`)
     const frontCoverGroup = new THREE.Group()
     const frontWall = new THREE.Mesh(new THREE.BoxGeometry(8.3, 1.28, 1.55), blockGunmetalMat)
     frontWall.position.set(0, -0.52, 0.85)
@@ -586,7 +723,6 @@ export function EngineBayCanvas({
     frontCoverGroup.add(frontWall)
     blockHousingGroup.add(frontCoverGroup)
 
-    // Removable Top Valley Deck Cover (`cutaway.topOff`)
     const topCoverGroup = new THREE.Group()
     for (const vz of [-1.42, 0, 1.42]) {
       const deckRail = new THREE.Mesh(new THREE.BoxGeometry(8.42, 0.14, 0.24), blockAlumMat)
@@ -596,7 +732,6 @@ export function EngineBayCanvas({
     }
     blockHousingGroup.add(topCoverGroup)
 
-    // Removable Side Stiffening Ribs (`cutaway.sideOff`)
     const sideCoverGroup = new THREE.Group()
     for (let rx = -3.4; rx <= 3.41; rx += 1.36) {
       const rib = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.02, 3.38), blockCastMat)
@@ -619,6 +754,10 @@ export function EngineBayCanvas({
     const thermalBandGeo = new THREE.CylinderGeometry(0.195, 0.195, 0.16, 18)
     const pistonCapGeo = new THREE.CylinderGeometry(0.185, 0.185, 0.11, 18)
     const pistonPinGeo = new THREE.CylinderGeometry(0.06, 0.06, 0.16, 12)
+    resources.extraGeometries.push(
+      boltGeo, domeGeo, flangeGeo, dashGeo,
+      sleeveGeo, finGeo, thermalBandGeo, pistonCapGeo, pistonPinGeo,
+    )
     let cylinderEntries: CylinderMeshEntry[] = []
 
     const rebuildCylinders = (count: number) => {
@@ -760,10 +899,19 @@ export function EngineBayCanvas({
     const fwGunmetalMat = makeGunmetal('flywheel_cooling')
     const fwCastMat = makeCastAlum('flywheel_cooling')
     const fwSteelMat = makeDarkSteel('flywheel_cooling')
-    const smokedGlassMat = registerMat(new THREE.MeshPhysicalMaterial({
-      color: 0x1e293b, metalness: 0.08, roughness: 0.14, transmission: 0.68,
-      thickness: 0.55, ior: 1.45, transparent: true, opacity: 0.42, envMapIntensity: 1.3,
-    }), 'flywheel_cooling')
+
+    // Avoid Three.js `transmission` in low-footprint Live mode: transmission
+    // silently allocates a full-screen HalfFloat MSAA offscreen render target
+    // and renders the entire opaque scene twice every frame.
+    const smokedGlassMat = lowFootprint
+      ? registerMat(new THREE.MeshStandardMaterial({
+          color: 0x334155, metalness: 0.14, roughness: 0.16,
+          transparent: true, opacity: 0.34, depthWrite: false, envMapIntensity: 1.15,
+        }), 'flywheel_cooling')
+      : registerMat(new THREE.MeshPhysicalMaterial({
+          color: 0x1e293b, metalness: 0.08, roughness: 0.14, transmission: 0.68,
+          thickness: 0.55, ior: 1.45, transparent: true, opacity: 0.42, envMapIntensity: 1.3,
+        }), 'flywheel_cooling')
 
     const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.20, 2.7, 18), fwAlumMat)
     shaft.rotation.z = Math.PI / 2
@@ -855,6 +1003,8 @@ export function EngineBayCanvas({
     fluidMesh.position.set(resX, -1.22, 0)
     reservoirSubGroup.add(fluidMesh)
 
+    resources.extraGeometries.push(bladeGeo, slotGeo, toothGeo, rodGeo)
+
     flywheelRootGroup.add(flywheelSubGroup)
     flywheelRootGroup.add(reservoirSubGroup)
     tagSubtree(flywheelRootGroup, { kind: 'subsystem', id: 'flywheel_cooling' })
@@ -901,7 +1051,10 @@ export function EngineBayCanvas({
     const onPointerUp = (event: PointerEvent) => {
       if (Math.hypot(event.clientX - downX, event.clientY - downY) > 5) return
       const picked = pickAt(event)
-      if (picked) onSelectRef.current(picked)
+      if (picked) {
+        dirtyRef.current = true
+        onSelectRef.current(picked)
+      }
     }
     const onPointerMove = (event: PointerEvent) => {
       const picked = pickAt(event)
@@ -909,41 +1062,56 @@ export function EngineBayCanvas({
       if (key !== hoveredKey) {
         hoveredKey = key
         renderer.domElement.style.cursor = picked ? 'pointer' : 'grab'
+        dirtyRef.current = true
         onHoverRef.current(picked)
       }
     }
     const onPointerLeave = () => {
       if (hoveredKey !== null) {
         hoveredKey = null
+        dirtyRef.current = true
         onHoverRef.current(null)
       }
     }
 
-    renderer.domElement.addEventListener('pointerdown', onPointerDown)
-    renderer.domElement.addEventListener('pointerup', onPointerUp)
-    renderer.domElement.addEventListener('pointermove', onPointerMove)
-    renderer.domElement.addEventListener('pointerleave', onPointerLeave)
+    const domEl = renderer.domElement
+    domEl.addEventListener('pointerdown', onPointerDown)
+    domEl.addEventListener('pointerup', onPointerUp)
+    domEl.addEventListener('pointermove', onPointerMove)
+    domEl.addEventListener('pointerleave', onPointerLeave)
+    resources.unsubscribers.push(() => {
+      domEl.removeEventListener('pointerdown', onPointerDown)
+      domEl.removeEventListener('pointerup', onPointerUp)
+      domEl.removeEventListener('pointermove', onPointerMove)
+      domEl.removeEventListener('pointerleave', onPointerLeave)
+    })
 
     const resizeObserver = new ResizeObserver(() => {
+      if (resources.disposed) return
       const w = Math.max(1, host.clientWidth)
       const h = Math.max(1, host.clientHeight)
       camera.aspect = w / h
       camera.updateProjectionMatrix()
       renderer.setSize(w, h)
+      dirtyRef.current = true
     })
     resizeObserver.observe(host)
+    resources.unsubscribers.push(() => resizeObserver.disconnect())
 
     // ------------------------------------------------------------------
-    // Render loop — strictly paused when tab is hidden or inactive
+    // Render loop — throttled to ~15 fps in Live mode & skips redundant renders
     // ------------------------------------------------------------------
-    let rafId: number | null = null
     let pullT = pullApartRef.current
-    let lastTime = performance.now()
+    let lastRenderTime = 0
     let flowPhase = 0
+    let renderedFrames = 0
+    let skippedFrames = 0
     const tmpColor = new THREE.Color()
     const upAxis = new THREE.Vector3(0, 1, 0)
     const tmpTan = new THREE.Vector3()
     const tmpProj = new THREE.Vector3()
+    const prevCamPos = camera.position.clone()
+    const prevCamTarget = controls.target.clone()
 
     const isSelectedSubsystem = (id: SubsystemId) => {
       const sel = selectionRef.current
@@ -959,19 +1127,30 @@ export function EngineBayCanvas({
     }
 
     const tick = (now: number) => {
-      rafId = null
-      if (!shownRef.current || document.hidden) return
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000))
-      lastTime = now
+      resources.rafId = null
+      if (resources.disposed || !shownRef.current || document.hidden) return
 
-      const cur = stateRef.current
-      const mode = pathModeRef.current
-      const guided = isGuidedPath(mode)
-      const steps: readonly PathStep[] = guided ? PATH_STEPS[mode] : []
-      const activeStep = guided ? steps[Math.min(pathStepRef.current, steps.length - 1)] ?? null : null
-      const focusSet = activeStep ? new Set<SubsystemId>(activeStep.focusSubsystems) : null
+      const isLiveMode = lowFootprintRef.current
+      const smoother = liveSmootherRef.current
+      const settled = isLiveMode && isLiveSmootherSettled(smoother)
 
-      // Smooth damped camera goal animation (from camera presets or step-through).
+      // 1. Frame pacing: throttle Live mode to ~15 fps (and ~8 fps gentle idle RPM).
+      if (isLiveMode && lastRenderTime > 0) {
+        const minInterval = settled && smoother.connected
+          ? LIVE_IDLE_FRAME_INTERVAL_MS
+          : LIVE_FRAME_INTERVAL_MS
+        if (!dirtyRef.current && !cameraInteracting && !activeGoalRef.current && (now - lastRenderTime) < minInterval - 1) {
+          skippedFrames += 1
+          resources.rafId = requestAnimationFrame(tick)
+          return
+        }
+      }
+
+      const dt = lastRenderTime > 0
+        ? Math.min(0.15, Math.max(0.001, (now - lastRenderTime) / 1000))
+        : 0.016
+
+      // Smooth damped camera goal animation.
       const goal = activeGoalRef.current
       if (goal) {
         const k = Math.min(1, dt * 6.5)
@@ -980,10 +1159,48 @@ export function EngineBayCanvas({
         if (camera.position.distanceTo(goal.pos) < 0.04 && controls.target.distanceTo(goal.target) < 0.04) {
           activeGoalRef.current = null
         }
+        dirtyRef.current = true
       }
+
+      controls.update()
+      const cameraMoved =
+        camera.position.distanceToSquared(prevCamPos) > 1e-8 ||
+        controls.target.distanceToSquared(prevCamTarget) > 1e-8
+
+      const pullMoving = Math.abs(pullApartRef.current - pullT) > 1e-3
+
+      // Step fixed-size Live smoother if in Live mode.
+      const smootherChanged = isLiveMode ? stepLiveSmoother(smoother, dt) : false
+
+      // Skip redundant renderer.render() when nothing changed and camera isn't moving:
+      // - In Live mode when disconnected and settled to rest
+      // - In Replay/Inspect when paused and camera/transitions are stationary
+      const liveIdleSpin = isLiveMode && smoother.connected
+      const activeMotion = isLiveMode
+        ? (smootherChanged || liveIdleSpin)
+        : !animationPausedRef.current
+
+      if (renderedFrames > 0 && !dirtyRef.current && !cameraMoved && !pullMoving && !activeMotion) {
+        skippedFrames += 1
+        resources.rafId = requestAnimationFrame(tick)
+        return
+      }
+
+      lastRenderTime = now
+      dirtyRef.current = false
+      prevCamPos.copy(camera.position)
+      prevCamTarget.copy(controls.target)
+
+      const cur = stateRef.current
+      const mode = pathModeRef.current
+      const guided = isGuidedPath(mode)
+      const steps: readonly PathStep[] = guided ? PATH_STEPS[mode] : []
+      const activeStep = guided ? steps[Math.min(pathStepRef.current, steps.length - 1)] ?? null : null
+      const focusSet = activeStep ? new Set<SubsystemId>(activeStep.focusSubsystems) : null
 
       // Continuous Pull-apart interpolation.
       pullT += (pullApartRef.current - pullT) * Math.min(1, dt * 8)
+      if (Math.abs(pullApartRef.current - pullT) < 1e-3) pullT = pullApartRef.current
       fuelTankGroup.position.x = -8.6 - pullT * 3.0
       fuelLinesGroup.position.set(-pullT * 1.25, pullT * 0.85, 0)
       hotrodGroup.position.set(0, pullT * 1.05, pullT * 2.15)
@@ -1037,21 +1254,32 @@ export function EngineBayCanvas({
       }
 
       const speed = speedScaleRef.current
-
-      // Fuel tank gauge highlight.
-      tankGaugeMat.emissiveIntensity = isSelectedSubsystem('fuel_tank') || focusSet?.has('fuel_tank') ? 1.35 : 0.6
-
-      // Directional flow dashes along fuel lines.
       const lerpFactor = Math.min(1, dt * 8.5)
-      const intensity = cur.fuelLines.intensity
-      flowPhase = (flowPhase + dt * cur.fuelLines.flowSpeed * speed * 0.62) % 1
+
+      // 1. Fuel tank residency gauge bar & highlight.
+      const residency = isLiveMode ? smoother.cacheResidency : cur.fuelTank.fillLevel
+      const targetGaugeX = Math.max(0.1, Math.min(1, residency))
+      gaugeBar.scale.x += (targetGaugeX - gaugeBar.scale.x) * lerpFactor
+      gaugeBar.position.x = -(2.15 * (1 - gaugeBar.scale.x)) / 2
+      tankGaugeMat.emissiveIntensity = isSelectedSubsystem('fuel_tank') || focusSet?.has('fuel_tank')
+        ? 1.35
+        : 0.4 + targetGaugeX * 0.5
+
+      // 2. Directional flow dashes along fuel lines (SSD MiB/s + demand misses).
+      const intensity = isLiveMode ? smoother.fuelIntensity : cur.fuelLines.intensity
+      const flowSpeed = isLiveMode ? smoother.fuelFlowSpeed : cur.fuelLines.flowSpeed
+      if (!animationPausedRef.current) {
+        flowPhase = (flowPhase + dt * flowSpeed * speed * 0.62) % 1
+      }
       thermalRingColor(intensity, tmpColor)
       dashMat.color.lerp(tmpColor, lerpFactor)
       dashMat.emissive.lerp(tmpColor, lerpFactor)
-      const targetDashEmissive = focusSet && !focusSet.has('fuel_lines') ? 0.15 : 0.85 + intensity * 1.15
+      const targetDashEmissive = focusSet && !focusSet.has('fuel_lines')
+        ? 0.15
+        : 0.55 + intensity * 1.45
       dashMat.emissiveIntensity += (targetDashEmissive - dashMat.emissiveIntensity) * lerpFactor
       fuelPipeMat.emissive.lerp(tmpColor, lerpFactor)
-      const targetPipeEmissive = 0.08 + intensity * 0.30 + (isSelectedSubsystem('fuel_lines') ? 0.45 : 0)
+      const targetPipeEmissive = 0.06 + intensity * 0.34 + (isSelectedSubsystem('fuel_lines') ? 0.45 : 0)
       fuelPipeMat.emissiveIntensity += (targetPipeEmissive - fuelPipeMat.emissiveIntensity) * lerpFactor
       for (const d of dashes) {
         const u = (flowPhase + d.offset) % 1
@@ -1060,7 +1288,7 @@ export function EngineBayCanvas({
         d.mesh.quaternion.setFromUnitVectors(upAxis, tmpTan)
       }
 
-      // Engine block & 40 finned cylinders (ghosting, Context layer focus, Inside scrubber).
+      // 3. Engine block & 40 finned cylinders (per-layer live pulse + smooth decay).
       const blockGhosted = focusSet !== null && !focusSet.has('engine_block')
       blockGunmetalMat.emissive.setHex(isSelectedSubsystem('engine_block') ? 0x1d4ed8 : 0x000000)
       blockGunmetalMat.emissiveIntensity = isSelectedSubsystem('engine_block') ? 0.35 : 0
@@ -1072,9 +1300,11 @@ export function EngineBayCanvas({
         const entry = cylinderEntries[i]!
         const cyl = cur.cylinders[i]
         if (!cyl) continue
+        const heat = isLiveMode ? (smoother.layerHeat[i] ?? cyl.heat) : cyl.heat
+        const pulse = isLiveMode ? (smoother.layerPulse[i] ?? 0) : (cyl.pulse ?? 0)
         const isScrub = activeScrub === entry.layer
         const targetZ = entry.bankSign * (0.84 + pullT * 0.65)
-        const targetY = 0.16 + (isScrub ? 0.22 : 0)
+        const targetY = 0.16 + (isScrub ? 0.22 : pulse * 0.09)
         entry.group.position.z += (targetZ - entry.group.position.z) * lerpFactor
         entry.group.position.y += (targetY - entry.group.position.y) * lerpFactor
         entry.group.scale.x += (cyl.diameterScale - entry.group.scale.x) * lerpFactor
@@ -1097,45 +1327,66 @@ export function EngineBayCanvas({
           m.opacity = cylOp
         }
 
-        thermalRingColor(cyl.heat, tmpColor)
+        thermalRingColor(heat, tmpColor)
         if (isScrub) tmpColor.setHex(entry.layer === 2 ? 0xa855f7 : entry.layer % 4 === 3 ? 0xf59e0b : 0x38bdf8)
         entry.ringMat.color.lerp(tmpColor, lerpFactor)
         entry.ringMat.emissive.lerp(tmpColor, lerpFactor)
         const isSel = selLayer === entry.layer || isScrub
         const isHov = hoveredKey === `L${entry.layer}`
-        const targetRingEmissive = layerGhosted ? 0.05 : isSel ? 1.65 : isHov ? 0.95 : 0.30 + cyl.heat * 0.95
+        const targetRingEmissive = layerGhosted
+          ? 0.05
+          : isSel
+            ? 1.65
+            : isHov
+              ? 0.95
+              : 0.24 + heat * 0.92 + pulse * 0.95
         entry.ringMat.emissiveIntensity += (targetRingEmissive - entry.ringMat.emissiveIntensity) * lerpFactor
         entry.sleeveMat.emissive.lerp(tmpColor, lerpFactor)
-        const targetSleeveEmissive = layerGhosted ? 0 : isSel ? 0.38 : isHov ? 0.18 : (cyl.heat > 0.65 ? (cyl.heat - 0.65) * 0.45 : 0)
+        const targetSleeveEmissive = layerGhosted
+          ? 0
+          : isSel
+            ? 0.38
+            : isHov
+              ? 0.18
+              : (heat > 0.65 ? (heat - 0.65) * 0.45 : 0) + pulse * 0.26
         entry.sleeveMat.emissiveIntensity += (targetSleeveEmissive - entry.sleeveMat.emissiveIntensity) * lerpFactor
         entry.capMat.emissive.setHex(isSel ? 0x38bdf8 : 0x000000)
         entry.capMat.emissiveIntensity = layerGhosted ? 0 : isSel ? 0.65 : 0
       }
 
-      // HotRod turbo wheel & thin wastegate bypass ring.
-      const glow = cur.hotrod.glow
-      const spinning = cur.hotrod.active && glow > 0.05
-      impellerGroup.rotation.z -= dt * speed * (spinning ? 2.2 + glow * 8.0 : 0.12)
+      // 4. HotRod turbo wheel & wastegate bypass ring (stand-ins/tok & spool intensity).
+      const glow = isLiveMode ? smoother.turboSpool : cur.hotrod.glow
+      const spinning = (isLiveMode ? glow > 0.02 : cur.hotrod.active && glow > 0.05)
+      if (!animationPausedRef.current) {
+        impellerGroup.rotation.z -= dt * speed * (spinning ? 2.0 + glow * 9.0 : 0.1)
+      }
       wastegateMat.emissive.setHex(glow > 0.68 ? 0xe11d48 : 0xf59e0b)
       const targetWastegate = focusSet && !focusSet.has('hotrod_turbo')
-        ? 0.0 : spinning ? 0.45 + glow * 1.45 : 0.0
+        ? 0.0 : spinning ? 0.4 + glow * 1.5 : 0.0
       wastegateMat.emissiveIntensity += (targetWastegate - wastegateMat.emissiveIntensity) * lerpFactor
       voluteMat.emissive.setHex(isSelectedSubsystem('hotrod_turbo') ? 0xd97706 : 0x000000)
       voluteMat.emissiveIntensity = isSelectedSubsystem('hotrod_turbo') ? 0.28 : 0
 
-      // Flywheel spin & smoked-glass cooling reservoir fluid level.
-      wheelSpin.rotation.x += dt * speed * (1.0 + cur.fuelLines.flowSpeed * 0.42)
-      const fill = cur.flywheel.fillRatio
+      // 5. Flywheel RPM (decode tok/s) & cooling reservoir (KV/memory utilization).
+      const rpm = isLiveMode
+        ? smoother.flywheelRpm
+        : (cur.flywheel.rpmScale ?? (1.0 + cur.fuelLines.flowSpeed * 0.42))
+      if (!animationPausedRef.current) {
+        wheelSpin.rotation.x += dt * speed * rpm
+      }
+      const fill = isLiveMode ? smoother.coolingFill : cur.flywheel.fillRatio
       fluidMesh.scale.y += (fill - fluidMesh.scale.y) * lerpFactor
       fluidMesh.position.y = -1.22 + (2.7 * fluidMesh.scale.y) / 2
-      if (fill >= 0.9) fluidMat.color.setHex(0xdc2626)
-      else if (fill >= 0.78) fluidMat.color.setHex(0xd97706)
+      if (fill >= 0.9 || cur.flywheel.pressure === 'critical') fluidMat.color.setHex(0xdc2626)
+      else if (fill >= 0.78 || cur.flywheel.pressure === 'warning') fluidMat.color.setHex(0xd97706)
       else fluidMat.color.setHex(0x0ea5e9)
       fluidMat.emissive.copy(fluidMat.color)
-      fluidMat.emissiveIntensity = focusSet && !focusSet.has('flywheel_cooling') ? 0.08 : (isSelectedSubsystem('flywheel_cooling') ? 0.85 : 0.38)
+      fluidMat.emissiveIntensity = focusSet && !focusSet.has('flywheel_cooling')
+        ? 0.08
+        : (isSelectedSubsystem('flywheel_cooling') ? 0.85 : 0.38)
 
-      controls.update()
       renderer.render(scene, camera)
+      renderedFrames += 1
 
       // Project numbered 3D path badges directly to overlay DOM nodes (zero React churn).
       if (guided) {
@@ -1160,63 +1411,68 @@ export function EngineBayCanvas({
         }
       }
 
-      rafId = requestAnimationFrame(tick)
+      resources.rafId = requestAnimationFrame(tick)
     }
 
     const startLoop = () => {
-      if (rafId !== null || !shownRef.current || document.hidden) return
-      lastTime = performance.now()
-      rafId = requestAnimationFrame(tick)
+      if (resources.disposed || resources.rafId !== null || !shownRef.current || document.hidden) return
+      dirtyRef.current = true
+      resources.rafId = requestAnimationFrame(tick)
     }
     const stopLoop = () => {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId)
-        rafId = null
+      if (resources.rafId !== null) {
+        cancelAnimationFrame(resources.rafId)
+        resources.rafId = null
       }
     }
     resumeLoopRef.current = startLoop
     pauseLoopRef.current = stopLoop
 
-    const onVisibility = () => {
-      if (document.hidden) stopLoop()
-      else startLoop()
-    }
-    document.addEventListener('visibilitychange', onVisibility)
+    // Periodic lightweight diagnostics readout (1 Hz, only emits when collapsible diag panel is open).
+    const diagTimer = setInterval(() => {
+      if (resources.disposed || !diagEnabledRef.current || !onDiagnosticsRef.current) return
+      onDiagnosticsRef.current({
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        drawCalls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        pixelRatio,
+        targetFps: lowFootprint ? LIVE_TARGET_FPS : 60,
+        renderedFrames,
+        skippedFrames,
+        activeContexts: engineContextGuard.activeCount,
+        lowFootprint,
+      })
+    }, 1000)
+    resources.timers.push(diagTimer)
+
     startLoop()
 
     return () => {
       resumeLoopRef.current = null
       pauseLoopRef.current = null
       rebuildCylindersRef.current = null
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      document.removeEventListener('visibilitychange', onVisibility)
-      themeObserver.disconnect()
-      mq?.removeEventListener?.('change', applyTheme)
-      resizeObserver.disconnect()
-      renderer.domElement.removeEventListener('pointerdown', onPointerDown)
-      renderer.domElement.removeEventListener('pointerup', onPointerUp)
-      renderer.domElement.removeEventListener('pointermove', onPointerMove)
-      renderer.domElement.removeEventListener('pointerleave', onPointerLeave)
-      controls.dispose()
-      envTarget.dispose()
-      floorTex.dispose()
-      shadowTex.dispose()
-      for (const entry of cylinderEntries) {
-        entry.sleeveMat.dispose()
-        entry.ringMat.dispose()
-        entry.capMat.dispose()
+      const report = engineContextGuard.release(resources)
+      cylinderEntries = []
+      if (!report.alreadyDisposed) {
+        console.info(
+          '[EngineBay] teardownEngineScene',
+          {
+            before: report.memoryBeforeDispose,
+            afterSceneDispose: report.memoryAfterSceneDispose,
+            disposedGeometries: report.disposedGeometries,
+            disposedMaterials: report.disposedMaterials,
+            disposedTextures: report.disposedTextures,
+            disposedRenderTargets: report.disposedRenderTargets,
+            contextLossForced: report.contextLossForced,
+            canvasShrunkAndRemoved: report.canvasShrunkAndRemoved,
+            activeContexts: report.activeContextsRemaining,
+          },
+        )
+        onTeardownRef.current?.(report)
       }
-      scene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments) {
-          obj.geometry.dispose()
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
-          mats.forEach((m) => m.dispose())
-        }
-      })
-      renderer.dispose()
-      renderer.domElement.remove()
     }
-  }, [])
+  }, [lowFootprint])
 
   const guidedSteps = isGuidedPath(pathMode) ? PATH_STEPS[pathMode] : []
 

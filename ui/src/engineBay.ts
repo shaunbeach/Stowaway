@@ -7,7 +7,7 @@ import type { SavedLayoutSummary } from './layouts.ts'
 import type { MacReadings } from './mac.ts'
 import type { Feed } from './telemetry.ts'
 
-export type EngineBayMode = 'inspect' | 'telemetry'
+export type EngineBayMode = 'live' | 'inspect' | 'telemetry'
 export type LayoutComparison = 'active' | 'uniform'
 export type PathMode = 'explore' | 'context' | 'experts' | 'hotrod' | 'inside'
 export type GuidedPathId = 'context' | 'experts' | 'hotrod'
@@ -58,6 +58,8 @@ export interface CylinderTelemetry {
   effectiveExperts: number | null
   kldContribution: number
   heat: number
+  /** Optional real-time burst pulse intensity [0, 1] used in Live mode. */
+  pulse?: number
   status: 'tight' | 'balanced' | 'spare'
 }
 
@@ -84,6 +86,7 @@ export interface EngineBayState {
     label: string
     totalReadMiB: number | null
     fillLevel: number
+    cacheResidency?: number | null
   }
   fuelLines: {
     flowSpeed: number
@@ -95,6 +98,7 @@ export interface EngineBayState {
     active: boolean
     budget: number | null
     standinRate: number | null
+    standinsPerTok?: number | null
     glow: number
   }
   flywheel: {
@@ -105,6 +109,7 @@ export interface EngineBayState {
     promptCacheRamMiB: number | null
     kvUsedMiB: number | null
     pressure: string
+    rpmScale?: number
   }
 }
 

@@ -112,7 +112,7 @@ export function App() {
         )}
         {engineLoaded && (
           <div className="page" hidden={page !== 'engine'}>
-            <EngineBayPage shown={page === 'engine'} news={replies} feed={feed} mac={mac} />
+            <EngineBayPage shown={page === 'engine'} news={replies} feed={feed} connection={connection} mac={mac} />
           </div>
         )}
         </ErrorBoundary>

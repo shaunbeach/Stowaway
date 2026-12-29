@@ -205,8 +205,11 @@ function SubsystemReadout({ id, state }: { id: 'fuel_tank' | 'fuel_lines' | 'eng
       <dl className="manual-stats">
         <div><dt>Model</dt><dd>{state.modelName}</dd></div>
         <div><dt>Layers</dt><dd>{state.cylinders.length}</dd></div>
+        {state.fuelTank.cacheResidency !== null && state.fuelTank.cacheResidency !== undefined && (
+          <div><dt>Cache residency</dt><dd>{percent(state.fuelTank.cacheResidency)}</dd></div>
+        )}
         {state.fuelTank.totalReadMiB !== null && (
-          <div><dt>Recent read</dt><dd>{fixed(state.fuelTank.totalReadMiB, 1)} MiB</dd></div>
+          <div><dt>Session SSD read</dt><dd>{fixed(state.fuelTank.totalReadMiB, 1)} MiB</dd></div>
         )}
       </dl>
     )
@@ -238,6 +241,9 @@ function SubsystemReadout({ id, state }: { id: 'fuel_tank' | 'fuel_lines' | 'eng
         <div><dt>Status</dt><dd>{state.hotrod.active ? 'Active' : 'Off (Exact)'}</dd></div>
         <div><dt>Budget</dt><dd>{state.hotrod.budget === null ? (state.hotrod.active ? 'Unbounded' : 'Off') : String(state.hotrod.budget)}</dd></div>
         <div><dt>Stand-in rate</dt><dd>{state.hotrod.standinRate === null ? '–' : percent(state.hotrod.standinRate)}</dd></div>
+        {state.hotrod.standinsPerTok !== null && state.hotrod.standinsPerTok !== undefined && (
+          <div><dt>Stand-ins / tok</dt><dd>{fixed(state.hotrod.standinsPerTok, 1)}</dd></div>
+        )}
       </dl>
     )
   }

@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Keeps the readings coming while the window is behind others.
     private var activity: (any NSObjectProtocol)?
     private var window: NSWindow?
+    private var visibility = WindowVisibilityTracker()
+    private var windowObservers: [any NSObjectProtocol] = []
 
     init(resources: AppResources) {
         UserDefaults.standard.register(defaults: [Self.recordKey: true])
@@ -55,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.setFrameAutosaveName("Stowaway")
         window.makeKeyAndOrderFront(nil)
         self.window = window
+        observeVisibility(of: window)
         load()
         NSApp.activate()
         activity = ProcessInfo.processInfo.beginActivity(
@@ -66,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         watch.stop()
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
         web.configuration.userContentController.removeScriptMessageHandler(forName: Self.themeKey)
         if let activity {
             ProcessInfo.processInfo.endActivity(activity)
@@ -101,6 +108,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func load() {
         guard let home = PageSchemeHandler.home else { return }
         web.load(URLRequest(url: home))
+    }
+
+    private func observeVisibility(of window: NSWindow) {
+        let center = NotificationCenter.default
+        let specs: [(Notification.Name, AnyObject, Bool, Bool)] = [
+            (NSWindow.didChangeOcclusionStateNotification, window, false, false),
+            (NSWindow.willMiniaturizeNotification, window, true, true),
+            (NSWindow.didMiniaturizeNotification, window, true, true),
+            (NSWindow.didDeminiaturizeNotification, window, false, false),
+            (NSApplication.didHideNotification, NSApp, false, true),
+            (NSApplication.didUnhideNotification, NSApp, false, false),
+        ]
+        for (name, object, forceMiniaturized, forceEmitWhenHidden) in specs {
+            let token = center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.forwardVisibility(
+                        forceMiniaturized: forceMiniaturized,
+                        forceEmitWhenHidden: forceEmitWhenHidden
+                    )
+                }
+            }
+            windowObservers.append(token)
+        }
+        // Seed initial visible state so the first hide/minimize emits an immediate transition.
+        _ = visibility.transition(
+            occluded: !window.occlusionState.contains(.visible),
+            miniaturized: window.isMiniaturized,
+            appHidden: NSApp.isHidden
+        )
+    }
+
+    private func forwardVisibility(forceMiniaturized: Bool = false, forceEmitWhenHidden: Bool = false) {
+        guard let window else { return }
+        guard let script = visibility.transition(
+            occluded: !window.occlusionState.contains(.visible),
+            miniaturized: forceMiniaturized || window.isMiniaturized,
+            appHidden: NSApp.isHidden,
+            forceEmitWhenHidden: forceEmitWhenHidden
+        ) else { return }
+        web.evaluateJavaScript(script)
     }
 }
 
