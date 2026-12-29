@@ -423,6 +423,86 @@ prior 96-slot HotRod `0.03` default on both WikiText (`0.0539` vs `0.0545`) and 
      (`+0.0035`, `+0.0017`, `+0.0012`)—while `2hit` was a statistical wash on KLD
      (`|z| ≤ 0.64`) at the cost of `+1,403 MiB` extra SSD reads.
 
+## Phase 4: 2-bit Lloyd-Max Tier-2 victim cache — iso-RAM negative result (2026-12-28)
+
+**Verdict: Rejected / Not Merged (No-Go for iso-RAM 2-bit).** Tested on unmerged
+branch `exp/phase4-lloyd-max-study` (`aed73fe7`; raw logs and full breakdown archived
+in `~/Documents/stowaway-bench/qwen4-phase4-lloyd-max-2026-12-28/summary.md`).
+
+- **Prototype & exact iso-RAM density:** On Tier-1 eviction (and prefill overflow
+  seeding), experts were quantized on the fly to 4-level fixed Gaussian Lloyd-Max
+  centroids (`±0.4528, ±1.5104`) with a closed-form least-squares FP16 per-group
+  scale `α = <w, c[idx]> / <c[idx], c[idx]>` (`g32` = 10 B / 32 weights, `2.50 bpw`).
+  On real Layers 0, 10, and 39 weights, closed-form `α` cut NMSE by `2.9%–3.8%`
+  over RMS scaling (`0.1192 → 0.1147` on L10 gate, `0.1130 → 0.1098` on L39 down)
+  at zero extra bytes, while 3-iteration empirical centroid refinement moved NMSE
+  `< 0.05%` and min/max 4-level (2 FP16s) was `35%–75%` worse. Model-wide, Tier-2
+  `g32` is `37.500 MiB/slot` vs `UD-Q4_K_M` Tier-1's `75.125 MiB/slot` (`5.008 bpw`
+  avg) — a **`2.0033×`** density ratio, making every `1 T1 → 2 T2` split strictly
+  iso-RAM (`−0.16%` conservative). Tier-2 hits executed via a zero-shader NEON C
+  2-bit SwiGLU GEMV folded into the routed residual with zeroed GPU weights
+  (verified `< 1e-4` against FP32 reference; zero NaNs).
+- **Gate 1 — WikiText Chunk 1 sanity check (48-slot iso-RAM, HotRod `0.02`, 2,047
+  positions):** `all` (unconditional Tier-2 on ranks 0–7) cut SSD misses `−17.3%`
+  but blew up KLD by **`+0.0230`** (`z = +7.17`, top-1 `−2.54 pp`) and was dropped
+  before Gate 2, leaving `tail` (Tier-2 only when HotRod `0.02` would otherwise
+  substitute a stand-in):
+
+| Arm (48-slot iso-RAM, `g32`) | Mean KLD ± SE | ΔKLD (`z`) | p99 | Top-1 % | Stand-ins (`/tok`) | SSD misses (`/tok`, Δ) |
+|---|---:|---|---:|---:|---:|---:|
+| `48 T1 + 0 T2` (`off`) | `0.05861 ± 0.00285` | base | 0.5256 | 90.08% | 51,680 (`25.25`) | 36,577 (`17.87`) |
+| `32 T1 + 32 T2` (`tail`) | **`0.05362 ± 0.00283`** | `−0.00499` (`z=−2.54`) | **0.4821** | **90.18%** | **34,335** (`−33.6%`) | 63,132 (`30.84`, **`+72.6%`**) |
+| `32 T1 + 32 T2` (`all`) | `0.08162 ± 0.00423` | **`+0.02300`** (`z=+7.17`) | 0.7923 | 87.54% | 39,990 (`−22.6%`) | **30,243** (`14.77`, `−17.3%`) |
+
+- **Gate 2 — Full 4-chunk WikiText & Code KLD vs `Q8_0` (8,188 positions each,
+  HotRod `0.02`, `g32`):** Across 80-slot vision (`~5.87 GiB`), 48-slot (`~3.52 GiB`),
+  and 32-slot (`~2.35 GiB`) iso-RAM splits, `tail` consistently lowered KLD and cut
+  stand-ins by `23%–50%`, while inflating SSD misses by **`+34.5%` to `+122.4%`**:
+
+| Regime | Dataset | Arm | Mean KLD ± SE | Added KLD (`Δ%`) | p99 / Top-1 % | Stand-ins (`/tok`) | SSD misses (`/tok`, Δ) |
+|---|---|---|---:|---|---|---:|---:|
+| 80-slot | Wiki | `80+0` (`off`) | `0.05490 ± 0.00158` | `0.01818` | 0.5878 / 90.85% | 159,834 (`19.5`) | **47,349** (`5.8`) |
+| 80-slot | Wiki | `64+32` (`tail`) | **`0.05092 ± 0.00145`** | `0.01420` (`−21.9%`, `z=−3.67`) | **0.5251** / **91.22%** | **113,395** (`13.9`, `−29%`) | 105,288 (`12.9`, **`+122.4%`**) |
+| 80-slot | Code | `80+0` (`off`) | `0.01081 ± 0.00058` | `0.00388` | 0.1881 / 98.17% | 257,641 (`31.5`) | **49,634** (`6.1`) |
+| 80-slot | Code | `64+32` (`tail`) | **`0.01011 ± 0.00053`** | `0.00319` (`−17.9%`, `z=−1.52`) | **0.1742** / **98.23%** | **198,449** (`24.2`, `−23%`) | 87,753 (`10.7`, **`+76.8%`**) |
+| 48-slot | Wiki | `48+0` (`off`) | `0.06325 ± 0.00176` | `0.02653` | **0.6431** / **90.47%** | 245,655 (`30.0`) | **176,800** (`21.6`) |
+| 48-slot | Wiki | `32+32` (`tail`) | **`0.05954 ± 0.00184`** | `0.02282` (`−14.0%`, `z=−2.32`) | 0.6608 / 90.38% | **156,304** (`19.1`, `−36%`) | 295,410 (`36.1`, **`+67.1%`**) |
+| 48-slot | Code | `48+0` (`off`) | `0.01259 ± 0.00069` | `0.00567` | 0.2387 / 97.77% | 367,705 (`44.9`) | **166,222** (`20.3`) |
+| 48-slot | Code | `32+32` (`tail`) | **`0.01157 ± 0.00072`** | `0.00465` (`−18.0%`, `z=−1.47`) | **0.2069** / **98.12%** | **235,095** (`28.7`, `−36%`) | 322,722 (`39.4`, **`+94.2%`**) |
+| 32-slot | Wiki | `32+0` (`off`) | `0.06820 ± 0.00189` | `0.03148` | 0.7172 / 90.22% | 282,744 (`34.5`) | **296,429** (`36.2`) |
+| 32-slot | Wiki | `24+16` (`tail`) | `0.06321 ± 0.00181` | `0.02649` (`−15.9%`, `z=−3.62`) | 0.7117 / **90.45%** | 211,544 (`25.8`, `−25%`) | 398,840 (`48.7`, **`+34.5%`**) |
+| 32-slot | Wiki | `16+32` (`tail`) | **`0.05786 ± 0.00170`** | `0.02114` (`−32.8%`, `z=−7.33`) | **0.6384** / 90.24% | **153,595** (`18.8`, `−46%`) | 557,304 (`68.1`, **`+88.0%`**) |
+| 32-slot | Code | `32+0` (`off`) | `0.01309 ± 0.00070` | `0.00617` | 0.2318 / 97.90% | 386,766 (`47.2`) | **323,602** (`39.5`) |
+| 32-slot | Code | `24+16` (`tail`) | `0.01157 ± 0.00060` | `0.00465` (`−24.7%`, `z=−4.10`) | 0.2094 / 98.08% | 287,303 (`35.1`, `−26%`) | 469,768 (`57.4`, **`+45.2%`**) |
+| 32-slot | Code | `16+32` (`tail`) | **`0.01076 ± 0.00055`** | `0.00383` (`−37.9%`, `z=−4.00`) | **0.1851** / **98.13%** | **193,558** (`23.6`, `−50%`) | 707,504 (`86.4`, **`+118.6%`**) |
+
+- **Pure iso-SSD decomposition (`32+32 tail` vs `32+0 off`, `+1.2 GiB` extra RAM,
+  identical SSD I/O):**
+
+| Dataset | `32 T1 + 0 T2` (`off`) | `32 T1 + 32 T2` (`tail`) | Added KLD Δ (`z`) | Stand-ins Δ | SSD misses Δ |
+|---|---:|---:|---|---:|---:|
+| WikiText | `0.06820` (`296,429` SSD) | **`0.05954`** (`295,410` SSD) | **`−27.5%`** (`z=−5.34`) | **−44.7%** | −0.3% |
+| Code | `0.01309` (`323,602` SSD) | **`0.01157`** (`322,722` SSD) | **`−24.7%`** (`z=−2.32`) | **−39.2%** | −0.3% |
+
+- **Key takeaways (do not re-litigate iso-RAM 2-bit Tier-2):**
+  1. **Tail compression works; primary ranks cannot use 2-bit:** At fixed Tier-1
+     (iso-SSD `32+32` vs `32+0`), true 2-bit experts clearly beat HotRod stand-ins
+     (`−27.5%` added WikiText KLD, `−24.7%` Code), but 2-bit (`~11.5%` weight NMSE)
+     cannot serve primary ranks 0–3 (`all` blew up KLD by `+0.0230`).
+  2. **Iso-RAM `tail` inflates SSD I/O (`+34.5%` to `+122.4%`):** Locking Tier-2 to
+     `tail` prevents it from ever eliminating a primary SSD miss; shrinking Tier-1
+     to fund it pushes more rank 0–3 misses to disk and triggers HotRod's sunk-cost
+     rule (`m >= 1 → 0.5× budget`) on more layers (`+5` to `+7` extra expert
+     reads/tok at 80 slots ≈ `10–14 ms/tok` on a 2.2 GB/s SSD—worse than keeping
+     80 Tier-1 slots and lowering HotRod budget from `0.02 → 0.01`).
+  3. **Extra RAM beats Tier-2 on SSD-bound hosts:** Even with `+1.2 GiB` above 32
+     slots, spending it on `+16` Tier-1 slots (`48+0`) cuts SSD misses `~40%–49%`
+     (`296k → 177k` WikiText, `324k → 166k` Code), beating 2-bit Tier-2 on decode
+     speed whenever the host is SSD-bound.
+  4. **When to revisit:** Only if funded from spare RAM on 32–64 GB+ hosts where
+     Tier-1 has already hit diminishing returns, or with a higher-precision (~3-bit)
+     tier able to absorb rank 2–3 misses and actually reduce SSD I/O.
+
 ## Tried and dropped
 
 The `archive/` tags named here were not published.
@@ -448,6 +528,7 @@ The `archive/` tags named here were not published.
 | Never replacing the top two picks; weighting a stand-in by its own score | 0.0135-0.0143 code at 0.05, against 0.0137 and 0.0140 for the normal rule | within run-to-run variation |
 | Leaving a missing expert out | 0.0181 code at 0.05 | clearly worse than a stand-in |
 | **Decode** | | |
+| 2-bit Lloyd-Max Tier-2 victim cache (`TINYTITAN_TIER2_POLICY=tail\|all`, unmerged branch `exp/phase4-lloyd-max-study` @ `aed73fe7`) (12-28) | `all`: +0.0230 WikiText KLD (`z=+7.17`). Iso-RAM `tail` (80 / 48 / 32 slots): −14% to −38% added KLD, but +35% to +122% SSD misses | 2-bit cannot serve ranks 0–3, so `tail` cannot save SSD reads and shrinking Tier-1 explodes primary SSD misses ([above](#phase-4-2-bit-lloyd-max-tier-2-victim-cache--iso-ram-negative-result-2026-12-28)) |
 | Shared-scratch decode admission bypass (`TINYTITAN_ADMISSION_BYPASS=lfu\|2hit`, unmerged branch `feat/admission-bypass` @ `7c6cf56e`) (12-28) | Exact mode: −0.34 to −0.89 pp hit %, +525 to +1,407 MiB SSD reads. 80-slot vision HR `0.02`: `lfu` KLD +7.8% WikiText / +10.0% code; `2hit` KLD wash (`\|z\| ≤ 0.64`), +1,403 MiB SSD reads | HotRod `0.02` already absorbs ~94% of rank 4–7 tail misses; surviving misses have short-term burst reuse, and `lfu` sticks on topic/chunk shifts ([above](#decode-admission-bypass--negative-result)) |
 | Prompt-lookup drafts | not better | too little of a reply repeats earlier text |
 | More slots in early layers (`TINYTITAN_SLOT_LAYOUT`) | hit rate 0.7280 against 0.7283 on code | no gain |
@@ -499,8 +580,11 @@ Two larger follow-ups were scoped during the 2026-12-25 HotRod study and deferre
   rollback could remove 60–80% of added code KLD by replaying ~6–15% of tokens.
 - **Eviction-time 2-bit Tier-2 in-RAM victim cache (Phase 4):** instead of
   dropping evicted 5-bit experts back to SSD, quantize evicted victims in RAM
-  with a fast ~2-bit Lloyd-Max / IQ2-class scheme (~0.81 MB/expert, ~2.5×
-  denser than Tier 1) so misses on ranks 1–7 compute a low-precision copy of
+  with a fast ~2-bit Lloyd-Max / IQ2-class scheme (`0.94 MiB/expert` at `g32`,
+  `2.00×` denser than Tier 1) so tail misses compute a low-precision copy of
   the *right* expert at RAM speed rather than substituting a *wrong* 5-bit
-  expert. Deferred for future 32 GB+ hosts and 95B–125B+ MoE models where RAM
-  headroom makes a second tier practical without shrinking Tier 1.
+  expert. Evaluated 2026-12-28 ([above](#phase-4-2-bit-lloyd-max-tier-2-victim-cache--iso-ram-negative-result-2026-12-28)):
+  **No-Go for iso-RAM 2-bit** (shrinking Tier-1 inflates primary SSD misses
+  `+35%–122%`, while `all` blows up KLD `+0.0230`), but confirmed `−25%–28%`
+  added KLD at fixed Tier-1 / iso-SSD — remaining viable only when funded from
+  spare RAM on 32–64 GB+ hosts or paired with a ~3-bit tier.
