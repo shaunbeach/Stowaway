@@ -112,7 +112,7 @@ It is affine 4-bit in groups of 64, with 8-bit embedding, output head, router an
 shared-expert gate.
 
 **The MLX build's rounding was checked** (2026-08-28), because its author was
-unknown. `benchmark/quality/tinytitan_quant_fidelity.py` fetches the same tensors from
+unknown. `benchmark/quality/stowaway_quant_fidelity.py` fetches the same tensors from
 both repositories. On the five 4-bit tensors checked, the error was 1.02x the lowest
 that 4-bit rounding allows. That covers the weights, not the model's behaviour.
 

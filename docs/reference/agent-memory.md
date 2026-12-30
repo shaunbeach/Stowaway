@@ -15,7 +15,7 @@ irrelevant to any one question. It belongs in a store the model can query.
 ## Architecture
 
 ```
-TinyTitanServer ── MemoryBackend (decorator) ── inner backend (inference)
+StowawayServer ── MemoryBackend (decorator) ── inner backend (inference)
                      │
                      ├─ installs the instruction fragment + memory tools
                      ├─ executes memory_* calls the model makes
@@ -52,7 +52,7 @@ than stranding its result.
 <namespace> / <user> / <workspace>
 ```
 
-- **namespace** separates deployments sharing one machine (`tinytitan` by default).
+- **namespace** separates deployments sharing one machine (`stowaway` by default).
 - **user** separates people sharing one server (the OS user by default).
 - **workspace** is the repository. The start scripts pass the directory they
   were launched from, and the identifier is the directory name plus a digest
@@ -61,9 +61,9 @@ than stranding its result.
 Every backend key carries the scope as a hash tag:
 
 ```
-tinytitan:mem:{tinytitan/ada/tinytitan-4f2a91c3}:r:decisions/sync    the record, JSON
-tinytitan:mem:{tinytitan/ada/tinytitan-4f2a91c3}:idx                 sorted set of keys
-tinytitan:mem:{tinytitan/ada/tinytitan-4f2a91c3}:sessions            last 50 sessions
+stowaway:mem:{stowaway/ada/stowaway-4f2a91c3}:r:decisions/sync    the record, JSON
+stowaway:mem:{stowaway/ada/stowaway-4f2a91c3}:idx                 sorted set of keys
+stowaway:mem:{stowaway/ada/stowaway-4f2a91c3}:sessions            last 50 sessions
 ```
 
 The index is what keeps this bounded. Listing, searching and bootstrap read
@@ -71,7 +71,7 @@ the index and then fetch a capped batch; nothing issues `KEYS` or `SCAN`, so
 one scope's cost never depends on what other scopes hold. A test asserts those
 commands are never sent.
 
-A single server can serve several checkouts: send `X-TinyTitan-Workspace` with a
+A single server can serve several checkouts: send `X-Stowaway-Workspace` with a
 request, or pin the server to one workspace by setting
 `allowsPerRequestWorkspace` false.
 
@@ -120,12 +120,12 @@ Environment variables, which is how the start scripts pass them:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `STOWAWAY_MEMORY` | `0` | `1` enables memory |
-| `STOWAWAY_MEMORY_DIR` | `memory/` in the checkout | Directory holding the project files (the binary alone falls back to `~/.tinytitan/memory`) |
+| `STOWAWAY_MEMORY_DIR` | `memory/` in the checkout | Directory holding the project files (the binary alone falls back to `~/.stowaway/memory`) |
 | `STOWAWAY_MEMORY_RETENTION_DAYS` | `30` | Delete a project file untouched this long; `0` keeps all |
 | `STOWAWAY_MEMORY_MAX_WORKSPACES` | `100` | Keep at most this many project files, oldest first out; `0` is no cap |
 | `STOWAWAY_MEMORY_FSYNC` | `0` | `1` forces every append to disk |
 | `STOWAWAY_MEMORY_CACHE_MIB` | none | Optional ceiling for the whole store, in MiB |
-| `STOWAWAY_MEMORY_NAMESPACE` | `tinytitan` | Deployment namespace |
+| `STOWAWAY_MEMORY_NAMESPACE` | `stowaway` | Deployment namespace |
 | `STOWAWAY_MEMORY_USER` | OS user | User component of the scope |
 | `STOWAWAY_MEMORY_WORKSPACE` | from `STOWAWAY_WORKSPACE_DIR` | Explicit workspace id |
 | `STOWAWAY_WORKSPACE_DIR` | launch directory | Directory the workspace id derives from |
@@ -328,7 +328,7 @@ ceiling follows the table above. To place the store elsewhere or name the
 workspace explicitly:
 
 ```bash
-STOWAWAY_MEMORY=1 STOWAWAY_MEMORY_DIR=/var/lib/tinytitan \
+STOWAWAY_MEMORY=1 STOWAWAY_MEMORY_DIR=/var/lib/stowaway \
   STOWAWAY_MEMORY_WORKSPACE=my-project tools/server_launcher.sh --client server --model ornith 8
 ```
 
@@ -361,12 +361,12 @@ spell it and the header is refused.
 ### Seeing and correcting memory
 
 ```bash
-swift run tinytitan-memory projects                 # every project, newest first
-swift run tinytitan-memory list photograph          # a project's facts (prefix is enough)
-swift run tinytitan-memory show photograph state/inn
-swift run tinytitan-memory delete photograph state/inn   # retired, kept in history
-swift run tinytitan-memory forget photograph --yes       # the whole project
-swift run tinytitan-memory list global              # the person's shared facts
+swift run stowaway-memory projects                 # every project, newest first
+swift run stowaway-memory list photograph          # a project's facts (prefix is enough)
+swift run stowaway-memory show photograph state/inn
+swift run stowaway-memory delete photograph state/inn   # retired, kept in history
+swift run stowaway-memory forget photograph --yes       # the whole project
+swift run stowaway-memory list global              # the person's shared facts
 ```
 
 Reads take no lock and work while a server is running. `delete` and `forget`
@@ -381,11 +381,11 @@ can never be written into another's.
 
 Every session is placed in a workspace, and tagged with it, in this order:
 
-1. The `X-TinyTitan-Workspace` header, when the client sent one.
+1. The `X-Stowaway-Workspace` header, when the client sent one.
 2. **The working directory the client declared in its system prompt.** Claude
    Code writes a `Working directory:` line and Codex a `<cwd>` element on every
    request, and where they are running is the project. So one server serves a
-   novel in `~/novels/photograph` and a codebase in `~/src/tinytitan` with two
+   novel in `~/novels/photograph` and a codebase in `~/src/stowaway` with two
    separate fact stores and no configuration at all: each conversation's memory
    lands in the project the client is standing in. Only absolute paths in
    *system* messages count, so a user pasting a transcript cannot move their
@@ -407,7 +407,7 @@ Launch from the project, or name the workspace with `STOWAWAY_MEMORY_WORKSPACE`.
 To look inside one, including while a server is running:
 
 ```bash
-swift run ContinuityDemo inspect ~/.tinytitan/memory/tinytitan/$USER/<workspace>.ndjson
+swift run ContinuityDemo inspect ~/.stowaway/memory/stowaway/$USER/<workspace>.ndjson
 ```
 
 That read takes no lock. `jq` works on it as well; it is JSON lines.
@@ -499,7 +499,7 @@ Memory never fails a completion.
   name another workspace.
 - Log lines carry operational detail only, never memory contents, which a
   test asserts.
-- Nothing in the memory path opens a socket. `TinyTitanMemory` and
+- Nothing in the memory path opens a socket. `StowawayMemory` and
   `ContinuityCore` have no networking dependency at all, so memory cannot
   reach off the machine and cannot be reached from it.
 - Values are capped, results are capped, and index scans are capped.
@@ -508,7 +508,7 @@ Memory never fails a completion.
 ## Testing
 
 ```bash
-swift test --filter TinyTitanMemoryTests     # store, config, service, durability
+swift test --filter StowawayMemoryTests     # store, config, service, durability
 swift test --filter ContinuityCoreTests  # the engine underneath it
 swift test --filter MemoryBackendTests   # the decorator in the request path
 ```
@@ -567,7 +567,7 @@ list was v2's whole extra cost); a fact returned with its current value is
 not rewritten; a long session is distilled incrementally, new turns only;
 retention expires a project's session log and keeps its facts; the person's
 own facts live in a shared workspace shown to every project; and
-`tinytitan-memory` lists, shows, retires and forgets. Not yet measured against
+`stowaway-memory` lists, shows, retires and forgets. Not yet measured against
 v2 — benchmarks held.
 
 ## Say what is absent, not only what is present

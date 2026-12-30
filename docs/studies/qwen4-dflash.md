@@ -58,7 +58,7 @@ Why the gain shrank under HotRod on 16 GB:
   plain decode at `0.02` to 17.5–17.9 tok/s warm, leaving far less stall time
   for DFlash to hide.
 - **Off-RAM embedding slot tax:** enabling `TINYTITAN_DFLASH=1` disables
-  `OffRAMEmbedding` (`sources/TinyTitan/Infrastructure/ModelIO/ResidentWeights.swift`)
+  `OffRAMEmbedding` (`sources/Stowaway/Infrastructure/ModelIO/ResidentWeights.swift`)
   so the drafter can read Qwen4's 515 MiB embedding table in RAM. Under
   `--ram-budget 11.2G`, `resident_floor` rises from 3.48G to 3.99G, dropping
   the expert cache from **96 to 88 slots** (7.04G → 6.46G) — before counting
@@ -73,7 +73,7 @@ Why the gain shrank under HotRod on 16 GB:
   verify-pass weight sharing already gave +24% bit-identically on code). Making
   it practical for daily server use on a larger Mac still requires lifting the
   `--reasoning-budget` guard in
-  `sources/TinyTitan/Runtime/Generation/RawCompletion.swift`, counting the
+  `sources/Stowaway/Runtime/Generation/RawCompletion.swift`, counting the
   drafter in `--ram`, and (when paired with HotRod on partially resident models)
   snapshotting/rolling back `hotRodGhostRegret` and Ghost-LFU
   (`expertUseCount` / `decodeStepCount`) for rejected draft rows so

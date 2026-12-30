@@ -6,16 +6,15 @@ Security fixes are applied to the latest version of the `main` branch. Older
 commits, forks, experimental branches, and modified model packages are not
 supported.
 
-Stowaway, like the TinyTitan engine it is built on, is a research project. It
-is not intended for production, multi-user, or security-critical deployments.
+Stowaway is a research project. It is not intended for production, multi-user,
+or security-critical deployments.
 
 ## Reporting a vulnerability
 
 Do not open a public issue for a suspected security vulnerability. Use
 GitHub's private vulnerability reporting on this repository instead (the
 **Security** tab, then **Report a vulnerability**). Do not send Stowaway
-reports to upstream TinyTitan or turbo-fieldfare: Stowaway's changes are not
-theirs to support.
+reports to unrelated upstream projects: Stowaway's changes are maintained here.
 
 Include:
 

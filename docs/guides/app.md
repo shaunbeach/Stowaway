@@ -7,25 +7,25 @@ stowaway            # starts a model, as always
 stowaway-app        # opens the window
 ```
 
-`tools/install_optimized.sh` installs both. The app is `~/.tinytitan/bin/Stowaway.app`;
+`tools/install_optimized.sh` installs both. The app is `~/.stowaway/bin/Stowaway.app`;
 drag it to the Dock to keep it there. It needs no Node.js and no browser.
 
 | Tab | What it shows |
 | --- | --- |
 | **Live** (⌘1) | Writing speed, SSD reads and memory over the last 60 readings; context; where the experts came from; what the memory is used for; and **This Mac**: temperatures, heat, power, and the memory of all programs |
-| **Layers** (⌘2) | Each layer's exact hits, SSD misses, HotRod stand-ins and slots, live and for the whole last reply |
+| **Layers** (⌘2) | Each layer's exact hits, SSD misses, Tempo stand-ins and slots, live and for the whole last reply |
 | **Requests** (⌘3) | Every recorded request, newest first, by model and outcome. The chosen one in full: where its time went, how it compares with earlier replies like it, gaps between tokens, each layer, SSD reads, heat and temperature, and how the server was set up |
 | **Trends** (⌘4) | One model day by day: writing and reading speed, the wait for the first token, where the experts were, how hot the GPU got. Above them, whether anything got slower in the last week |
-| **Compare** (⌘5) | Two setups side by side, over every reply recorded with them: a model with its HotRod budget and slot count, or a build of Stowaway |
-| **Explore** (⌘6) | What a model's speed depends on: what each HotRod budget gains and how many stand-ins it uses, whether heat slows the writing, what makes the first token late, whether the slot layout fits each layer's routing across jobs, plus **Fit Layout** and **Export Build** sheets. Click a setup to see its requests |
-| **Engine Bay** (⌘7) | Interactive 3D CAD cutaway explorer of Stowaway's SSD-streaming MoE engine: ghost-out guided path tabs (`Explore`, `Context`, `Experts`, `HotRod`, `Inside`) with numbered 3D callout badges and camera step-throughs, operating-state presets, `Inside` housing cutaways + clipping-plane slice + 40-layer cycle scrubber, **Run Replay** transport for recorded runs or `STOWAWAY_ROUTE_TRACE` files (`0.5×–4×`), a synced **Layer Map** (`3D` / `Split` / `Layer Map`) with per-layer RAM Hit / HotRod Bypass / SSD Miss bars and uniform slot diffs, continuous pull-apart/speed sliders, 7 camera presets, searchable Parts visibility list, and a clickable Shop Manual drawer |
+| **Compare** (⌘5) | Two setups side by side, over every reply recorded with them: a model with its Tempo budget and slot count, or a build of Stowaway |
+| **Explore** (⌘6) | What a model's speed depends on: what each Tempo budget gains and how many stand-ins it uses, whether heat slows the writing, what makes the first token late, whether the slot layout fits each layer's routing across jobs, plus **Fit Layout** and **Export Build** sheets. Click a setup to see its requests |
+| **Engine Bay** (⌘7) | Interactive 3D CAD cutaway explorer of Stowaway's SSD-streaming MoE engine: ghost-out guided path tabs (`Explore`, `Context`, `Experts`, `Tempo`, `Inside`) with numbered 3D callout badges and camera step-throughs, operating-state presets, `Inside` housing cutaways + clipping-plane slice + 40-layer cycle scrubber, **Run Replay** transport for recorded runs or `STOWAWAY_ROUTE_TRACE` files (`0.5×–4×`), a synced **Layer Map** (`3D` / `Split` / `Layer Map`) with per-layer RAM Hit / Tempo Bypass / SSD Miss bars and uniform slot diffs, continuous pull-apart/speed sliders, 7 camera presets, searchable Parts visibility list, and a clickable Shop Manual drawer |
 
 - **Requests**, **Trends**, **Compare** and **Explore** work with no model running. They read the
   [telemetry records](../reference/telemetry-records.md) that every server writes,
   and changes none. What was not measured is left out: requests brought in from an
   old log have no token gaps and no figures for each layer.
 - **Usual** speed is the middle of up to 200 earlier replies of the same model and
-  HotRod budget whose prompt was between half and twice as long.
+  Tempo budget whose prompt was between half and twice as long.
 - **Trends**, **Compare** and **Explore** count finished replies of at least 32 tokens, and show the
   middle one, which a few odd replies do not move. A day needs three of them and a
   setup ten. Prompt length changes speed by itself, so both can be held to one size.
@@ -34,9 +34,9 @@ drag it to the Dock to keep it there. It needs no Node.js and no browser.
   that, see [Measuring](../../AGENTS.md#measuring). It warns where fewer than half of a
   side's replies are from days the other side ran too: Stowaway itself may have
   changed in between.
-- **Explore** draws such a setup hollow, measured against HotRod off. Its heat chart can
-  **hold HotRod constant**: a Mac runs hotter with HotRod, so all replies together show
-  HotRod's speed as if it were the heat's. A point there needs 30 replies. "Likely
+- **Explore** draws such a setup hollow, measured against Tempo off. Its heat chart can
+  **hold Tempo constant**: a Mac runs hotter with Tempo, so all replies together show
+  Tempo's speed as if it were the heat's. A point there needs 30 replies. "Likely
   between" is the range that 19 of 20 redraws of the recorded server runs fall in.
   The waits count every finished reply, however short.
 - **Temperatures and power** need [macmon](https://github.com/vladkens/macmon)

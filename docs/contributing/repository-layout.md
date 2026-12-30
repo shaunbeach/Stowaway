@@ -16,20 +16,20 @@ has to follow.
 | `.build/`, `models/` | SwiftPM's build directory, and models installed into the checkout | **no** — ignored, and never a source of truth |
 
 Nothing else in the tree is generated. The `stowaway` command keeps its models
-outside the checkout, in `~/.tinytitan/models`.
+outside the checkout, in `~/.stowaway/models`.
 
 ## Targets
 
 `sources/` holds one directory per SwiftPM target, and the name of the
 directory is the name of the target:
 
-- **`TinyTitan`** — the runtime: the model, the forward runner, the kernels, the
+- **`Stowaway`** — the runtime: the model, the forward runner, the kernels, the
   tokenizer. Subdirectories are *concerns*, not layers:
   `Kernels/` (Swift dispatch over the shaders), `Metal/` (the `.metal`
   sources), `Runtime/{Inference,Prefill,KVCache,Generation,Configuration,Family}`,
   `Infrastructure/{ModelIO,Streaming,Metal}`, `Vision/` (image encoders),
   `CPUEngine/`, `Tokenization/`.
-- **`TinyTitanServer`, `TinyTitanRepack`, `TinyTitanCLI`** — the server, the
+- **`StowawayServer`, `StowawayRepack`, `StowawayCLI`** — the server, the
   installer and the command line. Each has its entry point in `Command/` and the
   rest as a library the tests import (in `Core/`, except the CLI's).
   `Package.swift` declares two targets for each.
@@ -37,19 +37,19 @@ directory is the name of the target:
   hands it the page, the recorded history and the readings of this Mac, and
   records the samples. It depends on nothing of the
   engine. **`StowawayPage`** reads the built page's files, for the app and the server.
-- **`TinyTitanMemoryTool`, `ContinuityDemo`** — small executables that inspect
+- **`StowawayMemoryTool`, `ContinuityDemo`** — small executables that inspect
   agent memory and the continuity engine's journals.
-- **`TinyTitanFormat`, `TinyTitanMemory`, `ContinuityCore`** — the `.gturbo` and
+- **`StowawayFormat`, `StowawayMemory`, `ContinuityCore`** — the `.gturbo` and
   GGUF format types, the memory layer, and the session/continuity engine.
-- **`TinyTitanBench`, `TinyTitanValidation`, `TinyTitanKernelsC`** — the benchmark
+- **`StowawayBench`, `StowawayValidation`, `StowawayKernelsC`** — the benchmark
   harness, the validation/reference target, and the C kernels.
 
 Two naming conventions follow from this:
 
 1. **`main.swift` means top-level code.** A file with top-level statements is
-   named `main.swift` (`TinyTitanCLI/Command`, `TinyTitanServer/Command`,
-   `TinyTitanRepack/Command`, `TinyTitanMemoryTool`). A file whose entry point is
-   `@main` is named after its type (`TinyTitanBench/TinyTitanBench.swift`,
+   named `main.swift` (`StowawayCLI/Command`, `StowawayServer/Command`,
+   `StowawayRepack/Command`, `StowawayMemoryTool`). A file whose entry point is
+   `@main` is named after its type (`StowawayBench/StowawayBench.swift`,
    `ContinuityDemo/ContinuityDemo.swift`): `@main` in a `main.swift` stops
    compiling when a second file joins the target.
 2. **Feature files are named for the type or the axis they extend**:
@@ -60,16 +60,16 @@ Two naming conventions follow from this:
 ## Tests mirror sources
 
 `tests/<Target>/...` mirrors the target's own directory shape, so a test is
-found the same way the code is: a file in `sources/TinyTitan/Runtime/Prefill/` is
-tested in `tests/TinyTitan/Runtime/Prefill/`. Where a target has a `Core/`
-library half, the test path repeats it (`sources/TinyTitanServer/Core` ↔
-`tests/TinyTitanServer/Core`).
+found the same way the code is: a file in `sources/Stowaway/Runtime/Prefill/` is
+tested in `tests/Stowaway/Runtime/Prefill/`. Where a target has a `Core/`
+library half, the test path repeats it (`sources/StowawayServer/Core` ↔
+`tests/StowawayServer/Core`).
 
 `tests/tools/` tests the scripts in `tools/`, in Python. A benchmark script's own
 tests sit beside it. `tests/run_python.sh` finds and runs every Python suite.
 
-`tests/TinyTitan/Runtime/qwen38_tensor_names.txt` and
-`tests/TinyTitanRepack/Core/Support/qwen38_tensor_names.txt` are byte-identical
+`tests/Stowaway/Runtime/qwen38_tensor_names.txt` and
+`tests/StowawayRepack/Core/Support/qwen38_tensor_names.txt` are byte-identical
 200 KB fixtures. **That duplication is required, not an oversight:** SwiftPM
 resources belong to one target, the two files are resources of two different
 test targets, and neither target may read the other's `Bundle.module`.

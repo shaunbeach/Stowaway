@@ -31,18 +31,13 @@ tools/install_optimized.sh
 ```
 
 This builds Stowaway (a few minutes the first time) and installs its
-programs (the server, `TinyTitanCLI`, `TinyTitanRepack`, `TinyTitanBench` and
-`Stowaway.app`) into `~/.tinytitan/bin` with their GPU code. It prints
+programs (`StowawayServer`, `StowawayCLI`, `StowawayRepack`, `StowawayBench` and
+`Stowaway.app`) into `~/.stowaway/bin` with their GPU code. It prints
 `Installed Stowaway (<commit>)` and creates the commands `stowaway`,
-`stowaway-app` and `stowaway-stats` in `~/.local/bin` (it tells you if that
-folder needs adding to your `PATH`). Node.js is not needed. No backup copies are kept: to go back to an older version, check out that commit
+`stowaway-app`, `stowaway-layouts` and `stowaway-stats` in `~/.local/bin` (it
+tells you if that folder needs adding to your `PATH`). Node.js is not needed. No
+backup copies are kept: to go back to an older version, check out that commit
 and run it again.
-
-The `~/.tinytitan` folder name comes from
-[TinyTitan](https://github.com/Pummelchen/TinyTitan), the project Stowaway is
-based on. If you also use TinyTitan, its installer writes to the same folder and
-replaces Stowaway's server; run `tools/install_optimized.sh` again to put it
-back.
 
 ## 3. Add a model
 
@@ -51,7 +46,7 @@ converted.
 
 | | Gemma 4 26B-A4B | Qwen4 35B-A3B |
 |---|---|---|
-| Good for | The smaller install, and quick without approximation | The larger model; short code prompts are slow without [HotRod](docs/guides/hotrod.md) |
+| Good for | The smaller install, and quick without approximation | The larger model; short code prompts are slow without [Tempo](docs/guides/tempo.md) |
 | Download | 17 GB | 35 GB |
 | Free space while installing | 56 GB | 110 GB |
 | Kept on disk | 17 GB | 35 GB |
@@ -70,7 +65,7 @@ It reads the file's header to check that Stowaway can run it, then asks:
 
 - **Name:** press Return. The suggested name starts with the model's own, which is
   how the install gets that model's measured speed settings.
-- **Drive:** the internal one (`~/.tinytitan/models`) unless it is short of space.
+- **Drive:** the internal one (`~/.stowaway/models`) unless it is short of space.
 
 After you confirm, it downloads, installs and verifies the model. At the end it
 offers to delete the downloaded file; say yes, since the install does not need it.
@@ -100,12 +95,12 @@ it says so:
 # Gemma 4: 14.4 tokens a second after a document, 13.6 on code
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
-# Qwen4 with HotRod (default budget 0.03): 18.1 and 16.8 (14.4 and 7.1 without it)
+# Qwen4 with Tempo (default budget 0.02): 17.8 and 16.1 (14.4 and 7.1 without it)
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo
 ```
 
 `--no-mmproj` means text only. `--prompt-cache-ram 0` keeps saved conversations on
-the SSD instead of in memory. HotRod trades a little accuracy for the speed.
+the SSD instead of in memory. Tempo trades a little accuracy for the speed.
 
 You don't need to stop it to get your memory back: after 5 minutes with no
 requests it unloads the model (the server drops to about 0.3 GB) and reloads
@@ -200,7 +195,7 @@ faster, because the server reuses what it has already read.
 
 More: [memory targets](docs/guides/memory-targets.md), [images](docs/guides/images.md),
 [models on an external drive](docs/guides/managing-models.md),
-[the faster approximate mode](docs/guides/hotrod.md).
+[the faster approximate mode](docs/guides/tempo.md).
 
 ## Updating after a change
 

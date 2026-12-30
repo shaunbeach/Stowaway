@@ -4,12 +4,12 @@ Every way to install a model, what each route supports, and what was measured.
 The [README](../../README.md#supported-models) has the short list of supported
 models.
 
-Commands that start with `stowaway` use `~/.tinytitan/models`. The scripts under
+Commands that start with `stowaway` use `~/.stowaway/models`. The scripts under
 `tools/` use the checkout's own `models/` folder unless `STOWAWAY_MODELS_DIR`
 says otherwise, so set it once in a shell where you call them directly:
 
 ```bash
-export STOWAWAY_MODELS_DIR=~/.tinytitan/models
+export STOWAWAY_MODELS_DIR=~/.stowaway/models
 ```
 
 Unless a line says otherwise, measurements are from a 16 GB MacBook Air M4.
@@ -84,7 +84,7 @@ design and the per-model results.
 `tools/install_models.sh` installs a fixed list of models from pinned releases:
 
 ```bash
-export STOWAWAY_MODELS_DIR=~/.tinytitan/models
+export STOWAWAY_MODELS_DIR=~/.stowaway/models
 tools/install_models.sh              # what is available, and what is installed
 tools/install_models.sh qwen36       # install one (4-bit)
 tools/install_models.sh --help       # sources and disk sizes
@@ -94,7 +94,7 @@ It includes Ornith 1.5, Qwen 3.6, Qwen-AgentWorld and KAT-Coder V2.5 35B-A3B,
 Qwen3.8-Flash-Next 125B-A6B, the pruned Groot 19B-A3B and 65B-A6B, and the dense
 Qwen 3.5 2B, 4B and 9B, each at 4-bit and 8-bit. Run it without arguments for the
 full list. Those not in the README's table (AgentWorld, KAT-Coder, Groot) come
-from TinyTitan and have not been measured on this project's Mac. The dense models also run on the CPU engine. Qwen3.8-Flash-Next is a
+from the upstream baseline and have not been measured on this project's Mac. The dense models also run on the CPU engine. Qwen3.8-Flash-Next is a
 360 GB download.
 
 ## Notes by model
@@ -117,7 +117,7 @@ Measured in December 2026 with UD-Q4_K_M at
 Speed is for a 1,800-token document read with a cold and then a warm expert cache,
 and for a short code prompt:
 
-| HotRod | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
+| Tempo | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
 |---|---:|---:|---:|---|---|
 | off | 96 | 0.0069 | 0.0367 | 11.4 / 14.4 / 7.1 | 21 / 25 December |
 | **`--tempo` (`0.02` default)** | **96** | **0.0102** | **0.0494** | **17.2 / 17.8 / 16.1** | 25 December |
@@ -136,13 +136,13 @@ of its own. [qwen4.md](../studies/qwen4.md) has every build and measurement.
 
 **DFlash speculative decoding (experimental, off by default).** With the DFlash2
 drafter installed beside the model, `STOWAWAY_DFLASH=1` drafts several tokens
-at a time and checks them in one pass. With HotRod off, the output is
+at a time and checks them in one pass. With Tempo off, the output is
 byte-identical to decoding without it (+24% on code; neutral on a 9,200-token
-document). Under the post-overhaul HotRod `0.02` setup on a 16 GB Mac
+document). Under the post-overhaul Tempo `0.02` setup on a 16 GB Mac
 (26 December 2026), it adds only +3.7–5.6% on short warm code (−1.4% cold)
 while costing 8 expert slots (disabling off-RAM embeddings: 96 → 88), +420 MB
 outside `--ram`, and +18–46% more SSD reads; it also turns off under
-`--reasoning-budget` and slows long-document summaries under HotRod. See
+`--reasoning-budget` and slows long-document summaries under Tempo. See
 [qwen4-dflash.md](../studies/qwen4-dflash.md).
 
 ### Inkling 2 Mini
@@ -153,7 +153,7 @@ shipped:
 
 ```bash
 python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --output <snapshot>
-~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
+~/.stowaway/bin/StowawayRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
 ```
 
 On the NVFP4 build with `--tempo` (default budget `1.0` under calibrated
@@ -204,7 +204,7 @@ A Qwen3.5-MoE 35B-A3B in openbmb's own wrapper, converted by hand:
 
 ```bash
 python3 tools/prepare_agentworld.py --model minicpmv47 --bits 4 --output <snapshot> --work <dir>
-~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id minicpm-v-4.7-35b-a3b-4bit --output <install>
+~/.stowaway/bin/StowawayRepack --input-snapshot <snapshot> --model-id minicpm-v-4.7-35b-a3b-4bit --output <install>
 ```
 
 KLD is 0.110 against openbmb's Q8_0 GGUF on WikiText, and it writes 18.7–20.3
@@ -218,7 +218,7 @@ LiquidAI's hybrid of short convolutions and attention, converted by hand (needs
 ```bash
 python3 tools/prepare_lfm2.py --source <LFM2.5-24B-A2B-MLX-bf16> --out <snapshot> \
   --experts-bits 4 --rest-bits 8
-~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id lfm2.5-24b-a2b --output <install>
+~/.stowaway/bin/StowawayRepack --input-snapshot <snapshot> --model-id lfm2.5-24b-a2b --output <install>
 ```
 
 It writes about 12 tokens a second (October 2026). The engine also runs LFM2.5
@@ -235,13 +235,13 @@ so compare it within a model, not across them.
 | Model and setup | Memory target, expert slots | Loss on code | Writing after a 1,800-token document | Writing from a short code prompt |
 |---|---|---:|---:|---:|
 | Qwen4 35B-A3B UD-Q4_K_M, exact | 11.2 GB, 96 | 0.0069¹ | 14.4 tok/s | 7.1 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.02 (default) | 11.2 GB, 96 | 0.0102¹ | 17.8 tok/s | 16.1 tok/s |
-| Qwen4 35B-A3B UD-Q4_K_M, HotRod 0.03 | 11.2 GB, 96 | 0.0109¹ | 18.1 tok/s | 16.8 tok/s |
-| Inkling 2 Mini NVFP4, HotRod 1.0 (default) | 48 slots (`I3`, KV8) | 0.0116² | 15.2 tok/s | 14.0 tok/s |
-| Inkling 2 Mini NVFP4, HotRod 0.8 | 48 slots (`I3`, KV8) | 0.0111² | 14.7 tok/s | 14.1 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, Tempo 0.02 (default) | 11.2 GB, 96 | 0.0102¹ | 17.8 tok/s | 16.1 tok/s |
+| Qwen4 35B-A3B UD-Q4_K_M, Tempo 0.03 | 11.2 GB, 96 | 0.0109¹ | 18.1 tok/s | 16.8 tok/s |
+| Inkling 2 Mini NVFP4, Tempo 1.0 (default) | 48 slots (`I3`, KV8) | 0.0116² | 15.2 tok/s | 14.0 tok/s |
+| Inkling 2 Mini NVFP4, Tempo 0.8 | 48 slots (`I3`, KV8) | 0.0111² | 14.7 tok/s | 14.1 tok/s |
 | Gemma 4 26B-A4B UD-Q4_K_XL, exact | 11.2 GB, 64 | 0.029³ | 14.4 tok/s | 13.0–14.2 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 (default) | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
-| Gemma 4 26B-A4B UD-Q4_K_XL, HotRod 0.04 | 10.5 GB, 48 | 0.063³ | 13.9–14.5 tok/s | 13.0–13.9 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, Tempo 0.04 (default) | 11.2 GB, 64 | 0.045³ | 15.9 tok/s | 16.0–16.1 tok/s |
+| Gemma 4 26B-A4B UD-Q4_K_XL, Tempo 0.04 | 10.5 GB, 48 | 0.063³ | 13.9–14.5 tok/s | 13.0–13.9 tok/s |
 
 ¹ Against Unsloth's Q8_0 (llama.cpp's logits), 4 × 4,096 tokens of C and
 Python, 25 December 2026. ² Swift Inkling 2 Mini NVFP4 against llama.cpp's

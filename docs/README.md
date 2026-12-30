@@ -19,7 +19,7 @@ four folders:
 | [managing-models](guides/managing-models.md) | Models on several drives, and the history of changes |
 | [memory-targets](guides/memory-targets.md) | What `--ram` covers, each model's minimum, small Macs |
 | [images](guides/images.md) | Setting up image input, resolution, cost and limits |
-| [hotrod](guides/hotrod.md) | HotRod, the faster approximate mode: how it works and how to tune it |
+| [tempo](guides/tempo.md) | Tempo, the faster approximate mode: how it works and how to tune it |
 | [app](guides/app.md) | The Stowaway app: live readings, layers, every past request, trends and comparisons |
 | [reading-statistics](guides/reading-statistics.md) | What every Stowaway statistic means, its exact formula, and how the numbers connect |
 | [profiling](guides/profiling.md) | `stowaway-stats`: finding what limits a model's speed, and asking the model itself |
@@ -78,6 +78,6 @@ from stays in git, and the page ends with the command that shows it.
 
 ## What is no longer here
 
-Upstream TinyTitan's design documents, plans and evaluations describe its 24 GB
-M3 and versions before the fork. They are in git at tag
-`pre-cleanup-2026-12-13`; tag `upstream-5.10` is the tree as forked.
+Historical pre-fork design documents, plans and evaluations for a 24 GB M3
+remain in git at tag `pre-cleanup-2026-12-13`; tag `upstream-5.10` is the
+original branch point.

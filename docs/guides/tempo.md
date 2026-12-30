@@ -1,7 +1,7 @@
-# HotRod
+# Tempo
 
-HotRod is an optional decode mode that trades a little accuracy for speed. When
-the router picks an expert that is not in memory, HotRod may use the closest
+Tempo is an optional decode mode that trades a little accuracy for speed. When
+the router picks an expert that is not in memory, Tempo may use the closest
 expert that is, instead of waiting for the SSD. It is off by default.
 
 ## When it helps
@@ -9,7 +9,7 @@ expert that is, instead of waiting for the SSD. It is off by default.
 In normal operation every token waits for the experts it needs. At the SSD's
 ~2.2 GB/s, those reads take longer than the GPU work whenever the cache misses
 often, which happens most on new topics, short prompts and small memory targets.
-HotRod removes most of those waits, so speed depends on the GPU rather than the
+Tempo removes most of those waits, so speed depends on the GPU rather than the
 disk.
 
 | | Off (default) | `--tempo` |
@@ -34,7 +34,7 @@ A missing expert may be replaced only when both hold:
    Inkling 2 Mini's sigmoid + selection-bias router both ranking and gap use
    the router's own key `4 × Δ(sigmoid(logit) + selection_bias)`.
 
-On top of that threshold, HotRod plans each layer as a whole:
+On top of that threshold, Tempo plans each layer as a whole:
 
 - **Two-regime SSD cost:** when a layer already has an unavoidable SSD read
   (such as a rank-0 miss), extra misses tighten to `0.5×` budget so they
@@ -81,7 +81,7 @@ On Qwen4 35B-A3B UD-Q4_K_M at `--ram 11.2 --prompt-cache-ram 0 --no-mmproj`
 A larger expert cache also lowers the loss, because fewer experts are missing in
 the first place: at budget 0.05, WikiText KLD went from 0.093 at 64 slots to 0.081
 at 80. Details are in [qwen4.md](../studies/qwen4.md) and
-[inkling-2-mini.md](../studies/inkling-2-mini.md#hotrod-on-inkling).
+[inkling-2-mini.md](../studies/inkling-2-mini.md).
 
 ## Choosing a mode
 
@@ -99,11 +99,11 @@ stowaway --slot-layout cpp-code --tempo      # a saved or built-in per-layer slo
 STOWAWAY_TEMPO=1 stowaway                   # the same switch for existing scripts
 ```
 
-`TinyTitanCLI` and `TinyTitanServer` take `--tempo`, `--tempo-min-rank`,
-`--tempo-budget` and `--slot-layout` too. The rule lives in `HotRodPlan.swift`,
-and the defaults in `RealForwardRunner.defaultHotRodBudget`. Custom per-layer
+`StowawayCLI` and `StowawayServer` take `--tempo`, `--tempo-min-rank`,
+`--tempo-budget` and `--slot-layout` too. The rule lives in `TempoPlan.swift`,
+and the defaults in `RealForwardRunner.defaultTempoBudget`. Custom per-layer
 layouts can be fitted from route traces (`--from-trace`) or recorded telemetry
-(`--from-telemetry`) and saved under `~/.tinytitan/slot-layouts/<name>.json`
+(`--from-telemetry`) and saved under `~/.stowaway/slot-layouts/<name>.json`
 with `stowaway-layouts` ([slot_layout_tool.py](../../tools/slot_layout_tool.py)).
 Chat Completions responses and `GET /metrics` report stand-ins separately from
 exact cache hits.

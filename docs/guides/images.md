@@ -6,15 +6,15 @@ in place.
 ## Setup
 
 Most installs hold only a model's text weights. The vision encoder is a separate
-file, the same `mmproj` GGUF that llama.cpp uses. Put it in `~/.tinytitan/mmproj/`
+file, the same `mmproj` GGUF that llama.cpp uses. Put it in `~/.stowaway/mmproj/`
 under the model's ID and the server finds it:
 
 ```bash
-mkdir -p ~/.tinytitan/mmproj
-ln -s ~/Downloads/mmproj-Ornith-1.5-35B-BF16.gguf ~/.tinytitan/mmproj/ornith-1.5-35b-a3b.gguf
+mkdir -p ~/.stowaway/mmproj
+ln -s ~/Downloads/mmproj-Ornith-1.5-35B-BF16.gguf ~/.stowaway/mmproj/ornith-1.5-35b-a3b.gguf
 ```
 
-| Model | File | Name in `~/.tinytitan/mmproj/` |
+| Model | File | Name in `~/.stowaway/mmproj/` |
 |---|---|---|
 | Qwen4 35B-A3B | `mmproj-F16.gguf` from [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | the install's ID, e.g. `qwen4-35b-a3b-ud-q4_k_m.gguf` |
 | Ornith 1.5 35B-A3B | `mmproj-Ornith-1.5-35B-BF16.gguf` from [ornith-ai/Ornith-1.5-35B-A3B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF) | `ornith-1.5-35b-a3b.gguf` |
@@ -31,7 +31,7 @@ text-only.
 | Option | Effect |
 |---|---|
 | `--no-mmproj` | Serve text only, and give the encoder's memory to the expert cache |
-| `--mmproj <file>` | Name the file explicitly (`TinyTitanServer` only) |
+| `--mmproj <file>` | Name the file explicitly (`StowawayServer` only) |
 | `STOWAWAY_MMPROJ_DIR` | Look in another folder |
 
 ## Sending images

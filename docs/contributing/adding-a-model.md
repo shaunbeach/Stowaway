@@ -25,8 +25,8 @@ arch reader and its 35B-A3B cross-check, so `ready` means a Qwen3.5-MoE
 checkpoint at exactly the geometry the runtime serves. The wizard then asks for
 the width and the disk, pins the commit sha, and runs this runbook's §3
 pipeline via `prepare_agentworld.py --repo <org>/<name> --revision <sha>` and
-`TinyTitanRepack --input-snapshot`, with staging on the chosen disk. It asks
-before creating the converter's virtualenv (`~/.tinytitan/converter-venv`)
+`StowawayRepack --input-snapshot`, with staging on the chosen disk. It asks
+before creating the converter's virtualenv (`~/.stowaway/converter-venv`)
 or building the repacker. A rerun keeps a finished conversion or install, but a
 download that failed part way starts over from the first shard (converted
 shards are deleted as it goes; see [add-model-errors.md](../guides/add-model-errors.md)).
@@ -130,7 +130,7 @@ block and the generation prompt are byte-identical, that answers "will the parse
 construction rather than by hoping.
 
 **2. Resolve every key the repacker's arch reader requires.** Read the
-`loadQwen35MoE` branch of `sources/TinyTitanRepack/Core/Format/ArchInfo.swift`,
+`loadQwen35MoE` branch of `sources/StowawayRepack/Core/Format/ArchInfo.swift`,
 extract its `try i("…")` keys, and check each against the checkpoint's
 `text_config`. A missing one is a `configJsonInvalid` at the end of the
 conversion. There are seventeen, plus `layer_types` and both rope keys.
@@ -154,7 +154,7 @@ even though the converter would not complain.
 | --- | --- | --- |
 | 1 | `tools/prepare_agentworld.py` — `MODELS` | The repo and the **pinned sha**, with a comment recording what was verified about the checkpoint |
 | 2 | `tools/install_models.sh` — `CATALOGUE` | Two rows (`<key>`, `<key>-8bit`) and the preset→served-id `case` |
-| 3 | `tools/tinytitan_models.sh` | The key/stem/label `case` with the fallback fields it carries beside them — `ENGINES`, `THINKING` and `FAMILY` — because that list is what the launcher offers when the server cannot report a catalog; plus the unknown-model help text and `STOWAWAY_ALL_MODELS` |
+| 3 | `tools/stowaway_models.sh` | The key/stem/label `case` with the fallback fields it carries beside them — `ENGINES`, `THINKING` and `FAMILY` — because that list is what the launcher offers when the server cannot report a catalog; plus the unknown-model help text and `STOWAWAY_ALL_MODELS` |
 | 4 | `tools/server_launcher.sh` | The model-key list in the header comment and in the unknown-model error |
 | 5 | `ModelProfile.swift` | One row per width. Sample from the **checkpoint's** config; say in the comment when cache/prefetch values are inherited from identical geometry rather than measured |
 | 6 | `ModelCatalog.swift` — `displayNames` | The served id → human name (`/v1/models` reads this) |
@@ -248,7 +248,7 @@ The project's bar, in this order:
    it never downloads the model to close the gap. Until the baseline is
    captured, a direct `--check <target>` fails closed with "no verified install"
    or "no baseline", which is the guard working.
-3. **The receipt**: `TinyTitanRepack --verify-install --input-gturbo <dir>` passes,
+3. **The receipt**: `StowawayRepack --verify-install --input-gturbo <dir>` passes,
    and the manifest's `sourceSnapshotHash` matches the snapshot that produced
    it.
 4. **The catalog is right**: `/v1/models` lists the id with the name from

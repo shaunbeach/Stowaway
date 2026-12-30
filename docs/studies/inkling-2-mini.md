@@ -86,7 +86,7 @@ One flip in two HotRod runs is run-to-run variation, not a cost of more slots.
 
 HotRod replaces an uncached expert with the best resident stand-in in the same
 layer when `routing weight × gap ≤ budget`, never at rank 0, in decode only
-([HotRod](../guides/hotrod.md)). Because Inkling's sigmoid router uses a large
+([HotRod](../guides/tempo.md)). Because Inkling's sigmoid router uses a large
 learned `mlp.expert_bias` (spanning up to 0.85 in the 3× core and 0.98 in the
 coda), Inkling ranks stand-in candidates and measures the gap using the
 router's own key `4 × Δ(sigmoid(logit) + selection_bias)` (`TINYTITAN_HOTROD_SIGMOID_BIAS=off|rank|both` overrides it). With `--hotrod` alone the budget follows the

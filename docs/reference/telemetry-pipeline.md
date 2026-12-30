@@ -23,7 +23,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `GET /v1/telemetry` | a stream of readings, every 0.4 s while a reply is made | while someone is connected; with nobody connected nothing is sampled | [Live telemetry](server-api.md#live-telemetry) |
 | `GET /metrics` | one JSON document: totals, memory, generations in progress, the last 32 requests | until the server stops | [Timings and metrics](server-api.md#timings-and-metrics) |
-| `~/.tinytitan/telemetry` | a line for each run and request, and the app's samples | until the size cap | [Telemetry records](telemetry-records.md) |
+| `~/.stowaway/telemetry` | a line for each run and request, and the app's samples | until the size cap | [Telemetry records](telemetry-records.md) |
 
 The engine adds to its counters with relaxed atomics whether or not anyone is
 watching. A reader never resets them: it keeps the totals it last saw and takes the
@@ -73,9 +73,9 @@ and still shows its memory, and the Mac's.
 
 | Part | Path |
 | --- | --- |
-| Counters | `sources/TinyTitan/Runtime/Inference/ModelTelemetry.swift` |
-| Live stream | `sources/TinyTitanServer/Core/Telemetry/` |
-| `run` and `request` records | `sources/TinyTitanServer/Core/Telemetry/Records/` |
+| Counters | `sources/Stowaway/Runtime/Inference/ModelTelemetry.swift` |
+| Live stream | `sources/StowawayServer/Core/Telemetry/` |
+| `run` and `request` records | `sources/StowawayServer/Core/Telemetry/Records/` |
 | Window, `sample` records, `macmon` | `sources/StowawayApp/` |
 | Page | `ui/src/` |
 | `stowaway-stats`, and the app's questions | `tools/stowaway_stats.py`, `tools/stowaway_history.py` |

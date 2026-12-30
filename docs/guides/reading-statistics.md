@@ -4,7 +4,7 @@ Stowaway records timing, cache, SSD, routing, and hardware counters for every
 server run and request. This guide explains where those records live, what every
 statistic in **Stowaway.app** and `stowaway-stats` means in plain English, and
 how the numbers interact so you can diagnose slowdowns and check whether your
-slot layout and HotRod settings fit your work.
+slot layout and Tempo settings fit your work.
 
 For using the app window itself, see [The Stowaway app](app.md). For running
 SQL queries or asking a model to inspect its own logs, see
@@ -13,12 +13,12 @@ SQL queries or asking a model to inspect its own logs, see
 
 ## Where the data lives
 
-All records are stored locally in `~/.tinytitan/telemetry`, readable only by
+All records are stored locally in `~/.stowaway/telemetry`, readable only by
 your user account. **No prompt text and no reply text are ever recorded**—only
 sizes, durations, counts, settings, and names from fixed sets. Nothing leaves
 your Mac.
 
-| File in `~/.tinytitan/telemetry` | What it holds | Written by |
+| File in `~/.stowaway/telemetry` | What it holds | Written by |
 | --- | --- | --- |
 | `server.jsonl`, `server-<time>.jsonl` | `run` and `request` records | every server |
 | `samples.jsonl`, `samples-<time>.jsonl` | `sample` records (every 5 s while the app is open) | Stowaway.app (or Stowaway Monitor from old logs) |
@@ -61,12 +61,12 @@ Key rules about these files:
 | `stages_ms` | Where the engine spent time inside the forward pass. | **Stages overlap—do not add them up.** Request Detail groups 15 inner keys (excluding the outer `layer_body` envelope) into 4 bars: **GPU compute** (`attention_encode`, `experts_encode`, `head`, `head_fused`, `embed`, `ngram_gather`), **Router & wait** (`router_wait`, `router_readback`, `cache_plan`), **SSD load** (`ssd_queue`, `ssd_load`), and **Sampling & other** (`step_setup`, `sampling`, `token_callback`, `loop_other`). |
 | **Usual** speed comparison | How a single request compares with similar earlier ones. | Median `decode_tok_s` and `ttft_ms` of up to **200** earlier completed replies (`>= 32` tokens) from the same model and `tempo_budget` with `prompt_tokens` between `0.5 ×` and `2 × + 500` tokens. Needs at least **10** matching replies; differences under **5%** display as *"About as fast as usual"*. |
 
-### Expert cache and HotRod
+### Expert cache and Tempo
 
 | Metric | Plain-English meaning | Formula / threshold / notes |
 | --- | --- | --- |
 | `exact_hits` | Expert lookups served directly from RAM with the exact expert the router asked for. | Request-level count includes **both** prefill and decode lookups. |
-| `tempo_standins` | Lookups where a missing expert was replaced by a nearby resident expert ([HotRod](hotrod.md)). | Decode only (prompts are always read exactly). Higher means faster writing, slightly further from exact output. |
+| `tempo_standins` | Lookups where a missing expert was replaced by a nearby resident expert ([Tempo](tempo.md)). | Decode only (prompts are always read exactly). Higher means faster writing, slightly further from exact output. |
 | `misses` | Lookups that had to wait for the expert to be read from the SSD. | Request-level count includes **both** prefill and decode lookups. |
 | `exact_hit_rate`, `standin_rate`, `miss_rate` | Share of all expert lookups in each category. | `exact_hits + tempo_standins + misses` = total lookups, so the three rates sum to **1.0**. |
 | `decode_lookups` | Expert lookups during writing alone (excluding prompt reading). | Useful when checking how much of a request's work was decode. |
@@ -76,15 +76,15 @@ Key rules about these files:
 | `prefetch_read_bytes` | Bytes read ahead speculatively from the SSD. | Divided by `completion_tokens` alongside `demand_read_bytes` in Explore/Compare as `read_bytes_per_token` (*SSD a token*). |
 | `load_batches`, `load_total_ms`, `load_p50_ms`, `load_p95_ms`, `load_p99_ms` | Latency of SSD load batches for cache misses only. | Percentiles are upper bounds accurate within a factor of two. |
 | `load_exposed_ms` | SSD load time that GPU work did not hide behind overlap. | Recorded only when the server runs with `STOWAWAY_RUNNER_STATS=1`. |
-| `slot_layout` | Strategy used to distribute RAM expert slots across layers. | `uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom` (`STOWAWAY_LAYER_SLOTS`), or a saved layout name from `~/.tinytitan/slot-layouts/<name>.json` loaded with `--slot-layout <name>` (created by `stowaway-layouts` / [slot_layout_tool.py](../../tools/slot_layout_tool.py)). Older records without `slot_layout` are inferred as `uniform`, `uneven`, or `unknown`. |
+| `slot_layout` | Strategy used to distribute RAM expert slots across layers. | `uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom` (`STOWAWAY_LAYER_SLOTS`), or a saved layout name from `~/.stowaway/slot-layouts/<name>.json` loaded with `--slot-layout <name>` (created by `stowaway-layouts` / [slot_layout_tool.py](../../tools/slot_layout_tool.py)). Older records without `slot_layout` are inferred as `uniform`, `uneven`, or `unknown`. |
 | `base_expert_slots`, `expert_slots`, `slots_per_layer` | How many expert slots layers get in RAM. | `base_expert_slots` is the uniform average before layout redistribution; `expert_slots` is the **maximum** slots any single layer has; `slots_per_layer` is the full array of per-layer counts. |
 | `elastic_slots` | Whether expert slots shrink dynamically as KV cache grows with longer context. | When `1`, `active_slots` in `layers` can drop below `slots_per_layer[i]`. |
-| HotRod levers (`runs` table) | Active HotRod and cache-management flags for a run. | `hotrod`, `tempo_budget`, `tempo_min_rank` (default 1), `tempo_knapsack`, `tempo_regret_promote`, `tempo_ghost_lfu`, `tempo_prefill_seed`, `tempo_prefetch_gate_threshold`, `tempo_byte_scale`. |
+| Tempo levers (`runs` table) | Active Tempo and cache-management flags for a run. | `tempo`, `tempo_budget`, `tempo_min_rank` (default 1), `tempo_knapsack`, `tempo_regret_promote`, `tempo_ghost_lfu`, `tempo_prefill_seed`, `tempo_prefetch_gate_threshold`, `tempo_byte_scale`. |
 
 ### Router behaviour
 
 All routing metrics reflect the router's **true pre-substitution choice** during
-writing, before HotRod replaces any missing expert. They are `null` when
+writing, before Tempo replaces any missing expert. They are `null` when
 `--concurrency` is above 1.
 
 | Metric | Plain-English meaning | Formula / threshold / notes |
@@ -147,23 +147,23 @@ least **3** replies, and a **setup** needs at least **10**. Prompt-size filters
 group replies into **Under 8k** (`< 8192`), **8k to 32k** (`8192–32767`), and
 **Over 32k** (`>= 32768`).
 
-- **Explore → HotRod trade-off and Pareto frontier:** plots each setup's median
+- **Explore → Tempo trade-off and Pareto frontier:** plots each setup's median
   `decode_tok_s` against its median `standin_rate` (hovering shows the middle
   half, 25th–75th percentile).
-  - The **frontier line** connects setups that were run beside HotRod off and
+  - The **frontier line** connects setups that were run beside Tempo off and
     that no other setup beats with as few or fewer stand-ins.
   - **Filled vs hollow points (`beside_off`):** `beside_off` is the share of a
-    setup's replies that came from calendar days on which HotRod off also ran.
+    setup's replies that came from calendar days on which Tempo off also ran.
     When `beside_off < 0.5`, the point is drawn **hollow**—Stowaway itself or
     the workload may have changed between those days, so do not rank hollow
     points against filled ones.
 - **Explore → Heat (*"Does heat slow it down?"*):** plots median `decode_tok_s`
   by `thermal_start` (the Mac's heat level when the reply began). Each level
   needs **30** replies to appear.
-  - **`All replies` vs `Hold HotRod constant`:** Macs run hotter when HotRod
-    drives the GPU faster, so mixing HotRod on and off in `All replies` can
-    make heat look *faster* than cool runs. **Hold HotRod constant** computes a
-    weighted change within each `(hotrod, tempo_budget)` setting separately so
+  - **`All replies` vs `Hold Tempo constant`:** Macs run hotter when Tempo
+    drives the GPU faster, so mixing Tempo on and off in `All replies` can
+    make heat look *faster* than cool runs. **Hold Tempo constant** computes a
+    weighted change within each `(tempo, tempo_budget)` setting separately so
     only like settings are compared.
   - **"Likely between" interval:** a 95% confidence range built from **400**
     bootstrap redraws of whole server runs (`low` = 2.5th percentile, `high` =
@@ -181,7 +181,7 @@ group replies into **Under 8k** (`< 8192`), **8k to 32k** (`8192–32767`), and
     `p99` requires **≥ 100**.
   - **Prompt cache tiers (`cache_tier`):** where the reused state came from:
     `live` (already active in GPU memory), `ram` (snapshot in RAM cache),
-    `disk` (reloaded from `~/.tinytitan/prompt-cache`), or `none` (cold read).
+    `disk` (reloaded from `~/.stowaway/prompt-cache`), or `none` (cold read).
 - **Compare:** places two setups or builds side by side.
   - **"May be chance":** shown whenever the two medians differ by less than
     twice the combined standard error of the median:
@@ -241,14 +241,14 @@ left to right to find the actual bottleneck:
 flowchart LR
   A["Router entropy & churn"] --> B["Effective working set (2^entropy)"]
   B --> C["Working-set pressure (eff. experts / slots)"]
-  C --> D["Misses vs HotRod stand-ins"]
+  C --> D["Misses vs Tempo stand-ins"]
   D --> E["SSD demand bytes"]
   E --> F["decode_tok_s & ITL"]
 ```
 
 1. **Router entropy and churn** describe the workload itself—how wide the
    model's expert choices are in each layer and how fast they rotate between
-   tokens. Changing HotRod does *not* alter these because they are measured
+   tokens. Changing Tempo does *not* alter these because they are measured
    before substitution.
 2. **Effective working set (`2^entropy`)** turns entropy into a headcount of
    experts the layer actively needs. High churn pushes this up even further for
@@ -256,8 +256,8 @@ flowchart LR
 3. **Working-set pressure (`effective_experts / slots`)** tells you whether the
    layer's RAM budget covers that working set. Under `1.0×` means most steady
    picks stay resident; above `1.0×` means regular misses are unavoidable.
-4. **Misses vs HotRod stand-ins** reflect how the engine handles those cache
-   overflows. With HotRod **off**, every overflow becomes a miss. With HotRod
+4. **Misses vs Tempo stand-ins** reflect how the engine handles those cache
+   overflows. With Tempo **off**, every overflow becomes a miss. With Tempo
    **on**, cheaper rank ≥ 1 overflows become stand-ins, keeping exact misses
    (and unavoidable SSD waits) lower.
 5. **SSD demand bytes** measure the real I/O bill. Misses that trigger a batch
@@ -280,9 +280,9 @@ flowchart LR
   layers and fewer to narrower ones. Compare layers by **SSD share
   (`demand_ratio`)** and **working-set pressure (`effective_experts / slots`)**
   in Slot Layout Fit—not raw hit rate or raw slot count.
-- **Heat can look *faster* unless you hold HotRod constant.** Turning HotRod on
+- **Heat can look *faster* unless you hold Tempo constant.** Turning Tempo on
   keeps the GPU busy instead of stalling on the SSD, so it runs both faster
-  *and* hotter. Always switch **Explore → Heat** to **Hold HotRod constant**
+  *and* hotter. Always switch **Explore → Heat** to **Hold Tempo constant**
   before concluding whether throttling slowed replies.
 - **Adding up `stages_ms` produces nonsense.** Stages overlap (for instance,
   `ssd_load` and GPU encoding or `layer_body` wrapping inner stages). Look at
@@ -307,10 +307,10 @@ flowchart LR
 | Slow writing, lots of pauses | High `miss_rate`, high `demand_read_bytes`, `itl_stalls > 0`, `ssd_load` dominates `stages_ms` | SSD-bound decode. Raise `--ram`, enable or raise `--tempo`, or check Slot Layout Fit for starved layers. |
 | A few layers stay red (**Tight**) while others stay green (**Spare**) | Slot Layout Fit (`Decode-focused`), high `stability_r` (≥ 0.85), high `demand_ratio` (≥ 1.35×) and `pressure` (≥ 1.0×) | Slot layout leaves easy headroom on the table; routing is steady across jobs, so shifting slots from spare to tight layers should even out SSD reads. |
 | `stability_r` is low (< 0.70) and `entropy_sd` is high | Slot Layout Fit **Cross-job stability** and **Job SD** column | Different tasks stress different layers. Favor a more conservative layout (or `uniform`) rather than aggressively starving layers. |
-| HotRod gives almost no speedup | High `standin_rate` with `decode_tok_s` close to HotRod off, low `miss_rate` | You were already GPU- or thermally-bound (or hits were already high). Lower the budget or turn HotRod off to keep exact output. |
+| Tempo gives almost no speedup | High `standin_rate` with `decode_tok_s` close to Tempo off, low `miss_rate` | You were already GPU- or thermally-bound (or hits were already high). Lower the budget or turn Tempo off to keep exact output. |
 | Long wait before the first token | High `ttft_ms` with `prefill_tokens ≈ prompt_tokens`, `cache_tier = none` | Prompt cache missed or was invalidated. Check if the client edited earlier turns or changed thinking settings. |
 | Slow first token even with few tokens to read | High `load_ms` or `queue_ms` in Request Detail | Idle model reloaded (`--idle 0` keeps it loaded) or another request held the engine (`--concurrency`). |
-| Sudden slowdown mid-session with low misses | `thermal_worst` = `heavy`/`trapping`, rising `gpu_temp_c`, Hold HotRod constant shows drop | Thermal throttling on the fanless Mac. Let it cool before comparing numbers. |
+| Sudden slowdown mid-session with low misses | `thermal_worst` = `heavy`/`trapping`, rising `gpu_temp_c`, Hold Tempo constant shows drop | Thermal throttling on the fanless Mac. Let it cool before comparing numbers. |
 | Rising swap or warning/critical pressure | `swap_used_bytes` growing, `pressure` = `warning`/`critical`, `footprint_bytes` near `wired_limit_bytes` | Too little free RAM for the model and open apps. Lower `--ram` or close other programs. |
-| High `evictions` and `reloads`, low `prefetch_used / prefetch_issued` | Request Detail **SSD and expert cache** | Working set exceeds cache slots and speculation is guessing poorly; more RAM slots or HotRod reduces thrashing. |
+| High `evictions` and `reloads`, low `prefetch_used / prefetch_issued` | Request Detail **SSD and expert cache** | Working set exceeds cache slots and speculation is guessing poorly; more RAM slots or Tempo reduces thrashing. |
 | Long total time with normal `decode_tok_s` | `reasoning_tokens` close to `completion_tokens`, high `first_content_ms` | Most of the time went into thinking. Lower `--reasoning-effort`, turn thinking off, or set a [reasoning budget](reasoning-budget.md). |

@@ -12,7 +12,7 @@ tools/template_parity.py --install <install-dir> [--effort minimal]
 
 Renders the 20 prompts of `tools/testdata/parity/prompts.json` (single-turn,
 system prompt, code, maths, other languages) through the install's chat
-template twice, by Stowaway (`TinyTitanBench parity-tokens`, thinking off)
+template twice, by Stowaway (`StowawayBench parity-tokens`, thinking off)
 and by Python's jinja2 with transformers' settings (`trim_blocks`,
 `lstrip_blocks`, its `{% generation %}` tag), and compares the text. It needs
 no model run, only the tokenizer, and jinja2 in the `python3` it runs under.
@@ -36,12 +36,12 @@ tools/llama_parity.py --install <stowaway-install> --gguf <the same GGUF> --out 
 After RustingStrata's parity gate. For an install imported from a GGUF
 (`tools/add_gguf.sh`), so both engines read the same weights:
 
-1. `TinyTitanBench parity-tokens` renders the prompts and writes the token ids.
+1. `StowawayBench parity-tokens` renders the prompts and writes the token ids.
 2. llama-server (127.0.0.1, CPU) gets those ids verbatim and returns its greedy
    continuation (32 tokens) with its top-10 log-probabilities at every step;
    cached as `<dir>/reference.json`.
-3. `TinyTitanBench parity-score` teacher-forces the prompt and that
-   continuation through Stowaway (16-bit KV, HotRod off, the family's final
+3. `StowawayBench parity-score` teacher-forces the prompt and that
+   continuation through Stowaway (16-bit KV, Tempo off, the family's final
    softcap applied) and records its top 10 and its log-probabilities for
    llama.cpp's top-10 ids.
 4. The script reports how often the top token agrees, the KL divergence over
@@ -71,7 +71,7 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   of 0.5-1.1 nats, and the German prompt's first answer token has the top
   two at p 0.91 / 0.05 here against 0.51 / 0.39 in llama.cpp.
 - Raw text (`llama-perplexity --kl-divergence-base`, 2 chunks of 4,096
-  tokens of WikiText-2, then `TinyTitanCLI --kld-base`): mean KLD 0.0225,
+  tokens of WikiText-2, then `StowawayCLI --kld-base`): mean KLD 0.0225,
   median 0.0080, 99% 0.254, same top 93.5%, PPL 7.279 against 7.224. With a
   16-bit KV cache the first chunk scores 0.02547 against 0.02546 at 8-bit, so
   the cache is not the cause.

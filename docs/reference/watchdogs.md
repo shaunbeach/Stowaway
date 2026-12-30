@@ -71,7 +71,7 @@ do not, because they are the answer to the call being repeated.
 ## Calibration
 
 Thresholds are measured, not guessed. `benchmark/watchdog_calibrate.py` runs
-the detectors over every reply TinyTitan recorded: 1,012 replies, 4.5 MB, 18
+the detectors over every recorded reply: 1,012 replies, 4.5 MB, 18
 benchmark runs across five models. All of those runs were scored
 and accepted, so any trip is a false positive except the ones hand-reviewed
 and listed in the script.
@@ -123,7 +123,7 @@ without being a loop:
 
 The calibration script carries a Python port of the loop detector. The port
 and the Swift original are checked against a shared fixture
-(`tests/TinyTitanServer/Fixtures/watchdog-cases.json`) from both sides —
+(`tests/StowawayServer/Fixtures/watchdog-cases.json`) from both sides —
 `watchdog_calibrate.py --selftest` and a unit test — so the corpus numbers
 cannot quietly stop describing what ships.
 
@@ -160,7 +160,7 @@ programs, and real coding sessions are where the risk lives.
 
 ## Testing
 
-`tests/TinyTitanServer/WatchdogTests.swift` runs over synthetic streams,
+`tests/StowawayServer/WatchdogTests.swift` runs over synthetic streams,
 with no model, fully deterministic. Roughly half are false-positive cases,
 because that is the half that costs a user an answer.
 

@@ -285,7 +285,7 @@ comparison.
     (Inkling target) and its tests, `benchmark/inkling_dflash_phase1.sh`.
   - `sources/TinyTitan/Runtime/Inference/RealForwardRunner+InklingDFlashPass.swift`.
   - The drafter, shadow and decode changes listed above.
-  - Unit tests in `tests/TinyTitanRepack/Core/GGUF/GGUFDFlashImportTests.swift`:
+  - Unit tests in `tests/StowawayRepack/Core/GGUF/GGUFDFlashImportTests.swift`:
     the families from the vocabulary, the softcap from the GGUF, and manifest
     validation.
 - The installed drafter was 526 MB. The benchmark logs were not published.

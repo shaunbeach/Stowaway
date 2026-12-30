@@ -4,9 +4,9 @@
 error that has a stable code:
 
 ```
-error ADD-DISK-SPACE: only 31 GB free in /Volumes/External/tinytitan/models; this build needs about 50 GB while converting
+error ADD-DISK-SPACE: only 31 GB free in /Volumes/External/stowaway/models; this build needs about 50 GB while converting
   fix:  free some space, choose another drive, or a smaller build; ...
-  log:  /Volumes/External/tinytitan/add-model-staging/<name>/add-model.log
+  log:  /Volumes/External/stowaway/add-model-staging/<name>/add-model.log
   more: docs/guides/add-model-errors.md#add-disk-space
 ```
 
@@ -261,7 +261,7 @@ question "Continue anyway?" does the same thing.
 **Why:** the converter needs Python 3.10+ with `numpy`, `safetensors` and
 `ml_dtypes`. The stock `/usr/bin/python3` on macOS is 3.9. The checker runs on
 3.9, but the converter does not. The script uses an interpreter that already
-has the packages, or its own virtualenv at `~/.tinytitan/converter-venv`, or it
+has the packages, or its own virtualenv at `~/.stowaway/converter-venv`, or it
 creates that virtualenv from any Python 3.10+.
 
 **Fix:** `brew install python`, then run the command again. To use an
@@ -269,19 +269,19 @@ interpreter that already has the packages, set `STOWAWAY_PYTHON` to its path.
 
 ### ADD-VENV
 
-**What happened:** creating `~/.tinytitan/converter-venv`, or installing
+**What happened:** creating `~/.stowaway/converter-venv`, or installing
 `numpy`, `safetensors` and `ml_dtypes` into it, failed.
 
 **Why:** usually no connection to PyPI, or a half-made virtualenv left behind
 by an earlier run that was interrupted.
 
 **Fix:** check the connection. If it keeps failing, delete
-`~/.tinytitan/converter-venv` and run the command again. The log shows pip's
+`~/.stowaway/converter-venv` and run the command again. The log shows pip's
 own error.
 
 ### ADD-BUILD
 
-**What happened:** `TinyTitanRepack` was not built, and building it failed or
+**What happened:** `StowawayRepack` was not built, and building it failed or
 `swift` is missing.
 
 **Why:** the repacker writes the install. The script builds it from the
@@ -291,7 +291,7 @@ repacker in it.
 **Fix:** install Apple's command-line tools (`xcode-select --install`) if
 `swift` is missing. Otherwise run `swift build -c release` in the checkout to
 see the compiler error. Running `tools/install_optimized.sh` once also puts a
-built repacker in `~/.tinytitan/bin`. Point `STOWAWAY_BIN_DIR` there.
+built repacker in `~/.stowaway/bin`. Point `STOWAWAY_BIN_DIR` there.
 
 ## During the run
 
@@ -328,7 +328,7 @@ Resumable.
 
 ### ADD-INSTALL
 
-**What happened:** `TinyTitanRepack` could not turn the converted snapshot
+**What happened:** `StowawayRepack` could not turn the converted snapshot
 (or, on the GGUF route, the downloaded GGUF) into an install.
 
 **Why:** the drive filled up while writing, the snapshot is incomplete, or the
@@ -349,7 +349,7 @@ and a rerun checks each part's size and checksum and goes straight to the instal
 **Why:** a file in the install does not match its manifest, often because a
 drive was unplugged or ran out of space during the last writes.
 
-**Fix:** run `TinyTitanRepack --verify-install --input-gturbo <install folder>`
+**Fix:** run `StowawayRepack --verify-install --input-gturbo <install folder>`
 to see which file is wrong. If one is, delete the install folder and run the
 command again. The snapshot is still in staging, so nothing is downloaded
 again.

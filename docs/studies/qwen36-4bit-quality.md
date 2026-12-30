@@ -37,7 +37,7 @@ summation changed. The last step comes from one position out of 8,160.
 - **Text:** wikitext-2-raw `wiki.test.raw`, 32 chunks of 512 tokens. The second
   half of each chunk is scored: 8,160 positions.
 - **Stowaway installs:** `TinyTitanCLI --kld-base <file>`
-  (`sources/TinyTitanCLI/KLDivergence.swift`). It reads the token IDs from
+  (`sources/StowawayCLI/KLDivergence.swift`). It reads the token IDs from
   llama.cpp's file, prefills each chunk, then decodes one token at a time, and
   uses the same arithmetic as llama.cpp.
 - **GGUF files:** scored by llama.cpp against the same reference.

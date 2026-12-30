@@ -14,7 +14,7 @@ stowaway --reasoning-budget 8192
 stowaway --reasoning-budget 8192 --reasoning-budget-message "Okay, time to stop thinking and write the answer."
 ```
 
-The same two flags work on `TinyTitanServer` directly.
+The same two flags work on `StowawayServer` directly.
 
 | Value | Meaning |
 |---|---|
@@ -70,8 +70,8 @@ is not counted); `reasoning_budget` is -1 when there was none. The server prints
 to its terminal, so keep a log to look back on:
 
 ```bash
-stowaway 2>&1 | tee -a ~/.tinytitan/server.log
-python3 tools/thinking_report.py ~/.tinytitan/server.log
+stowaway 2>&1 | tee -a ~/.stowaway/server.log
+python3 tools/thinking_report.py ~/.stowaway/server.log
 ```
 
 The report gives the median and 75/90/95/99th percentile thinking lengths, the

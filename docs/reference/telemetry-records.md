@@ -86,7 +86,7 @@ on with the run.
 | `quant`, `expert_formats` | how the routed experts are stored: summed up, and per layer |
 | `num_layers`, `layer_types`, `num_experts`, `active_experts` | its shape |
 | `expert_slots`, `base_expert_slots`, `slot_layout`, `slots_per_layer`, `elastic_slots` | the expert cache: the most slots any layer has, the uniform base before layout redistribution, the active layout (`uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom`), each layer's count, and whether they shrink as the conversation grows |
-| `tempo`, `tempo_budget`, `tempo_min_rank` | [Tempo](../guides/hotrod.md); budget and min rank are null when it is off |
+| `tempo`, `tempo_budget`, `tempo_min_rank` | [Tempo](../guides/tempo.md); budget and min rank are null when it is off |
 | `tempo_knapsack`, `tempo_regret_promote`, `tempo_ghost_lfu`, `tempo_prefill_seed`, `tempo_prefetch_gate_threshold`, `tempo_byte_scale` | active Tempo and expert-cache overhaul levers |
 | `ram_target_bytes`, `max_context`, `kv_bits`, `prompt_cache_mode`, `sequences` | what the load came to, after every default. `sequences` is how many requests can run at once |
 | `thinking`, `reasoning_effort` | the server's default; a request can ask for another |

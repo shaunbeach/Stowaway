@@ -9,11 +9,11 @@ moves them safely and keeps a history.
 Name the folders once, for example in `~/.zshrc`:
 
 ```bash
-export STOWAWAY_MODEL_LOCATIONS="internal=$HOME/.tinytitan/models;external=/Volumes/External/tinytitan/models"
+export STOWAWAY_MODEL_LOCATIONS="internal=$HOME/.stowaway/models;external=/Volumes/External/stowaway/models"
 ```
 
 Without it, the tool looks in `STOWAWAY_MODELS_DIR` (or the checkout's own
-`models/` folder) and in `tinytitan/models` on each mounted volume.
+`models/` folder) and in `stowaway/models` on each mounted volume.
 `stowaway add-model` offers the same locations.
 
 ## Commands
@@ -40,7 +40,7 @@ original untouched.
 The server reads one models folder at a time. To serve the external one:
 
 ```bash
-STOWAWAY_MODELS_DIR=/Volumes/External/tinytitan/models stowaway
+STOWAWAY_MODELS_DIR=/Volumes/External/stowaway/models stowaway
 ```
 
 ## Keeping Qwen4's n-gram table on another drive
@@ -66,7 +66,7 @@ sizes listed leave it out.
 ## The model history
 
 Every add, move, swap, delete, verify and clean is appended to
-`~/.tinytitan/model-log.jsonl` (`STOWAWAY_MODEL_LOG` moves it), one JSON object a
+`~/.stowaway/model-log.jsonl` (`STOWAWAY_MODEL_LOG` moves it), one JSON object a
 line: when, what, from where to where, and each install's manifest SHA-256, which
 tells apart two installs that share a model ID. A long operation writes a start
 and an end line, so one that was cut off shows as a start with no end. The file

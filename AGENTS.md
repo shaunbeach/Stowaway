@@ -18,8 +18,7 @@
 
 ## What this project is
 
-Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan)
-(taken at 5.10): a Swift and Metal engine for Apple Silicon that runs
+Stowaway is a Swift and Metal inference engine for Apple Silicon that runs
 mixture-of-experts models larger than RAM by streaming routed experts from the
 SSD, plus its loopback OpenAI- and Anthropic-compatible server. It serves
 Qwen4 / Ornith 1.5 / Qwen 3.6 / MiniCPM-V 4.7 35B-A3B, Inkling 2 Mini,
@@ -28,33 +27,25 @@ Qwen3.8-Flash-Next, Gemma 4 26B-A4B, LFM2.5 and the dense Qwen 3.5, with images.
 details.
 
 **This is the only source tree.** There is no second copy to keep in step: the
-programs in `~/.tinytitan/bin` are built from this checkout by
+programs in `~/.stowaway/bin` are built from this checkout by
 `tools/install_optimized.sh`, which also writes a `stowaway` command that runs
 this checkout's launcher (only where there is none, or one it wrote). The
 maintainer's wrapper commands (listed in `AGENTS.local.md` when present) run
 this checkout's `tools/` too. A change reaches the running server only after
 that script has been run again.
 
-**What a person sees is called Stowaway; the TinyTitan names underneath are
-deliberate.** The `stowaway` command, the ready banner (`Stowaway 1.0
-(TinyTitan 5.10) ready at …`), the server's log lines (`Stowaway generation …`,
-`Stowaway prompt_cache …`), tool messages and the display names written into
-client configs say Stowaway. Binaries (`TinyTitanServer`, `TinyTitanCLI`, …),
-the install folder `~/.tinytitan`, the `TINYTITAN_*` settings, the source
-module names and the client-config keys (`tinytitan` providers,
-`~/.codex-tinytitan`) were kept so existing installs, scripts and configs keep
-working. New user-facing text names the product Stowaway and a binary,
-folder or setting by its real name. Scripts that read log lines accept both
-prefixes (`(?:Stowaway|TinyTitan) generation`) so older logs still parse.
-Never rename the fingerprint domains (`TinyTitan.RemoteInstallPlan.v1`, …) or
-receipt fields, and never edit the golden prompts, which mention TinyTitan.
-"TinyTitan" in this tree means the inherited name, not the other project. When
-the other project is meant, say "upstream TinyTitan".
+**Unified Stowaway identity.** Programs (`StowawayServer`, `StowawayCLI`,
+`StowawayRepack`, `StowawayBench`, `Stowaway.app`), the install folder
+`~/.stowaway`, `STOWAWAY_*` settings, SwiftPM modules (`Stowaway*`), client
+keys (`stowaway` providers, `~/.codex-stowaway`), ready banner (`Stowaway 1.0
+ready at …`), and server log lines (`Stowaway generation …`, `Stowaway
+prompt_cache …`) all use Stowaway naming. The approximate decode mode is
+`Tempo` (`--tempo`, `--tempo-budget`, `STOWAWAY_TEMPO*`, `tempo_*`). Never
+rename the fingerprint domains (`Stowaway.RemoteInstallPlan.v1`, …) or receipt
+fields without updating pinned tests, and never edit the frozen golden prompts.
 
-**Upstream** is the git remote `upstream` (fetch only; pushing to it is
-disabled and must stay disabled). What was removed from the tree is in git: tag
-`upstream-5.10` is the tree as forked, and `pre-cleanup-2026-12-13` the tree
-before upstream's release tooling and plans went.
+Historical pre-cleanup material remains in git at tags `upstream-5.10` and
+`pre-cleanup-2026-12-13`.
 
 ## The machine
 
@@ -68,12 +59,12 @@ a 24 GB M3, and much of it does not transfer:
 
 | What | Where |
 |---|---|
-| Source | this checkout (remote `mine` is the fork on GitHub) |
-| Installed programs + bundles | `~/.tinytitan/bin` |
-| Models in daily use (which ones: `AGENTS.local.md`) | `~/.tinytitan/models` |
+| Source | this checkout (remote `origin` on GitHub) |
+| Installed programs + bundles | `~/.stowaway/bin` |
+| Models in daily use (which ones: `AGENTS.local.md`) | `~/.stowaway/models` |
 | Models too big for the internal drive, or parked there | a models folder on an external drive (`AGENTS.local.md`) |
-| mmproj / vision packs | `~/.tinytitan/mmproj` |
-| Prompt-cache snapshots (spill) | `~/.tinytitan/prompt-cache` |
+| mmproj / vision packs | `~/.stowaway/mmproj` |
+| Prompt-cache snapshots (spill) | `~/.stowaway/prompt-cache` |
 | Personal launch commands, cheat sheet, client config | `AGENTS.local.md` |
 
 Only one model server fits in memory at a time. `stowaway` serves on port 8081;
@@ -97,12 +88,12 @@ turn either into a chat client.
 
 ## Layout and commands
 
-`sources/` holds one directory per SwiftPM target. `sources/TinyTitan/` is the
-runtime; `sources/TinyTitanFormat/` plus `sources/TinyTitanKernelsC/` are its
-format types and C kernels. `sources/TinyTitanRepack/`, `sources/TinyTitanCLI/`
-and `sources/TinyTitanServer/` hold the installer, CLI and loopback server.
-`sources/TinyTitanMemory/` and `sources/ContinuityCore/` are persistent agent
-memory, `sources/TinyTitanBench/` plus `sources/TinyTitanValidation/` are the
+`sources/` holds one directory per SwiftPM target. `sources/Stowaway/` is the
+runtime; `sources/StowawayFormat/` plus `sources/StowawayKernelsC/` are its
+format types and C kernels. `sources/StowawayRepack/`, `sources/StowawayCLI/`
+and `sources/StowawayServer/` hold the installer, CLI and loopback server.
+`sources/StowawayMemory/` and `sources/ContinuityCore/` are persistent agent
+memory, `sources/StowawayBench/` plus `sources/StowawayValidation/` are the
 benchmark driver and the validation/reference target. `tests/` mirrors
 `sources/` path for path and never loads a model; `tests/tools/` covers `tools/`.
 `ui/` holds the screens (`npm ci && npm run build` there). **`ui/dist` is
@@ -117,8 +108,8 @@ tree. Losing code goes to a branch tagged `archive/<name>`, not into `main`.
 
 ```bash
 swift build -c release                     # build everything
-tools/install_optimized.sh                 # build + install the programs and the app into ~/.tinytitan/bin
-.build/release/TinyTitanCLI --model ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \
+tools/install_optimized.sh                 # build + install the programs and the app into ~/.stowaway/bin
+.build/release/StowawayCLI --model ~/.stowaway/models/qwen4-35b-a3b-ud-q4_k_m \
   --prompt "The capital of France is" --max-new 64
 ```
 
@@ -150,7 +141,7 @@ both are in `AGENTS.local.md`).
 
 **What happened to an install is in the model history, not to be guessed.**
 Both tools append every add, move, swap, delete, verify and clean to
-`~/.tinytitan/model-log.jsonl` with each install's manifest SHA-256.
+`~/.stowaway/model-log.jsonl` with each install's manifest SHA-256.
 Read it (`tools/model_manager.sh log`, and `check` to find changes made by
 hand) before reasoning about which build is where. Record a change you make to
 models outside the tools (a download, a copy, a deletion) with
@@ -162,19 +153,19 @@ An install's `verified-install.json` receipt is bound to the absolute path it
 was installed to, so moving a model directory by hand makes it fail with
 `trusted receipt invalid: model directory mismatch`. That is not corruption.
 Re-issue it in place (`tools/model_manager.sh verify <model>`, or
-`TinyTitanRepack --verify-install --input-gturbo <dir>`). Never hand-edit a
+`StowawayRepack --verify-install --input-gturbo <dir>`). Never hand-edit a
 receipt: the path binding is what detects a swapped directory.
 
 ## Test and run rules
 
 Before a model run, check: enough free disk, acceptable `memory_pressure -Q`,
 the selected install complete, and no running
-`pgrep -fl 'TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
+`pgrep -fl 'StowawayServer|StowawayCLI|StowawayPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'`.
 If a check fails, tell the user and stop; never kill a server you did not start,
 never delete or reinstall a model. Run one model process at a time.
 
 Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
-(`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), run as the client runs it:
+(`~/.stowaway/models/qwen4-35b-a3b-ud-q4_k_m`), run as the client runs it:
 `--ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo` (96-slot-class budget,
 default `0.02`). `AGENTS.local.md` lists the other installs and where they are.
 
@@ -212,7 +203,7 @@ under `Mac15,3/`). Each file's header names the commit it was captured at.
 
 Run every target whose install is here, and all of them for a change to the shared
 decode loop: a staged-commit change once broke only Gemma. Say which could not
-run. The script looks in `~/.tinytitan/models`; for an install on the external
+run. The script looks in `~/.stowaway/models`; for an install on the external
 drive, set `STOWAWAY_MODELS_DIR=<that models folder>`. Gemma's raw-prompt
 `longdoc` output degrades by itself, and Flash-Next's is empty; both are what the
 models do ([golden outputs](benchmark/golden/README.md)).
@@ -245,7 +236,7 @@ Report the commit, the exact command, exit code, the counters, and every
 deviation from this protocol.
 
 Every server run also leaves records of its settings and requests in
-`~/.tinytitan/telemetry` (no prompt or reply text). `stowaway-stats schema`, or
+`~/.stowaway/telemetry` (no prompt or reply text). `stowaway-stats schema`, or
 `python3 tools/stowaway_stats.py schema`, says how to query them; they show what
 daily use did, and do not replace a measured A/B run. A new field goes into
 `docs/reference/telemetry-records.md` too.
@@ -259,17 +250,15 @@ only a server you started.
 
 The prompt cache keeps 1 GiB of conversation snapshots in RAM (512 MiB under a
 `--ram` target, which counts it) and spills to
-`~/.tinytitan/prompt-cache` (8 GiB) only when a snapshot is pushed out of RAM,
+`~/.stowaway/prompt-cache` (8 GiB) only when a snapshot is pushed out of RAM,
 is too large for it, or is still in RAM when the server stops; a snapshot is
 ~64 MB plus 11-14 KB a token. `--prompt-cache-disk off` makes it RAM-only.
 
 ## Publishing
 
-Publishing means pushing `main` to the remote `mine`. Commit or push only when
-the user asks. Never push to `upstream`. Stowaway's version is
-`ServerVersion.current` (1.0; `ServerVersion.upstreamBase` records the
-upstream release it was taken from). It has no release archives, release
-tooling or wiki.
+Publishing means pushing `main` to `origin`. Commit or push only when the user
+asks. Stowaway's version is `ServerVersion.current` (1.0). It has no release
+archives, release tooling or wiki.
 
 ## Issues
 

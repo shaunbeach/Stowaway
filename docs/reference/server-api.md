@@ -347,7 +347,7 @@ speeds read these too:
 | `prepare_ms`, `cache_lookup_ms`, `vision_ms` | the parts of `setup_ms` |
 | `cache_tier` | `live`, `ram`, `disk` or `none` |
 | `expert_hits`, `expert_misses`, `expert_hit_rate`, `ssd_read_mib` | routed-expert streaming |
-| `expert_stand_ins` | [HotRod](../guides/hotrod.md) substitutions, which also count as hits |
+| `expert_stand_ins` | [Tempo](../guides/tempo.md) substitutions, which also count as hits |
 
 The Responses and Messages bodies stay as their clients expect them; their
 timings are in `/metrics`.
@@ -386,7 +386,7 @@ curl -N 127.0.0.1:8081/v1/telemetry
 - `event: init` comes first: `schema_version`, `model`, `config`, `hardware`. It
   comes again if another model is loaded while the client is connected, since the
   arrays then change length. With `--lazy-load` the first one has `num_layers` 0.
-  `tempo_budget` is `null` with HotRod off, `ram_cap_bytes` without `--ram-budget`.
+  `tempo_budget` is `null` with Tempo off, `ram_cap_bytes` without `--ram-budget`.
 - `event: tick` follows every 0.4 s while reading or writing, every 2 s while
   idle, and at once when `state` changes. A request still being prepared, or
   waiting for a model to load, is `prefill`.
@@ -408,7 +408,7 @@ need a word:
 | `pinned_non_experts_bytes` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `footprint_bytes` only, so the parts add up to less |
 | `pressure` | the kernel's level: normal, warning, critical |
 | `exact_hits` | lookups since the last tick that found the expert the router chose in RAM |
-| `tempo_standins` | lookups HotRod answered with another expert that was in RAM |
+| `tempo_standins` | lookups Tempo answered with another expert that was in RAM |
 | `misses` | lookups that needed an SSD read, prefill staging included. The three add up to all lookups, so ticks can be summed and any rate worked out from the sums |
 
 `wired_limit_bytes` is `iogpu.wired_limit_mb`, or Metal's recommended limit when that
@@ -422,7 +422,7 @@ stores), and `moe` for the rest.
 [The Stowaway app](../guides/app.md) is the main way to watch the server. For a browser, the
 server offers the live part of it as a page at `/`: **Live** has speed and
 context, memory against the GPU's wired limit, swap and the last 60 readings;
-**Layers** has every layer's hit rate, SSD misses, HotRod stand-ins and slots. The
+**Layers** has every layer's hit rate, SSD misses, Tempo stand-ins and slots. The
 page is built already: this needs no Node.js.
 
 ```bash
@@ -466,23 +466,23 @@ reloads it as it changes, passes `/v1` to port 8081 or to `STOWAWAY_URL`, and
 answers the app's questions about past requests. `npm test` runs its unit tests.
 `npm run build` writes `ui/dist`, which is committed with the change.
 
-## Differences from TinyTitan's server
+## Server behavior notes
 
 Beyond images, timings, metrics and the thinking budget, all described above:
 
-- Text that spells a control token is kept as text. TinyTitan refuses such a
+- Text that spells a control token is kept as text. Strict control-token parsers refuse such a
   request, which would also refuse an agent reading source files that mention
   the markers.
 - `min_p` is honoured.
 - A busy `--port` is reported before the model loads.
 - When the launcher starts a terminal client (Codex, Claude Code, Qwen Code,
-  OpenCode), the server's log goes to `~/.tinytitan/logs/server-<port>.log`
+  OpenCode), the server's log goes to `~/.stowaway/logs/server-<port>.log`
   (`STOWAWAY_SERVER_LOG` names another file; the run before is kept as
   `.1`) instead of printing over the client. The startup lines are still
   shown before the client starts. Claude Code is also given the server's
   context window in `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, since it does not know
   a local model's id and would assume 1M tokens.
-- `TinyTitanServer --chat-template <file>` renders prompts with another Jinja
+- `StowawayServer --chat-template <file>` renders prompts with another Jinja
   template without changing the install.
 - A prompt whose system part is at least 1,024 tokens, tools included, keeps a
   save point at the end of that part, so a new conversation with the same
@@ -498,8 +498,8 @@ Beyond images, timings, metrics and the thinking budget, all described above:
   `STOWAWAY_SYSTEM_CHECKPOINT=0` and `STOWAWAY_EDIT_CHECKPOINT=0` turn these
   off.
 
-[upstream-audit-sweep.md](../studies/upstream-audit-sweep.md) records which of TinyTitan's
-later server fixes were taken, and why.
+[upstream-audit-sweep.md](../studies/upstream-audit-sweep.md) records which upstream
+server fixes were taken, and why.
 
 ## Testing
 
@@ -517,4 +517,4 @@ what caught the fields the unit tests never wrote (Codex's `namespace` and
 thinking); it skips when a CLI is not installed. None of them needs a model.
 For hand runs, `STOWAWAY_STUB_SERVER_SECONDS=600 swift test --filter
 StubServerForManualRuns` keeps such a server up and writes its port to
-`/tmp/tinytitan-stub-port`.
+`/tmp/stowaway-stub-port`.

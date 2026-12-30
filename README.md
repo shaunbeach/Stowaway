@@ -9,12 +9,8 @@ local server exposes it through the OpenAI and Anthropic APIs.
 
 On a fanless 16 GB MacBook Air M4, Qwen4 35B-A3B (32.4 GiB on disk) decodes at
 14.4 tok/s after a 1,800-token document and 7.1 tok/s from a short code prompt.
-With the optional approximate mode, [HotRod](#hotrod), those become 18.1 and
+With the optional approximate mode, [Tempo](#tempo), those become 18.1 and
 16.8 tok/s. The server uses about 11.3 GiB.
-
-Stowaway is a fork of [TinyTitan](https://github.com/Pummelchen/TinyTitan) 5.10
-by André Borchert. The streaming engine, install format, converter and server
-began there.
 
 ## Architecture
 
@@ -54,15 +50,15 @@ flowchart LR
 - **Quantization.** GGUF experts keep their original blocks, and each supported
   format has its own Metal kernels. The remaining weights are 8-bit.
 
-### HotRod
+### Tempo
 
-HotRod is an optional approximation, off by default. When a chosen expert is not in
+Tempo is an optional approximation, off by default. When a chosen expert is not in
 memory, the closest one that is may stand in for it, if the estimated error is
-within a budget. The top-ranked expert is never replaced by default. HotRod
+within a budget. The top-ranked expert is never replaced by default. Tempo
 affects decoding only; prompts are always read exactly.
 
 It costs some accuracy, given as *loss* in the table below, and its output can
-differ between runs. [How it works](docs/guides/hotrod.md)
+differ between runs. [How it works](docs/guides/tempo.md)
 
 ## Performance
 
@@ -71,9 +67,9 @@ fan, on macOS 26.
 
 ### Decode
 
-![Decode speed by model, exact and with HotRod](docs/assets/charts/decode_speed.png)
+![Decode speed by model, exact and with Tempo](docs/assets/charts/decode_speed.png)
 
-| Model | Setup | Exact, document / code | HotRod, document / code | Loss on code, exact → HotRod |
+| Model | Setup | Exact, document / code | Tempo, document / code | Loss on code, exact → Tempo |
 |---|---|---:|---:|---:|
 | Qwen4 35B-A3B | UD-Q4_K_M, `--ram 11.2`, 96 slots | 14.4 / 7.1 tok/s | 17.8 / 16.1 tok/s | 0.0069 → 0.0102 |
 | Gemma 4 26B-A4B | UD-Q4_K_XL, `--ram 11.2`, 64 slots | 14.4 / 13.6 tok/s | 15.9 / 16.1 tok/s | 0.029 → 0.045 |
@@ -101,12 +97,12 @@ different prompts and cache sizes.
 ![Prefill time before and after kernel changes](docs/assets/charts/prefill_speedup.png)
 
 Ornith 1.5 at 4-bit reads a 5,000-token prompt in 36.6 s, against 143.7 s with the
-kernels inherited from TinyTitan 5.10. At 10,000 tokens it is 65 s against 428 s.
+original 5.10 baseline kernels. At 10,000 tokens it is 65 s against 428 s.
 Qwen4 reads 8,075 tokens in 38 s, or 212 tok/s. The Qwen4 and Inkling bars compare
 against Stowaway's own previous build.
 
-These comparisons use TinyTitan 5.10, the version Stowaway was forked from. TinyTitan
-has had newer releases, which were not tested.
+These comparisons use the 5.10 baseline that Stowaway originally branched from;
+later upstream releases were not tested.
 
 ### Memory
 
@@ -137,12 +133,12 @@ Then add a model:
 
 ```bash
 # Gemma 4 26B-A4B: 17 GB download, 56 GB free while installing, 17 GB kept.
-# The smaller of the two, and quick without HotRod.
+# The smaller of the two, and quick without Tempo.
 stowaway add-model unsloth/gemma-4-26B-A4B-it-GGUF \
   --gguf-file gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf
 
 # Qwen4 35B-A3B: 35 GB download, 110 GB free while installing, 35 GB kept.
-# The larger model. Short code prompts are slow without HotRod.
+# The larger model. Short code prompts are slow without Tempo.
 stowaway add-model unsloth/Qwen4-35B-A3B-GGUF \
   --gguf-file Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf
 ```
@@ -165,7 +161,7 @@ The faster setups measured above use more memory, and the launcher warns about i
 # Gemma 4, exact: 14.4 tok/s after a document, 13.6 on code
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
-# Qwen4 with HotRod (default budget 0.02): 17.8 and 16.1 tok/s
+# Qwen4 with Tempo (default budget 0.02): 17.8 and 16.1 tok/s
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo
 ```
 
@@ -223,25 +219,21 @@ a network. [API reference](docs/reference/server-api.md)
 - Everything was tuned and measured on one 16 GB M4. Other Apple Silicon Macs should
   work but are untested.
 - One model is loaded at a time, and by default one request runs at a time.
-- HotRod output is not reproducible. Exact greedy output is.
+- Tempo output is not reproducible. Exact greedy output is.
 - No video input and no quantized vision encoders.
 
-## Credits and license
+## Origins and license
 
-- [TinyTitan](https://github.com/Pummelchen/TinyTitan) by André Borchert is the project
-  Stowaway is built on.
-- [turbo-fieldfare](https://github.com/drumih/turbo-fieldfare) is the project TinyTitan
-  was forked from, and the source of Stowaway's Gemma 4 support.
-- TinyTitan's Qwen 3.6 integration was created by
-  [NeelM0906](https://github.com/NeelM0906) in
-  [turbo-fieldfare PR #29](https://github.com/drumih/turbo-fieldfare/pull/29). Its
-  concise mode derives from the
-  [Nail-Qwen3.6-35B-A3B](https://huggingface.co/peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-MLX)
-  chat template by [peculiar-ragdoll](https://huggingface.co/peculiar-ragdoll).
+Stowaway originally forked from [TinyTitan](https://github.com/Pummelchen/TinyTitan)
+5.10 by André Borchert (itself forked from
+[turbo-fieldfare](https://github.com/drumih/turbo-fieldfare)), and now develops
+independently. Qwen 3.6 integration originated with
+[NeelM0906](https://github.com/NeelM0906) in
+[turbo-fieldfare PR #29](https://github.com/drumih/turbo-fieldfare/pull/29), and
+concise mode derives from the
+[Nail-Qwen3.6-35B-A3B](https://huggingface.co/peculiar-ragdoll/Nail-Qwen3.6-35B-A3B-MLX)
+chat template by [peculiar-ragdoll](https://huggingface.co/peculiar-ragdoll).
 
-Stowaway is not affiliated with these projects. Programs, settings and folders keep
-their TinyTitan names (`TinyTitanServer`, `TINYTITAN_*`, `~/.tinytitan`) so existing
-installs keep working.
-
-Apache License 2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
+Stowaway is not affiliated with these projects. Apache License 2.0 — see
+[LICENSE](LICENSE), [NOTICE](NOTICE) and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

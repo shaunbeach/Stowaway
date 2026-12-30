@@ -25,7 +25,7 @@ transport, which this server does not have.
 | `compact-missing-model` | fail (405) | a missing `model` is now refused by name; not re-run |
 | `image-input` | fail (`unsupported_content`) | images now work on a model with a vision encoder; not re-run |
 
-The run used the dense Qwen 3.5 2B at 4 bits on TinyTitan's M3 and the suite's
+The run used the dense Qwen 3.5 2B at 4 bits on the earlier M3 reference machine and the suite's
 `master` branch. It checks the protocol, not speed.
 
 Seven tests are left out of the score: `websocket-response`,
