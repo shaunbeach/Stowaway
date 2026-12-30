@@ -12,7 +12,7 @@ Claude Code also gets the server's context window in
 CLAUDE_CODE_MAX_CONTEXT_TOKENS, because it does not know a local model's id and
 would otherwise assume a 1M-token window.
 
-These tests use a fake TinyTitanServer (a tiny HTTP server that prints a line
+These tests use a fake StowawayServer (a tiny HTTP server that prints a line
 every 0.1 s) and a fake client, with the catalog given as JSON, so they need
 no build and load no model. Run from this directory:
 
@@ -60,7 +60,7 @@ FAKE_SERVER = textwrap.dedent("""\
 FAKE_CLIENT = textwrap.dedent("""\
     #!/bin/bash
     echo "CLIENT window=${CLAUDE_CODE_MAX_CONTEXT_TOKENS-unset}"
-    log="${TINYTITAN_SERVER_LOG:-$FAKE_SERVER_LOG}"
+    log="${STOWAWAY_SERVER_LOG:-$FAKE_SERVER_LOG}"
     lines() { grep -c "request line" "$log" 2>/dev/null || true; }
     enough=$(( $(lines) + 10 ))
     for _ in $(seq 1 300); do
@@ -86,7 +86,7 @@ class LauncherClientLogTests(unittest.TestCase):
         self.home.mkdir()
         bin_dir = self.dir / "bin"
         bin_dir.mkdir()
-        server = bin_dir / "TinyTitanServer"
+        server = bin_dir / "StowawayServer"
         server.write_text(FAKE_SERVER)
         server.chmod(0o755)
         self.client = self.dir / "client"
@@ -103,13 +103,13 @@ class LauncherClientLogTests(unittest.TestCase):
         self.env = {
             "PATH": os.environ["PATH"],
             "HOME": str(self.home),
-            "TINYTITAN_BIN_DIR": str(bin_dir),
-            "TINYTITAN_MODELS_DIR": str(self.dir / "models"),
-            "TINYTITAN_CATALOG_JSON": str(catalog),
+            "STOWAWAY_BIN_DIR": str(bin_dir),
+            "STOWAWAY_MODELS_DIR": str(self.dir / "models"),
+            "STOWAWAY_CATALOG_JSON": str(catalog),
             "CLAUDE": str(self.client),
             "CODEX": str(self.client),
         }
-        self.log = self.home / ".tinytitan/logs" / f"server-{self.port}.log"
+        self.log = self.home / ".stowaway/logs" / f"server-{self.port}.log"
         self.env["FAKE_SERVER_LOG"] = str(self.log)
 
     def tearDown(self) -> None:
@@ -170,7 +170,7 @@ class LauncherClientLogTests(unittest.TestCase):
 
     def test_named_log_file(self) -> None:
         named = self.dir / "elsewhere" / "server.log"
-        run = self.launch("claude", env={"TINYTITAN_SERVER_LOG": str(named)})
+        run = self.launch("claude", env={"STOWAWAY_SERVER_LOG": str(named)})
         self.assertIn(f"Server log: {named}", run.stdout)
         self.assertIn("FAKE stopped", named.read_text())
 

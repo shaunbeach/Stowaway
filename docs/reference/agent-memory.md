@@ -119,26 +119,26 @@ Environment variables, which is how the start scripts pass them:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TINYTITAN_MEMORY` | `0` | `1` enables memory |
-| `TINYTITAN_MEMORY_DIR` | `memory/` in the checkout | Directory holding the project files (the binary alone falls back to `~/.tinytitan/memory`) |
-| `TINYTITAN_MEMORY_RETENTION_DAYS` | `30` | Delete a project file untouched this long; `0` keeps all |
-| `TINYTITAN_MEMORY_MAX_WORKSPACES` | `100` | Keep at most this many project files, oldest first out; `0` is no cap |
-| `TINYTITAN_MEMORY_FSYNC` | `0` | `1` forces every append to disk |
-| `TINYTITAN_MEMORY_CACHE_MIB` | none | Optional ceiling for the whole store, in MiB |
-| `TINYTITAN_MEMORY_NAMESPACE` | `tinytitan` | Deployment namespace |
-| `TINYTITAN_MEMORY_USER` | OS user | User component of the scope |
-| `TINYTITAN_MEMORY_WORKSPACE` | from `TINYTITAN_WORKSPACE_DIR` | Explicit workspace id |
-| `TINYTITAN_WORKSPACE_DIR` | launch directory | Directory the workspace id derives from |
-| `TINYTITAN_MEMORY_MAX_VALUE_BYTES` | `65536` | Largest single memory |
-| `TINYTITAN_MEMORY_BOOTSTRAP_LIMIT` | `60` | Bootstrap record cap |
-| `TINYTITAN_MEMORY_BOOTSTRAP_BYTES` | `16384` | Bootstrap byte cap |
-| `TINYTITAN_MEMORY_TOOL_ROUNDS` | `4` | Memory-tool rounds serviced per request |
-| `TINYTITAN_MEMORY_TOOLS` | `off` | The six `memory_*` functions: `off`, `minimal` (set, get, list) or `full`. Never affects the client's own tools. |
-| `TINYTITAN_MEMORY_CONSOLIDATION` | `1` | `0` disables the engine writing memory at session boundaries |
-| `TINYTITAN_MEMORY_CONSOLIDATION_IDLE_SECONDS` | `30` | Quiet time after a turn before a session is distilled |
-| `TINYTITAN_MEMORY_LOCAL_FALLBACK` | `1` | `0` disables memory instead of degrading |
-| `TINYTITAN_MEMORY_GUARD` | `1` | Stops a model-derived fact from silently superseding one the person asserted. `0` turns it off; see below for what it is worth. |
-| `TINYTITAN_SIDE_ENGINE` | `qwen3.5_4B_4Bit` under the models directory | The resident CPU model the judgements run on: a directory, an install name under `--models-dir`, or `0` to leave it out. The weights load on the first judgement, never at boot. |
+| `STOWAWAY_MEMORY` | `0` | `1` enables memory |
+| `STOWAWAY_MEMORY_DIR` | `memory/` in the checkout | Directory holding the project files (the binary alone falls back to `~/.tinytitan/memory`) |
+| `STOWAWAY_MEMORY_RETENTION_DAYS` | `30` | Delete a project file untouched this long; `0` keeps all |
+| `STOWAWAY_MEMORY_MAX_WORKSPACES` | `100` | Keep at most this many project files, oldest first out; `0` is no cap |
+| `STOWAWAY_MEMORY_FSYNC` | `0` | `1` forces every append to disk |
+| `STOWAWAY_MEMORY_CACHE_MIB` | none | Optional ceiling for the whole store, in MiB |
+| `STOWAWAY_MEMORY_NAMESPACE` | `tinytitan` | Deployment namespace |
+| `STOWAWAY_MEMORY_USER` | OS user | User component of the scope |
+| `STOWAWAY_MEMORY_WORKSPACE` | from `STOWAWAY_WORKSPACE_DIR` | Explicit workspace id |
+| `STOWAWAY_WORKSPACE_DIR` | launch directory | Directory the workspace id derives from |
+| `STOWAWAY_MEMORY_MAX_VALUE_BYTES` | `65536` | Largest single memory |
+| `STOWAWAY_MEMORY_BOOTSTRAP_LIMIT` | `60` | Bootstrap record cap |
+| `STOWAWAY_MEMORY_BOOTSTRAP_BYTES` | `16384` | Bootstrap byte cap |
+| `STOWAWAY_MEMORY_TOOL_ROUNDS` | `4` | Memory-tool rounds serviced per request |
+| `STOWAWAY_MEMORY_TOOLS` | `off` | The six `memory_*` functions: `off`, `minimal` (set, get, list) or `full`. Never affects the client's own tools. |
+| `STOWAWAY_MEMORY_CONSOLIDATION` | `1` | `0` disables the engine writing memory at session boundaries |
+| `STOWAWAY_MEMORY_CONSOLIDATION_IDLE_SECONDS` | `30` | Quiet time after a turn before a session is distilled |
+| `STOWAWAY_MEMORY_LOCAL_FALLBACK` | `1` | `0` disables memory instead of degrading |
+| `STOWAWAY_MEMORY_GUARD` | `1` | Stops a model-derived fact from silently superseding one the person asserted. `0` turns it off; see below for what it is worth. |
+| `STOWAWAY_SIDE_ENGINE` | `qwen3.5_4B_4Bit` under the models directory | The resident CPU model the judgements run on: a directory, an install name under `--models-dir`, or `0` to leave it out. The weights load on the first judgement, never at boot. |
 
 ### The side-engine
 
@@ -183,7 +183,7 @@ judgement never gates a turn.
 
 ### The guard
 
-With `TINYTITAN_MEMORY_GUARD=1`, a write the extraction attributed to the model
+With `STOWAWAY_MEMORY_GUARD=1`, a write the extraction attributed to the model
 does not overwrite a live fact the person asserted. The person's value
 stays, the address is marked disputed, and both values are visible to the
 next session. The person always supersedes their own facts, model-over-model
@@ -296,7 +296,7 @@ and only confused. The bounds that remain are hygiene, not budgets: a fact is
 at most 64 KiB, an address keeps 32 versions, a session keeps 200 turns and a
 workspace 100 sessions in memory, and the file keeps everything.
 
-`TINYTITAN_MEMORY_CACHE_MIB` sets a ceiling for anyone who wants one. It covers
+`STOWAWAY_MEMORY_CACHE_MIB` sets a ceiling for anyone who wants one. It covers
 every open workspace together, split three quarters to facts and one to the
 journal; at the cap facts refuse and the journal evicts its oldest sessions
 from memory, and the least recently used workspace is closed.
@@ -319,7 +319,7 @@ There is none. Memory is off until you ask for it, and turning it on needs no
 service:
 
 ```bash
-TINYTITAN_MEMORY=1 tools/server_launcher.sh --client server --model qwen36 8
+STOWAWAY_MEMORY=1 tools/server_launcher.sh --client server --model qwen36 8
 ```
 
 The launcher exports the memory environment itself: the workspace is
@@ -328,8 +328,8 @@ ceiling follows the table above. To place the store elsewhere or name the
 workspace explicitly:
 
 ```bash
-TINYTITAN_MEMORY=1 TINYTITAN_MEMORY_DIR=/var/lib/tinytitan \
-  TINYTITAN_MEMORY_WORKSPACE=my-project tools/server_launcher.sh --client server --model ornith 8
+STOWAWAY_MEMORY=1 STOWAWAY_MEMORY_DIR=/var/lib/tinytitan \
+  STOWAWAY_MEMORY_WORKSPACE=my-project tools/server_launcher.sh --client server --model ornith 8
 ```
 
 State lives in one file per project,
@@ -339,10 +339,10 @@ are records inside that file, not files of their own. Deleting a project's
 memory is deleting its file, and backing it up is copying it.
 
 The files do not pile up, and retention never removes a fact. A project file
-untouched for 30 days (`TINYTITAN_MEMORY_RETENTION_DAYS`) has its session log
+untouched for 30 days (`STOWAWAY_MEMORY_RETENTION_DAYS`) has its session log
 expired — the transcript, which is the bulk of it — and keeps its facts, their
 history and its title, so a novel paused for six weeks comes back with its
-bible. At most 100 project files are kept (`TINYTITAN_MEMORY_MAX_WORKSPACES`),
+bible. At most 100 project files are kept (`STOWAWAY_MEMORY_MAX_WORKSPACES`),
 oldest by last write going first; that cap is the only rule that deletes
 facts. The sweep runs at start and whenever a new project file is created; a
 project this server has open, and the person's shared file, are never touched.
@@ -371,7 +371,7 @@ swift run tinytitan-memory list global              # the person's shared facts
 
 Reads take no lock and work while a server is running. `delete` and `forget`
 need the workspace and refuse it while a server holds it — stop the server, or
-let the next consolidation supersede the fact. `--dir` or `TINYTITAN_MEMORY_DIR`
+let the next consolidation supersede the fact. `--dir` or `STOWAWAY_MEMORY_DIR`
 selects the directory.
 
 A workspace named per request gets its own file too, so one project's memory
@@ -400,9 +400,9 @@ each project's sessions with their tags.
 The home directory, its parent and the filesystem root are refused as
 workspaces. A server launched from `~` and used for everything would collect a
 novel and a codebase into one fact store, and the bootstrap for the codebase
-would open with the plot of the novel. With `TINYTITAN_MEMORY=1` the start script
+would open with the plot of the novel. With `STOWAWAY_MEMORY=1` the start script
 stops and says so; the server applies the same rule on its own and logs it.
-Launch from the project, or name the workspace with `TINYTITAN_MEMORY_WORKSPACE`.
+Launch from the project, or name the workspace with `STOWAWAY_MEMORY_WORKSPACE`.
 
 To look inside one, including while a server is running:
 
@@ -422,7 +422,7 @@ carried faithfully for eight sessions. A harness that simply forced a 200-word
 summary at every boundary carried twice as much. The forcing is what works.
 
 So the engine forces it. When a session goes quiet for
-`TINYTITAN_MEMORY_CONSOLIDATION_IDLE_SECONDS` (thirty seconds by default), or when a
+`STOWAWAY_MEMORY_CONSOLIDATION_IDLE_SECONDS` (thirty seconds by default), or when a
 new conversation starts in the same workspace before that — a rollover, the
 end-of-conversation signal the API never sends — the engine asks the model,
 in a separate tool-free request, what from that session must not be
@@ -436,9 +436,9 @@ later state supersedes the earlier one, where the summary baseline copied
 It costs one generation per session — a few thousand prompt tokens and a few
 hundred out, a minute or so on a 35B model — and it runs only in the pauses:
 never inline with a request, and on a rollover only after the new session's
-first reply has been returned. With memory on it is on; `TINYTITAN_MEMORY_CONSOLIDATION=0`
+first reply has been returned. With memory on it is on; `STOWAWAY_MEMORY_CONSOLIDATION=0`
 turns it off. It needs no tools at all, which is the point: with
-`TINYTITAN_MEMORY_TOOLS=off` the model pays ~200 prompt tokens for the fragment
+`STOWAWAY_MEMORY_TOOLS=off` the model pays ~200 prompt tokens for the fragment
 and bootstrap, reads what the engine wrote, and never has to decide to write.
 
 The extraction is shown what memory already holds — every key by name in the
@@ -459,7 +459,7 @@ The server log shows each one: `consolidated session=… turns=… facts=… key
 
 ### When the tool rounds run out
 
-A model that keeps calling memory tools past `TINYTITAN_MEMORY_TOOL_ROUNDS` used to
+A model that keeps calling memory tools past `STOWAWAY_MEMORY_TOOL_ROUNDS` used to
 get its preamble returned as the answer — measured, a 31-token "I need to check
 the existing memories" where ten chapters should have been. Now its last calls
 are answered, it is told the rounds are used up, and it gets one more
@@ -472,7 +472,7 @@ Memory never fails a completion.
 
 - A journal file that cannot be opened: the session runs in memory only, and
   the prompt tells the model its writes will not persist. Set
-  `TINYTITAN_MEMORY_LOCAL_FALLBACK=0` to run with no memory instead.
+  `STOWAWAY_MEMORY_LOCAL_FALLBACK=0` to run with no memory instead.
 - An operation that fails mid-session degrades the same way, once, and logs it.
 - A failed write is reported to the model as a tool error. It is never
   reported as success: a model that believes it saved a fact it did not is
@@ -484,7 +484,7 @@ Memory never fails a completion.
   within thirty seconds if writes never stop. Never inline with a request, and
   never on the same moment the expert streamer needs the disk. A process crash
   loses nothing; a power cut loses at most what arrived since the last idle
-  moment. `TINYTITAN_MEMORY_FSYNC=1` makes every write durable inline instead, at
+  moment. `STOWAWAY_MEMORY_FSYNC=1` makes every write durable inline instead, at
   about 5 ms each.
 - The workspace journal is replayed at boot, not on the first request.
 - A workspace already held by another server means this one runs without

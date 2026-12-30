@@ -93,7 +93,7 @@ def fetch(source, size):
         request = urllib.request.Request(source, headers={"Range": "bytes=0-%d" % (size - 1),
                                                           "User-Agent": "stowaway-gguf-check"})
         token = os.environ.get("HF_TOKEN")
-        hub = os.environ.get("TINYTITAN_HF_BASE") or "https://huggingface.co"
+        hub = os.environ.get("STOWAWAY_HF_BASE") or "https://huggingface.co"
         if token and source.startswith(hub.rstrip("/") + "/"):
             # Not sent on to the host a download redirects to.
             request.add_unredirected_header("Authorization", "Bearer " + token)

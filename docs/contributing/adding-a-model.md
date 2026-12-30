@@ -46,7 +46,7 @@ its size, free space and whether its receipt matches its folder; `move`, `swap`
 and `delete` do the rest, and `log` shows the history both tools keep of what
 they did ([managing-models.md](../guides/managing-models.md#the-model-history)). A move copies, re-verifies and re-issues the receipt
 at the new place, and only then removes the original (§6 is why that step
-exists). Locations are named folders in `TINYTITAN_MODEL_LOCATIONS`
+exists). Locations are named folders in `STOWAWAY_MODEL_LOCATIONS`
 (`internal=…;external=…`; see `tools/lib/model_locations.sh`), and the wizard offers
 the same ones.
 
@@ -154,12 +154,12 @@ even though the converter would not complain.
 | --- | --- | --- |
 | 1 | `tools/prepare_agentworld.py` — `MODELS` | The repo and the **pinned sha**, with a comment recording what was verified about the checkpoint |
 | 2 | `tools/install_models.sh` — `CATALOGUE` | Two rows (`<key>`, `<key>-8bit`) and the preset→served-id `case` |
-| 3 | `tools/tinytitan_models.sh` | The key/stem/label `case` with the fallback fields it carries beside them — `ENGINES`, `THINKING` and `FAMILY` — because that list is what the launcher offers when the server cannot report a catalog; plus the unknown-model help text and `TINYTITAN_ALL_MODELS` |
+| 3 | `tools/tinytitan_models.sh` | The key/stem/label `case` with the fallback fields it carries beside them — `ENGINES`, `THINKING` and `FAMILY` — because that list is what the launcher offers when the server cannot report a catalog; plus the unknown-model help text and `STOWAWAY_ALL_MODELS` |
 | 4 | `tools/server_launcher.sh` | The model-key list in the header comment and in the unknown-model error |
 | 5 | `ModelProfile.swift` | One row per width. Sample from the **checkpoint's** config; say in the comment when cache/prefetch values are inherited from identical geometry rather than measured |
 | 6 | `ModelCatalog.swift` — `displayNames` | The served id → human name (`/v1/models` reads this) |
 | 7 | `tests/` | `ModelProfileTests.shipped` (and the table count) |
-| 8 | ANE prefill sidecar | `tools/ane_sidecars.sh <install>` — export and verify it. The path is off by default because its output is not byte-identical to the GPU's; `TINYTITAN_PREFILL_ANE=on` turns it on for an install that has a sidecar. Two kinds are skipped. The exporter has no graph for the one-layer MTP draft, which the runtime verifies rather than prefills on the ANE. And the ANE has been *measured not to pay* for `qwen38flash`: its GPU path already attends to only the indexer's ~2,051 selected keys while the ANE graph is dense over the context, so a sidecar there only slows the default path (0.72×, `benchmark/ane-prefill/README.md`). Its block is still exportable — the runtime folds the QSA selection into the mask — but export one explicitly to re-measure, never to install |
+| 8 | ANE prefill sidecar | `tools/ane_sidecars.sh <install>` — export and verify it. The path is off by default because its output is not byte-identical to the GPU's; `STOWAWAY_PREFILL_ANE=on` turns it on for an install that has a sidecar. Two kinds are skipped. The exporter has no graph for the one-layer MTP draft, which the runtime verifies rather than prefills on the ANE. And the ANE has been *measured not to pay* for `qwen38flash`: its GPU path already attends to only the indexer's ~2,051 selected keys while the ANE graph is dense over the context, so a sidecar there only slows the default path (0.72×, `benchmark/ane-prefill/README.md`). Its block is still exportable — the runtime folds the QSA selection into the mask — but export one explicitly to re-measure, never to install |
 
 Validate 1 before any download:
 
@@ -175,7 +175,7 @@ not group-aligned.
 The converters need **Python 3.10+ with numpy, ml_dtypes and safetensors**, and
 they resolve that themselves: `tools/lib/python.sh` tries `python3.14` down to
 `python3`, testing version *and* imports for each, and takes the first that
-passes. Use whichever name it resolved, or point `TINYTITAN_PYTHON` at a specific
+passes. Use whichever name it resolved, or point `STOWAWAY_PYTHON` at a specific
 interpreter (a virtualenv, say). A bare `python3` is not safe to assume: on a
 stock macOS it is 3.9 from `/usr/bin`, older than these scripts' syntax and
 without the packages.

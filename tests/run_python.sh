@@ -7,16 +7,16 @@
 # Suites are found, not listed, so a new test_*.py runs here and in CI without
 # being added anywhere. None needs a model, a server build or the network. The
 # converter suites need numpy, safetensors and ml_dtypes, and the ANE ones
-# coremltools; without them they skip, and the skip is shown. TINYTITAN_PYTHON
-# picks the interpreter (3.10 or newer), TINYTITAN_TEST_JOBS how many run at once.
+# coremltools; without them they skip, and the skip is shown. STOWAWAY_PYTHON
+# picks the interpreter (3.10 or newer), STOWAWAY_TEST_JOBS how many run at once.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
-PYTHON="${TINYTITAN_PYTHON:-python3}"
-JOBS="${TINYTITAN_TEST_JOBS:-6}"
+PYTHON="${STOWAWAY_PYTHON:-python3}"
+JOBS="${STOWAWAY_TEST_JOBS:-6}"
 FILTER="${1:-}"
 "$PYTHON" -c 'import sys; sys.exit(sys.version_info < (3, 10))' \
-  || { echo "$PYTHON is older than 3.10; set TINYTITAN_PYTHON" >&2; exit 2; }
+  || { echo "$PYTHON is older than 3.10; set STOWAWAY_PYTHON" >&2; exit 2; }
 
 LOGS="$(mktemp -d "${TMPDIR:-/tmp}/stowaway-python-tests.XXXXXX")" || exit 1
 trap 'rm -rf "$LOGS"' EXIT

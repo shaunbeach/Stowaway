@@ -3,8 +3,8 @@
 
 The port is the one thing the launcher asks about the *server* rather than the
 model, so it has three ways in — the interactive question, `--port`, and
-`TINYTITAN_PORT` — and exactly one default, `TINYTITAN_DEFAULT_PORT` in
-`tools/tinytitan_models.sh`. These tests pin all four, the validation that runs
+`STOWAWAY_PORT` — and exactly one default, `STOWAWAY_DEFAULT_PORT` in
+`tools/stowaway_models.sh`. These tests pin all four, the validation that runs
 before anything is started, and that an unattended run neither hangs nor asks.
 
 Run from this directory, like the other benchmark tests:
@@ -21,7 +21,7 @@ import unittest
 from launcher_stub import MOE, run_launcher
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MODELS_SH = ROOT / "tools/tinytitan_models.sh"
+MODELS_SH = ROOT / "tools/stowaway_models.sh"
 
 # Flags that answer every other question, so the port is the only prompt left.
 # `--concurrency` is one of them: it is asked before the port, so leaving it
@@ -32,9 +32,9 @@ QUIET_ANSWERS = ("--answers", "default", "--thinking", "off", "--ram", "9",
 
 def shared_default() -> int:
     """The one default, read from where the scripts read it."""
-    match = re.search(r"^TINYTITAN_DEFAULT_PORT=(\d+)$", MODELS_SH.read_text(),
+    match = re.search(r"^STOWAWAY_DEFAULT_PORT=(\d+)$", MODELS_SH.read_text(),
                       re.MULTILINE)
-    assert match, "tinytitan_models.sh no longer declares TINYTITAN_DEFAULT_PORT"
+    assert match, "stowaway_models.sh no longer declares STOWAWAY_DEFAULT_PORT"
     return int(match.group(1))
 
 
@@ -63,19 +63,25 @@ class PortChoiceTests(unittest.TestCase):
         self.assertIn("Port 9123 is not the default", run.stdout)
 
     def test_the_environment_port_is_used(self) -> None:
-        run = run_launcher(*self.base, env={"TINYTITAN_PORT": "9321"})
+        run = run_launcher(*self.base, env={"STOWAWAY_PORT": "9321"})
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertEqual(reported_port(run), "9321")
         self.assertIn("Port 9321 is not the default", run.stdout)
 
     def test_a_flag_beats_the_environment(self) -> None:
         run = run_launcher(*self.base, "--port", "9123",
-                           env={"TINYTITAN_PORT": "9321"})
+                           env={"STOWAWAY_PORT": "9321"})
         self.assertEqual(reported_port(run), "9123")
 
     def test_a_port_the_default_does_not_need_no_hint(self) -> None:
         run = run_launcher(*self.base)
         self.assertNotIn("is not the default", run.stdout)
+
+    def test_legacy_tinytitan_env_var_emits_stderr_warning(self) -> None:
+        run = run_launcher(*self.base, env={"TINYTITAN_TEST": "1"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("WARNING: legacy TINYTITAN_*", run.stderr)
+        self.assertIn("TINYTITAN_TEST", run.stderr)
 
     def test_bad_ports_are_refused_before_anything_starts(self) -> None:
         for bad in ("abc", "0", "99999", "-1", "80x"):

@@ -5,11 +5,11 @@ The [README](../../README.md#supported-models) has the short list of supported
 models.
 
 Commands that start with `stowaway` use `~/.tinytitan/models`. The scripts under
-`tools/` use the checkout's own `models/` folder unless `TINYTITAN_MODELS_DIR`
+`tools/` use the checkout's own `models/` folder unless `STOWAWAY_MODELS_DIR`
 says otherwise, so set it once in a shell where you call them directly:
 
 ```bash
-export TINYTITAN_MODELS_DIR=~/.tinytitan/models
+export STOWAWAY_MODELS_DIR=~/.tinytitan/models
 ```
 
 Unless a line says otherwise, measurements are from a 16 GB MacBook Air M4.
@@ -84,7 +84,7 @@ design and the per-model results.
 `tools/install_models.sh` installs a fixed list of models from pinned releases:
 
 ```bash
-export TINYTITAN_MODELS_DIR=~/.tinytitan/models
+export STOWAWAY_MODELS_DIR=~/.tinytitan/models
 tools/install_models.sh              # what is available, and what is installed
 tools/install_models.sh qwen36       # install one (4-bit)
 tools/install_models.sh --help       # sources and disk sizes
@@ -120,9 +120,9 @@ and for a short code prompt:
 | HotRod | Slots a layer | KLD, code | KLD, WikiText | tok/s cold / warm / code | Measured |
 |---|---:|---:|---:|---|---|
 | off | 96 | 0.0069 | 0.0367 | 11.4 / 14.4 / 7.1 | 21 / 25 December |
-| **`--hotrod` (`0.02` default)** | **96** | **0.0102** | **0.0494** | **17.2 / 17.8 / 16.1** | 25 December |
-| `--hotrod-budget 0.03` | 96 | 0.0109 | 0.0545 | 17.7 / 18.1 / 16.8 | 25 December |
-| `--hotrod-budget 0.04` | 96 | 0.0122 | 0.0570 | 17.9 / 18.5 / 17.4 | 25 December |
+| **`--tempo` (`0.02` default)** | **96** | **0.0102** | **0.0494** | **17.2 / 17.8 / 16.1** | 25 December |
+| `--tempo-budget 0.03` | 96 | 0.0109 | 0.0545 | 17.7 / 18.1 / 16.8 | 25 December |
+| `--tempo-budget 0.04` | 96 | 0.0122 | 0.0570 | 17.9 / 18.5 / 17.4 | 25 December |
 
 From a short code prompt, the default `0.02` budget writes 2.3× as fast as exact
 mode; after a warm document, 1.24×. At 96-slot-class budgets, Qwen4 spreads the
@@ -135,7 +135,7 @@ On the same UD-Q4_K_M file and WikiText positions, Stowaway scores a KLD of
 of its own. [qwen4.md](../studies/qwen4.md) has every build and measurement.
 
 **DFlash speculative decoding (experimental, off by default).** With the DFlash2
-drafter installed beside the model, `TINYTITAN_DFLASH=1` drafts several tokens
+drafter installed beside the model, `STOWAWAY_DFLASH=1` drafts several tokens
 at a time and checks them in one pass. With HotRod off, the output is
 byte-identical to decoding without it (+24% on code; neutral on a 9,200-token
 document). Under the post-overhaul HotRod `0.02` setup on a 16 GB Mac
@@ -156,7 +156,7 @@ python3 tools/prepare_inkling2.py --bits 4 --dense-bits 8 --experts nvfp4 --outp
 ~/.tinytitan/bin/TinyTitanRepack --input-snapshot <snapshot> --model-id inkling-2-mini --output <install>
 ```
 
-On the NVFP4 build with `--hotrod` (default budget `1.0` under calibrated
+On the NVFP4 build with `--tempo` (default budget `1.0` under calibrated
 sigmoid-bias scoring, 8-bit K/V, 26 December 2026), it writes 15.2 tok/s after
 a warm 1,800-token document and 14.0–15.3 tok/s on short code at 48 slots
 (reaching 17.6–18.1 tok/s on code at `--ram 11` / 80 slots with budget `0.8`).
@@ -180,7 +180,7 @@ after a 3,700-token prompt on the internal SSD (30 November 2026):
 
 Unsloth's UD-Q4_K_XL (20 December 2026) scores 0.053 on the same text and
 writes 14.4 tok/s after a 1,800-token document at `--ram 11.2` (64 slots),
-15.9 with `--hotrod-budget 0.04`. Use `--ram 10.5` (48 slots) to keep long
+15.9 with `--tempo-budget 0.04`. Use `--ram 10.5` (48 slots) to keep long
 prompts from pushing other apps into swap. [gemma4.md](../studies/gemma4.md) has the
 full panel, the external-drive numbers and where a token's time goes.
 

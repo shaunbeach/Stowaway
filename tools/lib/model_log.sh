@@ -3,12 +3,12 @@
 # per line, appended and never rewritten.
 #
 # Sourced, never executed, by tools/model_manager.sh and tools/add_model.sh.
-# The file is TINYTITAN_MODEL_LOG, by default ~/.tinytitan/model-log.jsonl: on
+# The file is STOWAWAY_MODEL_LOG, by default ~/.stowaway/model-log.jsonl: on
 # the boot disk, so it is there when an external drive is not. Read it with
 # `tools/model_manager.sh log`.
 #
 # Every line has `time`, `action`, `result`, `via` (terminal, script, or what
-# TINYTITAN_LOG_VIA names, e.g. StowawayAdd), `tool` and `commit` (which
+# STOWAWAY_LOG_VIA names, e.g. StowawayAdd), `tool` and `commit` (which
 # checkout's script wrote it). A line about an install adds `model` (folder
 # name), `path`, `location`, `model_id`, `manifest_sha256` (what tells two
 # installs with one model id apart) and `size_gb`.
@@ -20,7 +20,7 @@
 #
 # Writing the log never stops the work: a failed write warns once on stderr.
 
-MODEL_LOG="${TINYTITAN_MODEL_LOG:-$HOME/.tinytitan/model-log.jsonl}"
+MODEL_LOG="${STOWAWAY_MODEL_LOG:-$HOME/.stowaway/model-log.jsonl}"
 MLOG_OP=""          # the open operation's id, shared by its start and end lines
 MLOG_ACTION=""
 MLOG_PARENT=""      # the enclosing operation while a step of it is open
@@ -51,7 +51,7 @@ mlog_setup() {
 }
 
 mlog_via() {
-  if [[ -n "${TINYTITAN_LOG_VIA:-}" ]]; then printf '%s' "$TINYTITAN_LOG_VIA"
+  if [[ -n "${STOWAWAY_LOG_VIA:-}" ]]; then printf '%s' "$STOWAWAY_LOG_VIA"
   elif [[ -t 0 ]]; then printf 'terminal'
   else printf 'script'; fi
 }

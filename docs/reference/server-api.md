@@ -380,13 +380,13 @@ model's name, never a prompt or a reply.
 
 ```bash
 curl -N 127.0.0.1:8081/v1/telemetry
-~/.tinytitan/bin/TinyTitanServer --mock-telemetry --port 8081   # a simulated run, no model loaded
+~/.stowaway/bin/StowawayServer --mock-telemetry --port 8081   # a simulated run, no model loaded
 ```
 
 - `event: init` comes first: `schema_version`, `model`, `config`, `hardware`. It
   comes again if another model is loaded while the client is connected, since the
   arrays then change length. With `--lazy-load` the first one has `num_layers` 0.
-  `hotrod_budget` is `null` with HotRod off, `ram_cap_bytes` without `--ram-budget`.
+  `tempo_budget` is `null` with HotRod off, `ram_cap_bytes` without `--ram-budget`.
 - `event: tick` follows every 0.4 s while reading or writing, every 2 s while
   idle, and at once when `state` changes. A request still being prepared, or
   waiting for a model to load, is `prefill`.
@@ -408,7 +408,7 @@ need a word:
 | `pinned_non_experts_bytes` | weights kept in RAM and the vision encoder. Prompt cache and scratch memory are in `footprint_bytes` only, so the parts add up to less |
 | `pressure` | the kernel's level: normal, warning, critical |
 | `exact_hits` | lookups since the last tick that found the expert the router chose in RAM |
-| `hotrod_standins` | lookups HotRod answered with another expert that was in RAM |
+| `tempo_standins` | lookups HotRod answered with another expert that was in RAM |
 | `misses` | lookups that needed an SSD read, prefill staging included. The three add up to all lookups, so ticks can be summed and any rate worked out from the sums |
 
 `wired_limit_bytes` is `iogpu.wired_limit_mb`, or Metal's recommended limit when that
@@ -430,7 +430,7 @@ open http://127.0.0.1:8081/          # a running `stowaway`
 ```
 
 - The server reads `ui/dist` from the checkout it was built in. The launcher
-  passes the folder to the installed server as `TINYTITAN_UI_DIR`, which can
+  passes the folder to the installed server as `STOWAWAY_UI_DIR`, which can
   also name another one. Without a built page `/` is a 404.
 - It is served after every API route, and never under `/v1/`.
 - The server's name at the bottom left opens a field that points the page at
@@ -477,7 +477,7 @@ Beyond images, timings, metrics and the thinking budget, all described above:
 - A busy `--port` is reported before the model loads.
 - When the launcher starts a terminal client (Codex, Claude Code, Qwen Code,
   OpenCode), the server's log goes to `~/.tinytitan/logs/server-<port>.log`
-  (`TINYTITAN_SERVER_LOG` names another file; the run before is kept as
+  (`STOWAWAY_SERVER_LOG` names another file; the run before is kept as
   `.1`) instead of printing over the client. The startup lines are still
   shown before the client starts. Claude Code is also given the server's
   context window in `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, since it does not know
@@ -495,7 +495,7 @@ Beyond images, timings, metrics and the thinking budget, all described above:
   first message pays 1.5 to 2.2 s for reading those tokens again (2.5-3.0 s
   instead of 0.8-1.05 s, measured 2026-12-17). Inkling also keeps a save point
   before the newest turn, for an edited or regenerated message.
-  `TINYTITAN_SYSTEM_CHECKPOINT=0` and `TINYTITAN_EDIT_CHECKPOINT=0` turn these
+  `STOWAWAY_SYSTEM_CHECKPOINT=0` and `STOWAWAY_EDIT_CHECKPOINT=0` turn these
   off.
 
 [upstream-audit-sweep.md](../studies/upstream-audit-sweep.md) records which of TinyTitan's
@@ -515,6 +515,6 @@ against the server with the model replaced by a scripted backend, which is
 what caught the fields the unit tests never wrote (Codex's `namespace` and
 `web_search` tools, Claude Code's `context_management` and `adaptive`
 thinking); it skips when a CLI is not installed. None of them needs a model.
-For hand runs, `TINYTITAN_STUB_SERVER_SECONDS=600 swift test --filter
+For hand runs, `STOWAWAY_STUB_SERVER_SECONDS=600 swift test --filter
 StubServerForManualRuns` keeps such a server up and writes its port to
 `/tmp/tinytitan-stub-port`.

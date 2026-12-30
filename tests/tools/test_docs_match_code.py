@@ -16,9 +16,10 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import stowaway_stats as stats
 
 RECORDS = "docs/reference/telemetry-records.md"
-# Studies say what was true on their date.
+# Studies say what was true on their date; the migration plan catalogs legacy/candidate names.
 LIVING = [p for p in glob.glob(ROOT + "/docs/**/*.md", recursive=True)
-          if not re.search(r"/docs/(studies|personal)/", p)]
+          if not re.search(r"/docs/(studies|personal)/", p)
+          and os.path.basename(p) != "stowaway-identity-rename-plan.md"]
 LIVING += [os.path.join(ROOT, name) for name in ("README.md", "QUICKSTART.md", "AGENTS.md")]
 
 
@@ -84,7 +85,7 @@ class DocsMatchCode(unittest.TestCase):
         texts = [read(path) for path in LIVING]
         found = 0
         for program, known in (("stowaway", launcher), ("tools/server_launcher.sh", launcher),
-                               ("~/.tinytitan/bin/TinyTitanServer", server)):
+                               ("~/.stowaway/bin/StowawayServer", server)):
             for line in commands(program, *texts):
                 if " add-model" in line:
                     continue

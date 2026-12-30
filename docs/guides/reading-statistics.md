@@ -38,8 +38,8 @@ Key rules about these files:
   quarter of the cap (default 256 MiB, adjustable with
   `--telemetry-records-mib`). `samples.jsonl` rotates at 32 MiB and is capped at
   256 MiB.
-- **Turning it off or moving it:** set `TINYTITAN_TELEMETRY_RECORDS=off` or
-  `TINYTITAN_TELEMETRY_RECORDS=<folder>`. The app's 5-second samples have their
+- **Turning it off or moving it:** set `STOWAWAY_TELEMETRY_RECORDS=off` or
+  `STOWAWAY_TELEMETRY_RECORDS=<folder>`. The app's 5-second samples have their
   own toggle: **Stowaway > Record Memory and Temperature**.
 - **Backfilled rows (`backfilled=1`):** records reconstructed from older server
   logs have no commit hash, no token-gap percentiles (`itl_*`), and no
@@ -59,27 +59,27 @@ Key rules about these files:
 | `itl_p50_ms`, `itl_p95_ms`, `itl_p99_ms`, `itl_max_ms` | Inter-token latency (ITL): gaps between consecutive tokens while writing. | `p50` is the usual gap (smoothness), `p95` is 1 in 20 slower, `p99` is 1 in 100 slower, and `max` is the single longest pause. |
 | `itl_stalls` | Count of noticeable freezes during writing. | Gaps of `stall_threshold_ms` (**500 ms**) or longer. Shown in red in the Request Detail ITL histogram (`itl_bucket_edges_ms`, `itl_bucket_counts`). |
 | `stages_ms` | Where the engine spent time inside the forward pass. | **Stages overlap—do not add them up.** Request Detail groups 15 inner keys (excluding the outer `layer_body` envelope) into 4 bars: **GPU compute** (`attention_encode`, `experts_encode`, `head`, `head_fused`, `embed`, `ngram_gather`), **Router & wait** (`router_wait`, `router_readback`, `cache_plan`), **SSD load** (`ssd_queue`, `ssd_load`), and **Sampling & other** (`step_setup`, `sampling`, `token_callback`, `loop_other`). |
-| **Usual** speed comparison | How a single request compares with similar earlier ones. | Median `decode_tok_s` and `ttft_ms` of up to **200** earlier completed replies (`>= 32` tokens) from the same model and `hotrod_budget` with `prompt_tokens` between `0.5 ×` and `2 × + 500` tokens. Needs at least **10** matching replies; differences under **5%** display as *"About as fast as usual"*. |
+| **Usual** speed comparison | How a single request compares with similar earlier ones. | Median `decode_tok_s` and `ttft_ms` of up to **200** earlier completed replies (`>= 32` tokens) from the same model and `tempo_budget` with `prompt_tokens` between `0.5 ×` and `2 × + 500` tokens. Needs at least **10** matching replies; differences under **5%** display as *"About as fast as usual"*. |
 
 ### Expert cache and HotRod
 
 | Metric | Plain-English meaning | Formula / threshold / notes |
 | --- | --- | --- |
 | `exact_hits` | Expert lookups served directly from RAM with the exact expert the router asked for. | Request-level count includes **both** prefill and decode lookups. |
-| `hotrod_standins` | Lookups where a missing expert was replaced by a nearby resident expert ([HotRod](hotrod.md)). | Decode only (prompts are always read exactly). Higher means faster writing, slightly further from exact output. |
+| `tempo_standins` | Lookups where a missing expert was replaced by a nearby resident expert ([HotRod](hotrod.md)). | Decode only (prompts are always read exactly). Higher means faster writing, slightly further from exact output. |
 | `misses` | Lookups that had to wait for the expert to be read from the SSD. | Request-level count includes **both** prefill and decode lookups. |
-| `exact_hit_rate`, `standin_rate`, `miss_rate` | Share of all expert lookups in each category. | `exact_hits + hotrod_standins + misses` = total lookups, so the three rates sum to **1.0**. |
+| `exact_hit_rate`, `standin_rate`, `miss_rate` | Share of all expert lookups in each category. | `exact_hits + tempo_standins + misses` = total lookups, so the three rates sum to **1.0**. |
 | `decode_lookups` | Expert lookups during writing alone (excluding prompt reading). | Useful when checking how much of a request's work was decode. |
 | `evictions`, `reloads` | Experts pushed out of RAM to make room, and experts read back from SSD after being evicted. | High `reloads` relative to `evictions` means the cache is thrashing—the active working set does not fit in the layer's slots. |
 | `prefetch_issued`, `prefetch_used` | Experts read ahead speculatively, and how many of those were actually needed. | Low `prefetch_used / prefetch_issued` means wasted SSD bandwidth. |
 | `demand_read_bytes` | Bytes a step had to wait for from the SSD (misses plus prefill staging). | On long prompts, prefill staging also fetches experts that no step later uses, so this can exceed what `misses` alone account for. |
 | `prefetch_read_bytes` | Bytes read ahead speculatively from the SSD. | Divided by `completion_tokens` alongside `demand_read_bytes` in Explore/Compare as `read_bytes_per_token` (*SSD a token*). |
 | `load_batches`, `load_total_ms`, `load_p50_ms`, `load_p95_ms`, `load_p99_ms` | Latency of SSD load batches for cache misses only. | Percentiles are upper bounds accurate within a factor of two. |
-| `load_exposed_ms` | SSD load time that GPU work did not hide behind overlap. | Recorded only when the server runs with `TINYTITAN_RUNNER_STATS=1`. |
-| `slot_layout` | Strategy used to distribute RAM expert slots across layers. | `uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom` (`TINYTITAN_LAYER_SLOTS`), or a saved layout name from `~/.tinytitan/slot-layouts/<name>.json` loaded with `--slot-layout <name>` (created by `stowaway-layouts` / [slot_layout_tool.py](../../tools/slot_layout_tool.py)). Older records without `slot_layout` are inferred as `uniform`, `uneven`, or `unknown`. |
+| `load_exposed_ms` | SSD load time that GPU work did not hide behind overlap. | Recorded only when the server runs with `STOWAWAY_RUNNER_STATS=1`. |
+| `slot_layout` | Strategy used to distribute RAM expert slots across layers. | `uniform`, `early-heavy`, `qwen4-sensitivity`, `inkling2-sensitivity`, `custom` (`STOWAWAY_LAYER_SLOTS`), or a saved layout name from `~/.tinytitan/slot-layouts/<name>.json` loaded with `--slot-layout <name>` (created by `stowaway-layouts` / [slot_layout_tool.py](../../tools/slot_layout_tool.py)). Older records without `slot_layout` are inferred as `uniform`, `uneven`, or `unknown`. |
 | `base_expert_slots`, `expert_slots`, `slots_per_layer` | How many expert slots layers get in RAM. | `base_expert_slots` is the uniform average before layout redistribution; `expert_slots` is the **maximum** slots any single layer has; `slots_per_layer` is the full array of per-layer counts. |
 | `elastic_slots` | Whether expert slots shrink dynamically as KV cache grows with longer context. | When `1`, `active_slots` in `layers` can drop below `slots_per_layer[i]`. |
-| HotRod levers (`runs` table) | Active HotRod and cache-management flags for a run. | `hotrod`, `hotrod_budget`, `hotrod_min_rank` (default 1), `hotrod_knapsack`, `hotrod_regret_promote`, `hotrod_ghost_lfu`, `hotrod_prefill_seed`, `hotrod_prefetch_gate_threshold`, `hotrod_byte_scale`. |
+| HotRod levers (`runs` table) | Active HotRod and cache-management flags for a run. | `hotrod`, `tempo_budget`, `tempo_min_rank` (default 1), `tempo_knapsack`, `tempo_regret_promote`, `tempo_ghost_lfu`, `tempo_prefill_seed`, `tempo_prefetch_gate_threshold`, `tempo_byte_scale`. |
 
 ### Router behaviour
 
@@ -163,7 +163,7 @@ group replies into **Under 8k** (`< 8192`), **8k to 32k** (`8192–32767`), and
   - **`All replies` vs `Hold HotRod constant`:** Macs run hotter when HotRod
     drives the GPU faster, so mixing HotRod on and off in `All replies` can
     make heat look *faster* than cool runs. **Hold HotRod constant** computes a
-    weighted change within each `(hotrod, hotrod_budget)` setting separately so
+    weighted change within each `(hotrod, tempo_budget)` setting separately so
     only like settings are compared.
   - **"Likely between" interval:** a 95% confidence range built from **400**
     bootstrap redraws of whole server runs (`low` = 2.5th percentile, `high` =
@@ -194,7 +194,7 @@ group replies into **Under 8k** (`< 8192`), **8k to 32k** (`8192–32767`), and
   - **Prompt-size warning:** appears when the larger side's median prompt is
     more than **1.25×** the smaller side's median prompt.
 - **Trends weekly regression check:** compares the newest **7 days** against the
-  **30 days** before them, matching `(model_id, hotrod_budget, expert_slots,
+  **30 days** before them, matching `(model_id, tempo_budget, expert_slots,
   prompt bucket)` across `decode_tok_s`, `prefill_tok_s` (`prefill_tokens >= 512`),
   `itl_p95_ms`, and `miss_rate`. It flags a change when it is at least **10%**
   worse, has at least **20** replies on both sides, and passes the `> 2 × SE`
@@ -304,7 +304,7 @@ flowchart LR
 
 | Symptom / pattern | Metrics to check | Likely conclusion & next step |
 | --- | --- | --- |
-| Slow writing, lots of pauses | High `miss_rate`, high `demand_read_bytes`, `itl_stalls > 0`, `ssd_load` dominates `stages_ms` | SSD-bound decode. Raise `--ram`, enable or raise `--hotrod`, or check Slot Layout Fit for starved layers. |
+| Slow writing, lots of pauses | High `miss_rate`, high `demand_read_bytes`, `itl_stalls > 0`, `ssd_load` dominates `stages_ms` | SSD-bound decode. Raise `--ram`, enable or raise `--tempo`, or check Slot Layout Fit for starved layers. |
 | A few layers stay red (**Tight**) while others stay green (**Spare**) | Slot Layout Fit (`Decode-focused`), high `stability_r` (≥ 0.85), high `demand_ratio` (≥ 1.35×) and `pressure` (≥ 1.0×) | Slot layout leaves easy headroom on the table; routing is steady across jobs, so shifting slots from spare to tight layers should even out SSD reads. |
 | `stability_r` is low (< 0.70) and `entropy_sd` is high | Slot Layout Fit **Cross-job stability** and **Job SD** column | Different tasks stress different layers. Favor a more conservative layout (or `uniform`) rather than aggressively starving layers. |
 | HotRod gives almost no speedup | High `standin_rate` with `decode_tok_s` close to HotRod off, low `miss_rate` | You were already GPU- or thermally-bound (or hits were already high). Lower the budget or turn HotRod off to keep exact output. |

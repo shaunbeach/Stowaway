@@ -12,7 +12,7 @@ often, which happens most on new topics, short prompts and small memory targets.
 HotRod removes most of those waits, so speed depends on the GPU rather than the
 disk.
 
-| | Off (default) | `--hotrod` |
+| | Off (default) | `--tempo` |
 |---|---|---|
 | Missing expert | Read from the SSD | Read, or replaced by a resident one |
 | Output | Exact; greedy output is reproducible | Approximate; can differ between runs |
@@ -25,10 +25,10 @@ It affects writing only. Prompts are always read exactly.
 The router ranks the experts it picks for a token; rank 0 is the most important.
 A missing expert may be replaced only when both hold:
 
-1. **Its rank is at least the minimum rank** (`--hotrod-min-rank`, default 1). By
+1. **Its rank is at least the minimum rank** (`--tempo-min-rank`, default 1). By
    default, then, the top expert is never replaced, only read.
 2. **The substitution is cheap enough:** routing weight × gap ≤ effective budget
-   (`--hotrod-budget`, scaled slightly by layer expert byte size on mixed-quant
+   (`--tempo-budget`, scaled slightly by layer expert byte size on mixed-quant
    builds). On softmax routers the gap is `origLogit − standInLogit` and the
    stand-in is the resident or prefetched expert with the highest logit; on
    Inkling 2 Mini's sigmoid + selection-bias router both ranking and gap use
@@ -46,7 +46,7 @@ On top of that threshold, HotRod plans each layer as a whole:
   stand-ins cannot lock themselves into RAM, and repeatedly substituted experts
   accumulate decayed ghost regret until promoted into the cache.
 
-Otherwise the expert is read as usual. `--hotrod-min-rank 0` allows replacing
+Otherwise the expert is read as usual. `--tempo-min-rank 0` allows replacing
 the top expert too. It is slightly faster, but on code and multi-step reasoning
 it has caused drift and repetition loops.
 
@@ -55,7 +55,7 @@ it has caused drift and repetition loops.
 The budget caps how far a substitution may stray from the router's choice. Its
 scale depends on the model family, so each has its own default:
 
-| Model | Default with `--hotrod` |
+| Model | Default with `--tempo` |
 |---|---|
 | Qwen4 35B-A3B | 0.02 |
 | Gemma 4 26B-A4B | 0.04 |
@@ -93,14 +93,14 @@ at 80. Details are in [qwen4.md](../studies/qwen4.md) and
 ## Commands
 
 ```bash
-stowaway --hotrod                             # the family's default budget
-stowaway --ram 10 --hotrod-budget 0.04        # an explicit budget; implies --hotrod
-stowaway --slot-layout cpp-code --hotrod      # a saved or built-in per-layer slot layout
-TINYTITAN_HOTROD=1 stowaway                   # the same switch for existing scripts
+stowaway --tempo                             # the family's default budget
+stowaway --ram 10 --tempo-budget 0.04        # an explicit budget; implies --tempo
+stowaway --slot-layout cpp-code --tempo      # a saved or built-in per-layer slot layout
+STOWAWAY_TEMPO=1 stowaway                   # the same switch for existing scripts
 ```
 
-`TinyTitanCLI` and `TinyTitanServer` take `--hotrod`, `--hotrod-min-rank`,
-`--hotrod-budget` and `--slot-layout` too. The rule lives in `HotRodPlan.swift`,
+`TinyTitanCLI` and `TinyTitanServer` take `--tempo`, `--tempo-min-rank`,
+`--tempo-budget` and `--slot-layout` too. The rule lives in `HotRodPlan.swift`,
 and the defaults in `RealForwardRunner.defaultHotRodBudget`. Custom per-layer
 layouts can be fitted from route traces (`--from-trace`) or recorded telemetry
 (`--from-telemetry`) and saved under `~/.tinytitan/slot-layouts/<name>.json`

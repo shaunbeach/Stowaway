@@ -19,7 +19,7 @@ does the same for Qwen4 directly from the BF16 tensors:
     folder holding Unsloth's IQ4_NL or Q8_0 table already in Stowaway's form);
   * the MTP draft and the vision tower are left out.
 
-The result imports with `TinyTitanRepack --input-snapshot`.
+The result imports with `StowawayRepack --input-snapshot`.
 
     python3.13 tools/prepare_qwen4_calibrated.py --source <qwen-src> \\
         --tokenizer <dir with tokenizer.json> --ngram-from <install> \\

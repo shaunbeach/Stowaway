@@ -32,7 +32,7 @@ text-only.
 |---|---|
 | `--no-mmproj` | Serve text only, and give the encoder's memory to the expert cache |
 | `--mmproj <file>` | Name the file explicitly (`TinyTitanServer` only) |
-| `TINYTITAN_MMPROJ_DIR` | Look in another folder |
+| `STOWAWAY_MMPROJ_DIR` | Look in another folder |
 
 ## Sending images
 

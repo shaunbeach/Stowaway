@@ -4,7 +4,7 @@ stand-in for Hugging Face.
 A small HTTP server answers the three things the route asks Hugging Face for:
 a repository's file list, its model card, and file downloads (GGUF parts and
 the original model's tokenizer and config). The GGUF header check and
-TinyTitanRepack are replaced with fakes, so no network, model or Python
+StowawayRepack are replaced with fakes, so no network, model or Python
 package is needed. What is pinned is what a person and an app rely on: the
 file list (split sets as one line, projectors left out, unreadable formats
 marked), the install name a file suggests, the stable error codes, resuming a
@@ -58,7 +58,7 @@ sys.exit(status)
 """
 
 FAKE_REPACK = """#!/bin/sh
-# Stand-in for TinyTitanRepack --input-gguf: records its arguments, writes an install.
+# Stand-in for StowawayRepack --input-gguf: records its arguments, writes an install.
 echo "$@" >> "$FAKE_REPACK_LOG"
 [ -n "$FAKE_REPACK_FAIL" ] && { echo "gguf: tensor blk.3.ffn_down_exps is truncated"; exit 1; }
 while [ $# -gt 0 ]; do
@@ -165,8 +165,8 @@ class AddModelGGUFTests(unittest.TestCase):
         self.external.mkdir(parents=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "TinyTitanRepack").write_text(FAKE_REPACK)
-        (bin_dir / "TinyTitanRepack").chmod(0o755)
+        (bin_dir / "StowawayRepack").write_text(FAKE_REPACK)
+        (bin_dir / "StowawayRepack").chmod(0o755)
         (self.tmp / "gguf_check.py").write_text(FAKE_GGUF_CHECK)
         (self.tmp / "check.py").write_text(
             "import os, sys\nsys.stdout.write(os.environ.get('FAKE_CHECK_OUT', ''))\n")
@@ -174,16 +174,16 @@ class AddModelGGUFTests(unittest.TestCase):
         self.env = dict(
             os.environ,
             HOME=str(self.tmp / "home"),
-            TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
-            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
-            TINYTITAN_HF_BASE=self.hub,
-            TINYTITAN_GGUF_CHECK=str(self.tmp / "gguf_check.py"),
-            TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
+            STOWAWAY_BIN_DIR=str(bin_dir),
+            STOWAWAY_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
+            STOWAWAY_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
+            STOWAWAY_HF_BASE=self.hub,
+            STOWAWAY_GGUF_CHECK=str(self.tmp / "gguf_check.py"),
+            STOWAWAY_MODEL_CHECK=str(self.tmp / "check.py"),
             FAKE_GGUF=json.dumps({"*": HEADER_OK}),
             FAKE_REPACK_LOG=str(self.repack_log),
-            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
-            TINYTITAN_LOG_VIA="test",
+            STOWAWAY_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            STOWAWAY_LOG_VIA="test",
         )
         self.history = self.tmp / "model-log.jsonl"
         self.env.pop("HF_TOKEN", None)

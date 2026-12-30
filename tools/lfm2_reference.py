@@ -13,8 +13,8 @@ and a disagreement is in the forward pass. The math follows mlx-lm's
 
 Run a prompt through the runtime with activation dumps, then compare:
 
-    TINYTITAN_ACT_DUMP=/tmp/lfm-dump TINYTITAN_ACT_DUMP_POSITIONS=4 \\
-      .build/release/TinyTitanCLI --model <install> --raw-prompt-ids 1,2,3,4 ...
+    STOWAWAY_ACT_DUMP=/tmp/lfm-dump STOWAWAY_ACT_DUMP_POSITIONS=4 \\
+      .build/release/StowawayCLI --model <install> --raw-prompt-ids 1,2,3,4 ...
     python3 tools/lfm2_reference.py <install> --tokens 1,2,3,4 --dump /tmp/lfm-dump
 
 Prints, per position and layer, the relative error of the residual entering
@@ -164,7 +164,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("install")
     ap.add_argument("--tokens", required=True, help="comma-separated prompt token ids")
-    ap.add_argument("--dump", help="TINYTITAN_ACT_DUMP directory to compare against")
+    ap.add_argument("--dump", help="STOWAWAY_ACT_DUMP directory to compare against")
     args = ap.parse_args()
     ref = Reference(args.install)
     tokens = [int(t) for t in args.tokens.split(",")]

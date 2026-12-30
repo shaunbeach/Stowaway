@@ -183,7 +183,7 @@ shipped model's measured profile.
 for a known location is not connected.
 
 **Why:** a value for `--to` without a leading `/` or `~` is a location label
-from `TINYTITAN_MODEL_LOCATIONS` (for example `internal`, `external`). A relative
+from `STOWAWAY_MODEL_LOCATIONS` (for example `internal`, `external`). A relative
 path such as `models/x` is read as a label too, so it ends up here.
 
 **Fix:** `tools/add_model.sh --list-locations` shows the labels that are
@@ -265,7 +265,7 @@ has the packages, or its own virtualenv at `~/.tinytitan/converter-venv`, or it
 creates that virtualenv from any Python 3.10+.
 
 **Fix:** `brew install python`, then run the command again. To use an
-interpreter that already has the packages, set `TINYTITAN_PYTHON` to its path.
+interpreter that already has the packages, set `STOWAWAY_PYTHON` to its path.
 
 ### ADD-VENV
 
@@ -285,13 +285,13 @@ own error.
 `swift` is missing.
 
 **Why:** the repacker writes the install. The script builds it from the
-checkout when `TINYTITAN_BIN_DIR` (by default `.build/release`) has no
+checkout when `STOWAWAY_BIN_DIR` (by default `.build/release`) has no
 repacker in it.
 
 **Fix:** install Apple's command-line tools (`xcode-select --install`) if
 `swift` is missing. Otherwise run `swift build -c release` in the checkout to
 see the compiler error. Running `tools/install_optimized.sh` once also puts a
-built repacker in `~/.tinytitan/bin`. Point `TINYTITAN_BIN_DIR` there.
+built repacker in `~/.tinytitan/bin`. Point `STOWAWAY_BIN_DIR` there.
 
 ## During the run
 

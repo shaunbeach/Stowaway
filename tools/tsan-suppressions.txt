@@ -25,8 +25,8 @@
 # usually clean, so the load is what makes it show):
 #
 #   swift build --build-tests --sanitize=thread
-#   B=.build/out/Products/Debug/TinyTitanServerTests.xctest/Contents/MacOS/TinyTitanServerTests
-#   D=.build/out/Products/Debug/TinyTitanServerTests.xctest/Contents/Frameworks/libclang_rt.tsan_osx_dynamic.dylib
+#   B=.build/out/Products/Debug/StowawayServerTests.xctest/Contents/MacOS/StowawayServerTests
+#   D=.build/out/Products/Debug/StowawayServerTests.xctest/Contents/Frameworks/libclang_rt.tsan_osx_dynamic.dylib
 #   for i in 1 2 3 4 5 6; do
 #     DYLD_INSERT_LIBRARIES=$D TSAN_OPTIONS=halt_on_error=0 \
 #       swiftpm-testing-helper --test-bundle-path $B --no-parallel $B \

@@ -39,33 +39,33 @@
 #
 # The pipeline is the one tools/install_models.sh runs for the shipped models --
 # tools/prepare_agentworld.py (one ~70 GB download, one shard on disk at a
-# time) then TinyTitanRepack --input-snapshot -- with the repo and commit taken
+# time) then StowawayRepack --input-snapshot -- with the repo and commit taken
 # from the URL instead of a pinned table row. The commit is resolved to a full
 # sha once, so everything after this script's first question is reproducible.
 #
 # Staging lives on the chosen disk beside the models folder (add-model-staging),
 # so one free-space check covers the whole run. The disks offered are the
-# locations tools/model_manager.sh manages (TINYTITAN_MODEL_LOCATIONS); a model
+# locations tools/model_manager.sh manages (STOWAWAY_MODEL_LOCATIONS); a model
 # on another disk is served by pointing the launcher at its folder with
-# TINYTITAN_MODELS_DIR.
+# STOWAWAY_MODELS_DIR.
 #
 # What a run installs, replaces and deletes (the staging copy) is recorded in
-# the model history, ~/.tinytitan/model-log.jsonl (tools/lib/model_log.sh;
+# the model history, ~/.stowaway/model-log.jsonl (tools/lib/model_log.sh;
 # `tools/model_manager.sh log` reads it). A check or dry run records nothing.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN_DIR="${TINYTITAN_BIN_DIR:-$ROOT/.build/release}"
-REPACK="$BIN_DIR/TinyTitanRepack"
-DEFAULT_MODELS="${TINYTITAN_MODELS_DIR:-$ROOT/models}"
-VENV="$HOME/.tinytitan/converter-venv"
+BIN_DIR="${STOWAWAY_BIN_DIR:-$ROOT/.build/release}"
+REPACK="$BIN_DIR/StowawayRepack"
+DEFAULT_MODELS="${STOWAWAY_MODELS_DIR:-$ROOT/models}"
+VENV="$HOME/.stowaway/converter-venv"
 ERRORS_DOC="$ROOT/docs/guides/add-model-errors.md"
 # The checker and the converter. Overridable only so the tests can stand in
 # for a 70 GB download; a person has no reason to set these.
-CHECK_SCRIPT="${TINYTITAN_MODEL_CHECK:-$ROOT/tools/model_check.py}"
-CONVERTER="${TINYTITAN_ADD_MODEL_CONVERTER:-$ROOT/tools/prepare_agentworld.py}"
-GGUF_CHECK_SCRIPT="${TINYTITAN_GGUF_CHECK:-$ROOT/tools/gguf_check.py}"
-HF_BASE="${TINYTITAN_HF_BASE:-https://huggingface.co}"
+CHECK_SCRIPT="${STOWAWAY_MODEL_CHECK:-$ROOT/tools/model_check.py}"
+CONVERTER="${STOWAWAY_ADD_MODEL_CONVERTER:-$ROOT/tools/prepare_agentworld.py}"
+GGUF_CHECK_SCRIPT="${STOWAWAY_GGUF_CHECK:-$ROOT/tools/gguf_check.py}"
+HF_BASE="${STOWAWAY_HF_BASE:-https://huggingface.co}"
 
 # shellcheck source=tools/lib/python.sh
 source "$ROOT/tools/lib/python.sh"
@@ -183,10 +183,10 @@ confirm() {
 }
 
 # Free space in whole GB on the filesystem holding $1 (or its nearest parent).
-# The label lets the tests pretend a disk is full (TINYTITAN_FREE_KB_OVERRIDE).
+# The label lets the tests pretend a disk is full (STOWAWAY_FREE_KB_OVERRIDE).
 free_gb() {
   local kb
-  kb="$(tinytitan_free_kb "$1" "${2:-}")"
+  kb="$(stowaway_free_kb "$1" "${2:-}")"
   [[ -n "$kb" ]] && printf '%d' "$(( kb / 1000000 ))"
 }
 
@@ -279,7 +279,7 @@ trap 'fail ADD-CANCELLED "stopped before it finished" "run the same command agai
 
 # Candidates: the named locations (tools/lib/model_locations.sh -- the same
 # ones tools/model_manager.sh moves models between), then any other mounted
-# volume, which would get a new TinyTitan/models folder. /Volumes/<boot disk>
+# volume, which would get a new Stowaway/models folder. /Volumes/<boot disk>
 # is a symlink to /, and offering it would list the same disk twice.
 disk_labels=()
 disk_models=()
@@ -288,9 +288,9 @@ disk_named=()
 find_disks() {
   local i vol covered
   disk_labels=() disk_models=() disk_starts=() disk_named=()
-  tinytitan_load_locations "$ROOT"
+  stowaway_load_locations "$ROOT"
   for (( i = 0; i < ${#LOC_LABELS[@]}; i++ )); do
-    tinytitan_location_online "${LOC_PATHS[$i]}" || continue
+    stowaway_location_online "${LOC_PATHS[$i]}" || continue
     disk_labels+=("${LOC_LABELS[$i]}")
     disk_models+=("${LOC_PATHS[$i]}")
     disk_starts+=("${LOC_STARTS[$i]}")
@@ -304,7 +304,7 @@ find_disks() {
     done
     (( covered )) && continue
     disk_labels+=("$(basename "$vol") (new folder)")
-    disk_models+=("$vol/TinyTitan/models")
+    disk_models+=("$vol/Stowaway/models")
     disk_starts+=("")
     disk_named+=(0)
   done
@@ -331,7 +331,7 @@ choose_disk() {
       fi
     done
     if [[ -z "$models_dir" ]]; then
-      if tinytitan_location_index "$OPT_TO" >/dev/null; then
+      if stowaway_location_index "$OPT_TO" >/dev/null; then
         fail ADD-LOCATION "the drive for location $OPT_TO is not connected" \
           "connect it, or choose another location"
       fi
@@ -433,7 +433,7 @@ start_line_for() {
   elif [[ "$models_dir" == "$DEFAULT_MODELS" ]]; then
     printf 'stowaway --model %s' "$1"
   else
-    printf 'TINYTITAN_MODELS_DIR="%s" stowaway --model %s' "$models_dir" "$1"
+    printf 'STOWAWAY_MODELS_DIR="%s" stowaway --model %s' "$models_dir" "$1"
   fi
 }
 
@@ -441,7 +441,7 @@ start_line_for() {
 #
 # A GGUF keeps the quantization it was made with: the routed experts stay in
 # its blocks byte for byte and the rest is requantized to 8-bit by
-# TinyTitanRepack --input-gguf. There is no width to choose and no Python
+# StowawayRepack --input-gguf. There is no width to choose and no Python
 # converter; what a person picks is the file. docs/studies/gguf-import.md has the
 # format details.
 
@@ -650,7 +650,7 @@ gguf_header_failed() {  # <status> <file>: stops with the right code
 # The id the server gives an install (it adds the width from the manifest),
 # from its own catalog; empty when the server is not installed.
 served_id_for() {  # <models dir> <install dir>
-  local server="$BIN_DIR/TinyTitanServer" json
+  local server="$BIN_DIR/StowawayServer" json
   [[ -x "$server" ]] || return 0
   json="$("$server" --catalog --models-dir "$1" 2>/dev/null)" || return 0
   printf '%s' "$json" | "$CHECK_PY" -c '
@@ -975,7 +975,7 @@ print(sha if re.fullmatch("[0-9a-f]{40}", sha) else "")' 2>/dev/null || true)"
   local need_build=0
   [[ -x "$REPACK" ]] || need_build=1
   if (( need_build )); then
-    command -v swift >/dev/null || fail ADD-BUILD "TinyTitanRepack is not built and swift is not installed" \
+    command -v swift >/dev/null || fail ADD-BUILD "StowawayRepack is not built and swift is not installed" \
       "install Apple's command-line tools (xcode-select --install), or run tools/install_optimized.sh"
   fi
 
@@ -995,7 +995,7 @@ print(sha if re.fullmatch("[0-9a-f]{40}", sha) else "")' 2>/dev/null || true)"
     say "  staging in  $staging (deleted at the end if you choose)"
     say "  download    $(gb1 "$bytes") GB$( (( parts > 1 )) && echo " in $parts parts"); about $need GB needed at the peak, ${gb:-?} GB free"
     (( already )) && say "  note        $dest is already installed; only the download would be repeated"
-    (( need_build )) && say "  first       build TinyTitanRepack (swift build -c release, a few minutes)"
+    (( need_build )) && say "  first       build StowawayRepack (swift build -c release, a few minutes)"
     echo
   fi
   if (( DRY_RUN )); then
@@ -1028,9 +1028,9 @@ print(sha if re.fullmatch("[0-9a-f]{40}", sha) else "")' 2>/dev/null || true)"
 
   if (( need_build )); then
     phase build start
-    say "Building TinyTitanRepack ..."
-    ( cd "$ROOT" && run_logged swift build -c release --product TinyTitanRepack ) \
-      || fail ADD-BUILD "building TinyTitanRepack failed" \
+    say "Building StowawayRepack ..."
+    ( cd "$ROOT" && run_logged swift build -c release --product StowawayRepack ) \
+      || fail ADD-BUILD "building StowawayRepack failed" \
         "run swift build -c release in $ROOT to see the compiler error"
     phase build done
   fi
@@ -1100,13 +1100,13 @@ print(sha if re.fullmatch("[0-9a-f]{40}", sha) else "")' 2>/dev/null || true)"
   bold "Installing -> $dest"
   run_logged "$REPACK" --input-gguf "$first_local" --config-dir "$staging/config" --model-id "$name" \
       --output "$dest" ${overwrite[@]+"${overwrite[@]}"} \
-    || fail ADD-INSTALL "TinyTitanRepack could not install $(basename "$file") into $dest" \
+    || fail ADD-INSTALL "StowawayRepack could not install $(basename "$file") into $dest" \
       "the log's last lines name the problem; the download is kept, so the same command again goes straight to the install"
   if [[ ! -f "$dest/verified-install.json" ]]; then
     say "Issuing the install receipt ..."
     run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
       || fail ADD-VERIFY "the install at $dest did not verify" \
-        "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+        "run StowawayRepack --verify-install --input-gturbo $dest to see which file is wrong"
   fi
   mlog_model_fields "$dest" "${disk_label:-}"
   mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo/$file" \
@@ -1296,7 +1296,7 @@ need_venv=0
 if [[ "$model_type" == "gemma4" ]]; then
   gemma_deps="import torch, safetensors, huggingface_hub"
   for candidate in \
-    "${TINYTITAN_PYTHON:-}" \
+    "${STOWAWAY_PYTHON:-}" \
     "$(command -v python3.14 2>/dev/null)" \
     "$(command -v python3.13 2>/dev/null)" \
     "$(command -v python3.12 2>/dev/null)" \
@@ -1320,9 +1320,9 @@ else
   # The converter's Python: whatever tools/lib/python.sh finds, else this
   # script's own virtualenv, else offer to make one. Nothing is installed without
   # asking.
-  if [[ -x "$VENV/bin/python" ]] && "$VENV/bin/python" -c "$TINYTITAN_PYTHON_DEPS" 2>/dev/null; then
+  if [[ -x "$VENV/bin/python" ]] && "$VENV/bin/python" -c "$STOWAWAY_PYTHON_DEPS" 2>/dev/null; then
     PY="$VENV/bin/python"
-  elif PY="$(tinytitan_resolve_python 2>/dev/null)"; then
+  elif PY="$(stowaway_resolve_python 2>/dev/null)"; then
     :
   else
     PY=""
@@ -1344,7 +1344,7 @@ fi
 need_build=0
 [[ -x "$REPACK" ]] || need_build=1
 if (( need_build )); then
-  command -v swift >/dev/null || fail ADD-BUILD "TinyTitanRepack is not built and swift is not installed" \
+  command -v swift >/dev/null || fail ADD-BUILD "StowawayRepack is not built and swift is not installed" \
     "install Apple's command-line tools (xcode-select --install), or run tools/install_optimized.sh"
 fi
 
@@ -1366,7 +1366,7 @@ else
   say "  staging in  $staging (deleted at the end if you choose)"
   say "  download    ~${download_gb} GB; the run usually takes an hour or more"
   (( need_venv )) && say "  first       create $VENV and install numpy, safetensors, ml_dtypes"
-  (( need_build )) && say "  first       build TinyTitanRepack (swift build -c release, a few minutes)"
+  (( need_build )) && say "  first       build StowawayRepack (swift build -c release, a few minutes)"
   echo
 fi
 if (( DRY_RUN )); then
@@ -1422,9 +1422,9 @@ if (( need_venv )); then
 fi
 if (( need_build )); then
   phase build start
-  say "Building TinyTitanRepack ..."
-  ( cd "$ROOT" && run_logged swift build -c release --product TinyTitanRepack ) \
-    || fail ADD-BUILD "building TinyTitanRepack failed" \
+  say "Building StowawayRepack ..."
+  ( cd "$ROOT" && run_logged swift build -c release --product StowawayRepack ) \
+    || fail ADD-BUILD "building StowawayRepack failed" \
       "run swift build -c release in $ROOT to see the compiler error"
   phase build done
 fi
@@ -1462,7 +1462,7 @@ if [[ "$model_type" == "gemma4" ]]; then
       say "Issuing the install receipt ..."
       run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
         || fail ADD-VERIFY "the 4-bit install at $dest did not verify" \
-          "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+          "run StowawayRepack --verify-install --input-gturbo $dest to see which file is wrong"
     fi
     mlog_model_fields "$dest" "${disk_label:-}"
     mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo" "bits=#4" ${replaced:+"$replaced"}
@@ -1519,13 +1519,13 @@ else
     bold "Installing ${w}-bit -> $dest"
     run_logged "$REPACK" --input-snapshot "$(snapshot_for "$w")" --model-id "$model_id" \
         --output "$dest" ${overwrite[@]+"${overwrite[@]}"} \
-      || fail ADD-INSTALL "TinyTitanRepack could not install the ${w}-bit build into $dest" \
+      || fail ADD-INSTALL "StowawayRepack could not install the ${w}-bit build into $dest" \
         "the log's last lines name the problem; run this again to retry from the converted snapshot"
     if [[ ! -f "$dest/verified-install.json" ]]; then
       say "Issuing the install receipt ..."
       run_logged "$REPACK" --verify-install --input-gturbo "$dest" \
         || fail ADD-VERIFY "the ${w}-bit install at $dest did not verify" \
-          "run TinyTitanRepack --verify-install --input-gturbo $dest to see which file is wrong"
+          "run StowawayRepack --verify-install --input-gturbo $dest to see which file is wrong"
     fi
     mlog_model_fields "$dest" "${disk_label:-}"
     mlog_event install ok ${MLOG_FIELDS[@]+"${MLOG_FIELDS[@]}"} "source=$repo" "bits=#$w" \
@@ -1555,7 +1555,7 @@ if [[ "$model_type" == "gemma4" ]]; then
   if command -v gemma >/dev/null 2>&1 && [[ "$model_id" == "gemma-4" ]]; then
     start_line="gemma"
   else
-    start_line="~/.tinytitan/bin/TinyTitanServer --model $models_dir/${model_id}_4Bit --port 8083"
+    start_line="~/.stowaway/bin/StowawayServer --model $models_dir/${model_id}_4Bit --port 8083"
   fi
 else
   start_line="$(start_line_for "${model_id}_${installed[0]}-Bit")"

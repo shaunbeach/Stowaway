@@ -2,8 +2,8 @@
 """How long a model thinks, from server logs: the `thinking_tokens=` and
 `budget_hit=` fields of each request's `Stowaway generation` line.
 
-    python3 tools/thinking_report.py ~/.tinytitan/server.log [more logs...]
-    stowaway 2>&1 | tee -a ~/.tinytitan/server.log      # one way to keep a log
+    python3 tools/thinking_report.py ~/.stowaway/server.log [more logs...]
+    stowaway 2>&1 | tee -a ~/.stowaway/server.log      # one way to keep a log
 
 Prints how many requests thought at all, the spread of their thinking lengths
 (median, 75th, 90th, 95th, 99th percentile, maximum), roughly how long that

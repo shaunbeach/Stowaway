@@ -4,7 +4,7 @@
     tools/backfill_telemetry.py --log <server log> --dry-run    # only count
     tools/backfill_telemetry.py --log <server log> --monitor <its logs folder>
 
-It writes ~/.tinytitan/telemetry/backfill.jsonl. Either source may be left out.
+It writes ~/.stowaway/telemetry/backfill.jsonl. Either source may be left out.
 
 Servers before telemetry records left a text log, kept by whatever started them,
 and, while Stowaway Monitor ran, CSV files. This
@@ -36,7 +36,7 @@ from datetime import datetime, timedelta, timezone
 SCHEMA_VERSION = 1
 MIB = 1 << 20
 GIB = 1 << 30
-DEFAULT_OUT = "~/.tinytitan/telemetry"
+DEFAULT_OUT = "~/.stowaway/telemetry"
 # Ids are made from this and the log's own text, so they never change.
 NAMESPACE = uuid.UUID("6f0c8f0e-52b4-4d6c-9d0c-0a4f6a5f2b11")
 # A server may sit idle without logging; past this, a sample is not given its run.
@@ -57,18 +57,18 @@ FAILED = re.compile(
     "^" + STAMP + r"request ([A-Za-z0-9_-]+) failed phase=([a-z_]+) status=(\d+) error=(.*)$")
 LOADED = re.compile("^" + STAMP + r"model loaded (\S+) on the (gpu|cpu)\b")
 RAM_TARGET = re.compile(r"^(?:Stowaway|TinyTitan) ram target=([\d.]+)G .*\bslots=(\d+)")
-READY = re.compile(r"^Stowaway (\S+) \(TinyTitan (\S+)\) ready at http://127\.0\.0\.1:(\d+) "
+READY = re.compile(r"^Stowaway (\S+) (?:\(TinyTitan \S+\) )?ready at http://127\.0\.0\.1:(\d+) "
                    r"models=\d+ initial=(\S+) engine=\S+ context=(\d+)")
 ANY_STAMP = re.compile(r"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\]")
 REQUEST_ID = re.compile(r"request ([A-Za-z0-9_-]{8,80}) (?:completed in|failed phase=)")
 
 RUN_FIELDS = (
-    "app_version", "upstream_base", "git_sha", "git_dirty", "built_ts_ms", "build_uuid", "flags",
+    "app_version", "git_sha", "git_dirty", "built_ts_ms", "build_uuid", "flags",
     "env", "macos_version", "macos_build", "hardware_model", "chip", "ram_bytes",
     "wired_limit_bytes", "model_id", "model_family", "architecture", "manifest_sha256",
     "source_snapshot_hash", "quant", "expert_formats", "num_layers", "num_experts",
-    "active_experts", "layer_types", "expert_slots", "slots_per_layer", "elastic_slots", "hotrod",
-    "hotrod_budget", "hotrod_min_rank", "ram_target_bytes", "max_context", "kv_bits",
+    "active_experts", "layer_types", "expert_slots", "slots_per_layer", "elastic_slots", "tempo",
+    "tempo_budget", "tempo_min_rank", "ram_target_bytes", "max_context", "kv_bits",
     "prompt_cache_mode", "thinking", "reasoning_effort", "sequences", "port", "server_id",
     "server_started_ts_ms",
 )
@@ -144,9 +144,9 @@ def parse_command(command):
         words = words[1:]
         while words and re.match(r"^[A-Z][A-Z0-9_]*=", words[0]):
             name, value = words.pop(0).split("=", 1)
-            if name.startswith("TINYTITAN_"):
+            if name.startswith(("STOWAWAY_", "TINYTITAN_")):
                 env[name] = value
-    if not words or not re.search(r"(?:^|/)(?:stowaway|TinyTitanServer)[\w-]*$", words[0], re.I):
+    if not words or not re.search(r"(?:^|/)(?:stowaway|StowawayServer|TinyTitanServer)[\w-]*$", words[0], re.I):
         return None
     flags, values, position = [], {}, 1
     while position < len(words):
@@ -173,7 +173,7 @@ class Run:
     def __init__(self, header_ms, header, command, port):
         self.header_ms, self.header, self.command, self.port = header_ms, header, command, port
         self.model = command["values"].get("--model")
-        self.slots = self.context = self.version = self.upstream = self.ram = None
+        self.slots = self.context = self.version = self.ram = None
         self.last_ms = header_ms
         self.first_ms = header_ms
         self.requests = 0
@@ -187,7 +187,7 @@ class Run:
             self.model = model
             return self
         after = Run(self.header_ms, self.header, self.command, self.port)
-        after.context, after.version, after.upstream = self.context, self.version, self.upstream
+        after.context, after.version = self.context, self.version
         after.model, after.first_ms, after.last_ms = model, ts_ms, ts_ms
         return after
 
@@ -197,23 +197,24 @@ class Run:
 
     def record(self):
         values = self.command["values"]
-        budget = number(values.get("--hotrod-budget"))
+        budget = number(values.get("--tempo-budget") if "--tempo-budget" in values else values.get("--hotrod-budget"))
         # Without a flag the default decided, which differed by model and
         # version; the requests then show whether it was on.
-        hotrod = (budget > 0 if budget is not None
-                  else True if "--hotrod" in values else self.stand_ins)
+        tempo = (budget > 0 if budget is not None
+                 else True if ("--tempo" in values or "--hotrod" in values) else self.stand_ins)
         record = new_record("run", "server-log", self.first_ms, self.id, RUN_FIELDS)
         thinking = values.get("--thinking")
         record.update(
-            app_version=self.version, upstream_base=self.upstream, flags=self.command["flags"],
+            app_version=self.version, flags=self.command["flags"],
             env=self.command["env"], model_id=self.model, expert_slots=self.slots,
-            hotrod=hotrod, hotrod_budget=budget if budget else None,
+            tempo=tempo, tempo_budget=budget if budget else None,
             ram_target_bytes=self.ram, max_context=self.context, port=self.port,
             server_id=str(uuid.uuid5(NAMESPACE, self.header)), server_started_ts_ms=self.header_ms,
             thinking=thinking and ("off" if thinking == "off" else "on"),
             reasoning_effort=thinking if thinking not in (None, "on", "off") else None,
             sequences=whole(values.get("--concurrency")),
-            elastic_slots=self.command["env"].get("TINYTITAN_ELASTIC_SLOTS") == "1")
+            elastic_slots=(self.command["env"].get("STOWAWAY_ELASTIC_SLOTS") == "1"
+                           or self.command["env"].get("TINYTITAN_ELASTIC_SLOTS") == "1"))
         return record
 
 
@@ -251,7 +252,7 @@ def completed_record(match, run, exact_known):
 
 
 def expert_rates(hit, exact):
-    """`hit` counted HotRod's stand-ins as hits."""
+    """`hit` counted Tempo's stand-ins as hits."""
     return {"exact_hit_rate": exact if exact is None else round(exact, 4),
             "standin_rate": None if exact is None else round(hit - exact, 4),
             "miss_rate": round(1 - hit, 4)}
@@ -295,10 +296,10 @@ def read_log(path, skipped):
                         runs.append(run)
                     run.slots = int(ram.group(2))
                 elif ready:
-                    run.version, run.upstream = ready.group(1), ready.group(2)
-                    run.port, run.context = int(ready.group(3)), int(ready.group(5))
+                    run.version = ready.group(1)
+                    run.port, run.context = int(ready.group(2)), int(ready.group(4))
                     if not run.requests:
-                        run.model = ready.group(4)
+                        run.model = ready.group(3)
                 elif loaded:
                     after = run.loaded(utc_ms(loaded.group(1)), loaded.group(2))
                     if after is not run:

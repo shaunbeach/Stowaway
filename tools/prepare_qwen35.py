@@ -95,7 +95,7 @@ except ImportError as exc:  # pragma: no cover - environment, not logic
     sys.exit(f"missing dependency: {exc}\n"
              f"  install them for the interpreter running this file: {sys.executable}\n"
              "    -m pip install safetensors numpy ml_dtypes\n"
-             "  (or point TINYTITAN_PYTHON at another Python 3.10+)")
+             "  (or point STOWAWAY_PYTHON at another Python 3.10+)")
 # NamedTuple, not a dataclass: the precision tools load this file with
 # `spec_from_file_location` and never register it in `sys.modules`, and a
 # dataclass under postponed annotations looks its module up there and fails.

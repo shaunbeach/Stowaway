@@ -2,7 +2,7 @@
 """Build a snapshot from two: routed experts from one, everything else from another.
 
 Made for Qwen4: the experts of Unsloth's UD-Q4_K_M (imatrix-calibrated GGUF
-blocks, ~5.0 bits a weight, staged with `TinyTitanRepack --input-gguf ...
+blocks, ~5.0 bits a weight, staged with `StowawayRepack --input-gguf ...
 --snapshot-only`) with the imatrix-calibrated 4-bit residents of
 `tools/prepare_qwen4_calibrated.py --resident-bits 4`. Both snapshots
 name tensors the way the runtime does, so the merge is by name:
@@ -13,7 +13,7 @@ name tensors the way the runtime does, so the merge is by name:
     the tokenizer, `ple_constants.json` and `ngram_table.bin` come from
     `--residents-from`.
 
-The result imports with `TinyTitanRepack --input-snapshot`. Both inputs are
+The result imports with `StowawayRepack --input-snapshot`. Both inputs are
 only read. `ngram_table.bin` is hard-linked when both are on one volume.
 
     python3 tools/merge_qwen4_snapshot.py --experts-from <snap-gguf> \\

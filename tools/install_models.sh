@@ -7,16 +7,16 @@
 #   tools/install_models.sh --all-8bit      # every 8-bit model
 #
 # Most models install straight from a pinned Hugging Face release through
-# TinyTitanRepack, which streams and verifies in one pass. Qwen3.8-Flash-Next is
+# StowawayRepack, which streams and verifies in one pass. Qwen3.8-Flash-Next is
 # the exception and is documented below, because the difference matters when
 # choosing what to trust.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # Same override as the launcher: a checkout builds into `.build/release`, an
-# install from the release tarball keeps its binaries in `~/.tinytitan/bin`.
-BIN="${TINYTITAN_BIN_DIR:-$ROOT/.build/release}/TinyTitanRepack"
-MODELS="${TINYTITAN_MODELS_DIR:-$ROOT/models}"
+# install from the release tarball keeps its binaries in `~/.stowaway/bin`.
+BIN="${STOWAWAY_BIN_DIR:-$ROOT/.build/release}/StowawayRepack"
+MODELS="${STOWAWAY_MODELS_DIR:-$ROOT/models}"
 # The converters below are named from the checkout's root.
 [[ "$MODELS" == /* ]] || MODELS="$PWD/$MODELS"
 [[ "$BIN" == /* ]] || BIN="$PWD/$BIN"
@@ -24,8 +24,8 @@ cd "$ROOT" || exit 1
 
 # The install menu's list of models, labels and sizes comes from the shared
 # catalogue so this file and the installer cannot disagree about what exists.
-# shellcheck source=tools/tinytitan_models.sh
-source "$ROOT/tools/tinytitan_models.sh"
+# shellcheck source=tools/stowaway_models.sh
+source "$ROOT/tools/stowaway_models.sh"
 
 # The converters need a Python with numpy/ml_dtypes/safetensors at 3.10 or
 # newer. Resolved by capability rather than by name: `python3` is 3.9 on a
@@ -86,7 +86,7 @@ Coverage
 Sources
 
   Every install is built from the model's own bf16 release, quantized here
-  (group-64 affine) by the tools in tools/ and imported by TinyTitanRepack.
+  (group-64 affine) by the tools in tools/ and imported by StowawayRepack.
   Third-party quantizations are deliberately not used: their group sizes,
   widths and norm conventions are theirs, and here the router, the
   shared-expert gate, the DeltaNet gating projections and every norm stay
@@ -98,7 +98,7 @@ Sources
                       one fetch; one width alone already converts both and
                       keeps the other snapshot for a later run.
   convert_qwen35      tools/prepare_qwen35.py --size {2b,4b,9b}, then
-                      TinyTitanRepack --input-snapshot. One fetch yields both
+                      StowawayRepack --input-snapshot. One fetch yields both
                       widths. These are the dense models, and the only ones
                       the CPU engine runs; the 9B is the vision-language
                       build, converted text-only like the others.
@@ -133,13 +133,13 @@ status() {
   echo "tools/install_models.sh --help          sources and disk sizes"
 }
 
-# Does `TinyTitanRepack --model <key>` stream this one itself?
+# Does `StowawayRepack --model <key>` stream this one itself?
 #
 # These are the checkpoints the repacker fetches from Hugging Face and packages
 # in one pass, with no converter involved — which means no Python. The keys are
 # the same strings as this script's own, and the list is exactly what
-# `TinyTitanRepack --help` accepts.
-tinytitan_repack_streams() {
+# `StowawayRepack --help` accepts.
+stowaway_repack_streams() {
   case "$1" in
     qwen36|qwen36-8bit|qwen36-mtp|ornith15|ornith15-8bit|qwen38flash|qwen38flash-mtp) return 0 ;;
     *) return 1 ;;
@@ -150,17 +150,17 @@ tinytitan_repack_streams() {
 # converters' 3.10 floor, and there is no Homebrew to install a newer one. Some
 # of these models do not need a converter at all, so say which command works
 # instead of leaving the person at "no usable Python interpreter found".
-tinytitan_no_python_fallback() {
+stowaway_no_python_fallback() {
   local want="$1" row name dir
   for row in "${CATALOGUE[@]+"${CATALOGUE[@]}"}"; do
     IFS='|' read -r name dir _ <<<"$row"
     [[ "$name" == "$want" ]] || continue
     echo >&2
-    if tinytitan_repack_streams "$want"; then
+    if stowaway_repack_streams "$want"; then
       echo "  This one does not need Python: the repacker streams it itself." >&2
-      echo "      swift run -c release TinyTitanRepack --model $want --output models/$dir" >&2
+      echo "      swift run -c release StowawayRepack --model $want --output models/$dir" >&2
       echo "  or, with the release build already made," >&2
-      echo "      .build/release/TinyTitanRepack --model $want --output models/$dir" >&2
+      echo "      .build/release/StowawayRepack --model $want --output models/$dir" >&2
     else
       echo "  This one is quantized here from its bf16 release by a Python" >&2
       echo "  converter, so it does need Python 3.10+. The repacker can stream" >&2
@@ -176,7 +176,7 @@ install_one() {
   # Every conversion path runs a Python converter, so resolve the interpreter
   # once, here, rather than emitting a raw "command not found" per call.
   local python
-  python="$(tinytitan_resolve_python)" || { tinytitan_no_python_fallback "$want"; return 1; }
+  python="$(stowaway_resolve_python)" || { stowaway_no_python_fallback "$want"; return 1; }
   for row in "${CATALOGUE[@]+"${CATALOGUE[@]}"}"; do
     # Six fields on the MoE rows, four elsewhere; the trailing two are only
     # read by the convert_qwen35moe branch.
@@ -198,7 +198,7 @@ install_one() {
     fi
     case "$source" in
       repack)
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         echo "installing $name -> models/$dir"
         # --resume is refused when there is nothing to resume; pass it only
         # when a previous attempt left its state behind.
@@ -211,7 +211,7 @@ install_one() {
       convert)
         # Qwen's own bf16 release, quantized one shard at a time by
         # tools/prepare_qwen38.py (a 360 GB fetch per width), then repacked.
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         # A mirror: HF_ENDPOINT is the Hub's own variable, and the converter
         # fetches the checkpoint and its small JSON files from it when set.
         local endpoint_arg=""
@@ -226,7 +226,7 @@ install_one() {
         fi
         # `--share-ngram-table` hardlinks the 102 GB table from the staging
         # snapshot into the install, which only works on one filesystem. With
-        # TINYTITAN_MODELS_DIR on another volume, leave the flag off so the
+        # STOWAWAY_MODELS_DIR on another volume, leave the flag off so the
         # repack copies it and its own disk-space check is the one that applies.
         local share_arg=""
         mkdir -p "$MODELS" || return 1
@@ -244,19 +244,19 @@ install_one() {
             --model-id qwen3.8-flash-next ${share_arg:+"$share_arg"} --output "$MODELS/$dir" || return 1
         ;;
       convert_groot65)
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         local endpoint_arg=""
         if [[ -n "${HF_ENDPOINT:-}" ]]; then endpoint_arg="--endpoint=${HF_ENDPOINT}"; fi
         local reuse_arg=""
         local loc
-        for loc in "$MODELS/qwen3.8-flash-next_125B_A6B_4Bit" "$HOME/.tinytitan/models/qwen3.8-flash-next_125B_A6B_4Bit"; do
+        for loc in "$MODELS/qwen3.8-flash-next_125B_A6B_4Bit" "$HOME/.stowaway/models/qwen3.8-flash-next_125B_A6B_4Bit"; do
           if [[ -f "$loc/ngram_table.bin" ]]; then
             reuse_arg="--reuse-ngram-table=$loc"
             break
           fi
         done
-        # TINYTITAN_STAGING_DIR puts the large conversion on another drive.
-        local staging_dir="${TINYTITAN_STAGING_DIR:-.build}"
+        # STOWAWAY_STAGING_DIR puts the large conversion on another drive.
+        local staging_dir="${STOWAWAY_STAGING_DIR:-.build}"
         mkdir -p "$staging_dir"
         if [[ ! -f "$staging_dir/groot65-affine-${width}bit/model.safetensors.index.json" ]]; then
           echo "converting $name -> $staging_dir/groot65-affine-${width}bit"
@@ -285,7 +285,7 @@ install_one() {
       convert_qwen38_mtp)
         # The draft head's 31 tensors, range-fetched from Qwen's original by
         # tools/prepare_qwen38_mtp.py, then imported as a draft-head sidecar.
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         if [[ ! -f ".build/qwen38-mtp-affine/model.safetensors.index.json" ]]; then
           echo "converting $name -> .build/qwen38-mtp-affine"
           "$python" tools/prepare_qwen38_mtp.py --bits "$width" \
@@ -298,7 +298,7 @@ install_one() {
       convert_qwen36_mtp)
         # Qwen3.6's draft head: 19 tensors of the `mtp.*` namespace in two
         # shards of Qwen's original, converted as a qwen3_5_mtp sidecar.
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         if [[ ! -f ".build/qwen36-mtp-affine/model.safetensors.index.json" ]]; then
           echo "converting $name -> .build/qwen36-mtp-affine"
           "$python" tools/prepare_agentworld.py --model qwen36 --draft-head --bits "$width" \
@@ -315,7 +315,7 @@ install_one() {
         # from that one download, to `.build/<preset>-affine-{4,8}bit`, so
         # neither width may be thrown away: the snapshot is kept until both
         # installs exist, and the other width then costs no fetch at all.
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         local preset="${preset_field:-${name%-8bit}}" model_id
         case "$preset" in
           agentworld) model_id="qwen-agentworld" ;;
@@ -348,7 +348,7 @@ install_one() {
         # Ornith's draft head lives in shard 16 of its original checkpoint;
         # tools/prepare_ornith_mtp.py verifies that shard against its pinned
         # revision and converts it.
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         local src=.build/ornith-mtp-src rev=e4dfb35a93d4b6822a811a7676f3488514abe7e2
         local base="https://huggingface.co/ornith-ai/Ornith-1.5-35B-A3B/resolve/$rev"
         mkdir -p "$src"
@@ -396,7 +396,7 @@ install_one() {
           qwen35-9b) size_key=9b; model_id="qwen3.5-9b" ;;
           *) echo "unknown Qwen 3.5 size: $preset" >&2; return 2 ;;
         esac
-        [[ -x "$BIN" ]] || { echo "build TinyTitanRepack first: swift build -c release" >&2; return 1; }
+        [[ -x "$BIN" ]] || { echo "build StowawayRepack first: swift build -c release" >&2; return 1; }
         # The 9B checkpoint is the vision-language build; the converter drops
         # the model.visual.* tower and writes the text model, so the install
         # is text-only like every other model here.
@@ -503,24 +503,24 @@ install_all() {
 # The model is the only real choice a person makes — everything else about
 # setting TinyTitan up is automatic — so it is shown as a list with the disk each
 # one costs and what it is for, with the verified default first. Enter takes the
-# default. The entries and their sizes come from `TINYTITAN_MODEL_CHOICES` in
-# tools/tinytitan_models.sh, so the installer cannot offer a model that does not
+# default. The entries and their sizes come from `STOWAWAY_MODEL_CHOICES` in
+# tools/stowaway_models.sh, so the installer cannot offer a model that does not
 # exist or quote a size no one re-measured.
 choose_model() {
-  local count=${#TINYTITAN_MODEL_CHOICES[@]}
+  local count=${#STOWAWAY_MODEL_CHOICES[@]}
   local index key label bits gb note reply default_label
   if (( count == 0 )); then
-    echo "no models are listed in TINYTITAN_MODEL_CHOICES" >&2
+    echo "no models are listed in STOWAWAY_MODEL_CHOICES" >&2
     return 2
   fi
-  IFS='|' read -r _ default_label _ _ _ <<<"${TINYTITAN_MODEL_CHOICES[0]}"
+  IFS='|' read -r _ default_label _ _ _ <<<"${STOWAWAY_MODEL_CHOICES[0]}"
 
   echo
   echo "Which model? This is the only choice; the rest is automatic."
   echo
   printf '  %-4s %-32s %-6s %-10s %s\n' "#" "model" "bits" "on disk" "what it is for"
   for (( index = 0; index < count; index++ )); do
-    IFS='|' read -r key label bits gb note <<<"${TINYTITAN_MODEL_CHOICES[$index]}"
+    IFS='|' read -r key label bits gb note <<<"${STOWAWAY_MODEL_CHOICES[$index]}"
     printf '  %2d)  %-32s %-6s %7s GB  %s\n' \
       "$((index + 1))" "$label" "${bits}-bit" "$gb" "$note"
   done
@@ -532,7 +532,7 @@ choose_model() {
     echo "not a choice: $reply" >&2
     return 2
   fi
-  key="${TINYTITAN_MODEL_CHOICES[$((reply - 1))]%%|*}"
+  key="${STOWAWAY_MODEL_CHOICES[$((reply - 1))]%%|*}"
   echo
   install_one "$key"
 }

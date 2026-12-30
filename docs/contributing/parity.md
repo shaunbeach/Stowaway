@@ -76,7 +76,7 @@ internal SSD, llama.cpp built from its Qwen4 support (`qwen4exp`).
   16-bit KV cache the first chunk scores 0.02547 against 0.02546 at 8-bit, so
   the cache is not the cause.
 - Where it is not: per-layer dumps on the German prompt (llama.cpp's
-  `llama-eval-callback` against `TINYTITAN_ACT_DUMP`) agree at each attention
+  `llama-eval-callback` against `STOWAWAY_ACT_DUMP`) agree at each attention
   layer to 1-4% for every row; layer 3's router, recomputed from the GGUF's
   F32 weights and from bf16-rounded ones, picks llama.cpp's experts for every
   row checked; the n-gram hash constants and the EOS cut match llama.cpp's;

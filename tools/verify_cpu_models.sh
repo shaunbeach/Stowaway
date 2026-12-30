@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The whole-model check for the dense CPU models on disk: `TinyTitanBench cpu35`
+# The whole-model check for the dense CPU models on disk: `StowawayBench cpu35`
 # must print "all continuations correct" for each.
 #
 # The equivalence gate (tests/TinyTitan/CPUEngine/DenseGTurboEquivalenceTests.swift,
@@ -22,7 +22,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MODELS="$ROOT/models"
 DEFAULT_MODELS=(qwen3.5_2B_4Bit qwen3.5_2B_8Bit qwen3.5_4B_4Bit qwen3.5_4B_8Bit)
-GUARD='TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'
+GUARD='StowawayServer|StowawayCLI|StowawayPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm'
 
 if [ "$#" -gt 0 ]; then
   targets=("$@")
@@ -42,8 +42,8 @@ for model in "${targets[@]+"${targets[@]}"}"; do
     echo "no $MODELS/$model (an installed .gturbo)"; exit 1; }
 done
 
-swift build -c release --product TinyTitanBench || exit 1
-BENCH="$(swift build -c release --show-bin-path)/TinyTitanBench"
+swift build -c release --product StowawayBench || exit 1
+BENCH="$(swift build -c release --show-bin-path)/StowawayBench"
 
 status=0
 for model in "${targets[@]+"${targets[@]}"}"; do

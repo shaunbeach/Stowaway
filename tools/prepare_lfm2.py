@@ -1,6 +1,6 @@
 #!/usr/bin/env python3.13
 """Quantize LiquidAI's LFM2.5-24B-A2B (MLX bf16) into an MLX affine snapshot
-that `TinyTitanRepack --input-snapshot` installs.
+that `StowawayRepack --input-snapshot` installs.
 
 Source: `LiquidAI/LFM2.5-24B-A2B-MLX-bf16` (experts already stacked as
 `feed_forward.switch_mlp.*`, the short-conv kernel already in MLX's

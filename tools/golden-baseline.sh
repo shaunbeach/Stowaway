@@ -29,7 +29,7 @@
 # a fixed prompt. Greedy means the sampler never draws, so the only inputs are
 # the weights and the kernels — exactly what a runtime refactor must not change.
 #
-# --server exists because the stored baselines only ever drove TinyTitanCLI, and a
+# --server exists because the stored baselines only ever drove StowawayCLI, and a
 # server binary 15 hours older than the runtime it links went unnoticed until
 # it refused a promoted 8-bit model by hand. The two modes catch different
 # things and neither substitutes for the other:
@@ -79,16 +79,16 @@ sys.exit(1)
 # folder, named by `hw.model`: upstream's M3 files are under Mac15,3/.
 OUT_DIR="${OUT_DIR:-$ROOT/benchmark/golden/$(sysctl -n hw.model)}"
 # Installs live under the checkout's models/ upstream, and in
-# ~/.tinytitan/models on a machine that keeps them with the install.
-if [ -n "${TINYTITAN_MODELS_DIR:-}" ]; then
-  MODELS_DIR="$TINYTITAN_MODELS_DIR"
+# ~/.stowaway/models on a machine that keeps them with the install.
+if [ -n "${STOWAWAY_MODELS_DIR:-}" ]; then
+  MODELS_DIR="$STOWAWAY_MODELS_DIR"
 elif [ -d "$ROOT/models" ]; then
   MODELS_DIR="$ROOT/models"
 else
-  MODELS_DIR="$HOME/.tinytitan/models"
+  MODELS_DIR="$HOME/.stowaway/models"
 fi
 # The launcher (--server) has its own default; give it the folder chosen here.
-export TINYTITAN_MODELS_DIR="$MODELS_DIR"
+export STOWAWAY_MODELS_DIR="$MODELS_DIR"
 BUILD_COMMIT="${GOLDEN_COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD)}"
 
 # One prompt was a thin gate: 96 tokens of one answer, too short to reach a
@@ -137,7 +137,7 @@ READY_TIMEOUT="${READY_TIMEOUT:-1800}"
 # This measures the GPU path, deliberately not following the default: the ANE
 # path is a qualified speed/quality trade rather than the reference arithmetic,
 # and a regression in the GPU path is what this has to catch.
-export TINYTITAN_PREFILL_ANE=off
+export STOWAWAY_PREFILL_ANE=off
 
 mode=""
 server_mode=0
@@ -175,7 +175,7 @@ fi
 # "a model process is already running" sent the operator looking for the wrong
 # thing when it was another project's tests. Do not narrow the pattern to fix
 # that: reporting the matches is what lets a human judge.
-if busy=$(pgrep -fl 'StowawayServer|StowawayCLI|StowawayPackageTests|TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' 2>/dev/null); then
+if busy=$(pgrep -fl 'StowawayServer|StowawayCLI|StowawayPackageTests|StowawayServer|StowawayCLI|StowawayPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' 2>/dev/null); then
   echo "refusing to start: these processes match the model-process guard" >&2
   echo "$busy" | sed 's/^/  /' >&2
   echo "stop them yourself, or re-run when they are gone. This script never terminates a process it did not start." >&2

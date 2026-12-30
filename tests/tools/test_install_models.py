@@ -1,11 +1,11 @@
 """tools/install_models.sh reports a failed repack as a failure.
 
 The script has no `set -e`, so each install has to pass its own status on. Most
-did not: a TinyTitanRepack that failed was followed by `return 0`, and the
+did not: a StowawayRepack that failed was followed by `return 0`, and the
 caller was told the model was installed.
 
 Run from a copy of the script in a temporary checkout, with a fake
-TinyTitanRepack, a fake Python and ready-made snapshots. No network, no model.
+StowawayRepack, a fake Python and ready-made snapshots. No network, no model.
 """
 from __future__ import annotations
 
@@ -44,11 +44,11 @@ class InstallModelsTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         tools = self.root / "tools"
         (tools / "lib").mkdir(parents=True)
-        for name in ("install_models.sh", "tinytitan_models.sh", "lib/python.sh"):
+        for name in ("install_models.sh", "stowaway_models.sh", "lib/python.sh"):
             shutil.copy(ROOT / "tools" / name, tools / name)
         self.models = self.root / "models"
         self.log = self.root / "repack.log"
-        self.executable("bin/TinyTitanRepack", FAKE_REPACK)
+        self.executable("bin/StowawayRepack", FAKE_REPACK)
         self.executable("path/curl", FAKE_CURL)
         # Every snapshot is already converted, so no converter runs.
         snapshots = ["qwen38-mtp-affine", "qwen36-mtp-affine", "ornith-mtp-affine"]
@@ -75,8 +75,8 @@ class InstallModelsTests(unittest.TestCase):
     def run_script(self, *arguments: str, fail: str = "") -> subprocess.CompletedProcess:
         environment = {
             "HOME": str(self.root / "home"), "PATH": f"{self.root / 'path'}:/usr/bin:/bin",
-            "TINYTITAN_BIN_DIR": str(self.root / "bin"), "TINYTITAN_MODELS_DIR": str(self.models),
-            "TINYTITAN_PYTHON": "/usr/bin/false", "FAKE_LOG": str(self.log), "FAKE_FAIL": fail,
+            "STOWAWAY_BIN_DIR": str(self.root / "bin"), "STOWAWAY_MODELS_DIR": str(self.models),
+            "STOWAWAY_PYTHON": "/usr/bin/false", "FAKE_LOG": str(self.log), "FAKE_FAIL": fail,
         }
         return subprocess.run([BASH, str(self.root / "tools/install_models.sh"), *arguments],
                               cwd=self.root, env=environment, capture_output=True, text=True, timeout=60)

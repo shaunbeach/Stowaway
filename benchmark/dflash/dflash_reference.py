@@ -7,7 +7,7 @@ reference implementation, SGLang's `models/dflash.py` (`DFlashDraftModel`,
 and in float32, and it reads the same weights the runtime will: the drafter
 from RadixArk's GGUF (Unsloth's conversion), the target's embedding and LM
 head from the Stowaway install (or a target GGUF), and the target's hidden
-states from a `TINYTITAN_ACT_DUMP` run. `docs/studies/qwen4-dflash.md` ("What the
+states from a `STOWAWAY_ACT_DUMP` run. `docs/studies/qwen4-dflash.md` ("What the
 drafter is", open questions 1-8) has the derivation of every step.
 
 **Context.** For each committed target token at position `t`:
@@ -43,16 +43,16 @@ teacher-forced, and the target's own greedy output after it):
 
 **The dump** (one greedy CLI run on a free machine; see plan phase 1):
 
-    TINYTITAN_ACT_DUMP=<dir> TINYTITAN_ACT_DUMP_LAYERS=36 \\
-    TINYTITAN_ACT_DUMP_POSITIONS=<prompt + generated> \\
-    TINYTITAN_SEQUENTIAL_PREFILL=1 \\
-    .build/release/TinyTitanCLI --model ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \\
+    STOWAWAY_ACT_DUMP=<dir> STOWAWAY_ACT_DUMP_LAYERS=36 \\
+    STOWAWAY_ACT_DUMP_POSITIONS=<prompt + generated> \\
+    STOWAWAY_SEQUENTIAL_PREFILL=1 \\
+    .build/release/StowawayCLI --model ~/.stowaway/models/qwen4-35b-a3b-ud-q4_k_m \\
       --prompt "$(cat <prompt file>)" --temperature 0 --max-new <n>
 
 Then:
 
     python3 benchmark/dflash/dflash_reference.py --dump <dir> --gguf <drafter GGUF> \\
-      --target ~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m \\
+      --target ~/.stowaway/models/qwen4-35b-a3b-ud-q4_k_m \\
       --prompt-tokens <prompt length> [--json out.json] [--save-drafts d.npz]
 
 Memory: about 1.6 GB of float32 drafter weights (the selector codebooks stay
@@ -200,7 +200,7 @@ def load_gguf_drafter(path) -> tuple[DrafterConfig, DrafterWeights]:
 
 
 def load_installed_drafter(directory) -> tuple[DrafterConfig, DrafterWeights]:
-    """Reads a drafter installed by `TinyTitanRepack --input-gguf` (manifest
+    """Reads a drafter installed by `StowawayRepack --input-gguf` (manifest
     `GTURBO-DFLASH`, `drafter_weights.bin` in the resident index format):
     the weights the Metal drafter runs, 8-bit affine group 64 for matrices and
     fp32 for vectors. Compared with the GGUF this measures the requantization."""
@@ -422,8 +422,8 @@ def load_dump(directory, target_layers, hidden) -> Dump:
         for i, layer in enumerate(target_layers):
             path = pdir / f"L{layer}_attn_in.f16"
             if not path.exists():
-                raise ValueError(f"{path} is missing: dump with TINYTITAN_ACT_DUMP_LAYERS>={max(target_layers)} "
-                                 "and TINYTITAN_SEQUENTIAL_PREFILL=1 (the prefill path dumps no GDN-layer input)")
+                raise ValueError(f"{path} is missing: dump with STOWAWAY_ACT_DUMP_LAYERS>={max(target_layers)} "
+                                 "and STOWAWAY_SEQUENTIAL_PREFILL=1 (the prefill path dumps no GDN-layer input)")
             values = np.fromfile(path, dtype="<f2")
             if values.size != hidden:
                 raise ValueError(f"{path}: {values.size} values, expected {hidden}")
@@ -830,9 +830,9 @@ def parse_list(text, cast):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--dump", required=True, help="TINYTITAN_ACT_DUMP directory")
-    parser.add_argument("--gguf", default=os.environ.get("TINYTITAN_DFLASH_GGUF"),
-                        help="drafter GGUF, such as dflash-Qwen4-35B-A3B-Q8_0.gguf (default: $TINYTITAN_DFLASH_GGUF)")
+    parser.add_argument("--dump", required=True, help="STOWAWAY_ACT_DUMP directory")
+    parser.add_argument("--gguf", default=os.environ.get("STOWAWAY_DFLASH_GGUF"),
+                        help="drafter GGUF, such as dflash-Qwen4-35B-A3B-Q8_0.gguf (default: $STOWAWAY_DFLASH_GGUF)")
     parser.add_argument("--drafter-install", help="read an installed drafter directory instead of the GGUF")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--target", help="Stowaway Qwen4 install directory")
@@ -861,7 +861,7 @@ def main(argv=None):
     parser.add_argument("--json", help="write the summary here")
     args = parser.parse_args(argv)
     if not (args.gguf or args.drafter_install):
-        parser.error("name the drafter: --gguf (or TINYTITAN_DFLASH_GGUF), or --drafter-install")
+        parser.error("name the drafter: --gguf (or STOWAWAY_DFLASH_GGUF), or --drafter-install")
 
     cfg, weights = (load_installed_drafter(args.drafter_install) if args.drafter_install
                     else load_gguf_drafter(args.gguf))

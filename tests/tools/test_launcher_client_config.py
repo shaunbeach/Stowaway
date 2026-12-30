@@ -37,11 +37,11 @@ class OwnHomeConfigTests(unittest.TestCase):
         script = (function("backup_once") + function("merge_client_config") + function(f"configure_{client}")
                   + f"BASE_URL=http://127.0.0.1:{port}/v1\nlaunch_model={model}\nconfigure_{client}\n")
         env = dict(os.environ, HOME=self.home)
-        env.pop("CODEX_HOME_TinyTitan", None)
-        env.pop("QWEN_HOME_TinyTitan", None)
+        env.pop("CODEX_HOME_STOWAWAY", None)
+        env.pop("QWEN_HOME_STOWAWAY", None)
         result = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
-        name = {"codex": ".codex-tinytitan/config.toml", "qwen": ".qwen-tinytitan/settings.json"}[client]
+        name = {"codex": ".codex-stowaway/config.toml", "qwen": ".qwen-stowaway/settings.json"}[client]
         return pathlib.Path(self.home) / name
 
     def test_codex_keeps_what_it_wrote_itself(self) -> None:
@@ -53,10 +53,10 @@ class OwnHomeConfigTests(unittest.TestCase):
             self.configure("codex", model, port)
         data = tomllib.loads(file.read_text())
         self.assertEqual((data["model"], data["model_provider"], data["approval_policy"]),
-                         ("three", "tinytitan", "never"))
+                         ("three", "stowaway", "never"))
         self.assertEqual(data["projects"], {"/a b": {"trust_level": "trusted"}})
         self.assertEqual(data["model_providers"]["mine"], {"name": "Mine"})
-        self.assertEqual(data["model_providers"]["tinytitan"]["base_url"], "http://127.0.0.1:9001/v1")
+        self.assertEqual(data["model_providers"]["stowaway"]["base_url"], "http://127.0.0.1:9001/v1")
 
     def test_qwen_keeps_what_it_wrote_itself(self) -> None:
         file = self.configure("qwen", "one")
@@ -82,7 +82,7 @@ class MergeClientConfigTests(unittest.TestCase):
 
     def merge(self, schema: str = "zed", model: str = "m") -> subprocess.CompletedProcess:
         script = function("backup_once") + function("merge_client_config") + \
-            f'BASE_URL=http://127.0.0.1:8081/v1\nmerge_client_config "$1" {schema} tinytitan {model} 4096\n'
+            f'BASE_URL=http://127.0.0.1:8081/v1\nmerge_client_config "$1" {schema} stowaway {model} 4096\n'
         result = subprocess.run(["/bin/bash", "-c", script, "merge", str(self.file)],
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -113,7 +113,7 @@ class MergeClientConfigTests(unittest.TestCase):
         merged = json.loads(self.file.read_text())
         self.assertEqual(merged["provider"]["mine"], {"name": "Mine"})
         self.assertEqual(merged["theme"], "dark")
-        self.assertIn("m", merged["provider"]["tinytitan"]["models"])
+        self.assertIn("m", merged["provider"]["stowaway"]["models"])
 
     def test_a_file_already_set_up_is_not_rewritten(self) -> None:
         self.merge()
@@ -129,7 +129,7 @@ class MergeClientConfigTests(unittest.TestCase):
         self.file.write_text(original)
         self.merge()
         self.merge(model="other")
-        self.assertEqual(pathlib.Path(f"{self.file}.tinytitan-backup").read_text(), original)
+        self.assertEqual(pathlib.Path(f"{self.file}.stowaway-backup").read_text(), original)
 
     def test_a_file_it_cannot_read_is_left_alone(self) -> None:
         for text in ('{"a": ', '{"a": 1,, }', "[1]"):
@@ -145,13 +145,13 @@ class MergeClientConfigTests(unittest.TestCase):
         self.file.symlink_to(real)
         self.merge()
         self.assertTrue(self.file.is_symlink())
-        self.assertIn("tinytitan", real.read_text())
+        self.assertIn("stowaway", real.read_text())
         self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o600)
-        self.assertEqual([p.name for p in self.file.parent.glob(".tinytitan-*")], [])
+        self.assertEqual([p.name for p in self.file.parent.glob(".stowaway-*")], [])
 
     def test_a_missing_file_is_made(self) -> None:
         self.merge("opencode")
-        self.assertIn("tinytitan", json.loads(self.file.read_text())["provider"])
+        self.assertIn("stowaway", json.loads(self.file.read_text())["provider"])
 
 
 class AdvertisedModelTests(unittest.TestCase):

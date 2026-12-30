@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Convert RecursiveSI/flint (Flint 40B-A2.5B) from BF16 safetensors into
-an affine 4-bit or 8-bit snapshot that TinyTitanRepack installs.
+an affine 4-bit or 8-bit snapshot that StowawayRepack installs.
 
 Flint Architecture:
 - 49 layers: layers 0-1 are dense SwiGLU; layers 2-48 are MoE.
@@ -181,7 +181,7 @@ def is_kept_bf16(name: str) -> bool:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Prepare Flint 40B-A2.5B for TinyTitanRepack")
+    ap = argparse.ArgumentParser(description="Prepare Flint 40B-A2.5B for StowawayRepack")
     ap.add_argument("--source", type=Path, required=True,
                     help="Directory containing unquantized safetensors shards of RecursiveSI/flint")
     ap.add_argument("--output", type=Path, required=True,

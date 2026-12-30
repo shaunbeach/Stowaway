@@ -6,8 +6,8 @@ ship, e.g. Qwen 3.6 / Ornith 1.5 35B-A3B) into transformers'
 `Qwen3VLVisionModel`, runs it on the patches TinyTitan dumped, and compares the
 output with TinyTitan's embeddings.
 
-    TINYTITAN_TEST_MMPROJ=<mmproj.gguf> TINYTITAN_TEST_VISION_IMAGE=<image> \\
-    TINYTITAN_TEST_VISION_DUMP=<dir> swift test --no-parallel --filter VisionEncoderLiveTests
+    STOWAWAY_TEST_MMPROJ=<mmproj.gguf> STOWAWAY_TEST_VISION_IMAGE=<image> \\
+    STOWAWAY_TEST_VISION_DUMP=<dir> swift test --no-parallel --filter VisionEncoderLiveTests
     python3 tools/vision_reference.py --mmproj <mmproj.gguf> --dump <dir>
 
 The dump directory holds `grid.json` ({"height", "width"} in patches),

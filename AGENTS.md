@@ -155,8 +155,8 @@ Read it (`tools/model_manager.sh log`, and `check` to find changes made by
 hand) before reasoning about which build is where. Record a change you make to
 models outside the tools (a download, a copy, a deletion) with
 `tools/model_manager.sh log note "<text>"`, and run the tools with
-`TINYTITAN_LOG_VIA=<agent name>` so the history says who acted. Tests point
-`TINYTITAN_MODEL_LOG` at a temporary file and never write the real one.
+`STOWAWAY_LOG_VIA=<agent name>` so the history says who acted. Tests point
+`STOWAWAY_MODEL_LOG` at a temporary file and never write the real one.
 
 An install's `verified-install.json` receipt is bound to the absolute path it
 was installed to, so moving a model directory by hand makes it fail with
@@ -175,7 +175,7 @@ never delete or reinstall a model. Run one model process at a time.
 
 Ad-hoc model runs here use **Qwen4 35B-A3B UD-Q4_K_M**
 (`~/.tinytitan/models/qwen4-35b-a3b-ud-q4_k_m`), run as the client runs it:
-`--ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod` (96-slot-class budget,
+`--ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo` (96-slot-class budget,
 default `0.02`). `AGENTS.local.md` lists the other installs and where they are.
 
 `tools/lint.sh` runs the gates CI enforces beyond the compiler (`tools/lint.sh
@@ -192,7 +192,7 @@ a path that is only in history). On 3.2, write an empty-safe array expansion as
 
 `tests/run_python.sh` runs every Python suite in parallel, in about a minute. The
 `converter` gate and the converter suites need `numpy`, `safetensors` and
-`ml_dtypes` in the `python3` they run under (`TINYTITAN_PYTHON` picks another;
+`ml_dtypes` in the `python3` they run under (`STOWAWAY_PYTHON` picks another;
 `AGENTS.local.md` says which one has them here). Where it lacks them, report them
 *not checked* rather than installing packages unasked.
 
@@ -213,7 +213,7 @@ under `Mac15,3/`). Each file's header names the commit it was captured at.
 Run every target whose install is here, and all of them for a change to the shared
 decode loop: a staged-commit change once broke only Gemma. Say which could not
 run. The script looks in `~/.tinytitan/models`; for an install on the external
-drive, set `TINYTITAN_MODELS_DIR=<that models folder>`. Gemma's raw-prompt
+drive, set `STOWAWAY_MODELS_DIR=<that models folder>`. Gemma's raw-prompt
 `longdoc` output degrades by itself, and Flash-Next's is empty; both are what the
 models do ([golden outputs](benchmark/golden/README.md)).
 
@@ -234,7 +234,7 @@ The protocol that gives repeatable numbers on this fanless Air:
 - Run benchmark scripts with `/bin/bash`, not zsh: zsh does not word-split
   `set -- $var`, which has silently run every arm as the baseline.
 - Quote counters (expert hit/miss, bytes read, I/O wait, per-role GPU time
-  from `TINYTITAN_KERNEL_STATS=1`, prefill phases from `TURBO_FIELDFARE_PHASES=1`)
+  from `STOWAWAY_KERNEL_STATS=1`, prefill phases from `STOWAWAY_PREFILL_PHASES=1`)
   next to wall clock, and an output hash per arm to show numerics did not move.
 - Remember the server samples at temperature 0.6 by default. A temperature-0
   run of the CLI measures the fused greedy head, which the server never uses:

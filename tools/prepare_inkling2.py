@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Convert thinkingmachines/Inkling-2-Mini from NVFP4/MXFP8 safetensors
-into an affine 4-bit (or 8-bit) snapshot that TinyTitanRepack installs.
+into an affine 4-bit (or 8-bit) snapshot that StowawayRepack installs.
 
 Inkling 2 Mini Architecture:
 - 24 physical layers:
@@ -492,7 +492,7 @@ def prepare_inkling2(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Prepare Inkling-2-Mini for TinyTitanRepack")
+    ap = argparse.ArgumentParser(description="Prepare Inkling-2-Mini for StowawayRepack")
     ap.add_argument("--source", type=Path, required=True,
                     help="Path to raw model-00001-of-00001.safetensors")
     ap.add_argument("--output", type=Path, required=True,

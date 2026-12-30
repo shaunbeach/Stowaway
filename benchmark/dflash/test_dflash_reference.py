@@ -312,7 +312,7 @@ class CommandLineTests(unittest.TestCase):
     def test_a_drafter_must_be_named(self):
         said = io.StringIO()
         with mock.patch.dict(os.environ), contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as stop:
-            os.environ.pop("TINYTITAN_DFLASH_GGUF", None)
+            os.environ.pop("STOWAWAY_DFLASH_GGUF", None)
             ref.main(["--dump", "none", "--target", "none"])
         self.assertEqual(stop.exception.code, 2)
         self.assertIn("name the drafter", said.getvalue())

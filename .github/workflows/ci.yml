@@ -48,10 +48,10 @@ jobs:
         # A venv because the runner does not carry the converters' three
         # dependencies. Before the lint step: its converter gate skips without them.
         run: |
-          python3 -m venv /tmp/tt-converter
-          /tmp/tt-converter/bin/pip install --quiet --disable-pip-version-check \
+          python3 -m venv /tmp/stowaway-converter
+          /tmp/stowaway-converter/bin/pip install --quiet --disable-pip-version-check \
             numpy safetensors ml_dtypes
-          echo "TINYTITAN_PYTHON=/tmp/tt-converter/bin/python" >> "$GITHUB_ENV"
+          echo "STOWAWAY_PYTHON=/tmp/stowaway-converter/bin/python" >> "$GITHUB_ENV"
       - name: Production gates (force-cast, function length)
         # Checks the compiler cannot express. Runs before the suite so a style
         # regression fails in seconds rather than after a full test run.

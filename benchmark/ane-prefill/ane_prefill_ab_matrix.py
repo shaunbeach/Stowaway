@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ANE-vs-GPU prefill A/B across the installed models.
 
-One variable: `TINYTITAN_PREFILL_ANE`. Arms alternate `off, on, on, off` after a
+One variable: `STOWAWAY_PREFILL_ANE`. Arms alternate `off, on, on, off` after a
 discarded warm-up per arm, so thermal drift and page-cache state land on both
 arms rather than on whichever ran second.
 
@@ -34,7 +34,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODELS_DIR = ROOT / "models"
-CLI = ROOT / ".build/release/TinyTitanCLI"
+CLI = ROOT / ".build/release/StowawayCLI"
 RESULTS = ROOT / "benchmark/ane-prefill"
 
 PREFILL_CHUNK = 4096
@@ -90,7 +90,7 @@ def parse_footer(stderr: str) -> dict | None:
 def run_arm(model: str, ane: bool, characters: int, chunk: int,
             timeout: int = 3600) -> dict:
     env = os.environ.copy()
-    env["TINYTITAN_PREFILL_ANE"] = "on" if ane else "off"
+    env["STOWAWAY_PREFILL_ANE"] = "on" if ane else "off"
     command = [str(CLI), "--model", str(MODELS_DIR / model),
                "--prompt", prompt(characters),
                "--max-new", str(MAX_NEW), "--temperature", "0",

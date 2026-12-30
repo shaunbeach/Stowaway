@@ -23,7 +23,7 @@
 #   3. byte-diff the residents against the snapshot with
 #      tools/gturbo_diff_snapshot.py -- a repack is a byte copy, so this is an
 #      exact comparison and not a tolerance;
-#   4. re-issue and check the receipt (TinyTitanRepack --verify-install);
+#   4. re-issue and check the receipt (StowawayRepack --verify-install);
 #   5. run the CPU equivalence gate, which loads both and requires identical
 #      logits (tests/TinyTitan/CPUEngine/DenseGTurboEquivalenceTests.swift).
 #
@@ -37,7 +37,7 @@ cd "$(dirname "$0")/.."
 ROOT="$PWD"
 MODELS="$ROOT/models"
 STAGE="$ROOT/.build"
-BIN="$ROOT/.build/release/TinyTitanRepack"
+BIN="$ROOT/.build/release/StowawayRepack"
 
 which="${1:-}"
 widths="${2:-4}"
@@ -123,7 +123,7 @@ fi
 joined=$(IFS=,; echo "${pairs[*]+"${pairs[*]}"}")
 echo
 echo "logit equivalence gate over ${#pairs[@]} model(s)"
-TINYTITAN_DENSE_EQUIV=1 TINYTITAN_DENSE_EQUIV_PAIRS="$joined" \
+STOWAWAY_DENSE_EQUIV=1 STOWAWAY_DENSE_EQUIV_PAIRS="$joined" \
     swift test --no-parallel --filter DenseGTurboEquivalenceTests
 
 echo

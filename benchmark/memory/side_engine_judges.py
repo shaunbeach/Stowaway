@@ -32,7 +32,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BENCH = ROOT / ".build/release/TinyTitanBench"
+BENCH = ROOT / ".build/release/StowawayBench"
 
 
 def _load(name: str, path: str):

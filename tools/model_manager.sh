@@ -15,7 +15,7 @@
 # <model> is a number from the list or any unique part of the folder name
 # (`katcoder`, `qwen3.6`, `ornith`). <location> is a label such as `internal` or
 # `external`; with only two locations it can be left out. Locations come from
-# TINYTITAN_MODEL_LOCATIONS -- see tools/lib/model_locations.sh.
+# STOWAWAY_MODEL_LOCATIONS -- see tools/lib/model_locations.sh.
 #
 # A move never risks the only copy: it copies into a hidden folder beside the
 # destination (the server's catalog skips hidden folders), renames it into
@@ -28,18 +28,18 @@
 # and stopped only if you say so.
 #
 # Every move, swap, delete, verify and clean is recorded in the model history
-# (~/.tinytitan/model-log.jsonl, see tools/lib/model_log.sh), with each
+# (~/.stowaway/model-log.jsonl, see tools/lib/model_log.sh), with each
 # install's manifest hash. `check` compares the drives with that history and
 # records what changed by hand (a folder deleted in Finder, a copy over an
 # install); the first `check` records what is there as the starting point.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN_DIR="${TINYTITAN_BIN_DIR:-$ROOT/.build/release}"
-REPACK="$BIN_DIR/TinyTitanRepack"
+BIN_DIR="${STOWAWAY_BIN_DIR:-$ROOT/.build/release}"
+REPACK="$BIN_DIR/StowawayRepack"
 # A little room beyond the model itself, so a move never fills a disk to zero.
 # (Overridable for the tests, whose models are kilobytes.)
-MARGIN_KB="${TINYTITAN_MOVE_MARGIN_KB:-$(( 1024 * 1024 ))}"
+MARGIN_KB="${STOWAWAY_MOVE_MARGIN_KB:-$(( 1024 * 1024 ))}"
 
 # shellcheck source=tools/lib/model_locations.sh
 source "$ROOT/tools/lib/model_locations.sh"
@@ -56,7 +56,7 @@ gb()   { awk -v k="$1" 'BEGIN { printf "%.1f", k / 1048576 }'; }
 confirm() {
   local prompt="$1" default="${2:-n}" reply hint="[y/N]"
   [[ "$default" == y ]] && hint="[Y/n]"
-  if [[ "${TINYTITAN_ASSUME_YES:-0}" == 1 ]]; then return 0; fi
+  if [[ "${STOWAWAY_ASSUME_YES:-0}" == 1 ]]; then return 0; fi
   printf '%s %s ' "$prompt" "$hint"
   read -r reply || reply=""
   reply="${reply:-$default}"
@@ -120,7 +120,7 @@ scan() {
   M_NAMES=(); M_DIRS=(); M_LOCS=(); M_KB=(); M_STATE=(); LEFTOVERS=(); BUSY=()
   local i dir name state kb lock
   for (( i = 0; i < ${#LOC_PATHS[@]}; i++ )); do
-    tinytitan_location_online "${LOC_PATHS[$i]}" || continue
+    stowaway_location_online "${LOC_PATHS[$i]}" || continue
     [[ -d "${LOC_PATHS[$i]}" ]] || continue
     for dir in "${LOC_PATHS[$i]}"/*/; do
       [[ -d "$dir" ]] || continue
@@ -179,11 +179,11 @@ list() {
   local i j free any shown
   for (( i = 0; i < ${#LOC_LABELS[@]}; i++ )); do
     echo
-    if ! tinytitan_location_online "${LOC_PATHS[$i]}"; then
+    if ! stowaway_location_online "${LOC_PATHS[$i]}"; then
       bold "${LOC_LABELS[$i]}  ${LOC_PATHS[$i]}  (drive not connected)"
       continue
     fi
-    free="$(tinytitan_free_kb "${LOC_PATHS[$i]}" "${LOC_LABELS[$i]}")"
+    free="$(stowaway_free_kb "${LOC_PATHS[$i]}" "${LOC_LABELS[$i]}")"
     bold "${LOC_LABELS[$i]}  ${LOC_PATHS[$i]}  ($(gb "${free:-0}") GB free)"
     any=0
     for (( j = 0; j < ${#M_NAMES[@]}; j++ )); do
@@ -242,7 +242,7 @@ DEST=-1
 select_dest() {
   local label="${1:-}" from="$2" i
   if [[ -n "$label" ]]; then
-    DEST="$(tinytitan_location_index "$label")" \
+    DEST="$(stowaway_location_index "$label")" \
       || die "no location '$label' (locations: ${LOC_LABELS[*]+"${LOC_LABELS[*]}"})"
     return
   fi
@@ -259,7 +259,7 @@ STOPPED=0
 # What counts as a model process: the program's own name, not its command line,
 # which an editor or a `tail` on one of these files has too. Overridable only so the tests, which answer
 # every question yes, can never stop a real server on the machine running them.
-SERVER_PATTERN="${TINYTITAN_SERVER_PATTERN:-TinyTitanServer|TinyTitanCLI}"
+SERVER_PATTERN="${STOWAWAY_SERVER_PATTERN:-StowawayServer|StowawayCLI}"
 ensure_no_server() {
   (( STOPPED )) && return 0
   local running
@@ -280,7 +280,7 @@ ensure_no_server() {
 }
 
 need_repack() {
-  [[ -x "$REPACK" ]] || die "TinyTitanRepack not found at $REPACK (set TINYTITAN_BIN_DIR)"
+  [[ -x "$REPACK" ]] || die "StowawayRepack not found at $REPACK (set STOWAWAY_BIN_DIR)"
 }
 
 start_hint() {
@@ -288,7 +288,7 @@ start_hint() {
   if [[ -n "$cmd" ]]; then
     say "$name starts with: $cmd  (the ${LOC_LABELS[$loc]} models)"
   else
-    say "Serve it with: TINYTITAN_MODELS_DIR=\"${LOC_PATHS[$loc]}\" stowaway"
+    say "Serve it with: STOWAWAY_MODELS_DIR=\"${LOC_PATHS[$loc]}\" stowaway"
   fi
 }
 
@@ -320,12 +320,12 @@ move_one() {
   local j="$1" d="$2" src name from dest tmp free need lock
   src="${M_DIRS[$j]}"; name="${M_NAMES[$j]}"; from="${M_LOCS[$j]}"
   (( from != d )) || die "$name is already on ${LOC_LABELS[$d]}"
-  tinytitan_location_online "${LOC_PATHS[$d]}" || die "${LOC_LABELS[$d]} is not connected"
+  stowaway_location_online "${LOC_PATHS[$d]}" || die "${LOC_LABELS[$d]} is not connected"
   dest="${LOC_PATHS[$d]}/$name"
   tmp="${LOC_PATHS[$d]}/.$name.moving"
   [[ ! -e "$dest" ]] || die "$dest already exists; nothing was moved"
   need=$(( M_KB[j] + MARGIN_KB ))
-  free="$(tinytitan_free_kb "${LOC_PATHS[$d]}" "${LOC_LABELS[$d]}")"
+  free="$(stowaway_free_kb "${LOC_PATHS[$d]}" "${LOC_LABELS[$d]}")"
   (( ${free:-0} >= need )) \
     || die "${LOC_LABELS[$d]} has $(gb "${free:-0}") GB free; $name needs $(gb "$need") GB"
   need_repack
@@ -394,8 +394,8 @@ cmd_swap() {
   select_model "$2"; local b=$SEL
   local la="${M_LOCS[$a]}" lb="${M_LOCS[$b]}" fa fb ka kb first second
   (( la != lb )) || die "both are on ${LOC_LABELS[$la]}; nothing to swap"
-  fa="$(tinytitan_free_kb "${LOC_PATHS[$la]}" "${LOC_LABELS[$la]}")"
-  fb="$(tinytitan_free_kb "${LOC_PATHS[$lb]}" "${LOC_LABELS[$lb]}")"
+  fa="$(stowaway_free_kb "${LOC_PATHS[$la]}" "${LOC_LABELS[$la]}")"
+  fb="$(stowaway_free_kb "${LOC_PATHS[$lb]}" "${LOC_LABELS[$lb]}")"
   ka=$(( M_KB[a] + MARGIN_KB )); kb=$(( M_KB[b] + MARGIN_KB ))
   # Whichever order fits. A first needs room for A on B's side, and then B
   # needs room on A's side once A's space is released -- and the reverse.
@@ -433,7 +433,7 @@ cmd_delete() {
   say "  ${M_DIRS[$j]}"
   say "This is the only copy. Getting it back means installing it again"
   say "(a download of 20 GB, or ~70 GB for a converted model)."
-  if [[ "${TINYTITAN_ASSUME_YES:-0}" != 1 ]]; then
+  if [[ "${STOWAWAY_ASSUME_YES:-0}" != 1 ]]; then
     printf 'Type the folder name to confirm: '
     read -r reply || reply=""
     [[ "$reply" == "${M_NAMES[$j]}" ]] || die "not deleted"
@@ -520,7 +520,7 @@ location_of() {
 cmd_check() {
   local i j roots=() offline=() inventory="" kind path detail found=0 label
   for (( i = 0; i < ${#LOC_PATHS[@]}; i++ )); do
-    if tinytitan_location_online "${LOC_PATHS[$i]}"; then
+    if stowaway_location_online "${LOC_PATHS[$i]}"; then
       roots+=("${LOC_PATHS[$i]}")
     else
       offline+=("${LOC_LABELS[$i]}")
@@ -570,7 +570,7 @@ EOF_REPORT
 menu() {
   local choice ref ref2 label
   while :; do
-    tinytitan_load_locations "$ROOT"; scan; list
+    stowaway_load_locations "$ROOT"; scan; list
     echo
     printf '[m]ove  [s]wap  [d]elete  [v]erify  [c]lean  [l]og  chec[k]  [q]uit: '
     read -r choice || return 0
@@ -601,7 +601,7 @@ menu() {
   done
 }
 
-tinytitan_load_locations "$ROOT"
+stowaway_load_locations "$ROOT"
 (( ${#LOC_LABELS[@]} > 0 )) || die "no model locations (see tools/lib/model_locations.sh)"
 command="${1:-}"
 [[ $# -gt 0 ]] && shift

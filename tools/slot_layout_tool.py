@@ -8,8 +8,8 @@
     stowaway-layouts delete <name>
     stowaway-layouts export-env <name>
 
-Saved layouts live in `~/.tinytitan/slot-layouts/<name>.json` and are loaded
-with `stowaway --slot-layout <name>` (or `TinyTitanServer` / `TinyTitanCLI`).
+Saved layouts live in `~/.stowaway/slot-layouts/<name>.json` and are loaded
+with `stowaway --slot-layout <name>` (or `StowawayServer` / `StowawayCLI`).
 """
 
 import argparse
@@ -30,11 +30,11 @@ import stowaway_history as history
 import stowaway_stats as stats
 
 GRANULARITY = 8
-# Exact rank weights from HotRodTuning.swift (`sum = 100` for top-8; fallback 4).
+# Exact rank weights from TempoTuning.swift (`sum = 100` for top-8; fallback 4).
 RANK_WEIGHTS = (30, 20, 14, 10, 8, 7, 6, 5)
 DEFAULT_RANK_WEIGHT = 4
-DEFAULT_LAYOUTS_DIR = os.path.expanduser("~/.tinytitan/slot-layouts")
-DEFAULT_MODELS_DIR = os.path.expanduser("~/.tinytitan/models")
+DEFAULT_LAYOUTS_DIR = os.path.expanduser("~/.stowaway/slot-layouts")
+DEFAULT_MODELS_DIR = os.path.expanduser("~/.stowaway/models")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
 # Built-in sensitivity references (kept in sync with ExpertSlotLayout.swift).
@@ -69,7 +69,7 @@ class LayoutToolError(Exception):
 
 
 def layouts_dir(override=None):
-    raw = override or os.environ.get("TINYTITAN_SLOT_LAYOUTS_DIR") or DEFAULT_LAYOUTS_DIR
+    raw = override or os.environ.get("STOWAWAY_SLOT_LAYOUTS_DIR") or DEFAULT_LAYOUTS_DIR
     return os.path.expanduser(raw)
 
 
@@ -97,7 +97,7 @@ def validate_layout_name(name):
 
 
 def resolve_model_dir(model_arg, explicit_dir=None):
-    """Locate a `.gturbo` install directory if one was given or sits under ~/.tinytitan/models."""
+    """Locate a `.gturbo` install directory if one was given or sits under ~/.stowaway/models."""
     if explicit_dir:
         path = os.path.expanduser(explicit_dir)
         if not os.path.isdir(path):
@@ -107,7 +107,7 @@ def resolve_model_dir(model_arg, explicit_dir=None):
         candidate = os.path.expanduser(model_arg)
         if os.path.isdir(candidate) and os.path.isfile(os.path.join(candidate, "manifest.json")):
             return candidate
-        models_root = os.path.expanduser(os.environ.get("TINYTITAN_MODELS_DIR") or DEFAULT_MODELS_DIR)
+        models_root = os.path.expanduser(os.environ.get("STOWAWAY_MODELS_DIR") or DEFAULT_MODELS_DIR)
         if os.path.isdir(models_root):
             # Try exact folder name, then strip telemetry "_4-Bit" suffix, then stem match.
             raw = model_arg.rsplit("/", 1)[-1]
@@ -150,7 +150,7 @@ def read_model_geometry(model_dir):
 
 
 def parse_route_traces(paths):
-    """Parse one or more TINYTITAN_ROUTE_TRACE files (`position layer e0 e1 ...`)."""
+    """Parse one or more STOWAWAY_ROUTE_TRACE files (`position layer e0 e1 ...`)."""
     by_layer = {}
     max_expert = 0
     lines_read = 0
@@ -183,7 +183,7 @@ def simulate_ghost_lfu(layer_steps, capacity, decay_period=256):
 
     Matches `PreadExpertStreamer.makeExpertCachePlan` + `updateCacheAccountingUnlocked`:
     eviction victims are chosen from pre-step scores (excluding this step's hits),
-    then periodic halving (`>> 1` every 256 steps) and `HotRodTuning.rankWeights`
+    then periodic halving (`>> 1` every 256 steps) and `TempoTuning.rankWeights`
     (`[30, 20, 14, 10, 8, 7, 6, 5]`, fallback `4`) are applied.
 
     Returns `(total_misses, rank0_misses, total_lookups)`.
@@ -560,7 +560,7 @@ def cmd_fit(args):
         source = "trace"
         anchor = [base] * result["num_layers"]
     else:
-        tel_dir = os.path.expanduser(args.telemetry_dir or os.environ.get("TINYTITAN_TELEMETRY_RECORDS") or stats.DEFAULT_DIR)
+        tel_dir = os.path.expanduser(args.telemetry_dir or os.environ.get("STOWAWAY_TELEMETRY_RECORDS") or stats.DEFAULT_DIR)
         base_for_max = args.base if args.base is not None else (ref["base"] if ref else 96)
         max_slots = args.max_slots if args.max_slots is not None else min(
             experts_per_layer, max(base_for_max, int((base_for_max * 1.7) // GRANULARITY) * GRANULARITY))
@@ -630,7 +630,7 @@ def cmd_fit(args):
     print("\nSlots: %s" % ",".join(str(x) for x in result["slots"]))
     if saved_path:
         print("\nSaved to %s" % saved_path)
-        print("Use with: stowaway --slot-layout %s --hotrod" % payload["name"])
+        print("Use with: stowaway --slot-layout %s --tempo" % payload["name"])
     return 0
 
 
@@ -707,21 +707,21 @@ def cmd_delete(args):
 
 def cmd_export_env(args):
     data, _ = load_saved_layout(layouts_dir(args.layouts_dir), args.name)
-    print("TINYTITAN_LAYER_SLOTS=%s" % ",".join(str(x) for x in data["slots"]))
+    print("STOWAWAY_LAYER_SLOTS=%s" % ",".join(str(x) for x in data["slots"]))
     return 0
 
 
 def build_parser():
     parser = argparse.ArgumentParser(prog="stowaway-layouts", description=__doc__.split("\n\n")[0])
-    parser.add_argument("--layouts-dir", help="folder for saved layouts (default ~/.tinytitan/slot-layouts)")
+    parser.add_argument("--layouts-dir", help="folder for saved layouts (default ~/.stowaway/slot-layouts)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     fit = sub.add_parser("fit", help="fit a per-layer slot layout from trace(s) or telemetry")
     fit.add_argument("--model", required=True, help="model install directory or telemetry model_id")
     fit.add_argument("--model-dir", help="explicit .gturbo directory for exact per-layer expert byte sizes")
     src = fit.add_mutually_exclusive_group(required=True)
-    src.add_argument("--from-trace", nargs="+", metavar="FILE", help="TINYTITAN_ROUTE_TRACE file(s)")
-    src.add_argument("--from-telemetry", action="store_true", help="fit from ~/.tinytitan/telemetry")
+    src.add_argument("--from-trace", nargs="+", metavar="FILE", help="STOWAWAY_ROUTE_TRACE file(s)")
+    src.add_argument("--from-telemetry", action="store_true", help="fit from ~/.stowaway/telemetry")
     fit.add_argument("--telemetry-dir", help="override telemetry folder")
     fit.add_argument("--day", help="telemetry filter: YYYY-MM-DD")
     fit.add_argument("--run-id", help="telemetry filter: specific server run_id")
@@ -733,7 +733,7 @@ def build_parser():
     fit.add_argument("--max-shift", type=int, default=24, help="max +/- slot shift per layer in telemetry mode (default 24)")
     fit.add_argument("--objective", choices=("balanced", "rank0", "misses"), default="balanced",
                      help="optimization target (default: balanced)")
-    fit.add_argument("--save", metavar="NAME", help="save the fitted layout as ~/.tinytitan/slot-layouts/<NAME>.json")
+    fit.add_argument("--save", metavar="NAME", help="save the fitted layout as ~/.stowaway/slot-layouts/<NAME>.json")
     fit.add_argument("--force", action="store_true", help="overwrite an existing saved layout")
     fit.add_argument("--notes", help="optional note saved inside the layout JSON")
     fit.add_argument("--verbose", action="store_true", help="print every layer, not only changed ones")
@@ -754,7 +754,7 @@ def build_parser():
     rm.add_argument("--json", action="store_true")
     rm.set_defaults(action=cmd_delete)
 
-    exp = sub.add_parser("export-env", help="print TINYTITAN_LAYER_SLOTS=... for a saved layout")
+    exp = sub.add_parser("export-env", help="print STOWAWAY_LAYER_SLOTS=... for a saved layout")
     exp.add_argument("name", help="saved layout name or path")
     exp.set_defaults(action=cmd_export_env)
 

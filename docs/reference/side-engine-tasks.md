@@ -324,7 +324,7 @@ Only the tasks the matrix above says are ready have a method, and `nil` means
 "no decision", so an engine that is absent, shut down, or confused leaves the
 deterministic path exactly as it was.
 
-The model is `TINYTITAN_SIDE_ENGINE` — an install name under
+The model is `STOWAWAY_SIDE_ENGINE` — an install name under
 `--models-dir`, a directory, or `0` — and defaults to the 4B. The weights
 load on the first judgement, and the width comes from the server's
 `ServerCoordinator.generating` signal.

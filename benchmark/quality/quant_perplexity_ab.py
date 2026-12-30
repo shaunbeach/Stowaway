@@ -36,7 +36,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BENCH = ROOT / ".build/release/TinyTitanBench"
+BENCH = ROOT / ".build/release/StowawayBench"
 # Natural prose, not part of any golden. Never edit it: the token hash, and every
 # score compared against an older one, depends on its exact bytes.
 CORPUS = "benchmark/quality/corpus/held-out-prose.txt"
@@ -94,7 +94,7 @@ def main() -> int:
     ap.add_argument("--text", help="score this file instead of the default corpus")
     args = ap.parse_args()
     if not BENCH.exists():
-        print(f"build it first: swift build -c release --product TinyTitanBench\n"
+        print(f"build it first: swift build -c release --product StowawayBench\n"
               f"  missing {BENCH}", file=sys.stderr)
         return 2
 

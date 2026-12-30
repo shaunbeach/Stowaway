@@ -33,7 +33,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-CLI = ROOT / ".build/release/TinyTitanCLI"
+CLI = ROOT / ".build/release/StowawayCLI"
 SYSTEM = "Answer with just the answer, nothing else."
 MAX_NEW = 48
 
@@ -108,7 +108,7 @@ def main() -> int:
     ap.add_argument("models", nargs="+", help="two or more installs of one model")
     args = ap.parse_args()
     if not CLI.exists():
-        print(f"build it first: swift build -c release --product TinyTitanCLI\n"
+        print(f"build it first: swift build -c release --product StowawayCLI\n"
               f"  missing {CLI}", file=sys.stderr)
         return 2
 

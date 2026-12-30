@@ -2,7 +2,7 @@
 
 A fake checker answers with whatever key=value report a test gives it, a fake
 converter writes a snapshot folder and prints the `[n/N] <shard>` lines the
-real one does, and a fake TinyTitanRepack writes an install and its receipt.
+real one does, and a fake StowawayRepack writes an install and its receipt.
 What is pinned is what a script or an app relies on: with --yes nothing is
 asked, every failure is one `error` with a stable code, --progress json keeps
 stdout to one JSON object per line, and a finished run says where the model is
@@ -62,7 +62,7 @@ for w in bits:
 """
 
 FAKE_REPACK = """#!/bin/sh
-# Stand-in for TinyTitanRepack: --input-snapshot <s> --model-id <id> --output <d>.
+# Stand-in for StowawayRepack: --input-snapshot <s> --model-id <id> --output <d>.
 [ -n "$FAKE_REPACK_FAIL" ] && { echo "repack: shard 3 is truncated"; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in --output) out="$2"; shift 2 ;; *) shift ;; esac
@@ -81,7 +81,7 @@ class AddModelTests(unittest.TestCase):
         self.internal.mkdir(parents=True)
         self.external.mkdir(parents=True)
         home = self.tmp / "home"
-        venv_bin = home / ".tinytitan" / "converter-venv" / "bin"
+        venv_bin = home / ".stowaway" / "converter-venv" / "bin"
         venv_bin.mkdir(parents=True)
         # The "venv" passes the dependency import check: its python ignores -c.
         (venv_bin / "python").write_text(
@@ -89,27 +89,27 @@ class AddModelTests(unittest.TestCase):
         (venv_bin / "python").chmod(0o755)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        (bin_dir / "TinyTitanRepack").write_text(FAKE_REPACK)
-        (bin_dir / "TinyTitanRepack").chmod(0o755)
+        (bin_dir / "StowawayRepack").write_text(FAKE_REPACK)
+        (bin_dir / "StowawayRepack").chmod(0o755)
         (self.tmp / "check.py").write_text(FAKE_CHECK)
         (self.tmp / "convert.py").write_text(FAKE_CONVERTER)
         self.env = dict(
             os.environ,
             HOME=str(home),
-            TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
-            TINYTITAN_MODEL_CHECK=str(self.tmp / "check.py"),
-            TINYTITAN_ADD_MODEL_CONVERTER=str(self.tmp / "convert.py"),
+            STOWAWAY_BIN_DIR=str(bin_dir),
+            STOWAWAY_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
+            STOWAWAY_MODEL_CHECK=str(self.tmp / "check.py"),
+            STOWAWAY_ADD_MODEL_CONVERTER=str(self.tmp / "convert.py"),
             FAKE_CHECK_OUT=READY,
             # A repository the checker refuses is looked at for GGUF files; keep that
             # lookup off the network (nothing listens on port 9).
-            TINYTITAN_HF_BASE="http://127.0.0.1:9",
+            STOWAWAY_HF_BASE="http://127.0.0.1:9",
             # Plenty of room on both named locations, whatever this Mac has.
-            TINYTITAN_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
-            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
-            TINYTITAN_LOG_VIA="test",
+            STOWAWAY_FREE_KB_OVERRIDE="internal=900000000;external=900000000",
+            STOWAWAY_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            STOWAWAY_LOG_VIA="test",
         )
-        self.env.pop("TINYTITAN_PYTHON", None)
+        self.env.pop("STOWAWAY_PYTHON", None)
         self.history = self.tmp / "model-log.jsonl"
 
     def run_tool(self, *args: str, extra: dict | None = None,
@@ -171,7 +171,7 @@ class AddModelTests(unittest.TestCase):
                             "--to", str(self.tmp / "elsewhere" / "models"),
                             "--allow-low-space").stdout
         self.assertIn("Done: qwen3.6-35b-a3b-tune", out)
-        self.assertIn('TINYTITAN_MODELS_DIR="', out)
+        self.assertIn('STOWAWAY_MODELS_DIR="', out)
 
     def test_dry_run_lists_commands_and_writes_nothing(self) -> None:
         events = self.events(self.install("--bits", "4", "--to", "external", "--dry-run"))
@@ -239,7 +239,7 @@ class AddModelTests(unittest.TestCase):
                          "ADD-FOLDER")
 
     def test_low_space_stops_unless_allowed(self) -> None:
-        low = {"TINYTITAN_FREE_KB_OVERRIDE": "external=10000000"}     # 10 GB
+        low = {"STOWAWAY_FREE_KB_OVERRIDE": "external=10000000"}     # 10 GB
         error = self.assert_code(self.install("--bits", "4", "--to", "external", extra=low, ok=False),
                                  "ADD-DISK-SPACE")
         self.assertIn("10 GB", error["message"])

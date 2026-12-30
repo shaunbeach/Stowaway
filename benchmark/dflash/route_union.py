@@ -16,9 +16,9 @@ one real routing trace, without a model:
    misses per pass, misses per emitted token, the union's hit rate, and the
    ratio to sequential decode.
 
-The trace: `TINYTITAN_ROUTE_TRACE=<file>` makes the runtime append one line
+The trace: `STOWAWAY_ROUTE_TRACE=<file>` makes the runtime append one line
 per layer and token, `position layer e0 e1 ... e7`, for prefill rows and
-decode tokens alike, recorded before HotRod stand-ins
+decode tokens alike, recorded before Tempo stand-ins
 (`RealForwardRunner.recordRouteTrace`). Several requests may share one file.
 
 The trace holds routing only, not residency, so the cache is simulated with
@@ -36,10 +36,10 @@ A rejected row in a real pass would route a draft token instead, so
 `--emit` (tokens emitted per pass; default N, every draft accepted) prices
 the rows that are verified and thrown away only approximately.
 
-`TINYTITAN_PREFETCH_TRACE=<file>` (JSONL) records the cache's real residency
+`STOWAWAY_PREFETCH_TRACE=<file>` (JSONL) records the cache's real residency
 before each decode plan. Given one from the same run (`--prefetch-trace`),
 the replay's sequential misses are checked against the real ones. That trace
-records experts *after* HotRod stand-ins, so compare runs with HotRod off.
+records experts *after* Tempo stand-ins, so compare runs with Tempo off.
 
 No model, no built binary, no GPU:
 
@@ -498,7 +498,7 @@ def parse_widths(text):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("trace", help="TINYTITAN_ROUTE_TRACE file")
+    parser.add_argument("trace", help="STOWAWAY_ROUTE_TRACE file")
     parser.add_argument("--slots", default="80,88,96",
                         help="slot counts per layer to replay (default 80,88,96)")
     parser.add_argument("--windows", type=parse_widths, default=parse_widths("1-5"),
@@ -512,7 +512,7 @@ def main(argv=None):
     parser.add_argument("--top-k", type=int, default=None,
                         help="experts per token (default: from the trace)")
     parser.add_argument("--manifest", help="install manifest.json: expert stride for MB figures")
-    parser.add_argument("--prefetch-trace", help="TINYTITAN_PREFETCH_TRACE file from the same run")
+    parser.add_argument("--prefetch-trace", help="STOWAWAY_PREFETCH_TRACE file from the same run")
     parser.add_argument("--seed-from-prefetch", action="store_true",
                         help="start each request's decode from the prefetch trace's real residency "
                              "instead of the prefill replay (exact only at the run's own slot count)")

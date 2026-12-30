@@ -1,7 +1,7 @@
 """tools/model_manager.sh against fake drives, under the system bash.
 
 Two temporary folders stand in for the internal drive and an external one, and
-a fake TinyTitanRepack re-issues receipts the way the real one does (binding
+a fake StowawayRepack re-issues receipts the way the real one does (binding
 `modelDirectoryPath` to the folder it was run on). What is pinned is what a
 person relies on: a move leaves exactly one verified copy, a failed verify
 leaves the original untouched, a swap picks the order that fits, and delete
@@ -28,7 +28,7 @@ SCRIPT = ROOT / "tools" / "model_manager.sh"
 BASH = "/bin/bash"   # the factory 3.2, which is what the lint gate holds scripts to
 
 FAKE_REPACK = """#!/bin/sh
-# Stand-in for `TinyTitanRepack --verify-install --input-gturbo <dir>`.
+# Stand-in for `StowawayRepack --verify-install --input-gturbo <dir>`.
 [ "$1" = --verify-install ] && [ "$2" = --input-gturbo ] || exit 64
 [ -n "$FAKE_VERIFY_FAIL" ] && exit 1
 [ -n "$FAKE_VERIFY_SLEEP" ] && { touch "$FAKE_LOG.verifying"; sleep "$FAKE_VERIFY_SLEEP"; }
@@ -50,20 +50,20 @@ class ModelManagerTests(unittest.TestCase):
         self.external.mkdir(parents=True)
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
-        repack = bin_dir / "TinyTitanRepack"
+        repack = bin_dir / "StowawayRepack"
         repack.write_text(FAKE_REPACK)
         repack.chmod(0o755)
         self.log = self.tmp / "repack.log"
         self.env = dict(
             os.environ,
-            TINYTITAN_BIN_DIR=str(bin_dir),
-            TINYTITAN_MODEL_LOCATIONS=f"internal={self.internal}|tinytitan;external={self.external}|tinytitan-external",
-            TINYTITAN_ASSUME_YES="1",
-            TINYTITAN_SERVER_PATTERN="no-such-process-model-manager-test",
+            STOWAWAY_BIN_DIR=str(bin_dir),
+            STOWAWAY_MODEL_LOCATIONS=f"internal={self.internal}|tinytitan;external={self.external}|tinytitan-external",
+            STOWAWAY_ASSUME_YES="1",
+            STOWAWAY_SERVER_PATTERN="no-such-process-model-manager-test",
             FAKE_LOG=str(self.log),
             # Never the person's own history.
-            TINYTITAN_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
-            TINYTITAN_LOG_VIA="test",
+            STOWAWAY_MODEL_LOG=str(self.tmp / "model-log.jsonl"),
+            STOWAWAY_LOG_VIA="test",
         )
         self.history = self.tmp / "model-log.jsonl"
 
@@ -81,7 +81,7 @@ class ModelManagerTests(unittest.TestCase):
                  ok: bool = True) -> subprocess.CompletedProcess:
         env = dict(self.env)
         if free:
-            env["TINYTITAN_FREE_KB_OVERRIDE"] = ";".join(f"{k}={v}" for k, v in free.items())
+            env["STOWAWAY_FREE_KB_OVERRIDE"] = ";".join(f"{k}={v}" for k, v in free.items())
         env.update(extra or {})
         result = subprocess.run([BASH, str(SCRIPT), *args], env=env, text=True,
                                 capture_output=True, stdin=subprocess.DEVNULL)
@@ -210,9 +210,9 @@ class ModelManagerTests(unittest.TestCase):
         # prompt shows the plan without moving anything.
         self.install(self.internal, "model-a", payload="a" * 60_000)
         self.install(self.external, "model-b", payload="b" * 60_000)
-        env = dict(self.env, TINYTITAN_MOVE_MARGIN_KB="0",
-                   TINYTITAN_FREE_KB_OVERRIDE=f"internal=100;external={50 * GIB_KB}")
-        env.pop("TINYTITAN_ASSUME_YES")
+        env = dict(self.env, STOWAWAY_MOVE_MARGIN_KB="0",
+                   STOWAWAY_FREE_KB_OVERRIDE=f"internal=100;external={50 * GIB_KB}")
+        env.pop("STOWAWAY_ASSUME_YES")
         for order in (("model-b", "model-a"), ("model-a", "model-b")):
             result = subprocess.run([BASH, str(SCRIPT), "swap", *order], env=env, text=True,
                                     input="n\n", capture_output=True)
@@ -223,7 +223,7 @@ class ModelManagerTests(unittest.TestCase):
     def test_swap_exchanges_the_two(self) -> None:
         a = self.install(self.internal, "model-a")
         b = self.install(self.external, "model-b")
-        self.run_tool("swap", "model-a", "model-b", extra={"TINYTITAN_MOVE_MARGIN_KB": "0"})
+        self.run_tool("swap", "model-a", "model-b", extra={"STOWAWAY_MOVE_MARGIN_KB": "0"})
         self.assertFalse(a.exists() or b.exists())
         self.assertEqual(self.receipt_dir(self.external / "model-a"), str(self.external / "model-a"))
         self.assertEqual(self.receipt_dir(self.internal / "model-b"), str(self.internal / "model-b"))
@@ -253,7 +253,7 @@ class ModelManagerTests(unittest.TestCase):
     def test_delete_requires_the_typed_name(self) -> None:
         model = self.install(self.internal, "model-a")
         env = dict(self.env)
-        env.pop("TINYTITAN_ASSUME_YES")
+        env.pop("STOWAWAY_ASSUME_YES")
         result = subprocess.run([BASH, str(SCRIPT), "delete", "model-a"], env=env, text=True,
                                 input="model-b\n", capture_output=True)
         self.assertNotEqual(result.returncode, 0)
@@ -321,7 +321,7 @@ class ModelManagerTests(unittest.TestCase):
 
     def test_a_disconnected_drive_is_reported_not_scanned(self) -> None:
         self.install(self.internal, "model-a")
-        env = {"TINYTITAN_MODEL_LOCATIONS":
+        env = {"STOWAWAY_MODEL_LOCATIONS":
                f"internal={self.internal};gone=/Volumes/no-such-volume-mm-test/models"}
         out = self.run_tool("list", extra=env).stdout
         self.assertIn("gone  /Volumes/no-such-volume-mm-test/models  (drive not connected)", out)
@@ -369,7 +369,7 @@ class ModelManagerTests(unittest.TestCase):
     def test_swap_is_one_operation_holding_both_moves(self) -> None:
         self.install(self.internal, "model-a")
         self.install(self.external, "model-b")
-        self.run_tool("swap", "model-a", "model-b", extra={"TINYTITAN_MOVE_MARGIN_KB": "0"})
+        self.run_tool("swap", "model-a", "model-b", extra={"STOWAWAY_MOVE_MARGIN_KB": "0"})
         lines = self.entries()
         self.assertEqual([(e["action"], e["result"]) for e in lines],
                          [("swap", "started"), ("move", "started"), ("move", "ok"),
@@ -385,11 +385,11 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.external, "model-b")
         # The first move verifies; every verify after it fails, so the second
         # move stops part way.
-        shim = self.tmp / "bin" / "TinyTitanRepack"
+        shim = self.tmp / "bin" / "StowawayRepack"
         shim.write_text(shim.read_text().replace(
             '[ -n "$FAKE_VERIFY_FAIL" ] && exit 1',
             '[ -f "$FAKE_LOG" ] && grep -q verified "$FAKE_LOG" && exit 1'))
-        self.run_tool("swap", "model-a", "model-b", extra={"TINYTITAN_MOVE_MARGIN_KB": "0"}, ok=False)
+        self.run_tool("swap", "model-a", "model-b", extra={"STOWAWAY_MOVE_MARGIN_KB": "0"}, ok=False)
         lines = self.entries()
         self.assertEqual([(e["action"], e["result"]) for e in lines],
                          [("swap", "started"), ("move", "started"), ("move", "ok"),
@@ -408,7 +408,7 @@ class ModelManagerTests(unittest.TestCase):
     def test_a_declined_delete_records_nothing(self) -> None:
         self.install(self.internal, "model-a")
         env = dict(self.env)
-        env.pop("TINYTITAN_ASSUME_YES")
+        env.pop("STOWAWAY_ASSUME_YES")
         subprocess.run([BASH, str(SCRIPT), "delete", "model-a"], env=env, text=True,
                        input="nope\n", capture_output=True)
         self.assertEqual(self.entries(), [])
@@ -466,7 +466,7 @@ class ModelManagerTests(unittest.TestCase):
         self.install(self.internal, "model-a")
         self.install(self.external, "model-b")
         self.run_tool("check")
-        env = {"TINYTITAN_MODEL_LOCATIONS":
+        env = {"STOWAWAY_MODEL_LOCATIONS":
                f"internal={self.internal};external=/Volumes/no-such-volume-mm-test/models"}
         # model-b's drive is "not connected" under that spelling: not missing.
         out = self.run_tool("check", extra=env).stdout
@@ -493,7 +493,7 @@ class ModelManagerTests(unittest.TestCase):
     def test_an_unwritable_history_warns_and_the_work_goes_on(self) -> None:
         self.install(self.internal, "model-a")
         result = self.run_tool("move", "model-a", "external",
-                               extra={"TINYTITAN_MODEL_LOG": "/dev/null/no/model-log.jsonl"})
+                               extra={"STOWAWAY_MODEL_LOG": "/dev/null/no/model-log.jsonl"})
         self.assertIn("could not write the model history", result.stderr)
         self.assertEqual(result.stderr.count("could not write"), 1)
         self.assertTrue((self.external / "model-a" / "manifest.json").exists())

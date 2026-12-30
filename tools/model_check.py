@@ -19,7 +19,7 @@ template -- a few hundred KB, never a weight -- and answers with one verdict:
                the MoE architecture from the manifest instead of the 35B preset.
 
 The expected geometry mirrors `crossCheckProductionQwen35MoE` in
-sources/TinyTitanRepack/Core/Format/ArchInfo.swift, key for key. That check is
+sources/StowawayRepack/Core/Format/ArchInfo.swift, key for key. That check is
 what the repacker enforces after a 70 GB download; this one exists so the answer
 arrives before it. Standard library only, so it runs before the converter's
 numpy stack is known to be present.

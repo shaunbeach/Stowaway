@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Convert maxwell-model/Maxwell-V1-Flash from BF16 safetensors into
-an affine 4-bit or 8-bit snapshot that TinyTitanRepack installs.
+an affine 4-bit or 8-bit snapshot that StowawayRepack installs.
 
 Maxwell-V1-Flash Architecture:
 - 45 layers: layers 0-2 are dense SwiGLU; layers 3-44 are MoE.
@@ -425,7 +425,7 @@ def prepare_maxwell(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Prepare Maxwell-V1-Flash for TinyTitanRepack")
+    ap = argparse.ArgumentParser(description="Prepare Maxwell-V1-Flash for StowawayRepack")
     ap.add_argument("--repo", type=str, default=DEFAULT_REPO,
                     help=f"Hugging Face repository ID (default: {DEFAULT_REPO})")
     ap.add_argument("--source", type=Path, default=None,

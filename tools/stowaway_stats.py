@@ -5,12 +5,12 @@
     stowaway-stats recent             the last requests
     stowaway-stats compare A B        two runs, commits or models side by side
     stowaway-stats regressions        what got slower lately
-    stowaway-stats hotrod-summary     speed and stand-ins at each HotRod budget
+    stowaway-stats tempo-summary      speed and stand-ins at each Tempo budget
     stowaway-stats sql "SELECT ..."   any read-only query, 50 rows by default
 
 Made to be called by a local model: short Markdown tables, `--json` for data,
 and never more output than a small context can take. It reads the JSON lines in
-~/.tinytitan/telemetry (docs/reference/telemetry-records.md) into a SQLite file
+~/.stowaway/telemetry (docs/reference/telemetry-records.md) into a SQLite file
 beside them, adding only what is new, and changes no record.
 """
 
@@ -26,9 +26,9 @@ import sys
 import time
 import urllib.parse
 
-DEFAULT_DIR = "~/.tinytitan/telemetry"
+DEFAULT_DIR = "~/.stowaway/telemetry"
 CACHE = ".stats.sqlite"
-CACHE_VERSION = 3            # raise it when a table below changes
+CACHE_VERSION = 4            # raise it when a table below changes
 DEFAULT_LIMIT = 50
 MOST_ROWS = 1000
 CELL_WIDTH = 120
@@ -46,11 +46,15 @@ RUNS = {
     "git_dirty": "git_dirty", "built_ts_ms": "built_ts_ms", "build_uuid": "build_uuid",
     "expert_slots": "expert_slots", "base_expert_slots": "base_expert_slots",
     "slot_layout": "slot_layout", "slots_per_layer": "slots_per_layer",
-    "hotrod": "hotrod", "hotrod_budget": "hotrod_budget", "hotrod_min_rank": "hotrod_min_rank",
-    "hotrod_knapsack": "hotrod_knapsack", "hotrod_regret_promote": "hotrod_regret_promote",
-    "hotrod_ghost_lfu": "hotrod_ghost_lfu", "hotrod_prefill_seed": "hotrod_prefill_seed",
-    "hotrod_prefetch_gate_threshold": "hotrod_prefetch_gate_threshold",
-    "hotrod_byte_scale": "hotrod_byte_scale",
+    "tempo": ("tempo", "hotrod"),
+    "tempo_budget": ("tempo_budget", "hotrod_budget"),
+    "tempo_min_rank": ("tempo_min_rank", "hotrod_min_rank"),
+    "tempo_knapsack": ("tempo_knapsack", "hotrod_knapsack"),
+    "tempo_regret_promote": ("tempo_regret_promote", "hotrod_regret_promote"),
+    "tempo_ghost_lfu": ("tempo_ghost_lfu", "hotrod_ghost_lfu"),
+    "tempo_prefill_seed": ("tempo_prefill_seed", "hotrod_prefill_seed"),
+    "tempo_prefetch_gate_threshold": ("tempo_prefetch_gate_threshold", "hotrod_prefetch_gate_threshold"),
+    "tempo_byte_scale": ("tempo_byte_scale", "hotrod_byte_scale"),
     "elastic_slots": "elastic_slots", "ram_target_bytes": "ram_target_bytes",
     "max_context": "max_context", "kv_bits": "kv_bits", "thinking": "thinking",
     "reasoning_effort": "reasoning_effort", "prompt_cache_mode": "prompt_cache_mode",
@@ -77,7 +81,8 @@ REQUESTS = {
     "itl_count": "itl.count", "itl_p50_ms": "itl.p50_ms", "itl_p95_ms": "itl.p95_ms",
     "itl_p99_ms": "itl.p99_ms", "itl_max_ms": "itl.max_ms", "itl_stalls": "itl.stalls",
     "itl_bucket_edges_ms": "itl.bucket_edges_ms", "itl_bucket_counts": "itl.bucket_counts",
-    "exact_hits": "experts.exact_hits", "hotrod_standins": "experts.hotrod_standins",
+    "exact_hits": "experts.exact_hits",
+    "tempo_standins": ("experts.tempo_standins", "experts.hotrod_standins"),
     "misses": "experts.misses", "exact_hit_rate": "experts.exact_hit_rate",
     "standin_rate": "experts.standin_rate", "miss_rate": "experts.miss_rate",
     "decode_lookups": "experts.decode_lookups", "evictions": "experts.evictions",
@@ -94,8 +99,9 @@ REQUESTS = {
     "thermal_worst": "host.thermal_worst", "power_source": "host.power_source_end",
     "low_power_mode": "host.low_power_mode",
 }
-LAYERS = ("exact_hits", "hotrod_standins", "misses", "demand_read_bytes", "prefetch_read_bytes",
+LAYERS = ("exact_hits", "tempo_standins", "misses", "demand_read_bytes", "prefetch_read_bytes",
           "active_slots", "distinct_experts", "usage_entropy_bits", "churn")
+LAYER_FALLBACKS = {"tempo_standins": "hotrod_standins"}
 SAMPLES = {name: name for name in (
     "run_id", "ts_ms", "source", "backfilled", "port", "model_id", "running", "queued",
     "live_tok_s", "footprint_bytes", "target_bytes", "weights_bytes", "expert_cache_bytes",
@@ -112,19 +118,19 @@ Functions added: median(x), p95(x), p99(x). No prompt or reply text is stored.
 runs      one per server start and loaded model
   run_id server_id time model_id quant manifest_sha256 git_sha git_dirty(1=edited) app_version
   expert_slots base_expert_slots slot_layout slots_per_layer(JSON) elastic_slots ram_target_bytes
-  hotrod(0/1) hotrod_budget hotrod_min_rank hotrod_knapsack hotrod_regret_promote hotrod_ghost_lfu
-  hotrod_prefill_seed hotrod_prefetch_gate_threshold hotrod_byte_scale
+  tempo(0/1) tempo_budget tempo_min_rank tempo_knapsack tempo_regret_promote tempo_ghost_lfu
+  tempo_prefill_seed tempo_prefetch_gate_threshold tempo_byte_scale
   max_context kv_bits thinking reasoning_effort macos_version chip port flags(JSON) env(JSON)
 requests  one per request; join runs USING(run_id)
   request_id run_id time started_ts_ms model_id workspace client status finish_reason error_code
   prompt_tokens cached_tokens prefill_tokens(actually read) completion_tokens reasoning_tokens
   queue_ms load_ms prepare_ms cache_lookup_ms prefill_ms ttft_ms first_content_ms decode_ms total_ms
   prefill_tok_s decode_tok_s itl_count itl_p50_ms itl_p95_ms itl_p99_ms itl_max_ms itl_stalls
-  exact_hit_rate standin_rate miss_rate exact_hits hotrod_standins misses evictions reloads
+  exact_hit_rate standin_rate miss_rate exact_hits tempo_standins misses evictions reloads
   prefetch_issued prefetch_used usage_entropy_bits churn demand_read_bytes prefetch_read_bytes
   load_p50_ms load_p95_ms load_p99_ms load_exposed_ms footprint_bytes kv_bytes swap_used_bytes
   pressure thermal_start thermal_worst power_source low_power_mode
-layers    one per request and layer: request_id layer exact_hits hotrod_standins misses
+layers    one per request and layer: request_id layer exact_hits tempo_standins misses
   demand_read_bytes prefetch_read_bytes active_slots distinct_experts usage_entropy_bits churn
 samples   every 5 s from the app or the monitor: run_id time model_id running live_tok_s footprint_bytes
   swap_used_bytes pressure cpu_temp_c gpu_temp_c cpu_power_w gpu_power_w thermal_level
@@ -134,7 +140,7 @@ Speed: use status='completed' AND completion_tokens >= 32, and compare like prom
 
 1. SELECT date(time) AS day, count(*) AS n, round(median(decode_tok_s),1) AS tok_s
    FROM requests WHERE completion_tokens >= 32 GROUP BY day ORDER BY day DESC
-2. SELECT model_id, hotrod_budget, count(*) AS n, round(median(decode_tok_s),1) AS tok_s
+2. SELECT model_id, tempo_budget, count(*) AS n, round(median(decode_tok_s),1) AS tok_s
    FROM requests JOIN runs USING(run_id, model_id) GROUP BY 1, 2 ORDER BY n DESC
 3. SELECT time, ttft_ms, prefill_tokens, cached_tokens FROM requests ORDER BY ttft_ms DESC
 4. SELECT layer, sum(misses) AS misses, sum(demand_read_bytes)/1048576 AS mib FROM layers
@@ -233,10 +239,14 @@ def create_tables(connection):
 
 
 def field(record, path):
-    value = record
-    for part in path.split("."):
-        value = value.get(part) if isinstance(value, dict) else None
-    return cell(value)
+    paths = path if isinstance(path, tuple) else (path,)
+    for candidate in paths:
+        value = record
+        for part in candidate.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+        if value is not None:
+            return cell(value)
+    return None
 
 
 def cell(value):
@@ -272,7 +282,12 @@ def layer_rows(record, file):
     layers = record.get("layers")
     if not isinstance(layers, dict):
         return
-    columns = [layers.get(name) if isinstance(layers.get(name), list) else [] for name in LAYERS]
+    columns = []
+    for name in LAYERS:
+        values = layers.get(name)
+        if not isinstance(values, list) and name in LAYER_FALLBACKS:
+            values = layers.get(LAYER_FALLBACKS[name])
+        columns.append(values if isinstance(values, list) else [])
     for index in range(max(map(len, columns))):
         yield [file, record.get("request_id"), index] + [
             number(cell(values[index])) if index < len(values) else None for values in columns]
@@ -546,7 +561,7 @@ METRICS = (
     ("prompt_tokens", "", "prompt_tokens"), ("completion_tokens", "", "completion_tokens"),
 )
 SETTINGS = ("model_id", "quant", "manifest_sha256", "git_sha", "git_dirty", "build_uuid",
-            "expert_slots", "hotrod", "hotrod_budget", "elastic_slots", "ram_target_bytes",
+            "expert_slots", "tempo", "tempo_budget", "elastic_slots", "ram_target_bytes",
             "max_context", "kv_bits", "thinking", "reasoning_effort", "prompt_cache_mode",
             "sequences", "macos_version", "env")
 
@@ -631,7 +646,7 @@ def find_regressions(connection, days, threshold, min_requests, model=None):
     split = newest - days * 86_400_000
     measured = ("decode_tok_s", "prefill_tok_s", "itl_p95_ms", "miss_rate")
     rows, _ = query(connection, """
-        SELECT q.model_id AS model, r.hotrod_budget AS hotrod, r.expert_slots AS slots, %s AS context,
+        SELECT q.model_id AS model, r.tempo_budget AS tempo, r.expert_slots AS slots, %s AS context,
                q.ts_ms >= ? AS late, q.decode_tok_s,
                CASE WHEN q.prefill_tokens >= 512 THEN q.prefill_tok_s END AS prefill_tok_s,
                q.itl_p95_ms, q.miss_rate
@@ -639,7 +654,7 @@ def find_regressions(connection, days, threshold, min_requests, model=None):
                     % (CONTEXT, SPEED, where), [split, split - 30 * 86_400_000] + parameters)
     groups = {}
     for row in rows:
-        key = (row["model"], row["hotrod"], row["slots"], row["context"])
+        key = (row["model"], row["tempo"], row["slots"], row["context"])
         for name in measured:
             if row[name] is not None:
                 groups.setdefault((key, name), ([], []))[row["late"]].append(row[name])
@@ -652,7 +667,7 @@ def find_regressions(connection, days, threshold, min_requests, model=None):
         worse = (a - b if name.endswith("tok_s") else b - a)
         if a and worse / a * 100 >= threshold and clearly_apart(before, after):
             found.append((worse / a, {
-                "model": key[0], "hotrod": key[1], "slots": key[2], "prompt": key[3], "measure": name,
+                "model": key[0], "tempo": key[1], "slots": key[2], "prompt": key[3], "measure": name,
                 "before": round(a, 4), "after": round(b, 4), "change": change(a, b),
                 "n_before": len(before), "n_after": len(after)}))
     found.sort(key=lambda item: -item[0])
@@ -669,14 +684,14 @@ def regressions(connection, options):
     answer([("regressions", found[:options.limit])], options.json, notes)
 
 
-def hotrod_summary(connection, options):
+def tempo_summary(connection, options):
     where, parameters = SPEED, []
     if options.model:
         where, parameters = SPEED + " AND q.model_id LIKE ?", ["%" + options.model + "%"]
     rows, _ = query(connection, """
         SELECT q.model_id AS model,
-               CASE WHEN r.hotrod_budget IS NOT NULL THEN r.hotrod_budget
-                    WHEN r.hotrod = 0 THEN 'off' WHEN r.hotrod = 1 THEN 'default' ELSE '?' END AS hotrod,
+               CASE WHEN r.tempo_budget IS NOT NULL THEN r.tempo_budget
+                    WHEN r.tempo = 0 THEN 'off' WHEN r.tempo = 1 THEN 'default' ELSE '?' END AS tempo,
                r.expert_slots AS slots, count(*) AS replies, round(median(q.decode_tok_s), 2) AS tok_s,
                round(median(q.itl_p95_ms)) AS itl_p95_ms, round(median(q.exact_hit_rate), 4) AS exact,
                round(median(q.standin_rate), 4) AS standin, round(median(q.miss_rate), 4) AS miss,
@@ -685,10 +700,10 @@ def hotrod_summary(connection, options):
                round(median(q.prompt_tokens)) AS prompt_tokens
         FROM requests q JOIN runs r USING(run_id)
         WHERE q.%s AND q.decode_tok_s IS NOT NULL
-        GROUP BY 1, 2, 3 HAVING count(*) >= 5 ORDER BY 1, 3, r.hotrod_budget IS NOT NULL, r.hotrod_budget
+        GROUP BY 1, 2, 3 HAVING count(*) >= 5 ORDER BY 1, 3, r.tempo_budget IS NOT NULL, r.tempo_budget
         LIMIT ?""" % where, parameters + [options.limit])
-    answer([("hotrod", rows)], options.json, [
-        "medians; exact + standin + miss = 1. HotRod answers a lookup with a similar expert in RAM, "
+    answer([("tempo", rows)], options.json, [
+        "medians; exact + standin + miss = 1. Tempo answers a lookup with a similar expert in RAM, "
         "so more stand-ins mean more speed and output further from the full model's"])
 
 
@@ -733,12 +748,12 @@ def parse(argv):
     late.add_argument("--days", type=float, default=7, help="how much counts as lately (default %(default)s)")
     late.add_argument("--threshold", type=float, default=10, help="percent worse (default %(default)s)")
     late.add_argument("--min-requests", type=int, default=20, help="on both sides (default %(default)s)")
-    command("hotrod-summary", hotrod_summary, "speed, stand-ins and reads at each HotRod budget", limit=30, model=True)
+    command("tempo-summary", tempo_summary, "speed, stand-ins and reads at each Tempo budget", limit=30, model=True)
     raw = command("sql", run_sql, "a read-only SQLite query", limit=DEFAULT_LIMIT)
     raw.add_argument("query")
     options = parser.parse_args(argv)
     options.json = getattr(options, "json", False)
-    place = getattr(options, "dir", None) or os.environ.get("TINYTITAN_TELEMETRY_RECORDS")
+    place = getattr(options, "dir", None) or os.environ.get("STOWAWAY_TELEMETRY_RECORDS")
     options.dir = os.path.expanduser(place if place and place not in ("off", "0") else DEFAULT_DIR)
     return options
 

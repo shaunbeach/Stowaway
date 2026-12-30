@@ -20,7 +20,7 @@ stowaway-stats recent                      # the last 10 requests
 stowaway-stats recent --model qwen4 --limit 20
 stowaway-stats regressions                 # what got slower in the last week
 stowaway-stats regressions --days 3 --min-requests 10
-stowaway-stats hotrod-summary              # speed and stand-ins at each HotRod budget
+stowaway-stats tempo-summary              # speed and stand-ins at each HotRod budget
 stowaway-stats compare 1a2b3c4 5d6e7f8     # two commits, runs or models
 stowaway-stats schema                      # tables, columns, units, example queries
 stowaway-stats sql "SELECT ..."            # any read-only SQLite query
@@ -31,12 +31,12 @@ stowaway-stats sql "SELECT ..."            # any read-only SQLite query
 | `recent` | `--limit` (10), `--model` | newest first |
 | `compare A B` | | medians of both sides, and the settings that differ. A side is a commit, a run id or a model id, or how one starts |
 | `regressions` | `--days` (7), `--threshold` (10), `--min-requests` (20), `--limit` (20) | the newest days against the 30 before. Only like is compared with like: the same model, HotRod budget, slots and prompt size. Listed when worse by the threshold in percent, and by more than chance explains |
-| `hotrod-summary` | `--limit` (30), `--model` | medians for each model, budget and slot count with five replies or more |
+| `tempo-summary` | `--limit` (30), `--model` | medians for each model, budget and slot count with five replies or more |
 | `schema` | | every table and column, with its unit |
 | `sql QUERY` | `--limit` (50, at most 1,000) | one `SELECT`. `median(x)`, `p95(x)` and `p99(x)` are added |
 
 Every command takes `--json` and `--dir <folder>`. The folder is otherwise
-`TINYTITAN_TELEMETRY_RECORDS`, or `~/.tinytitan/telemetry`.
+`STOWAWAY_TELEMETRY_RECORDS`, or `~/.tinytitan/telemetry`.
 
 It is safe to hand to a model. The database is opened for reading only and nothing
 but `SELECT` is let through, a query is stopped after 20 seconds, and an answer ends
@@ -59,7 +59,7 @@ stowaway --client claude --mode full
 > speed of my last 20 replies: SSD misses, prompt re-reading, heat, or memory
 > pressure. Quote the figures you used, and suggest one setting to try.
 
-> Compare my replies with HotRod on and off using `stowaway-stats hotrod-summary`.
+> Compare my replies with HotRod on and off using `stowaway-stats tempo-summary`.
 > What do I gain, and what do I give up?
 
 > Which three layers miss the expert cache most? Use the `layers` table.
@@ -73,7 +73,7 @@ requests in the records.
 
 | Seen | Usually means | Try |
 | --- | --- | --- |
-| high `miss_rate`, many `demand_read_bytes` | experts are read from the SSD while writing | a larger [`--ram`](memory-targets.md), or [`--hotrod`](hotrod.md) |
+| high `miss_rate`, many `demand_read_bytes` | experts are read from the SSD while writing | a larger [`--ram`](memory-targets.md), or [`--tempo`](hotrod.md) |
 | long `ttft_ms`, `prefill_tokens` near `prompt_tokens` | the conversation was read again instead of resumed | keep the thinking level the same through a conversation; look for a client that edits earlier messages |
 | `load_ms` in the first request after a pause | the idle model had been unloaded | `--idle 0` keeps it loaded, or a longer `--idle` |
 | `queue_ms` | another request was running | one client at a time |
@@ -106,7 +106,7 @@ stowaway-stats sql "SELECT layer, sum(misses) AS misses, sum(demand_read_bytes) 
 
 - Compare like with like. Prompt length alone changes both speeds.
 - Leave out short replies: speed over fewer than 32 tokens says little. `compare`,
-  `regressions` and `hotrod-summary` do so by themselves.
+  `regressions` and `tempo-summary` do so by themselves.
 - `NULL` means it was not measured, never zero.
 - This is daily use, not an experiment. To prove that a change is faster, run both
   versions in turn with cool-downs: see [Measuring](../../AGENTS.md#measuring).

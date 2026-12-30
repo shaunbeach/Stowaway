@@ -32,7 +32,7 @@ class HistoryTests(unittest.TestCase):
         self.folder = place.name
 
     def write(self, *requests):
-        run = {"record": "run", "run_id": "run-a", "ts_ms": NOW, "model_id": "qwen4", "hotrod_budget": 0.04}
+        run = {"record": "run", "run_id": "run-a", "ts_ms": NOW, "model_id": "qwen4", "tempo_budget": 0.04}
         with open(os.path.join(self.folder, "server.jsonl"), "w") as handle:
             handle.writelines(json.dumps(record) + "\n" for record in (run,) + requests)
 
@@ -68,7 +68,7 @@ class HistoryTests(unittest.TestCase):
         self.write(*[request(n, decode_tok_s=10.0 + n) for n in range(12)],
                    request(50, prompt_tokens=90_000), request(60, decode_tok_s=9.0))
         one = self.ask("request", "--id", "req-060")
-        self.assertEqual((one["request"]["stages_ms"], one["run"]["hotrod_budget"]), ({"head": 1.5}, 0.04))
+        self.assertEqual((one["request"]["stages_ms"], one["run"]["tempo_budget"]), ({"head": 1.5}, 0.04))
         self.assertEqual([(row["layer"], row["misses"]) for row in one["layers"]], [(0, 1), (1, 3)])
         # Of the twelve before it, not the one with the far longer prompt.
         self.assertEqual(one["usual"], {"decode_tok_s": 15.5, "ttft_ms": 500, "replies": 12})
@@ -82,7 +82,7 @@ class HistoryTests(unittest.TestCase):
                    request(200, run_id="run-b", ts_ms=NOW + 9 * 86_400_000))
         with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
             handle.write(json.dumps({"record": "run", "run_id": "run-b", "ts_ms": NOW, "model_id": "qwen4",
-                                     "hotrod": True, "hotrod_budget": 0.08, "expert_slots": 88,
+                                     "tempo": True, "tempo_budget": 0.08, "expert_slots": 88,
                                      "git_sha": "1a2b3c4d"}) + "\n")
 
     def test_setups_and_their_comparison(self):
@@ -94,7 +94,7 @@ class HistoryTests(unittest.TestCase):
         speed = pair["measures"][0]
         self.assertEqual((speed["name"], speed["a"], speed["b"], speed["clear"]), ("decode_tok_s", 21.0, 31.0, True))
         self.assertEqual((pair["a"]["replies"], pair["a"]["speeds"][2]), (12, 21.0))
-        self.assertIn({"setting": "hotrod_budget", "A": "0.04", "B": "0.08"}, pair["settings"])
+        self.assertIn({"setting": "tempo_budget", "A": "0.04", "B": "0.08"}, pair["settings"])
         # A build stands for its replies too, and equal sides differ in nothing.
         same = self.ask("compare", "--a=build~qwen4~1a2b3c4d", "--b=set~qwen4~1~0.08~88")
         self.assertEqual((same["settings"], [m["clear"] for m in same["measures"]].count(True)), ([], 0))
@@ -120,16 +120,16 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("no setup", self.ask("requests", "--setup=x", status=1)["error"])
 
     def write_budgets(self, *requests):
-        """Runs with HotRod off (run-off-N) and at 0.05 (run-hot-N)."""
+        """Runs with Tempo off (run-off-N) and at 0.05 (run-hot-N)."""
         runs = [{"record": "run", "run_id": "run-%s-%d" % (name, n), "ts_ms": NOW, "model_id": "qwen4",
-                 "hotrod": budget is not None, "hotrod_budget": budget, "expert_slots": 88}
+                 "tempo": budget is not None, "tempo_budget": budget, "expert_slots": 88}
                 for name, budget in (("off", None), ("hot", 0.05)) for n in range(4)]
         self.write(*requests)
         with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
             handle.writelines(json.dumps(record) + "\n" for record in runs)
 
     def test_heat_is_not_credited_with_what_hotrod_does(self):
-        # HotRod doubles the speed and mostly runs hot; heat itself takes a tenth.
+        # Tempo doubles the speed and mostly runs hot; heat itself takes a tenth.
         found, number = [], 0
         for name, level, speed, count in (("off", "nominal", 10.0, 90), ("off", "heavy", 9.0, 30),
                                           ("hot", "nominal", 20.0, 30), ("hot", "heavy", 18.0, 90)):
@@ -145,7 +145,7 @@ class HistoryTests(unittest.TestCase):
         self.assertAlmostEqual(heat["together"]["change"], 0.8)
         self.assertAlmostEqual(heat["held"]["change"], -0.1)
         self.assertTrue(heat["held"]["low"] <= -0.1 + 1e-9 and heat["held"]["high"] >= -0.1 - 1e-9)
-        self.assertEqual([(one["hotrod_budget"], one["levels"][1]["decode_tok_s"]) for one in heat["settings"]],
+        self.assertEqual([(one["tempo_budget"], one["levels"][1]["decode_tok_s"]) for one in heat["settings"]],
                          [(None, 9.0), (0.05, 18.0)])
         self.assertEqual(self.ask("explore", "--model", "qwen4")["heat"], heat)
 
@@ -160,7 +160,7 @@ class HistoryTests(unittest.TestCase):
         self.assertIsNone(heat["held"])
         self.assertIsNone(heat["settings"][0]["levels"][1]["decode_tok_s"])
 
-    def test_a_setup_knows_whether_it_ran_beside_hotrod_off(self):
+    def test_a_setup_knows_whether_it_ran_beside_tempo_off(self):
         self.write_budgets(
             *[request(n, run_id="run-off-0", decode_tok_s=7.0 + n % 3, experts={"standin_rate": 0.0}) for n in range(12)],
             *[request(n, run_id="run-hot-0", decode_tok_s=14.0, experts={"standin_rate": 0.15},
@@ -168,7 +168,7 @@ class HistoryTests(unittest.TestCase):
         off, hot = self.ask("explore", "--model", "qwen4")["setups"]
         self.assertEqual((off["id"], off["decode_tok_s"], off["quarters"], off["beside_off"]),
                          ("set~qwen4~0~-~88", 8.0, [7.0, 9.0], 1))
-        self.assertEqual((hot["hotrod_budget"], hot["standin_rate"], hot["beside_off"]), (0.05, 0.15, 0.75))
+        self.assertEqual((hot["tempo_budget"], hot["standin_rate"], hot["beside_off"]), (0.05, 0.15, 0.75))
         # Its id asks for its requests.
         self.assertEqual(self.ask("requests", "--setup=" + hot["id"])["total"], 12)
 
@@ -203,7 +203,7 @@ class HistoryTests(unittest.TestCase):
         self.write_two_setups()
         found = self.ask("trends", "--model", "qwen4")
         # The single reply of the last day says too little to be a point.
-        self.assertEqual([(day["replies"], day["decode_tok_s"], day["hotrod"]) for day in found["days"]],
+        self.assertEqual([(day["replies"], day["decode_tok_s"], day["tempo"]) for day in found["days"]],
                          [(12, 21.0, "0.04"), (12, 31.0, "0.08")])
         self.assertEqual(found["slower"], [])
         self.assertEqual(len(self.ask("trends", "--model", "qwen4", "--setup=set~qwen4~1~0.08~88")["days"]), 1)
@@ -235,14 +235,14 @@ class HistoryTests(unittest.TestCase):
     def test_analyst_filters_sorting_and_summary(self):
         runs = [
             {"record": "run", "run_id": "run-off", "server_id": "srv-1", "ts_ms": NOW, "model_id": "qwen4",
-             "hotrod": False, "hotrod_budget": None, "git_sha": "aaaa1111", "slots_per_layer": [96, 96]},
+             "tempo": False, "tempo_budget": None, "git_sha": "aaaa1111", "slots_per_layer": [96, 96]},
             {"record": "run", "run_id": "run-02", "server_id": "srv-2", "ts_ms": NOW + 1000, "model_id": "qwen4",
-             "hotrod": True, "hotrod_budget": 0.02, "git_sha": "bbbb2222", "slots_per_layer": [144, 112]},
+             "tempo": True, "tempo_budget": 0.02, "git_sha": "bbbb2222", "slots_per_layer": [144, 112]},
         ]
         reqs = [
             request(1, run_id="run-off", ts_ms=NOW + 100, decode_tok_s=10.0, ttft_ms=800,
                     prompt_tokens=2000, completion_tokens=100, cache_tier="none", workspace="ws-a",
-                    experts={"exact_hits": 80, "hotrod_standins": 0, "misses": 20,
+                    experts={"exact_hits": 80, "tempo_standins": 0, "misses": 20,
                              "exact_hit_rate": 0.8, "standin_rate": 0.0, "miss_rate": 0.2},
                     ssd={"demand_read_bytes": 1_073_741_824, "prefetch_read_bytes": 0},
                     host={"thermal_worst": "nominal"}),
@@ -250,7 +250,7 @@ class HistoryTests(unittest.TestCase):
                     prompt_tokens=4000, completion_tokens=300, cache_tier="ram", workspace="ws-b",
                     itl={"count": 5, "p50_ms": 40, "p95_ms": 60, "p99_ms": 70, "max_ms": 75,
                          "stalls": 0, "bucket_edges_ms": [20, 50], "bucket_counts": [1, 3, 1]},
-                    experts={"exact_hits": 240, "hotrod_standins": 40, "misses": 20,
+                    experts={"exact_hits": 240, "tempo_standins": 40, "misses": 20,
                              "exact_hit_rate": 0.8, "standin_rate": 0.1333, "miss_rate": 0.0667},
                     ssd={"demand_read_bytes": 536_870_912, "prefetch_read_bytes": 536_870_912},
                     host={"thermal_worst": "heavy"}),
@@ -275,9 +275,9 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(s["decode_tok_s_p50"], 15.0)
 
         # Individual filters.
-        self.assertEqual([r["request_id"] for r in self.ask("requests", "--hotrod_budget=off")["requests"]],
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--tempo_budget=off")["requests"]],
                          ["req-001"])
-        self.assertEqual([r["request_id"] for r in self.ask("requests", "--hotrod_budget=0.02")["requests"]],
+        self.assertEqual([r["request_id"] for r in self.ask("requests", "--tempo_budget=0.02")["requests"]],
                          ["req-003", "req-002"])
         self.assertEqual([r["request_id"] for r in self.ask("requests", "--server_id=srv-1")["requests"]],
                          ["req-001"])
@@ -317,7 +317,7 @@ class HistoryTests(unittest.TestCase):
         runs = [
             {"record": "run", "run_id": "run-sens", "ts_ms": NOW, "model_id": "qwen4",
              "slot_layout": "qwen4-sensitivity", "slots_per_layer": [128, 64, 96, 64],
-             "hotrod": True, "hotrod_budget": 0.02, "ram_target_bytes": 12_133_282_611,
+             "tempo": True, "tempo_budget": 0.02, "ram_target_bytes": 12_133_282_611,
              "thinking": "on", "reasoning_effort": "high", "sequences": 1, "port": 8081,
              "flags": ["--ram-budget", "11.3G", "--prompt-cache-memory-mib", "0",
                        "--no-mmproj", "--reasoning-budget", "16384",
@@ -335,7 +335,7 @@ class HistoryTests(unittest.TestCase):
                     layers={
                         "active_slots": [128, 64, 96, 64],
                         "exact_hits": [90, 50, 75, 70],
-                        "hotrod_standins": [5, 10, 10, 10],
+                        "tempo_standins": [5, 10, 10, 10],
                         "misses": [5, 40, 15, 20],
                         "demand_read_bytes": [100, 600, 250, 250],
                         "usage_entropy_bits": [6.0 + n * 0.01, 6.5 + n * 0.01, 6.4, 6.0],
@@ -349,7 +349,7 @@ class HistoryTests(unittest.TestCase):
                     layers={
                         "active_slots": [88, 88, 88, 88],
                         "exact_hits": [40, 85, 85, 85],
-                        "hotrod_standins": [10, 5, 5, 5],
+                        "tempo_standins": [10, 5, 5, 5],
                         "misses": [50, 10, 10, 10],
                         "demand_read_bytes": [700, 100, 100, 100],
                         "usage_entropy_bits": [6.8, 5.5, 5.5, 5.5],
@@ -397,7 +397,7 @@ class HistoryTests(unittest.TestCase):
         run = {
             "record": "run", "run_id": "run-replay", "ts_ms": NOW, "model_id": "qwen4",
             "slot_layout": "qwen4-sensitivity", "base_expert_slots": 96,
-            "slots_per_layer": [144, 64], "hotrod": True, "hotrod_budget": 0.02,
+            "slots_per_layer": [144, 64], "tempo": True, "tempo_budget": 0.02,
             "ram_target_bytes": 12_025_908_428,
             "flags": ["--ram-budget", "11.2G", "--prompt-cache-memory-mib", "0"],
         }
@@ -409,7 +409,7 @@ class HistoryTests(unittest.TestCase):
                     layers={
                         "active_slots": [144, 64],
                         "exact_hits": [70, 50],
-                        "hotrod_standins": [10, 15],
+                        "tempo_standins": [10, 15],
                         "misses": [20, 35],
                         "demand_read_bytes": [150_000_000, 350_000_000],
                         "usage_entropy_bits": [6.1, 6.7],
@@ -420,7 +420,7 @@ class HistoryTests(unittest.TestCase):
                     layers={
                         "active_slots": [144, 64],
                         "exact_hits": [92, 84],
-                        "hotrod_standins": [0, 0],
+                        "tempo_standins": [0, 0],
                         "misses": [8, 16],
                         "demand_read_bytes": [40_000_000, 80_000_000],
                         "usage_entropy_bits": [5.5, 5.9],
@@ -433,7 +433,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(replay["run"]["run_id"], "run-replay")
         self.assertEqual(replay["run"]["slot_layout"], "qwen4-sensitivity")
         self.assertEqual(replay["run"]["slots_per_layer"], [144, 64])
-        self.assertEqual(replay["run"]["hotrod_budget"], 0.02)
+        self.assertEqual(replay["run"]["tempo_budget"], 0.02)
         self.assertEqual([f["request_id"] for f in replay["frames"]], ["req-001", "req-002"])
         self.assertEqual(replay["frames"][0]["layers"][0]["hits"], 92)
         self.assertEqual(replay["frames"][1]["layers"][1]["standins"], 15)

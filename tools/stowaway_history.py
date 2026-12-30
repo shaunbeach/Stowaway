@@ -10,7 +10,7 @@
     stowaway_history.py layout_fit --model ID [--prompt SIZE] [--day YYYY-MM-DD] [--run_id ID]
     stowaway_history.py run_replay --run_id ID [--limit N]
 
-A setup is a model with its HotRod budget and expert slots, or with the commit
+A setup is a model with its Tempo budget and expert slots, or with the commit
 Stowaway was built from: the things a speed depends on.
 
 Prints one JSON object. It reads through stowaway_stats.py, so on the same
@@ -38,7 +38,7 @@ LISTED = (
     "q.ttft_ms", "q.total_ms", "q.decode_tok_s", "q.exact_hit_rate",
     "q.standin_rate", "q.miss_rate", "q.demand_read_bytes", "q.prefetch_read_bytes",
     "q.cache_tier", "q.workspace", "q.client", "q.thermal_worst",
-    "r.server_id", "r.hotrod", "r.hotrod_budget", "r.git_sha",
+    "r.server_id", "r.tempo", "r.tempo_budget", "r.git_sha",
 )
 SORT_COLUMNS = {
     "ts_ms": "q.ts_ms",
@@ -121,18 +121,18 @@ def filter_where(options):
     if options.server_id:
         where.append("r.server_id = ?")
         parameters.append(options.server_id)
-    if options.hotrod_budget is not None:
-        raw = options.hotrod_budget.strip().lower()
+    if options.tempo_budget is not None:
+        raw = options.tempo_budget.strip().lower()
         if raw == "off":
-            where.append("r.hotrod = 0")
+            where.append("r.tempo = 0")
         elif raw == "unbounded":
-            where.append("r.hotrod = 1 AND r.hotrod_budget IS NULL")
+            where.append("r.tempo = 1 AND r.tempo_budget IS NULL")
         else:
             try:
                 budget = float(raw)
             except ValueError:
-                raise stats.StatsError("invalid hotrod_budget: %s" % options.hotrod_budget)
-            where.append("r.hotrod_budget = ?")
+                raise stats.StatsError("invalid tempo_budget: %s" % options.tempo_budget)
+            where.append("r.tempo_budget = ?")
             parameters.append(budget)
     if options.cache_tier:
         where.append("q.cache_tier = ?")
@@ -166,7 +166,7 @@ def filtered_summary(connection, source, where_sql, parameters):
                median(q.ttft_ms) AS ttft_ms_p50,
                p95(q.ttft_ms) AS ttft_ms_p95,
                sum(q.exact_hits) AS exact_hits,
-               sum(q.hotrod_standins) AS hotrod_standins,
+               sum(q.tempo_standins) AS tempo_standins,
                sum(q.misses) AS misses,
                avg(q.exact_hit_rate) AS avg_exact_hit_rate,
                avg(q.standin_rate) AS avg_standin_rate,
@@ -175,7 +175,7 @@ def filtered_summary(connection, source, where_sql, parameters):
                ifnull(sum(q.prefetch_read_bytes), 0) AS ssd_prefetch_bytes
         %s %s""" % (source, where_sql), parameters)[0]
     exact = row["exact_hits"] or 0
-    standins = row["hotrod_standins"] or 0
+    standins = row["tempo_standins"] or 0
     misses = row["misses"] or 0
     total_lookups = exact + standins + misses
     if total_lookups > 0:
@@ -209,18 +209,18 @@ def filtered_summary(connection, source, where_sql, parameters):
 def request_facets(connection):
     return {
         "runs": rows(connection, """
-            SELECT r.run_id, r.server_id, r.model_id, r.hotrod, r.hotrod_budget, r.git_sha,
+            SELECT r.run_id, r.server_id, r.model_id, r.tempo, r.tempo_budget, r.git_sha,
                    min(q.ts_ms) AS first_ms, max(q.ts_ms) AS last_ms, count(*) AS requests
             FROM requests q LEFT JOIN runs r USING(run_id)
             WHERE q.run_id IS NOT NULL
             GROUP BY r.run_id ORDER BY last_ms DESC LIMIT 50"""),
-        "hotrod_budgets": rows(connection, """
-            SELECT CASE WHEN r.hotrod = 0 THEN 'off'
-                        WHEN r.hotrod_budget IS NULL AND r.hotrod = 1 THEN 'unbounded'
-                        ELSE printf('%g', r.hotrod_budget) END AS budget,
+        "tempo_budgets": rows(connection, """
+            SELECT CASE WHEN r.tempo = 0 THEN 'off'
+                        WHEN r.tempo_budget IS NULL AND r.tempo = 1 THEN 'unbounded'
+                        ELSE printf('%g', r.tempo_budget) END AS budget,
                    count(*) AS requests
             FROM requests q LEFT JOIN runs r USING(run_id)
-            WHERE r.hotrod IS NOT NULL OR r.hotrod_budget IS NOT NULL
+            WHERE r.tempo IS NOT NULL OR r.tempo_budget IS NOT NULL
             GROUP BY 1 ORDER BY requests DESC"""),
         "cache_tiers": [row["cache_tier"] for row in rows(connection, """
             SELECT DISTINCT cache_tier FROM requests WHERE cache_tier IS NOT NULL ORDER BY 1""")],
@@ -323,15 +323,15 @@ def heat(connection, one):
 
 def usual(connection, one, run):
     """The middle speed of the replies before this one that were like it: the
-    same model and HotRod budget, and a prompt of about the size."""
+    same model and Tempo budget, and a prompt of about the size."""
     if one["ts_ms"] is None or one["prompt_tokens"] is None:
         return None
     like = rows(connection, """
         SELECT median(decode_tok_s) AS decode_tok_s, median(ttft_ms) AS ttft_ms, count(*) AS replies FROM (
             SELECT q.decode_tok_s, q.ttft_ms FROM requests q LEFT JOIN runs r USING(run_id)
-            WHERE q.%s AND q.model_id = ? AND q.ts_ms < ? AND r.hotrod_budget IS ?
+            WHERE q.%s AND q.model_id = ? AND q.ts_ms < ? AND r.tempo_budget IS ?
               AND q.prompt_tokens BETWEEN ? AND ? ORDER BY q.ts_ms DESC LIMIT %d)""" % (stats.SPEED, USUAL_FROM),
-                [one["model_id"], one["ts_ms"], run.get("hotrod_budget"),
+                [one["model_id"], one["ts_ms"], run.get("tempo_budget"),
                  one["prompt_tokens"] * 0.5, one["prompt_tokens"] * 2 + 500])[0]
     return like if like["replies"] >= USUAL_LEAST else None
 
@@ -343,7 +343,7 @@ def setup_id(kind, model, *parts):
 def setup_where(text):
     """The SQL condition a setup's id stands for, and its values."""
     kind, _, rest = text.partition("~")
-    columns = {"set": ("hotrod", "hotrod_budget", "expert_slots"), "build": ("git_sha",)}.get(kind)
+    columns = {"set": ("tempo", "tempo_budget", "expert_slots"), "build": ("git_sha",)}.get(kind)
     parts = rest.rsplit("~", len(columns)) if columns else []
     if not columns or len(parts) != len(columns) + 1:
         raise stats.StatsError("no setup has the id %s" % text)
@@ -362,7 +362,7 @@ REPLIES = "FROM requests q LEFT JOIN runs r USING(run_id) WHERE q.%s AND q.decod
 
 def setups(connection, options):
     found = []
-    for kind, columns in (("set", "r.hotrod, r.hotrod_budget, r.expert_slots"), ("build", "r.git_sha")):
+    for kind, columns in (("set", "r.tempo, r.tempo_budget, r.expert_slots"), ("build", "r.git_sha")):
         known = "" if kind == "set" else "AND r.git_sha IS NOT NULL"
         for row in rows(connection, """
                 SELECT q.model_id, %s, count(*) AS replies, median(q.decode_tok_s) AS decode_tok_s,
@@ -370,7 +370,7 @@ def setups(connection, options):
                 %s %s AND q.model_id IS NOT NULL GROUP BY q.model_id, %s
                 HAVING count(*) >= %d ORDER BY last_ms DESC""" % (columns, REPLIES, known, columns, SETUP_LEAST)):
             parts = [row["git_sha"]] if kind == "build" else [
-                row["hotrod"], row["hotrod_budget"], row["expert_slots"]]
+                row["tempo"], row["tempo_budget"], row["expert_slots"]]
             found.append(dict(row, kind=kind, id=setup_id(kind, row["model_id"], *parts)))
     return {"setups": found}
 
@@ -392,7 +392,7 @@ def trends(connection, options):
                median(q.ttft_ms) AS ttft_ms, median(q.prompt_tokens) AS prompt_tokens,
                avg(q.exact_hit_rate) AS exact_hit_rate, avg(q.standin_rate) AS standin_rate,
                avg(q.miss_rate) AS miss_rate, sum(q.completion_tokens) AS completion_tokens,
-               group_concat(DISTINCT ifnull(r.hotrod_budget, CASE r.hotrod WHEN 0 THEN 'off' END)) AS hotrod
+               group_concat(DISTINCT ifnull(r.tempo_budget, CASE r.tempo WHEN 0 THEN 'off' END)) AS tempo
         %s AND q.ts_ms >= ? GROUP BY date(q.time) HAVING count(*) >= %d ORDER BY day"""
                 % (READING, chosen, DAY_LEAST), parameters + [since])
     # Only of the days shown, whatever the model did in between.
@@ -457,7 +457,7 @@ def explore(connection, options):
         SELECT q.run_id, q.decode_tok_s, q.standin_rate, q.thermal_start AS level, date(q.time) AS day,
                (q.demand_read_bytes + ifnull(q.prefetch_read_bytes, 0)) * 1.0 / q.completion_tokens
                    AS read_bytes_per_token,
-               r.hotrod, r.hotrod_budget, r.expert_slots
+               r.tempo, r.tempo_budget, r.expert_slots
         %s AND %s""" % (REPLIES, where), parameters)
     waited = rows(connection, """
         SELECT q.ttft_ms, q.prompt_tokens, q.prefill_tokens FROM requests q
@@ -482,28 +482,28 @@ def middle(found, name):
 
 def tradeoff(model, replies):
     """What each setup's middle reply gains in speed, and gives up in stand-ins."""
-    off_days = {row["day"] for row in replies if row["hotrod"] == 0}
+    off_days = {row["day"] for row in replies if row["tempo"] == 0}
     found = []
-    for (hotrod, budget, slots), mine in grouped(replies, "hotrod", "hotrod_budget", "expert_slots").items():
+    for (tempo, budget, slots), mine in grouped(replies, "tempo", "tempo_budget", "expert_slots").items():
         if len(mine) < SETUP_LEAST:
             continue
         speeds = [row["decode_tok_s"] for row in mine]
         found.append({
-            "id": setup_id("set", model, hotrod, budget, slots), "model_id": model, "hotrod": hotrod,
-            "hotrod_budget": budget, "expert_slots": slots, "replies": len(mine),
+            "id": setup_id("set", model, tempo, budget, slots), "model_id": model, "tempo": tempo,
+            "tempo_budget": budget, "expert_slots": slots, "replies": len(mine),
             "decode_tok_s": stats.percentile(speeds, 0.5),
             "quarters": [stats.percentile(speeds, 0.25), stats.percentile(speeds, 0.75)],
             "standin_rate": middle(mine, "standin_rate"),
             "read_bytes_per_token": middle(mine, "read_bytes_per_token"),
-            # The share of its replies from days HotRod off ran too; None without any such day to go by.
+            # The share of its replies from days Tempo off ran too; None without any such day to go by.
             "beside_off": sum(row["day"] in off_days for row in mine) / len(mine) if off_days else None})
-    return sorted(found, key=lambda one: (one["hotrod"] != 0, one["hotrod_budget"] or 0, one["expert_slots"] or 0))
+    return sorted(found, key=lambda one: (one["tempo"] != 0, one["tempo_budget"] or 0, one["expert_slots"] or 0))
 
 
 def by_heat(replies):
     """Writing speed by how hot the Mac was when the reply began: of all replies
-    together, and of each HotRod setting alone. A Mac runs hotter with HotRod,
-    so together they show HotRod's speed as if it were the heat's."""
+    together, and of each Tempo setting alone. A Mac runs hotter with Tempo,
+    so together they show Tempo's speed as if it were the heat's."""
     known = [row for row in replies if row["level"] in HEAT]
     levels = [level for level in HEAT if sum(row["level"] == level for row in known) >= HEAT_LEAST]
 
@@ -512,15 +512,15 @@ def by_heat(replies):
         return [{"level": level, "replies": len(of), "decode_tok_s":
                  stats.percentile(of, 0.5) if len(of) >= HEAT_LEAST else None} for level, of in mine.items()]
 
-    settings = sorted(grouped(known, "hotrod", "hotrod_budget").items(),
+    settings = sorted(grouped(known, "tempo", "tempo_budget").items(),
                       key=lambda one: (one[0][0] != 0, one[0][1] or 0))
     return {
-        "levels": [dict(one, off=sum(row["hotrod"] == 0 for row in known if row["level"] == one["level"])
+        "levels": [dict(one, off=sum(row["tempo"] == 0 for row in known if row["level"] == one["level"])
                         / one["replies"]) for one in speeds(known)],
-        "settings": [{"hotrod": hotrod, "hotrod_budget": budget, "levels": speeds(mine)}
-                     for (hotrod, budget), mine in settings],
+        "settings": [{"tempo": tempo, "tempo_budget": budget, "levels": speeds(mine)}
+                     for (tempo, budget), mine in settings],
         "together": difference(known, levels, ()),
-        "held": difference(known, levels, ("hotrod", "hotrod_budget"))}
+        "held": difference(known, levels, ("tempo", "tempo_budget"))}
 
 
 def difference(replies, levels, held):
@@ -653,7 +653,7 @@ def summarize_layout_scope(by_request, min_replies=LAYOUT_LEAST):
             if row["churn"] is not None:
                 churn_by[layer].append(row["churn"])
             hits_by[layer] += row["exact_hits"] or 0
-            standins_by[layer] += row["hotrod_standins"] or 0
+            standins_by[layer] += row["tempo_standins"] or 0
             misses_by[layer] += row["misses"] or 0
             demand_by[layer] += row["demand_read_bytes"] or 0
         if len(ent_map) == num_layers:
@@ -813,9 +813,9 @@ def parse_run_launch(row):
     return {
         "ram_gb": ram_gb,
         "prompt_cache_ram_mib": prompt_cache_ram_mib,
-        "hotrod": row.get("hotrod"),
-        "hotrod_budget": row.get("hotrod_budget"),
-        "hotrod_min_rank": row.get("hotrod_min_rank"),
+        "tempo": row.get("tempo"),
+        "tempo_budget": row.get("tempo_budget"),
+        "tempo_min_rank": row.get("tempo_min_rank"),
         "reasoning_budget": reasoning_budget,
         "reasoning_budget_message": rb_msg,
         "no_mmproj": "--no-mmproj" in flags,
@@ -833,10 +833,10 @@ def layout_fit(connection, where, parameters, day=None, run_id=None):
     found = rows(connection, """
         SELECT q.request_id, q.run_id, date(q.time) AS day, q.ts_ms,
                q.prefill_tokens, q.completion_tokens,
-               r.slot_layout, r.slots_per_layer, r.hotrod, r.hotrod_budget,
-               r.hotrod_min_rank, r.ram_target_bytes, r.max_context, r.kv_bits,
+               r.slot_layout, r.slots_per_layer, r.tempo, r.tempo_budget,
+               r.tempo_min_rank, r.ram_target_bytes, r.max_context, r.kv_bits,
                r.thinking, r.reasoning_effort, r.sequences, r.port, r.flags,
-               l.layer, l.active_slots, l.exact_hits, l.hotrod_standins, l.misses,
+               l.layer, l.active_slots, l.exact_hits, l.tempo_standins, l.misses,
                l.demand_read_bytes, l.usage_entropy_bits, l.churn
         FROM layers l
         JOIN requests q ON l.request_id = q.request_id
@@ -868,7 +868,7 @@ def layout_fit(connection, where, parameters, day=None, run_id=None):
             entry = run_info.setdefault(req_run, {
                 "run_id": req_run, "day": req_day, "first_ms": ts, "last_ms": ts,
                 "replies": 0, "layout": name,
-                "hotrod": first["hotrod"], "hotrod_budget": first["hotrod_budget"],
+                "tempo": first["tempo"], "tempo_budget": first["tempo_budget"],
                 "launch": parse_run_launch(first),
             })
             entry["replies"] += 1
@@ -968,7 +968,7 @@ def run_replay(connection, options):
         if ids:
             placeholders = ",".join("?" for _ in ids)
             layer_rows = rows(connection, """
-                SELECT request_id, layer, active_slots, exact_hits, hotrod_standins,
+                SELECT request_id, layer, active_slots, exact_hits, tempo_standins,
                        misses, demand_read_bytes, usage_entropy_bits
                 FROM layers
                 WHERE request_id IN (%s)
@@ -978,7 +978,7 @@ def run_replay(connection, options):
                     "layer": lrow["layer"],
                     "slots": lrow["active_slots"],
                     "hits": lrow["exact_hits"] or 0,
-                    "standins": lrow["hotrod_standins"] or 0,
+                    "standins": lrow["tempo_standins"] or 0,
                     "misses": lrow["misses"] or 0,
                     "demand_bytes": lrow["demand_read_bytes"] or 0,
                     "entropy": lrow["usage_entropy_bits"],
@@ -1023,8 +1023,8 @@ def run_replay(connection, options):
             "slot_layout": layout_name,
             "base_expert_slots": run_row.get("base_expert_slots"),
             "slots_per_layer": run_row.get("slots_per_layer"),
-            "hotrod": run_row.get("hotrod"),
-            "hotrod_budget": run_row.get("hotrod_budget"),
+            "tempo": run_row.get("tempo"),
+            "tempo_budget": run_row.get("tempo_budget"),
             "ram_target_bytes": run_row.get("ram_target_bytes"),
             "launch": parse_run_launch(run_row),
         },
@@ -1053,7 +1053,7 @@ def parse(argv):
     several.add_argument("--to_ts", type=float)
     several.add_argument("--run_id")
     several.add_argument("--server_id")
-    several.add_argument("--hotrod_budget")
+    several.add_argument("--tempo_budget")
     several.add_argument("--cache_tier", choices=CACHE_TIERS)
     several.add_argument("--git_sha")
     several.add_argument("--workspace")
@@ -1089,7 +1089,7 @@ def parse(argv):
     for command in (over_time, pair, open_ended, fit_cmd):
         command.add_argument("--prompt", choices=PROMPTS)
     options = parser.parse_args(argv)
-    place = options.dir or os.environ.get("TINYTITAN_TELEMETRY_RECORDS")
+    place = options.dir or os.environ.get("STOWAWAY_TELEMETRY_RECORDS")
     options.dir = os.path.expanduser(place if place and place not in ("off", "0") else stats.DEFAULT_DIR)
     return options
 

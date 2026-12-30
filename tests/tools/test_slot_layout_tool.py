@@ -88,7 +88,7 @@ class SlotLayoutToolTests(unittest.TestCase):
         shown, _ = self.run_cli("show", "cpp-code", "--json")
         self.assertEqual(json.loads(shown)["slots"], slots)
         env_out, _ = self.run_cli("export-env", "cpp-code")
-        self.assertEqual(env_out.strip(), "TINYTITAN_LAYER_SLOTS=" + ",".join(map(str, slots)))
+        self.assertEqual(env_out.strip(), "STOWAWAY_LAYER_SLOTS=" + ",".join(map(str, slots)))
         del_out, _ = self.run_cli("delete", "cpp-code", "--json")
         self.assertEqual(json.loads(del_out)["deleted"], "cpp-code")
         empty_list, _ = self.run_cli("list", "--json")
@@ -112,7 +112,7 @@ class SlotLayoutToolTests(unittest.TestCase):
                 "layers": {
                     "active_slots": [16, 16, 16, 16],
                     "exact_hits": [40, 80, 95, 95],
-                    "hotrod_standins": [10, 5, 2, 2],
+                    "tempo_standins": [10, 5, 2, 2],
                     "misses": [50, 15, 3, 3],
                     "demand_read_bytes": [700, 200, 50, 50],
                     "usage_entropy_bits": [4.5, 3.8, 2.5, 2.5],
@@ -141,7 +141,7 @@ class SlotLayoutToolTests(unittest.TestCase):
             self.assertLessEqual(abs(count - 16), 8)
 
     def test_simulate_ghost_lfu_matches_engine_rank_weights_and_pre_step_eviction(self):
-        # Verify exact HotRodTuning.rankWeights = (30, 20, 14, 10, 8, 7, 6, 5), fallback 4.
+        # Verify exact TempoTuning.rankWeights = (30, 20, 14, 10, 8, 7, 6, 5), fallback 4.
         self.assertEqual(tool.RANK_WEIGHTS, (30, 20, 14, 10, 8, 7, 6, 5))
         self.assertEqual(tool.DEFAULT_RANK_WEIGHT, 4)
 

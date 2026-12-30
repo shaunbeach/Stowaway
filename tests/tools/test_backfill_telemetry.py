@@ -75,12 +75,17 @@ class BackfillTests(unittest.TestCase):
         return counts, records
 
     def test_a_log_line_becomes_a_request_of_its_run(self):
-        self.log(START, "Stowaway ram target=11.20G cache=6.46G slots=88 resident_floor=3.99G", FULL, PLAIN)
+        self.log(START, "Stowaway ram target=11.20G cache=6.46G slots=88 resident_floor=3.99G",
+                 "Stowaway 1.0 (TinyTitan 5.10) ready at http://127.0.0.1:8081 models=1 initial=qwen4 engine=gpu context=262144",
+                 FULL, PLAIN)
         counts, records = self.run_it()
         (run,), (full, plain) = records["run"], records["request"]
-        self.assertEqual((run["model_id"], run["expert_slots"], run["hotrod"], run["hotrod_budget"]),
+        self.assertEqual((run["model_id"], run["expert_slots"], run["tempo"], run["tempo_budget"]),
                          ("qwen4", 88, True, 0.05))
+        self.assertEqual((run["app_version"], run["max_context"]), ("1.0", 262144))
+        self.assertNotIn("upstream_base", run)
         self.assertEqual(run["env"], {"TINYTITAN_ELASTIC_SLOTS": "1"})
+        self.assertTrue(run["elastic_slots"])
         self.assertEqual((run["thinking"], run["reasoning_effort"], run["port"]), ("on", "high", 8081))
         self.assertIsNone(run["git_sha"])
         self.assertEqual(full["run_id"], run["run_id"])
@@ -212,6 +217,21 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(counts["written: request"], 1)
         self.assertFalse(os.path.exists(self.out))
 
+
+    def test_new_stowaway_banner_and_tempo_flags_parse(self):
+        new_start = ("=== 2026-12-30T14:36:17.867Z env STOWAWAY_ELASTIC_SLOTS=1 stowaway --ram 11.2 "
+                     "--tempo-budget 0.02 --no-mmproj --client server --model qwen4 --thinking high --port 8081")
+        self.log(new_start,
+                 "Stowaway ram target=11.20G cache=6.46G slots=96 resident_floor=3.99G",
+                 "Stowaway 1.0 ready at http://127.0.0.1:8081 models=1 initial=qwen4 engine=gpu context=262144",
+                 FULL)
+        _, records = self.run_it()
+        (run,) = records["run"]
+        self.assertEqual((run["app_version"], run["model_id"], run["expert_slots"], run["max_context"],
+                          run["tempo"], run["tempo_budget"], run["elastic_slots"]),
+                         ("1.0", "qwen4", 96, 262144, True, 0.02, True))
+        self.assertEqual(run["env"], {"STOWAWAY_ELASTIC_SLOTS": "1"})
+        self.assertNotIn("upstream_base", run)
 
     def test_nothing_to_read_is_an_error_that_writes_nothing(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()) as said:

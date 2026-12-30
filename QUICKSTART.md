@@ -101,7 +101,7 @@ it says so:
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
 # Qwen4 with HotRod (default budget 0.03): 18.1 and 16.8 (14.4 and 7.1 without it)
-stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod
+stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo
 ```
 
 `--no-mmproj` means text only. `--prompt-cache-ram 0` keeps saved conversations on
@@ -114,7 +114,7 @@ changes the wait; `--idle 0` keeps the model loaded.
 
 When you start it, it also reads back the experts it had cached last time
 (about 3 s, in the background), so the first reply doesn't start on an empty
-cache. `TINYTITAN_WARM_START=0` turns that off.
+cache. `STOWAWAY_WARM_START=0` turns that off.
 
 ## 5. Connect a client
 
@@ -216,25 +216,25 @@ Then restart the server.
 
 Every speed-up can be turned off on its own, without rebuilding: put
 `NAME=0` in front of the start command, for example
-`TINYTITAN_DECODE_GQA=0 stowaway …`.
+`STOWAWAY_DECODE_GQA=0 stowaway …`.
 
 | Switch | What it speeds up |
 |---|---|
-| `TINYTITAN_FLASH_ATTN` | Prompt reading: attention |
-| `TINYTITAN_ROUTED_SGMM` | Prompt reading: the experts |
-| `TINYTITAN_ROUTER_SGMM` | Prompt reading: choosing the experts |
-| `TINYTITAN_BATCHED_SHARED_EXPERT` | Prompt reading: the shared expert |
-| `TINYTITAN_BATCHED_SCALAR_GATE` | Prompt reading: the shared expert's gate |
-| `TINYTITAN_GDN_DELTA_MULTIROW` | Prompt reading: the GDN layers' running memory |
-| `TINYTITAN_PREFILL_RESIDENT_FIRST` | Prompt reading: experts already in RAM first (fewer SSD reads) |
-| `TINYTITAN_PREFILL_STAGING` | Prompt reading: experts read during attention (a pool size; default 192, `0` = off) |
-| `TINYTITAN_PREFILL_SHARED_OVERLAP` | Prompt reading: SSD reads start during the shared expert |
-| `TINYTITAN_SLOT_LAYOUT=uniform` | Writing: sensitivity-aware cache slots across layers (set `uniform` to turn off) |
-| `TINYTITAN_INKLING_GPU_SELECT` | Writing on Inkling: GPU-side expert selection and zero-bubble fast-path |
-| `TINYTITAN_INKLING_CTRL_BATCH` | Writing on Inkling: batched attention-side controllers and exit path |
-| `TINYTITAN_DECODE_SIMD` | Writing in long conversations |
-| `TINYTITAN_DECODE_GQA` | Writing in long conversations (the bigger win) |
-| `TINYTITAN_INT8_GEMV=affine` | Writing with 8-bit attention/head layers: the vectorized 8-bit kernel and the fused GDN projection (set `affine` to turn off) |
+| `STOWAWAY_FLASH_ATTN` | Prompt reading: attention |
+| `STOWAWAY_ROUTED_SGMM` | Prompt reading: the experts |
+| `STOWAWAY_ROUTER_SGMM` | Prompt reading: choosing the experts |
+| `STOWAWAY_BATCHED_SHARED_EXPERT` | Prompt reading: the shared expert |
+| `STOWAWAY_BATCHED_SCALAR_GATE` | Prompt reading: the shared expert's gate |
+| `STOWAWAY_GDN_DELTA_MULTIROW` | Prompt reading: the GDN layers' running memory |
+| `STOWAWAY_PREFILL_RESIDENT_FIRST` | Prompt reading: experts already in RAM first (fewer SSD reads) |
+| `STOWAWAY_PREFILL_STAGING` | Prompt reading: experts read during attention (a pool size; default 192, `0` = off) |
+| `STOWAWAY_PREFILL_SHARED_OVERLAP` | Prompt reading: SSD reads start during the shared expert |
+| `STOWAWAY_SLOT_LAYOUT=uniform` | Writing: sensitivity-aware cache slots across layers (set `uniform` to turn off) |
+| `STOWAWAY_INKLING_GPU_SELECT` | Writing on Inkling: GPU-side expert selection and zero-bubble fast-path |
+| `STOWAWAY_INKLING_CTRL_BATCH` | Writing on Inkling: batched attention-side controllers and exit path |
+| `STOWAWAY_DECODE_SIMD` | Writing in long conversations |
+| `STOWAWAY_DECODE_GQA` | Writing in long conversations (the bigger win) |
+| `STOWAWAY_INT8_GEMV=affine` | Writing with 8-bit attention/head layers: the vectorized 8-bit kernel and the fused GDN projection (set `affine` to turn off) |
 
 If turning one off fixes the problem, that switch has a bug. If nothing
 helps, check out an earlier commit and run `tools/install_optimized.sh` again.

@@ -28,7 +28,7 @@ from the truth.
 
 ```bash
 # all ten, one run each, shipped arms (summary + memory auto)
-TINYTITAN_MEMVAL_MODEL=qwen36 TINYTITAN_MEMVAL_QUANT=4 benchmark/memory/memval_master.sh
+STOWAWAY_MEMVAL_MODEL=qwen36 STOWAWAY_MEMVAL_QUANT=4 benchmark/memory/memval_master.sh
 benchmark/memory/memval_master.sh ledger filing            # named scenarios
 python3 benchmark/memory/memory_master.py report-all       # the picture, all ten
 ```

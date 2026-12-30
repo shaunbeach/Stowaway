@@ -1,6 +1,6 @@
 """A stand-in server and two installs, for the launcher's dry-run tests.
 
-The launcher asks `TinyTitanServer --catalog` which installs exist. A real answer
+The launcher asks `StowawayServer --catalog` which installs exist. A real answer
 needs a release build and a downloaded model, so on a fresh checkout and in CI
 these suites used to skip every test. The stand-in answers with one
 mixture-of-experts model and one dense model, the only model both engines serve.
@@ -47,7 +47,7 @@ def _install() -> pathlib.Path:
                        "sampling": {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
                        "size_gb": size})
     (box / "catalog.json").write_text(json.dumps({"models": models}))
-    server = box / "bin" / "TinyTitanServer"
+    server = box / "bin" / "StowawayServer"
     server.parent.mkdir()
     server.write_text('#!/bin/sh\n'
                       '[ "$1" = --catalog ] || { echo "the stand-in only lists models" >&2; exit 1; }\n'
@@ -65,10 +65,10 @@ def environment(**extra: str) -> dict[str, str]:
     """
     box = _install()
     env = {k: v for k, v in os.environ.items()
-           if k not in ("TINYTITAN_PORT", "TINYTITAN_LAUNCHER_ASSUME_TTY",
-                        "TINYTITAN_THINKING_MODE", "TINYTITAN_CATALOG_JSON")}
-    env.update(TINYTITAN_BIN_DIR=str(box / "bin"), TINYTITAN_MODELS_DIR=str(box / "models"),
-               TINYTITAN_LAUNCHER_DRY_RUN="1", HOME=str(box / "home"))
+           if k not in ("STOWAWAY_PORT", "STOWAWAY_LAUNCHER_ASSUME_TTY",
+                        "STOWAWAY_THINKING_MODE", "STOWAWAY_CATALOG_JSON")}
+    env.update(STOWAWAY_BIN_DIR=str(box / "bin"), STOWAWAY_MODELS_DIR=str(box / "models"),
+               STOWAWAY_LAUNCHER_DRY_RUN="1", HOME=str(box / "home"))
     env.update(extra)
     return env
 
@@ -78,6 +78,6 @@ def run_launcher(*args: str, env: dict | None = None, stdin: str = "",
     """One dry run. `interactive` answers its questions from `stdin`."""
     full = environment(**(env or {}))
     if interactive:
-        full["TINYTITAN_LAUNCHER_ASSUME_TTY"] = "1"
+        full["STOWAWAY_LAUNCHER_ASSUME_TTY"] = "1"
     return subprocess.run(["/bin/bash", str(LAUNCHER), "--dry-run", *args], input=stdin,
                           text=True, capture_output=True, check=False, env=full, timeout=120)

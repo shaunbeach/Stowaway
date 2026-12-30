@@ -4,12 +4,12 @@
 The golden check compares Stowaway with an older Stowaway, so a mistake the
 engine has always made never shows there. This compares it with llama.cpp:
 
-  1. `TinyTitanBench parity-tokens` renders every prompt through the install's
+  1. `StowawayBench parity-tokens` renders every prompt through the install's
      chat template (thinking off) and writes the token ids.
   2. llama-server (loopback, CPU) gets those ids verbatim and returns its greedy
      continuation with its top-10 log-probabilities at every step. Cached in
      `<out>/reference.json`, so later runs need no llama.cpp.
-  3. `TinyTitanBench parity-score` teacher-forces the same prompt and
+  3. `StowawayBench parity-score` teacher-forces the same prompt and
      continuation through Stowaway and records its top 10 and its
      log-probability for each of llama.cpp's top-10 ids.
   4. This script reports how often the two pick the same top token, the KL
@@ -19,7 +19,7 @@ engine has always made never shows there. This compares it with llama.cpp:
 Usage (the install must be an import of the same GGUF, e.g. via add_gguf.sh):
 
   tools/llama_parity.py --install <stowaway-install> --gguf <file.gguf> --out <dir>
-      [--n 32] [--port 8199] [--bench .build/release/TinyTitanBench]
+      [--n 32] [--port 8199] [--bench .build/release/StowawayBench]
       [--prompts tools/testdata/parity/prompts.json] [--threads 8]
 
 Standard library only. One model process runs at a time: llama-server is
@@ -149,7 +149,7 @@ def main():
     ap.add_argument("--n", type=int, default=32)
     ap.add_argument("--port", type=int, default=8199)
     ap.add_argument("--threads", type=int, default=4)
-    ap.add_argument("--bench", default=os.path.join(ROOT, ".build/release/TinyTitanBench"))
+    ap.add_argument("--bench", default=os.path.join(ROOT, ".build/release/StowawayBench"))
     ap.add_argument("--prompts", default=os.path.join(ROOT, "tools/testdata/parity/prompts.json"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)

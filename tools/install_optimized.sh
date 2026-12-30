@@ -1,20 +1,20 @@
 #!/bin/sh
-# Builds Stowaway and installs every program it ships -- TinyTitanServer,
-# TinyTitanCLI, TinyTitanRepack, TinyTitanBench and Stowaway.app -- with their
-# resource bundles into ~/.tinytitan/bin, where the `stowaway` command and the
+# Builds Stowaway and installs every program it ships -- StowawayServer,
+# StowawayCLI, StowawayRepack, StowawayBench and Stowaway.app -- with their
+# resource bundles into ~/.stowaway/bin, where the `stowaway` command and the
 # model tools look for them. The server compiles its GPU code at start-up from
-# TinyTitan_TinyTitan.bundle, so the bundles are installed with the binaries;
+# Stowaway_Stowaway.bundle, so the bundles are installed with the binaries;
 # copying only a binary would keep the old, slow GPU code.
 #
 #   tools/install_optimized.sh
 #
 # No backup copies are kept: the repository is the backup. To run an older
-# version, check out that commit and run this again. Set TINYTITAN_BIN_DIR to
+# version, check out that commit and run this again. Set STOWAWAY_BIN_DIR to
 # install somewhere else.
 set -e
 repo=$(cd "$(dirname "$0")/.." && pwd)
-bin="${TINYTITAN_BIN_DIR:-$HOME/.tinytitan/bin}"
-products="TinyTitanServer TinyTitanCLI TinyTitanRepack TinyTitanBench"
+bin="${STOWAWAY_BIN_DIR:-$HOME/.stowaway/bin}"
+products="StowawayServer StowawayCLI StowawayRepack StowawayBench"
 
 cd "$repo"
 echo "Building Stowaway (a few minutes the first time)..."
@@ -46,27 +46,29 @@ for bundle in "$built"/*.bundle; do
   rm -rf "$bin/$name"
   mv "$bin/.$name.new" "$bin/$name"
 done
+# Remove stale pre-rename resource bundles if upgrading an existing bin folder.
+rm -rf "$bin"/TinyTitan_*.bundle
 tools/build_app.sh "$bin" > /dev/null
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 git diff --quiet HEAD -- 2>/dev/null || commit="$commit + uncommitted changes"
 echo "Installed Stowaway ($commit) in $bin. Restart the server to use it."
 
 # The `stowaway` command: this checkout's launcher, these programs, the models
-# in ~/.tinytitan/models, port 8081 (8080 is often taken by llama.cpp). Written
+# in ~/.stowaway/models, port 8081 (8080 is often taken by llama.cpp). Written
 # when there is none, and rewritten only when it is one this script wrote, so a
 # command of your own is never replaced. STOWAWAY_COMMAND sets where it goes.
 command_path="${STOWAWAY_COMMAND:-$HOME/.local/bin/stowaway}"
 marker="# Written by Stowaway's tools/install_optimized.sh."
 if [ ! -e "$command_path" ] || grep -qF "$marker" "$command_path" 2>/dev/null; then
-  mkdir -p "$(dirname "$command_path")" "$HOME/.tinytitan/models"
+  mkdir -p "$(dirname "$command_path")" "$HOME/.stowaway/models"
   cat > "$command_path.new" <<EOF
 #!/bin/sh
 $marker Run it again to update.
 # Starts the Stowaway server; every launcher flag passes through
 # (stowaway --help). \`stowaway add-model <hf-url>\` adds a model.
-export TINYTITAN_BIN_DIR="$bin"
-export TINYTITAN_MODELS_DIR="\${TINYTITAN_MODELS_DIR:-\$HOME/.tinytitan/models}"
-export TINYTITAN_PORT="\${TINYTITAN_PORT:-8081}"
+export STOWAWAY_BIN_DIR="$bin"
+export STOWAWAY_MODELS_DIR="\${STOWAWAY_MODELS_DIR:-\$HOME/.stowaway/models}"
+export STOWAWAY_PORT="\${STOWAWAY_PORT:-8081}"
 exec "$repo/tools/server_launcher.sh" "\$@"
 EOF
   chmod +x "$command_path.new"

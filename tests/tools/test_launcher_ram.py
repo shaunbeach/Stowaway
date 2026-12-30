@@ -6,7 +6,7 @@ about in red and passed on, because the machine is the operator's. These tests
 pin the arithmetic (five eighths, floored to a tenth of a GB, which is what
 `--ram` takes: 10 GB on a 16 GB Mac) and both sides of the boundary.
 
-`TINYTITAN_PHYSICAL_RAM_BYTES` is the launcher's seam for exactly this: the mapping
+`STOWAWAY_PHYSICAL_RAM_BYTES` is the launcher's seam for exactly this: the mapping
 has to be checkable on a machine of any size.
 
 Run from this directory, like the other benchmark tests:
@@ -34,7 +34,7 @@ MACHINES = {
 
 def dry_run(*args: str, physical_bytes: int) -> subprocess.CompletedProcess[str]:
     return run_launcher("--client", "server", *args,
-                        env={"TINYTITAN_PHYSICAL_RAM_BYTES": str(physical_bytes)})
+                        env={"STOWAWAY_PHYSICAL_RAM_BYTES": str(physical_bytes)})
 
 
 class RamRuleTests(unittest.TestCase):

@@ -13,7 +13,7 @@ every input column over calibration text; this script searches each group's
 The output is the *template* snapshot (e.g. Unsloth's UD-MLX-4bit) with only
 `switch_mlp.{gate,up,down}_proj.{weight,scales,biases}` replaced, in exactly
 MLX's 4-bit layout (groups of 64, bf16 scale and bias), so it imports with
-`TinyTitanRepack --input-snapshot` and runs on the unchanged engine.
+`StowawayRepack --input-snapshot` and runs on the unchanged engine.
 
     python3.13 tools/calibrated_expert_quant.py check  --source <bf16-dir>
     python3.13 tools/calibrated_expert_quant.py build  --source <bf16-or-8bit-dir> \\

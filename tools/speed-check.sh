@@ -10,23 +10,23 @@
 #       [--arm ...] [-- <server arguments for every arm>]
 #
 # Example: the current build against a saved one, Qwen4 as the launcher runs it
-# with --ram 11.2 --prompt-cache-ram 0 --hotrod-budget 0.05 (vision found, 80 slots).
-#   cp .build/release/TinyTitanServer /tmp/TinyTitanServer.base
+# with --ram 11.2 --prompt-cache-ram 0 --tempo-budget 0.05 (vision found, 80 slots).
+#   cp .build/release/StowawayServer /tmp/StowawayServer.base
 #   tools/speed-check.sh --model qwen4-35b-a3b-ud-q4_k_m_4-Bit \
-#     --arm base=/tmp/TinyTitanServer.base --arm new=.build/release/TinyTitanServer \
-#     -- --kv-bits 8 --ram-budget 11.2G --hotrod --hotrod-budget 0.05
-# A setting against itself: --arm on=BIN --arm off=BIN@TINYTITAN_RESIDENCY_SET=0
+#     --arm base=/tmp/StowawayServer.base --arm new=.build/release/StowawayServer \
+#     -- --kv-bits 8 --ram-budget 11.2G --tempo --tempo-budget 0.05
+# A setting against itself: --arm on=BIN --arm off=BIN@STOWAWAY_RESIDENCY_SET=0
 #
 # Requests per run, 256 greedy tokens each: a ~1.8k-token document with the
 # expert cache cold, the same document again (cache warm), then a short code
 # prompt (tools/testdata/speed-check/). The prompt cache is off so every
-# request prefills. Under HotRod the output depends on timing, so its hashes
-# may differ between runs; with HotRod off they must not.
+# request prefills. Under Tempo the output depends on timing, so its hashes
+# may differ between runs; with Tempo off they must not.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HELPER="$ROOT/tools/speed_check.py"
 DATA="$ROOT/tools/testdata/speed-check"
-model=""; models_dir="$HOME/.tinytitan/models"; rounds=2; cool=75; port=8099
+model=""; models_dir="$HOME/.stowaway/models"; rounds=2; cool=75; port=8099
 out="$ROOT/.build/speed-check/$(date +%Y%m%d-%H%M%S)"
 arms=(); server_args=()
 while [ $# -gt 0 ]; do
@@ -71,14 +71,14 @@ for ((round = 1; round <= rounds; round++)); do
   for a in ${list[@]+"${list[@]}"}; do
     label="${a%%=*}"; spec="${a#*=}"; bin="${spec%%@*}"; envs=()
     case "$spec" in *@*) IFS=, read -r -a envs <<< "${spec#*@}" ;; esac
-    if pgrep -fl 'TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' >/dev/null; then
+    if pgrep -fl 'StowawayServer|StowawayCLI|StowawayPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' >/dev/null; then
       echo "another model process is running; stopping" >&2; exit 3
     fi
     [ $run -gt 0 ] && sleep "$cool"
     run=$((run + 1))
     log="$out/$run-$label-r$round.log"
     echo "== run $run: $label round $round $(date +%H:%M:%S) $(pmset -g batt 2>/dev/null | head -1)"
-    env ${envs[@]+"${envs[@]}"} TINYTITAN_RUNNER_STATS=1 TINYTITAN_WARM_START=0 "$bin" \
+    env ${envs[@]+"${envs[@]}"} STOWAWAY_RUNNER_STATS=1 STOWAWAY_WARM_START=0 "$bin" \
       --models-dir "$models_dir" --model "$model" --port "$port" --reasoning off \
       --prompt-cache-mode off --prompt-cache-disk off --max-concurrent-sequences 1 \
       --idle-unload-seconds 3600 ${server_args[@]+"${server_args[@]}"} > "$log" 2>&1 &

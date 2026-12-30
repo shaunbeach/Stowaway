@@ -82,7 +82,7 @@ fan, on macOS 26.
 *Document* is after a 1,800-token document with a warm expert cache. *Code* is from
 a prompt of about 70 tokens. Each figure is the mean of two interleaved rounds of
 256 tokens at temperature 0, with 75-second cool-downs, in December 2026. Each
-model ran with its default `--hotrod` budget (0.02 for Qwen4, 0.04 for Gemma 4,
+model ran with its default `--tempo` budget (0.02 for Qwen4, 0.04 for Gemma 4,
 1.0 for Inkling under calibrated sigmoid-bias scoring). Inkling ran with an opt-in
 8-bit K/V cache (at `--ram 11` / 80 slots and budget 0.8 it reaches 17.6–18.1
 tok/s on code). All three ran with `--prompt-cache-ram 0`, and Qwen4 and Gemma with
@@ -166,7 +166,7 @@ The faster setups measured above use more memory, and the launcher warns about i
 stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj
 
 # Qwen4 with HotRod (default budget 0.02): 17.8 and 16.1 tok/s
-stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --hotrod
+stowaway --ram 11.2 --prompt-cache-ram 0 --no-mmproj --tempo
 ```
 
 [QUICKSTART.md](QUICKSTART.md) covers connecting a client and troubleshooting.

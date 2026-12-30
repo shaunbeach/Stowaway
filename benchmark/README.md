@@ -13,7 +13,7 @@ Three things people look for here are elsewhere:
 
 - **Speed** of a server setup: `tools/speed-check.sh`, with the protocol in
   [AGENTS.md](../AGENTS.md).
-- **KL divergence** against a llama.cpp reference: `TinyTitanCLI --kld-base`.
+- **KL divergence** against a llama.cpp reference: `StowawayCLI --kld-base`.
 - **Results**: [docs/studies/](../docs/README.md). Raw logs are not kept in the
   repository.
 

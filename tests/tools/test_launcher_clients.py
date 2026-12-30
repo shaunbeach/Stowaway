@@ -1,6 +1,6 @@
 """The launcher starts exactly the clients its catalogue names.
 
-The list lives once, in `tools/tinytitan_models.sh` (`TINYTITAN_CLIENTS`). These
+The list lives once, in `tools/stowaway_models.sh` (`STOWAWAY_CLIENTS`). These
 tests pin the launcher's help, its menu and its `--client` validation to it, so a
 client added to one and not the other fails here.
 
@@ -17,10 +17,10 @@ from launcher_stub import MOE, ROOT, run_launcher
 
 
 def catalogue() -> list[dict[str, str]]:
-    """TINYTITAN_CLIENTS, read by the shell that defines it."""
+    """STOWAWAY_CLIENTS, read by the shell that defines it."""
     listing = subprocess.run(
-        ["/bin/bash", "-c", 'source "$1"; printf "%s\\n" "${TINYTITAN_CLIENTS[@]}"',
-         "-", str(ROOT / "tools/tinytitan_models.sh")],
+        ["/bin/bash", "-c", 'source "$1"; printf "%s\\n" "${STOWAWAY_CLIENTS[@]}"',
+         "-", str(ROOT / "tools/stowaway_models.sh")],
         text=True, capture_output=True, check=True).stdout
     keys = ("id", "label", "kind", "binaries")
     return [dict(zip(keys, line.split("|"))) for line in listing.splitlines()]

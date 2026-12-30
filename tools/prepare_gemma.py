@@ -4,7 +4,7 @@ BF16 checkpoint) directly into Stowaway's 4-bit SSD streaming format.
 
 Pipeline:
 1. Downloads BF16 safetensors shards and tokenizer files to a staging directory
-   (default: staging/thinkingcap-gemma-4 beside $TINYTITAN_MODELS_DIR).
+   (default: staging/thinkingcap-gemma-4 beside $STOWAWAY_MODELS_DIR).
 2. Quantizes linear projections and routed experts to 4-bit affine (group 64)
    with BF16 scales and biases.
 3. Quantizes router projections to 8-bit affine (group 64).
@@ -12,7 +12,7 @@ Pipeline:
    at Gemma 4's fixed stride of 3,358,720 bytes, and writes layout.json.
 5. Writes resident parameters into model_weights.bin with ResidentIndex header.
 6. Emits manifest.json and copies tokenizer assets.
-7. Calls TinyTitanRepack --verify-install to validate checksums and generate
+7. Calls StowawayRepack --verify-install to validate checksums and generate
    verified-install.json.
 
 Usage:
@@ -45,7 +45,7 @@ except ImportError as exc:
              f"  install them for {sys.executable}: -m pip install torch safetensors huggingface_hub")
 
 REPO_ID = "bottlecapai/ThinkingCap-gemma-4-26B-A4B-it"
-_MODELS_DIR = Path(os.environ.get("TINYTITAN_MODELS_DIR", str(Path.home() / ".tinytitan" / "models")))
+_MODELS_DIR = Path(os.environ.get("STOWAWAY_MODELS_DIR", str(Path.home() / ".stowaway" / "models")))
 DEFAULT_STAGING = _MODELS_DIR.parent / "staging" / "thinkingcap-gemma-4"
 DEFAULT_OUTPUT = _MODELS_DIR / "thinkingcap-gemma-4_26B_A4B_4Bit"
 
@@ -564,7 +564,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help=f"Output path (default: {DEFAULT_OUTPUT})")
     parser.add_argument("--revision", default="", help="Hugging Face revision sha or branch")
     parser.add_argument("--model-id", default="", help="Identifier stored in manifest.json")
-    parser.add_argument("--repack", type=Path, default=None, help="Path to TinyTitanRepack binary")
+    parser.add_argument("--repack", type=Path, default=None, help="Path to StowawayRepack binary")
     parser.add_argument("--plan", action="store_true", help="Print plan and exit without downloading or converting")
     parser.add_argument("--skip-download", action="store_true", help="Skip download and convert directly from existing staging files")
     args = parser.parse_args()
@@ -588,12 +588,12 @@ def main() -> int:
     print(f"\n=== Step 2: Converting model to {args.output} ===")
     convert_model(args.staging, args.output, model_id=model_id)
 
-    print("\n=== Step 3: Verifying Install with TinyTitanRepack ===")
+    print("\n=== Step 3: Verifying Install with StowawayRepack ===")
     repack_bin = None
     if args.repack and args.repack.exists():
         repack_bin = args.repack
     else:
-        for cand in [Path.home() / ".tinytitan/bin/TinyTitanRepack", Path(__file__).resolve().parent.parent / ".build/release/TinyTitanRepack"]:
+        for cand in [Path.home() / ".stowaway/bin/StowawayRepack", Path(__file__).resolve().parent.parent / ".build/release/StowawayRepack"]:
             if cand.exists():
                 repack_bin = cand
                 break
@@ -606,7 +606,7 @@ def main() -> int:
             print(f"Verification error: {res.stderr}", file=sys.stderr)
             return res.returncode
     else:
-        print("  Warning: TinyTitanRepack binary not found for verification")
+        print("  Warning: StowawayRepack binary not found for verification")
 
     print("\n=== Conversion complete! ===")
     return 0

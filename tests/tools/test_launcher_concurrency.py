@@ -35,7 +35,7 @@ QUIET_ANSWERS = ("--answers", "default", "--thinking", "off", "--ram", "4",
 def run_launcher_pty(*args: str, env: dict | None = None) -> tuple[int, str]:
     """Run with stderr on a terminal, which is the only way warn_red colours."""
     environment = launcher_environment(TERM="xterm-256color",
-                                       TINYTITAN_LAUNCHER_ASSUME_TTY="1")
+                                       STOWAWAY_LAUNCHER_ASSUME_TTY="1")
     environment.pop("NO_COLOR", None)
     environment.update(env or {})
     master, slave = pty.openpty()
