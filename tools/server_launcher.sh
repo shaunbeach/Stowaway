@@ -59,7 +59,14 @@
 #              2.6 GB for Ornith without vision, 6.2 GB for the 125B install); over five
 #              eighths of this Mac's physical memory is warned about, not refused
 #   --context <n|native|max> native 262144, or 524288/1048576 with --yarn
-#   --kv <4|8|16>   KV-cache precision (default 8)
+#   --kv <4|8|16>   KV-cache precision for both K and V (default 8)
+#   --kv-k-bits <4|8|16>  Override K-cache precision (supported pairs:
+#              K16/V16, K8/V8, K4/V4, K8/V4)
+#   --kv-v-bits <4|8|16>  Override V-cache precision (e.g. --kv-k-bits 8
+#              --kv-v-bits 4)
+#   --gdn-snapshot-bits <32|8>  GDN recurrent-state precision inside
+#              prompt-cache snapshots only (default 32; 8 packs Q8_0 on
+#              snapshot and unpacks to FP32 on restore; live state stays FP32)
 #   --no-mmproj     text only: skip the vision projector a model would load from
 #              ~/.stowaway/mmproj. Under a --ram target its memory (0.84 GB for
 #              Qwen4) goes to the expert cache instead
@@ -219,7 +226,7 @@ if [[ "$DRY_RUN" == "1" || ! -t 0 ]]; then INTERACTIVE=0; fi
 if [[ "${STOWAWAY_LAUNCHER_ASSUME_TTY:-0}" == "1" ]]; then INTERACTIVE=1; fi
 
 CLIENT=""; MODE=""; MODEL_ARG=""; BITS=""; ANSWERS=""; THINKING_ARG=""
-RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
+RAM_ARG=""; CONTEXT_ARG=""; KV_ARG=""; KV_K_ARG=""; KV_V_ARG=""; GDN_SNAPSHOT_BITS_ARG=""; YARN=0; PORT_ARG=""; MEMORY=0; ENGINE_ARG=""
 CACHE_ARG=""; CACHE_RAM_ARG=""; MTP_MODEL_ARG=""; MTP_MEMORY_ARG=""; CONCURRENCY_ARG=""; IDLE_ARG=""
 TEMPO=0; TEMPO_MIN_RANK=""; TEMPO_BUDGET=""
 if [[ "${STOWAWAY_TEMPO:-}" == "1" || "${STOWAWAY_TEMPO:-}" == "true" ]]; then TEMPO=1; fi
@@ -281,6 +288,9 @@ while [[ $# -gt 0 ]]; do
     --ram)      RAM_ARG="${2:?--ram needs a GB size}"; shift 2 ;;
     --context)  CONTEXT_ARG="${2:?--context needs a value}"; shift 2 ;;
     --kv)       KV_ARG="${2:?--kv needs 4, 8 or 16}"; shift 2 ;;
+    --kv-k-bits) KV_K_ARG="${2:?--kv-k-bits needs 4, 8 or 16}"; shift 2 ;;
+    --kv-v-bits) KV_V_ARG="${2:?--kv-v-bits needs 4, 8 or 16}"; shift 2 ;;
+    --gdn-snapshot-bits) GDN_SNAPSHOT_BITS_ARG="${2:?--gdn-snapshot-bits needs 32 or 8}"; shift 2 ;;
     --yarn)     YARN=1; shift ;;
     # The benchmark harnesses measure the prompt cache as a variable, so the
     # launcher has to be able to turn it off; `multi-prefix` (the default) is
@@ -947,6 +957,21 @@ fi
 # detailed choices; the defaults are what almost everyone wants.
 kv_bits="${KV_ARG:-8}"
 case "$kv_bits" in 4|8|16) : ;; *) echo "unknown --kv: $kv_bits (4|8|16)" >&2; exit 2 ;; esac
+kv_k_bits="${KV_K_ARG:-$kv_bits}"
+kv_v_bits="${KV_V_ARG:-$kv_bits}"
+case "$kv_k_bits" in 4|8|16) : ;; *) echo "unknown --kv-k-bits: $kv_k_bits (4|8|16)" >&2; exit 2 ;; esac
+case "$kv_v_bits" in 4|8|16) : ;; *) echo "unknown --kv-v-bits: $kv_v_bits (4|8|16)" >&2; exit 2 ;; esac
+case "${kv_k_bits}:${kv_v_bits}" in
+  16:16|8:8|4:4|8:4) : ;;
+  *) echo "unsupported KV cache precision pair K=${kv_k_bits}-bit / V=${kv_v_bits}-bit (supported: K16/V16, K8/V8, K4/V4, K8/V4)" >&2; exit 2 ;;
+esac
+gdn_snapshot_bits="${GDN_SNAPSHOT_BITS_ARG:-}"
+if [[ -n "$gdn_snapshot_bits" ]]; then
+  case "$gdn_snapshot_bits" in
+    32|8) : ;;
+    *) echo "unknown --gdn-snapshot-bits: $gdn_snapshot_bits (32|8)" >&2; exit 2 ;;
+  esac
+fi
 
 max_context=""
 rope_scaling="none"
@@ -1105,6 +1130,9 @@ if (( PORT != STOWAWAY_DEFAULT_PORT )); then non_default_port=1; fi
 if [[ "$ENGINE" == "cpu" ]]; then
   inert_flags=()
   [[ -n "$KV_ARG" ]] && inert_flags+=(--kv)
+  [[ -n "$KV_K_ARG" ]] && inert_flags+=(--kv-k-bits)
+  [[ -n "$KV_V_ARG" ]] && inert_flags+=(--kv-v-bits)
+  [[ -n "$GDN_SNAPSHOT_BITS_ARG" ]] && inert_flags+=(--gdn-snapshot-bits)
   [[ -n "$CONTEXT_ARG" ]] && inert_flags+=(--context)
   [[ -n "$CONCURRENCY_ARG" ]] && inert_flags+=(--concurrency)
   (( YARN )) && inert_flags+=(--yarn)
@@ -1112,7 +1140,7 @@ if [[ "$ENGINE" == "cpu" ]]; then
     echo "NOTE: ${inert_flags[*]+"${inert_flags[*]}"} do not apply to the CPU engine; ignoring" >&2
     echo "      ${inert_flags[*]+"${inert_flags[*]}"} for $MODEL_NAME." >&2
   fi
-  kv_bits=""; max_context=""; rope_scaling="none"
+  kv_bits=""; kv_k_bits=""; kv_v_bits=""; gdn_snapshot_bits=""; max_context=""; rope_scaling="none"
 fi
 
 if [[ "$MEMORY" == "1" ]]; then
@@ -1144,6 +1172,15 @@ if [[ -n "$CACHE_RAM_ARG" ]]; then
   [[ "$prompt_cache_mode" == "off" ]] || prompt_cache_mib="$CACHE_RAM_ARG"
 fi
 gpu_runtime=(--prompt-cache-mode "$prompt_cache_mode" --kv-bits "$kv_bits")
+if [[ -n "$KV_K_ARG" ]]; then
+  gpu_runtime+=(--kv-k-bits "$kv_k_bits")
+fi
+if [[ -n "$KV_V_ARG" ]]; then
+  gpu_runtime+=(--kv-v-bits "$kv_v_bits")
+fi
+if [[ -n "$gdn_snapshot_bits" ]]; then
+  gpu_runtime+=(--gdn-snapshot-bits "$gdn_snapshot_bits")
+fi
 if [[ -n "$prompt_cache_mib" ]]; then
   gpu_runtime+=(--prompt-cache-memory-mib "$prompt_cache_mib")
 fi
@@ -1199,14 +1236,21 @@ else
   if [[ "$prompt_cache_mode" != "off" && -n "$CACHE_RAM_ARG" ]]; then
     cache_note="$cache_note, ${CACHE_RAM_ARG} MiB RAM"
   fi
+  if [[ "$prompt_cache_mode" != "off" && "$gdn_snapshot_bits" == "8" ]]; then
+    cache_note="$cache_note, GDN Q8_0"
+  fi
   if (( concurrency > 1 )); then cache_note="off (above 1 at once)"; fi
   # The precision the cache is stored at, not the one asked for: Inkling 2
   # keeps 16-bit unless STOWAWAY_INKLING_KV8=1 opts it in to 8-bit
   # (KVCachePrecision.effective), and a summary that said 8-bit over a 16-bit
   # cache sent a long agent run past its RAM target unexplained.
-  kv_note="${kv_bits}-bit"
+  if [[ "$kv_k_bits" == "$kv_v_bits" ]]; then
+    kv_note="${kv_k_bits}-bit"
+  else
+    kv_note="K${kv_k_bits}/V${kv_v_bits}"
+  fi
   if [[ "$engine_family" == inkling2* ]]; then
-    if [[ "${STOWAWAY_INKLING_KV8:-}" == 1 && "$kv_bits" != 16 ]]; then
+    if [[ "${STOWAWAY_INKLING_KV8:-}" == 1 && ( "$kv_k_bits" != 16 || "$kv_v_bits" != 16 ) ]]; then
       kv_note="8-bit (STOWAWAY_INKLING_KV8=1)"
     else
       kv_note="16-bit (8-bit needs STOWAWAY_INKLING_KV8=1)"
