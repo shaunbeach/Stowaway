@@ -98,16 +98,16 @@ private func makeSelection(device: MTLDevice, rows: Int, maskStride: Int,
         #expect(try RuntimePrefillANE.environmentValue([:]) == .off)
         #expect(!RuntimePrefillANE.wasRequestedExplicitly([:]))
         #expect(RuntimePrefillANE.wasRequestedExplicitly(
-            ["TINYTITAN_PREFILL_ANE": "off"]))
+            ["STOWAWAY_PREFILL_ANE": "off"]))
         #expect(try RuntimePrefillANE.environmentValue(
-            ["TINYTITAN_PREFILL_ANE": "off"]) == .off)
+            ["STOWAWAY_PREFILL_ANE": "off"]) == .off)
         #expect(try RuntimePrefillANE.environmentValue(
-            ["TINYTITAN_PREFILL_ANE": "on"]) == .on)
+            ["STOWAWAY_PREFILL_ANE": "on"]) == .on)
         #expect(throws: PrefillError.self) {
-            try RuntimePrefillANE.environmentValue(["TINYTITAN_PREFILL_ANE": "1"])
+            try RuntimePrefillANE.environmentValue(["STOWAWAY_PREFILL_ANE": "1"])
         }
         #expect(throws: PrefillError.self) {
-            try RuntimePrefillANE.environmentValue(["TINYTITAN_PREFILL_ANE": ""])
+            try RuntimePrefillANE.environmentValue(["STOWAWAY_PREFILL_ANE": ""])
         }
     }
 
@@ -118,12 +118,12 @@ private func makeSelection(device: MTLDevice, rows: Int, maskStride: Int,
     @Test func theMaskModeControlDefaultsToFoldedAndRejectsNonsense() throws {
         #expect(try ANEPrefillAttention.MaskMode.environmentValue([:]) == .folded)
         #expect(try ANEPrefillAttention.MaskMode.environmentValue(
-            ["TINYTITAN_ANE_MASK": "folded"]) == .folded)
+            ["STOWAWAY_ANE_MASK": "folded"]) == .folded)
         #expect(try ANEPrefillAttention.MaskMode.environmentValue(
-            ["TINYTITAN_ANE_MASK": "causal"]) == .causal)
+            ["STOWAWAY_ANE_MASK": "causal"]) == .causal)
         #expect(throws: PrefillError.self) {
             try ANEPrefillAttention.MaskMode.environmentValue(
-                ["TINYTITAN_ANE_MASK": "causal-only"])
+                ["STOWAWAY_ANE_MASK": "causal-only"])
         }
     }
 

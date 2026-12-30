@@ -8,7 +8,7 @@ import Foundation
 public struct ContinuityStorageConfiguration: Sendable, Equatable {
     /// Directory holding the journals. Created with owner-only permissions.
     /// The start scripts pass `<TinyTitan>/memory`, beside `models/`; the binary
-    /// alone falls back to `~/.tinytitan/memory`.
+    /// alone falls back to `~/.stowaway/memory`.
     public var directory: URL
     /// A project file untouched for this many days has its session log
     /// expired -- the transcript, which is the bulk of it -- and keeps its
@@ -37,7 +37,7 @@ public struct ContinuityStorageConfiguration: Sendable, Equatable {
     /// hygiene bounds that are not budgets stay: a fact is at most 64 KiB, an
     /// address keeps 32 versions, the journal keeps 200 turns a session.
     ///
-    /// `TINYTITAN_MEMORY_CACHE_MIB` sets one for anyone who wants it; at the cap
+    /// `STOWAWAY_MEMORY_CACHE_MIB` sets one for anyone who wants it; at the cap
     /// facts refuse and the journal evicts, as before.
     public var maximumMemoryBytes: Int?
 
@@ -55,7 +55,7 @@ public struct ContinuityStorageConfiguration: Sendable, Equatable {
 
     public static var defaultDirectory: URL {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return home.appendingPathComponent(".tinytitan", isDirectory: true)
+        return home.appendingPathComponent(".stowaway", isDirectory: true)
             .appendingPathComponent("memory", isDirectory: true)
     }
 
@@ -165,7 +165,7 @@ public struct MemoryConfiguration: Sendable, Equatable {
     /// noise. It fired exactly once in that run, holding the bible's rule
     /// about what Marcus may not learn before chapter 60.
     ///
-    /// `TINYTITAN_MEMORY_GUARD=0` turns it off. It only applies where memory is
+    /// `STOWAWAY_MEMORY_GUARD=0` turns it off. It only applies where memory is
     /// already on, which is itself opt-in.
     public var guardsUserFacts: Bool
 
@@ -176,7 +176,7 @@ public struct MemoryConfiguration: Sendable, Equatable {
 
     public init(isEnabled: Bool = false,
                 storage: ContinuityStorageConfiguration = .init(),
-                namespace: String = "tinytitan",
+                namespace: String = "stowaway",
                 user: String = MemoryConfiguration.defaultUser,
                 workspace: String = "default",
                 allowsPerRequestWorkspace: Bool = true,
@@ -222,38 +222,38 @@ public struct MemoryConfiguration: Sendable, Equatable {
     /// scripts and the launchers pass it.
     ///
     /// Every value has a default that works on a developer machine with a
-    /// machine, and the subsystem stays off unless TINYTITAN_MEMORY is set,
+    /// machine, and the subsystem stays off unless STOWAWAY_MEMORY is set,
     /// so nothing about serving changes for someone who has not asked for it.
     public static func fromEnvironment(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> MemoryConfiguration {
         var configuration = MemoryConfiguration()
-        let flag = environment["TINYTITAN_MEMORY"]?.lowercased()
+        let flag = environment["STOWAWAY_MEMORY"]?.lowercased()
         configuration.isEnabled = flag == "1" || flag == "on" || flag == "true"
 
-        if let directory = environment["TINYTITAN_MEMORY_DIR"], !directory.isEmpty {
+        if let directory = environment["STOWAWAY_MEMORY_DIR"], !directory.isEmpty {
             configuration.storage.directory = URL(fileURLWithPath: directory)
         }
-        if let value = environment["TINYTITAN_MEMORY_FSYNC"] {
+        if let value = environment["STOWAWAY_MEMORY_FSYNC"] {
             configuration.storage.synchronizesEveryWrite = value == "1"
         }
-        if let value = environment["TINYTITAN_MEMORY_RETENTION_DAYS"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_RETENTION_DAYS"].flatMap(Int.init) {
             configuration.storage.retentionDays = max(0, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_MAX_WORKSPACES"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_MAX_WORKSPACES"].flatMap(Int.init) {
             configuration.storage.maximumWorkspaces = max(0, value)
         }
-        if let cacheMiB = environment["TINYTITAN_MEMORY_CACHE_MIB"].flatMap(Int.init), cacheMiB > 0 {
+        if let cacheMiB = environment["STOWAWAY_MEMORY_CACHE_MIB"].flatMap(Int.init), cacheMiB > 0 {
             configuration.storage.maximumMemoryBytes = cacheMiB << 20
         }
 
-        if let namespace = environment["TINYTITAN_MEMORY_NAMESPACE"] { configuration.namespace = namespace }
-        if let user = environment["TINYTITAN_MEMORY_USER"] { configuration.user = user }
-        if let workspace = environment["TINYTITAN_MEMORY_WORKSPACE"] {
+        if let namespace = environment["STOWAWAY_MEMORY_NAMESPACE"] { configuration.namespace = namespace }
+        if let user = environment["STOWAWAY_MEMORY_USER"] { configuration.user = user }
+        if let workspace = environment["STOWAWAY_MEMORY_WORKSPACE"] {
             configuration.workspace = workspace
-        } else if let directory = environment["TINYTITAN_WORKSPACE_DIR"] {
+        } else if let directory = environment["STOWAWAY_WORKSPACE_DIR"] {
             // Only a refusal when memory was actually asked for. Off is off,
-            // and a reason that begins "TINYTITAN_MEMORY=1 but" must never be
+            // and a reason that begins "STOWAWAY_MEMORY=1 but" must never be
             // logged for someone who never set it.
             if configuration.isEnabled,
                let reason = junkDrawerReason(forPath: directory, environment: environment) {
@@ -266,19 +266,19 @@ public struct MemoryConfiguration: Sendable, Equatable {
                 configuration.workspace = workspaceIdentifier(forPath: directory)
             }
         }
-        if let value = environment["TINYTITAN_MEMORY_MAX_VALUE_BYTES"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_MAX_VALUE_BYTES"].flatMap(Int.init) {
             configuration.limits.maximumValueBytes = max(256, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_BOOTSTRAP_LIMIT"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_BOOTSTRAP_LIMIT"].flatMap(Int.init) {
             configuration.limits.bootstrapRecords = max(0, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_BOOTSTRAP_BYTES"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_BOOTSTRAP_BYTES"].flatMap(Int.init) {
             configuration.limits.bootstrapBytes = max(0, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_TOOL_ROUNDS"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_TOOL_ROUNDS"].flatMap(Int.init) {
             configuration.maximumToolRounds = max(0, min(value, 16))
         }
-        if let value = environment["TINYTITAN_MEMORY_TOOLS"] {
+        if let value = environment["STOWAWAY_MEMORY_TOOLS"] {
             // "1" and "0" kept working: they predate the surface.
             switch value.lowercased() {
             case "1", "full", "on": configuration.toolSurface = .full
@@ -287,28 +287,28 @@ public struct MemoryConfiguration: Sendable, Equatable {
                 ?? configuration.toolSurface
             }
         }
-        if let value = environment["TINYTITAN_MEMORY_JOURNAL"] {
+        if let value = environment["STOWAWAY_MEMORY_JOURNAL"] {
             configuration.journalEnabled = value != "0"
         }
-        if let value = environment["TINYTITAN_MEMORY_JOURNAL_TURNS"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_JOURNAL_TURNS"].flatMap(Int.init) {
             configuration.journalLimits.turnsPerSession = max(1, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_JOURNAL_SESSIONS"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_MEMORY_JOURNAL_SESSIONS"].flatMap(Int.init) {
             configuration.journalLimits.sessionsPerWorkspace = max(1, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_CONSOLIDATION"] {
+        if let value = environment["STOWAWAY_MEMORY_CONSOLIDATION"] {
             configuration.sessionConsolidation = value != "0"
         }
-        if let value = environment["TINYTITAN_MEMORY_CONSOLIDATION_IDLE_SECONDS"].flatMap(Double.init) {
+        if let value = environment["STOWAWAY_MEMORY_CONSOLIDATION_IDLE_SECONDS"].flatMap(Double.init) {
             configuration.consolidationIdleSeconds = max(0, value)
         }
-        if let value = environment["TINYTITAN_MEMORY_GUARD"]?.lowercased() {
+        if let value = environment["STOWAWAY_MEMORY_GUARD"]?.lowercased() {
             // Explicitly, not `!= "0"`. A feature whose own documentation
             // says it must stay off until its labelling is measured must not
             // be switched *on* by an operator writing `off`.
             configuration.guardsUserFacts = value == "1" || value == "on" || value == "true"
         }
-        if let value = environment["TINYTITAN_MEMORY_LOCAL_FALLBACK"] {
+        if let value = environment["STOWAWAY_MEMORY_LOCAL_FALLBACK"] {
             configuration.degradesToLocalStore = value != "0"
         }
         return configuration
@@ -333,9 +333,9 @@ public struct MemoryConfiguration: Sendable, Equatable {
             ("/", "the filesystem root"),
         ]
         for (refusedPath, label) in refused where candidate == refusedPath {
-            return "TINYTITAN_MEMORY=1 but the launch directory is \(label) (\(candidate)), "
+            return "STOWAWAY_MEMORY=1 but the launch directory is \(label) (\(candidate)), "
                 + "which is not a project; memory stays off. Launch from the project "
-                + "directory, or set TINYTITAN_MEMORY_WORKSPACE=<name>."
+                + "directory, or set STOWAWAY_MEMORY_WORKSPACE=<name>."
         }
         return nil
     }

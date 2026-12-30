@@ -26,22 +26,22 @@ import Foundation
 /// (`coda_lora_layers` 0); LoopCD (`loop_cd_omega`) is off. Anything else is
 /// refused rather than run approximately.
 struct CoreLoopSettings: Equatable {
-    /// `TINYTITAN_LOOP_ADAPTER`: the sidecar's `.safetensors` (its `.json`
+    /// `STOWAWAY_LOOP_ADAPTER`: the sidecar's `.safetensors` (its `.json`
     /// beside it), or `identity` for gates that leave every pass equal to
     /// pass 0 (a parity test: output must match the plain model's).
     var adapter: String?
-    /// `TINYTITAN_LOOP_PASSES`: 1 turns the loop off; otherwise it must be
+    /// `STOWAWAY_LOOP_PASSES`: 1 turns the loop off; otherwise it must be
     /// the adapter's own pass count (the default when an adapter is set).
     var passes: Int?
 
     static func fromEnvironment(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> CoreLoopSettings {
-        let adapter = environment["TINYTITAN_LOOP_ADAPTER"].flatMap { $0.isEmpty ? nil : $0 }
+        let adapter = environment["STOWAWAY_LOOP_ADAPTER"].flatMap { $0.isEmpty ? nil : $0 }
         var passes: Int?
-        if let raw = environment["TINYTITAN_LOOP_PASSES"], !raw.isEmpty {
+        if let raw = environment["STOWAWAY_LOOP_PASSES"], !raw.isEmpty {
             guard let value = Int(raw), value >= 1, value <= 8 else {
-                throw CoreLoopError.invalid("TINYTITAN_LOOP_PASSES=\(raw) is not a pass count from 1 to 8")
+                throw CoreLoopError.invalid("STOWAWAY_LOOP_PASSES=\(raw) is not a pass count from 1 to 8")
             }
             passes = value
         }
@@ -52,7 +52,7 @@ struct CoreLoopSettings: Equatable {
     func loadAdapter(config: ArchConfig) throws -> CoreLoopAdapter? {
         guard let adapter else {
             if let passes, passes > 1 {
-                throw CoreLoopError.invalid("TINYTITAN_LOOP_PASSES=\(passes) needs TINYTITAN_LOOP_ADAPTER")
+                throw CoreLoopError.invalid("STOWAWAY_LOOP_PASSES=\(passes) needs STOWAWAY_LOOP_ADAPTER")
             }
             return nil
         }

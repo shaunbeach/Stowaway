@@ -216,7 +216,7 @@ public final class ServerMetrics: Sendable {
                 "hit_rate": lookups == 0 ? 0
                     : (Double(t.expertHits) / Double(lookups) * 10000).rounded() / 10000,
                 "exact_hits": t.expertHits - t.expertStandIns,
-                // HotRod stand-ins are resident, so `hits` and `hit_rate` include them.
+                // Tempo stand-ins are resident, so `hits` and `hit_rate` include them.
                 "stand_ins": t.expertStandIns,
                 "exact_hit_rate": lookups == 0 ? 0
                     : (Double(t.expertHits - t.expertStandIns) / Double(lookups) * 10000).rounded() / 10000,

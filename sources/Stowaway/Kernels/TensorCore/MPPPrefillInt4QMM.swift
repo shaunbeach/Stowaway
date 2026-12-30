@@ -38,12 +38,12 @@ final class MPPPrefillInt4QMM {
         case rows = "mpp_prefill_affine_threadgroup_f16_rows"
 
         /// The production loader: `rows` (1.3x faster on the M4 Air, same
-        /// output), unless `TINYTITAN_MPP_LOADER=reference` asks for the
+        /// output), unless `STOWAWAY_MPP_LOADER=reference` asks for the
         /// original, which stays as the kill switch and the test oracle.
         static func resolved(
             environment: [String: String] = ProcessInfo.processInfo.environment
         ) -> Loader {
-            environment["TINYTITAN_MPP_LOADER"] == "reference" ? .reference : .rows
+            environment["STOWAWAY_MPP_LOADER"] == "reference" ? .reference : .rows
         }
     }
 

@@ -26,7 +26,7 @@ import Foundation
         // the default in force, which is the property callers depend on.
         #expect(StreamingMTPMemoryPlan.expertSlots
             == StreamingMTPMemoryPlan.defaultExpertSlots
-            || ProcessInfo.processInfo.environment["TINYTITAN_MTP_EXPERT_SLOTS"] != nil)
+            || ProcessInfo.processInfo.environment["STOWAWAY_MTP_EXPERT_SLOTS"] != nil)
     }
 
     @Test func draftKVAccountingUsesSelectedPrecision() throws {
@@ -124,16 +124,16 @@ import Foundation
     @Test func verifyScheduleControlDefaultsToPairAndFailsClosed() throws {
         #expect(try RuntimeMTPVerifySchedule.environmentValue([:]) == .pair)
         #expect(try RuntimeMTPVerifySchedule.environmentValue(
-            ["TINYTITAN_MTP_VERIFY": "pair"]) == .pair)
+            ["STOWAWAY_MTP_VERIFY": "pair"]) == .pair)
         #expect(try RuntimeMTPVerifySchedule.environmentValue(
-            ["TINYTITAN_MTP_VERIFY": "tile"]) == .tile)
+            ["STOWAWAY_MTP_VERIFY": "tile"]) == .tile)
         #expect(throws: StreamingMTPError.self) {
             try RuntimeMTPVerifySchedule.environmentValue(
-                ["TINYTITAN_MTP_VERIFY": "fast"])
+                ["STOWAWAY_MTP_VERIFY": "fast"])
         }
         #expect(throws: StreamingMTPError.self) {
             try RuntimeMTPVerifySchedule.environmentValue(
-                ["TINYTITAN_MTP_VERIFY": ""])
+                ["STOWAWAY_MTP_VERIFY": ""])
         }
     }
 

@@ -149,7 +149,7 @@ import Testing
 
     private func temporaryRoot(_ tag: String) -> String {
         let path = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("tinytitan-lock-\(tag)-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-lock-\(tag)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(
             atPath: path,
             withIntermediateDirectories: true)

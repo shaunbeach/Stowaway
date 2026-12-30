@@ -46,7 +46,7 @@ import QuartzCore
             #expect(cb.status == .completed)
         }
     }
-    /// TINYTITAN_DECODE_AWAKE: the awake buffer waits on the GPU for the armed
+    /// STOWAWAY_DECODE_AWAKE: the awake buffer waits on the GPU for the armed
     /// buffer's signal (even from another queue, before that buffer is
     /// committed), then completes; without the switch's pipeline it is not made.
     @Test func awakeBufferWaitsForTheArmedSignal() throws {

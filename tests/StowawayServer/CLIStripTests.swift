@@ -132,26 +132,26 @@ struct CLIStripTests {
     // MARK: - env configuration
 
     @Test func defaultTagIsSystemReminder() {
-        setenv("TINYTITAN_STRIP_TAGS", "", 1)
-        defer { unsetenv("TINYTITAN_STRIP_TAGS") }
+        setenv("STOWAWAY_STRIP_TAGS", "", 1)
+        defer { unsetenv("STOWAWAY_STRIP_TAGS") }
         #expect(CLIStrip.tags() == ["system-reminder"])
     }
 
     @Test func envTagListParsesCommaSeparated() {
-        setenv("TINYTITAN_STRIP_TAGS", "system-reminder, system-note ,foo", 1)
-        defer { unsetenv("TINYTITAN_STRIP_TAGS") }
+        setenv("STOWAWAY_STRIP_TAGS", "system-reminder, system-note ,foo", 1)
+        defer { unsetenv("STOWAWAY_STRIP_TAGS") }
         #expect(CLIStrip.tags() == ["system-reminder", "system-note", "foo"])
     }
 
     @Test func stripDisabledByDefault() {
-        unsetenv("TINYTITAN_STRIP_CLI_PROMPT")
+        unsetenv("STOWAWAY_STRIP_CLI_PROMPT")
         #expect(CLIStrip.isEnabled() == false)
-        setenv("TINYTITAN_STRIP_CLI_PROMPT", "1", 1)
+        setenv("STOWAWAY_STRIP_CLI_PROMPT", "1", 1)
         #expect(CLIStrip.isEnabled() == true)
-        setenv("TINYTITAN_STRIP_CLI_PROMPT", "on", 1)
+        setenv("STOWAWAY_STRIP_CLI_PROMPT", "on", 1)
         #expect(CLIStrip.isEnabled() == true)
-        setenv("TINYTITAN_STRIP_CLI_PROMPT", "0", 1)
+        setenv("STOWAWAY_STRIP_CLI_PROMPT", "0", 1)
         #expect(CLIStrip.isEnabled() == false)
-        unsetenv("TINYTITAN_STRIP_CLI_PROMPT")
+        unsetenv("STOWAWAY_STRIP_CLI_PROMPT")
     }
 }

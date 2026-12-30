@@ -17,7 +17,7 @@ import Foundation
 /// capacity ladder (`allocatedBytes(holding:)`), not from the planner's
 /// estimate, so the slots given back match what the stores actually added.
 /// Retiring evicts the least valuable experts and changes no arithmetic:
-/// with HotRod off output is the same at any slot count; under HotRod fewer
+/// with Tempo off output is the same at any slot count; under Tempo fewer
 /// slots means more stand-ins, as a smaller cache always does.
 struct ElasticExpertSlots {
     /// The context the plan covered with K/V.
@@ -102,7 +102,7 @@ struct ElasticExpertSlots {
 
 extension RealForwardRunner {
     /// Turns elastic expert slots on for this runner (the server does, under
-    /// `TINYTITAN_ELASTIC_SLOTS=1` with a `--ram` target). Without elastic
+    /// `STOWAWAY_ELASTIC_SLOTS=1` with a `--ram` target). Without elastic
     /// slot memory (the switch off) this does nothing.
     public func enableElasticExpertSlots(coveredTokens: Int, minimumSlots: Int) {
         guard PreadExpertStreamer.elasticSlotsEnabled else { return }

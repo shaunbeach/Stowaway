@@ -85,7 +85,7 @@ struct DFlashRollbackTests {
     /// row's logits and the 12 following steps', bit for bit, for each kept
     /// count. With the test above, the pass equals plain decode. At 8-bit
     /// residents (the UD installs' layout) the linear layers run staged, with
-    /// N-row projections; at 4 bits row by row. Under HotRod (a budget large
+    /// N-row projections; at 4 bits row by row. Under Tempo (a budget large
     /// enough that stand-ins happen) each row of the pass must pick the same
     /// stand-ins row-by-row decode picks: resident experts plus those the
     /// earlier rows read. That holds when the rows' reads fit the cache
@@ -100,7 +100,7 @@ struct DFlashRollbackTests {
         defer { try? FileManager.default.removeItem(atPath: dir.deletingLastPathComponent().path) }
         let arch = try ArchConfig.resolved(forFamily: .qwen38flash, directoryURL: dir)
         let ctx = try MetalContext()
-        // Under HotRod the stand-ins depend on what is resident, so each arm
+        // Under Tempo the stand-ins depend on what is resident, so each arm
         // starts from a fresh model (a cold cache) rather than the one the
         // other arm warmed. Under unpoisoned Ghost-LFU, row-by-row decode does
         // not bump a stand-in's use count or recency and may evict row r's
@@ -139,7 +139,7 @@ struct DFlashRollbackTests {
             let seqAfter = try await Self.follow(runner, from: start + n + 1, logits: logits, vocab: vocab)
 
             if tempo {
-                #expect(runner.totalTempoSubstitutions > 0, "HotRod made no stand-ins")
+                #expect(runner.totalTempoSubstitutions > 0, "Tempo made no stand-ins")
                 runner = try makeRunner()
             }
             try await Self.prefill(runner, logits: logits)
@@ -151,7 +151,7 @@ struct DFlashRollbackTests {
 
             #expect(pass.kept == seq.kept && pass.kept == n)
             if tempo {
-                #expect(runner.totalTempoSubstitutions > 0, "HotRod made no stand-ins")
+                #expect(runner.totalTempoSubstitutions > 0, "Tempo made no stand-ins")
             }
             for (r, (a, b)) in zip(passRows, seqRows).enumerated() {
                 let differing = zip(a, b).filter { $0 != $1 }.count

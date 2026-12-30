@@ -50,7 +50,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public static let scratchAlignment = 2 * 1024 * 1024
     public static var cachePolicyDefault: ExpertCachePolicy { .lfu }
 
-    /// Elastic expert slots (`TINYTITAN_ELASTIC_SLOTS=1`, off by default):
+    /// Elastic expert slots (`STOWAWAY_ELASTIC_SLOTS=1`, off by default):
     /// the cache can give slots back while the conversation's K/V grows past
     /// what the `--ram` plan covered, and take them again when it shrinks
     /// (`setRetiredSlots`). Each slot is then its own anonymous mapping,
@@ -68,7 +68,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// has that reuse problem, and the second left both the footprint and
     /// the contents as they were.
     public static let elasticSlotsEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_ELASTIC_SLOTS"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_ELASTIC_SLOTS"] == "1"
 
     private var slotsPinned = false
     /// Whether this streamer's slots are elastic: mapped one by one, and
@@ -90,13 +90,13 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     ///
     /// Best-effort in both directions: a refused `mlock` (the wire limit is
     /// finite) must degrade to unpinned behaviour, never fail a request.
-    /// `TINYTITAN_NO_PIN=1` disables wiring entirely (measured: decode falls
+    /// `STOWAWAY_NO_PIN=1` disables wiring entirely (measured: decode falls
     /// to 1.8 tok/s on Qwen3.8 4-bit as the budget is reclaimed). Read once:
     /// this is called once per layer per token, and a per-call
     /// `ProcessInfo.environment` rebuild is the same regression the decode
     /// flags had ([[env-reads]]).
     static let pinningDisabled = pinningDisabled(
-        by: ProcessInfo.processInfo.environment["TINYTITAN_NO_PIN"])
+        by: ProcessInfo.processInfo.environment["STOWAWAY_NO_PIN"])
 
     /// `0` and an empty value leave pinning on, like the other switches.
     static func pinningDisabled(by value: String?) -> Bool {
@@ -156,7 +156,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         }
     }
 
-    /// Times the wire/unwire calls (`TINYTITAN_WIRE_TRACE=1`).
+    /// Times the wire/unwire calls (`STOWAWAY_WIRE_TRACE=1`).
     ///
     /// `mlock` on a cache whose pages the OS reclaimed during prefill has to
     /// fault them back before it returns, and the call sits on the critical
@@ -164,7 +164,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// decode cost actually lives is the question this answers; fixing it
     /// without measuring it first would be guessing.
     static let wireTraceEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_WIRE_TRACE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_WIRE_TRACE"] == "1"
 
     public let layout: StreamLayout
     public let slotCount: Int
@@ -177,7 +177,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
 
     private let fd: Int32
 
-    /// Bounded-footprint reader. On by default; `TINYTITAN_BOUNDED_IO=0` opts out.
+    /// Bounded-footprint reader. On by default; `STOWAWAY_BOUNDED_IO=0` opts out.
     ///
     /// Opens its own F_NOCACHE descriptors so expert reads never enter the unified
     /// buffer cache. That makes the slot budget the machine's true footprint,
@@ -388,7 +388,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 throw error
             }
             self.boundedReader = nil
-        } else if ProcessInfo.processInfo.environment["TINYTITAN_BOUNDED_IO"] != "0" {
+        } else if ProcessInfo.processInfo.environment["STOWAWAY_BOUNDED_IO"] != "0" {
             self.metalReader = nil
             do {
                 self.boundedReader = try ParallelExpertReader(
@@ -1024,7 +1024,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 try executeBoundedReads(plan, reader: boundedReader)
             } else {
                 // Always parallel when there is more than one miss: the
-                // serial alternative (TINYTITAN_PARALLEL_IO=0) measured a wash
+                // serial alternative (STOWAWAY_PARALLEL_IO=0) measured a wash
                 // (+0.4%, 2/3) and is gone.
                 try executeCachedPreads(plan, parallel: plan.misses.count > 1)
             }

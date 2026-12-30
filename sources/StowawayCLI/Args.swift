@@ -44,7 +44,7 @@ public struct Args: Equatable, Sendable {
     public var tempoMinRank: Int?
     public var tempoBudget: Float?
     /// `--slot-layout`: built-in layout name, saved layout under
-    /// `~/.tinytitan/slot-layouts/<name>.json`, or explicit `.json` file path.
+    /// `~/.stowaway/slot-layouts/<name>.json`, or explicit `.json` file path.
     public var slotLayout: String?
     /// `--kld-base`: score against this llama.cpp logits file instead of
     /// generating; `--kld-chunks` caps how many of its chunks are scored.
@@ -262,17 +262,17 @@ extension Args {
             case "--quiet":
                 quiet = true
                 index += 1
-            case "--hotrod":
+            case "--tempo":
                 tempo = true
                 index += 1
-            case "--hotrod-min-rank":
+            case "--tempo-min-rank":
                 let value = try takeValue(argv, &index, flag: flag)
                 guard let parsed = Int(value), parsed >= 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
                 tempo = true
                 tempoMinRank = parsed
-            case "--hotrod-budget":
+            case "--tempo-budget":
                 let value = try takeValue(argv, &index, flag: flag)
                 guard let parsed = Float(value), parsed.isFinite, parsed >= 0 else {
                     throw ArgsError.invalidValue(flag: flag, value: value)

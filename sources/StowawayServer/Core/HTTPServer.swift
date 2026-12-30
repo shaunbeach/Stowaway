@@ -233,7 +233,7 @@ public actor StowawayHTTPServer {
     }
 }
 
-/// The workspace a request names, from `X-TinyTitan-Workspace`.
+/// The workspace a request names, from `X-Stowaway-Workspace`.
 ///
 /// This is how one server serves several checkouts, and it was documented in
 /// three places and read in none: `ValidatedChatRequest.workspace` had no
@@ -247,7 +247,7 @@ public actor StowawayHTTPServer {
 /// request rather than failing it. A bad workspace must never cost someone
 /// their answer.
 enum WorkspaceHeader {
-    static let name = "x-tinytitan-workspace"
+    static let name = "x-stowaway-workspace"
 
     static func value(in head: HTTPRequestHead?) -> String? {
         guard let raw = head?.headers.first(name: name) else { return nil }
@@ -258,11 +258,11 @@ enum WorkspaceHeader {
     }
 }
 
-/// The client product tag for telemetry records, from `X-TinyTitan-Client` or
+/// The client product tag for telemetry records, from `X-Stowaway-Client` or
 /// the leading product name of `User-Agent` (sanitized to a short identifier
 /// without free-form text or version details).
 enum ClientHeader {
-    static let explicitName = "x-tinytitan-client"
+    static let explicitName = "x-stowaway-client"
     static let maximumCharacters = 64
 
     static func value(in head: HTTPRequestHead?) -> String? {

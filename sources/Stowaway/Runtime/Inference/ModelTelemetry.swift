@@ -8,13 +8,13 @@ import Synchronization
 /// it last saw and takes the difference, so it never writes to a counter the
 /// decode thread is adding to.
 public final class LayerTelemetry: Sendable {
-    /// Expert lookups the cache answered. A HotRod stand-in is one of them
+    /// Expert lookups the cache answered. A Tempo stand-in is one of them
     /// (the stand-in is resident), as in `/metrics`.
     private let hits = Atomic<UInt64>(0)
     /// Expert lookups that needed an SSD read: cache misses, and the experts a
     /// long prefill chunk reads into staging buffers beside the cache.
     private let misses = Atomic<UInt64>(0)
-    /// Lookups HotRod served with a resident stand-in.
+    /// Lookups Tempo served with a resident stand-in.
     private let standIns = Atomic<UInt64>(0)
     /// Expert bytes read from the SSD because a step asked for them: cache
     /// misses, and what a long prefill chunk stages.
@@ -182,7 +182,7 @@ extension RealForwardRunner {
     /// The loaded model's per-layer counters.
     public var telemetry: ModelTelemetry { model.telemetry }
 
-    /// HotRod's stand-in budget in force; nil when HotRod is off.
+    /// Tempo's stand-in budget in force; nil when Tempo is off.
     public var activeTempoBudget: Float? { tempoMode ? tempoBudget : nil }
     /// Whether the expert cache gives slots back as the K/V grows.
     public var elasticExpertSlotsEnabled: Bool { elasticSlots != nil }

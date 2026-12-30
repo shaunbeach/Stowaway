@@ -36,10 +36,10 @@ extension StowawayBench {
                                iterations: Int,
                                context: MetalContext) throws {
         let device = context.device
-        // Default shape is Qwen 3.6 35B-A3B. TINYTITAN_BENCH_MOE_SHAPE=qwen38
+        // Default shape is Qwen 3.6 35B-A3B. STOWAWAY_BENCH_MOE_SHAPE=qwen38
         // selects Qwen3.8-Flash-Next's routed expert (D 2560, F 640, top-10),
         // the shape the decode profile's moe_* numbers come from.
-        let shape = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_MOE_SHAPE"]
+        let shape = ProcessInfo.processInfo.environment["STOWAWAY_BENCH_MOE_SHAPE"]
         let qwen38 = shape == "qwen38"
         // `lfm2`: LFM2.5-24B-A2B's routed expert (D 2048, F 1536, top-4).
         let lfm2 = shape == "lfm2"
@@ -138,11 +138,11 @@ extension StowawayBench {
         let phase1Threads = kernelName == "moe_phase1_v2" ? 512 : phase1RowsPerTG * 32
         let phase1Kernel = phase1Variant ?? "moe_phase1_gate_up_act_u16load"
 
-        // TINYTITAN_BENCH_MOE_SPECIALIZE=1 builds the phase-1 pipeline with the
+        // STOWAWAY_BENCH_MOE_SPECIALIZE=1 builds the phase-1 pipeline with the
         // runtime's function constants (D, F, top-k, silu, host-gated I/O);
         // the unspecialized kernel reads its shape from buffers and measures
         // ~35 GB/s where the specialized one moves the same blobs at ~60.
-        let specialize = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_MOE_SPECIALIZE"] == "1"
+        let specialize = ProcessInfo.processInfo.environment["STOWAWAY_BENCH_MOE_SPECIALIZE"] == "1"
         let phase1Constants: [MetalFunctionConstant] = specialize ? [
             MetalFunctionConstant(index: 0, value: .uint32(D)),
             MetalFunctionConstant(index: 1, value: .uint32(F)),
@@ -289,11 +289,11 @@ extension StowawayBench {
                                iterations: Int,
                                context: MetalContext) throws {
         let device = context.device
-        // Default shape is the Qwen 3.6 GDN layer. TINYTITAN_BENCH_GDN_SHAPE=qwen38
+        // Default shape is the Qwen 3.6 GDN layer. STOWAWAY_BENCH_GDN_SHAPE=qwen38
         // selects Qwen3.8-Flash-Next's (16 k-heads x 128 + 48 v-heads x 128
         // for qkv, 48 x 128 for z, 48 for a/b, hidden 2560), the shape the
         // decode profile's gdn.inproj number comes from.
-        let qwen38 = ProcessInfo.processInfo.environment["TINYTITAN_BENCH_GDN_SHAPE"] == "qwen38"
+        let qwen38 = ProcessInfo.processInfo.environment["STOWAWAY_BENCH_GDN_SHAPE"] == "qwen38"
         let qkvRows: UInt32 = qwen38 ? 16384 : 8192
         let zRows: UInt32 = qwen38 ? 6144 : 4096
         let abRows: UInt32 = qwen38 ? 48 : 32
@@ -500,17 +500,17 @@ extension StowawayBench {
     /// generic affine kernel at bits=8 (measured 89.9 GB/s, at the ceiling;
     /// an 8-byte-per-lane specialization measured 91.7, noise, and was not
     /// kept), head_affine4 the same kernel at bits=4 (51.8 GB/s), head_int4
-    /// the int4 head kernel (91.5). TINYTITAN_BENCH_HEAD_SHAPE=qwen38 takes
+    /// the int4 head kernel (91.5). STOWAWAY_BENCH_HEAD_SHAPE=qwen38 takes
     /// 248,320 x 2560.
     static func runHead(kernelName: String,
                                 iterations: Int,
                                 context: MetalContext) throws {
         let device = context.device
         let env = ProcessInfo.processInfo.environment
-        let qwen38 = env["TINYTITAN_BENCH_HEAD_SHAPE"] == "qwen38"
-        // TINYTITAN_BENCH_GEMV_SHAPE=MxN measures any projection, e.g. the
+        let qwen38 = env["STOWAWAY_BENCH_HEAD_SHAPE"] == "qwen38"
+        // STOWAWAY_BENCH_GEMV_SHAPE=MxN measures any projection, e.g. the
         // GDN in_proj_qkv at 8192x2048.
-        let custom = env["TINYTITAN_BENCH_GEMV_SHAPE"].flatMap { spec -> (UInt32, UInt32)? in
+        let custom = env["STOWAWAY_BENCH_GEMV_SHAPE"].flatMap { spec -> (UInt32, UInt32)? in
             let parts = spec.split(separator: "x").compactMap { UInt32($0) }
             return parts.count == 2 ? (parts[0], parts[1]) : nil
         }
@@ -532,10 +532,10 @@ extension StowawayBench {
             memset(buf.contents(), Int32(value), bytes)
             return buf
         }
-        // TINYTITAN_BENCH_GEMV_COPIES=N cycles N distinct weight matrices, so a
+        // STOWAWAY_BENCH_GEMV_COPIES=N cycles N distinct weight matrices, so a
         // matrix is not still in the system cache from the previous launch --
         // the way decode meets each layer's weights once per token.
-        let copies = max(1, Int(env["TINYTITAN_BENCH_GEMV_COPIES"] ?? "1") ?? 1)
+        let copies = max(1, Int(env["STOWAWAY_BENCH_GEMV_COPIES"] ?? "1") ?? 1)
         let ws = (0..<copies).map { makeBuffer(Int(rows) * rowBytes, UInt8(0x50 + $0 % 16)) }
         let w = ws[0]
         _ = w

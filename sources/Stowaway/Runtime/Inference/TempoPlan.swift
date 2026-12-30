@@ -1,6 +1,6 @@
 import Foundation
 
-/// HotRod's stand-in rule, kept apart from the decode loop so it can be
+/// Tempo's stand-in rule, kept apart from the decode loop so it can be
 /// tested on its own.
 ///
 /// A pick at rank `minRank` or later (rank 0 is the top pick) that is not
@@ -213,7 +213,7 @@ enum TempoPlan {
             substitutedRegrets: cliffRegrets, keptMissExperts: [])
     }
 
-    /// Layer-level HotRod planner combining:
+    /// Layer-level Tempo planner combining:
     /// - repeated-regret anti-starvation (`hardRegret`) + piggyback promotion (`m >= 1`);
     /// - two-regime SSD marginal-time rule (`m -> 0` cliff for ranks >= 2 vs
     ///   `m >= 1` sunk-cost tightening) + cumulative layer regret cap.

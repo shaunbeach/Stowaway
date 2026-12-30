@@ -28,7 +28,7 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
     /// while staying within the uniform base's total memory budget.
     case qwen4Sensitivity = "qwen4-sensitivity"
     /// Sensitivity- and rank-0-miss-weighted 24-layer profile (`I3`) fitted to
-    /// Inkling 2 Mini on unbiased HotRod-off traces at 48-slot budgets: moves
+    /// Inkling 2 Mini on unbiased Tempo-off traces at 48-slot budgets: moves
     /// slots out of low-miss coda layers (L18-22) into high-rank-0-miss
     /// prelude and 3x-core layers (L2, L5, L6, L12, L17) at the same total
     /// cache memory budget.
@@ -65,11 +65,11 @@ public enum ExpertSlotLayout: String, Sendable, Equatable {
         24, 24, 32, 32, 40, 48,
     ]
 
-    /// TINYTITAN_SLOT_LAYOUT=uniform turns the layout off for an A/B.
+    /// STOWAWAY_SLOT_LAYOUT=uniform turns the layout off for an A/B.
     static func environmentOverride(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ExpertSlotLayout? {
-        environment["TINYTITAN_SLOT_LAYOUT"].flatMap(ExpertSlotLayout.init(rawValue:))
+        environment["STOWAWAY_SLOT_LAYOUT"].flatMap(ExpertSlotLayout.init(rawValue:))
     }
 
     /// Slots for each of `layers` layers. Total memory never exceeds what

@@ -8,7 +8,7 @@ import Testing
 private enum CatalogFixture {
     static func root() throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-catalog-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-catalog-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }

@@ -46,23 +46,23 @@ extension RealForwardRunner {
         return (Array(drafts.prefix(kept)) + [targets[kept]], kept)
     }
 
-    /// `TINYTITAN_DFLASH_PASS=0` verifies a block row by row through the
+    /// `STOWAWAY_DFLASH_PASS=0` verifies a block row by row through the
     /// decode step (phase 4) instead of the multi-row pass (phase 5).
-    static let dflashPassEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS"] != "0"
-    /// `TINYTITAN_DFLASH_PASS_ROW_ROUTED=0` waits for all of a layer's reads
+    static let dflashPassEnabled = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS"] != "0"
+    /// `STOWAWAY_DFLASH_PASS_ROW_ROUTED=0` waits for all of a layer's reads
     /// and runs its rows' routed MLPs in one buffer, instead of each row's
     /// as soon as its experts are in.
-    static let dflashPassRowRouted = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_ROW_ROUTED"] != "0"
-    /// `TINYTITAN_DFLASH_PASS_IOWAKE=0` drops the buffer that keeps the GPU
+    static let dflashPassRowRouted = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_ROW_ROUTED"] != "0"
+    /// `STOWAWAY_DFLASH_PASS_IOWAKE=0` drops the buffer that keeps the GPU
     /// awake while the pass waits on expert reads.
-    static let dflashPassIOWake = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_IOWAKE"] != "0"
+    static let dflashPassIOWake = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_IOWAKE"] != "0"
     /// Whether the pass stages its linear layers with N-row projections
-    /// (`encodeGDNLayerRows`): `TINYTITAN_DFLASH_PASS_GEMV=1` or `=0` when
-    /// set, otherwise on exactly under HotRod. Identical output either way;
-    /// the speed flips with HotRod (docs/studies/qwen4-dflash.md). Without it the
+    /// (`encodeGDNLayerRows`): `STOWAWAY_DFLASH_PASS_GEMV=1` or `=0` when
+    /// set, otherwise on exactly under Tempo. Identical output either way;
+    /// the speed flips with Tempo (docs/studies/qwen4-dflash.md). Without it the
     /// expert reads hid under the slower row-by-row attention and staging
     /// exposed them (code prompt, 256 tokens: 21.2-21.6 s against 19.65 s);
-    /// under HotRod 0.05 the reads are short and staging wins on every
+    /// under Tempo 0.05 the reads are short and staging wins on every
     /// prompt (code 14.0-14.3 s against 16.3 s row by row).
     static func dflashPassStagedGDNDefault(environment value: String?, tempo: Bool) -> Bool {
         switch value {
@@ -71,13 +71,13 @@ extension RealForwardRunner {
         default: return tempo
         }
     }
-    /// `TINYTITAN_DFLASH_PASS_HEAD=0` keeps the pass's head row by row.
-    /// Off as well under `TINYTITAN_INT8_GEMV=affine`, where decode's head is
+    /// `STOWAWAY_DFLASH_PASS_HEAD=0` keeps the pass's head row by row.
+    /// Off as well under `STOWAWAY_INT8_GEMV=affine`, where decode's head is
     /// not the kernel the N-row one reproduces.
-    static let dflashPassRowHead = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_HEAD"] != "0"
-        && ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
+    static let dflashPassRowHead = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_HEAD"] != "0"
+        && ProcessInfo.processInfo.environment["STOWAWAY_INT8_GEMV"] != "affine"
 
-    /// Whether this runner verifies DFlash blocks (`TINYTITAN_DFLASH`).
+    /// Whether this runner verifies DFlash blocks (`STOWAWAY_DFLASH`).
     public var dflashVerifying: Bool { dflashShadow?.verifying == true }
 
     /// The generation loop's adaptive switch, as a line for the `[dflash]`

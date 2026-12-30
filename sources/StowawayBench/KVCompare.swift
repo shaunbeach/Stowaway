@@ -61,7 +61,7 @@ enum KVCompare {
         let text = try String(contentsOfFile: arguments[1], encoding: .utf8)
         let outURL = URL(fileURLWithPath: arguments[4])
         // Inkling 2 stores 8-bit K/V only on the opt-in.
-        if bits != 16 { setenv("TINYTITAN_INKLING_KV8", "1", 1) }
+        if bits != 16 { setenv("STOWAWAY_INKLING_KV8", "1", 1) }
         let precision: KVCachePrecision = bits == 16 ? .fp16 : (bits == 8 ? .int8 : .int4)
 
         let tokenizer = try await GFTokenizer.load(forModelDirectory: modelURL)
@@ -219,7 +219,7 @@ enum KVCompare {
     }
 
     /// The install loaded as the CLI's KL tool loads it, logits head forced,
-    /// HotRod off, at `precision`.
+    /// Tempo off, at `precision`.
     static func loadRunner(modelURL: URL, maxContext: Int, precision: KVCachePrecision) throws
         -> (RealForwardRunner, Int, Int, PrefillRuntimeConfig) {
         let identity = try ManifestReader.peekIdentity(directoryURL: modelURL)

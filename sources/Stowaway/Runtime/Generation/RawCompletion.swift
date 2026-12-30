@@ -291,7 +291,7 @@ public func runRawCompletion(producer: any LogitProducer,
 
     let decodeStart = Date()
     let prefillSeconds = decodeStart.timeIntervalSince(prefillStart)
-    if ProcessInfo.processInfo.environment["TINYTITAN_ANE_MEMORY_TRACE"] == "1" {
+    if ProcessInfo.processInfo.environment["STOWAWAY_ANE_MEMORY_TRACE"] == "1" {
         // The other end of the TT-004 question: whatever the ANE's E5RT arena
         // was, is it still resident once decode begins? Compare this line
         // between an ANE-prefilled run and a GPU-prefilled one.
@@ -533,7 +533,7 @@ private func runStreamingMTPCompletion(
         }
     let decodeStart = Date()
     let prefillSeconds = decodeStart.timeIntervalSince(prefillStart)
-    if ProcessInfo.processInfo.environment["TINYTITAN_ANE_MEMORY_TRACE"] == "1" {
+    if ProcessInfo.processInfo.environment["STOWAWAY_ANE_MEMORY_TRACE"] == "1" {
         // The other end of the TT-004 question: whatever the ANE's E5RT arena
         // was, is it still resident once decode begins? Compare this line
         // between an ANE-prefilled run and a GPU-prefilled one.
@@ -635,7 +635,7 @@ private func bar(_ id: Int32?, in scratch: RawCompletionScratch) {
 
 /// Samples one token id.
 ///
-/// `timing` is the runner whose `TINYTITAN_KERNEL_STATS` timeline this command
+/// `timing` is the runner whose `STOWAWAY_KERNEL_STATS` timeline this command
 /// buffer joins, when the producer is one. Without it the sampler's GPU span
 /// is invisible to the role summary *and* to the gap accounting, so it lands
 /// inside the `head_logits->embed` transition and inflates what reads as idle.

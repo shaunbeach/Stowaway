@@ -244,7 +244,7 @@ import Stowaway
 
         let tempo = try Args.parse([
             "--model", "m.gturbo", "--prompt", "hi",
-            "--hotrod", "--hotrod-min-rank", "2", "--hotrod-budget", "1.5",
+            "--tempo", "--tempo-min-rank", "2", "--tempo-budget", "1.5",
         ])
         #expect(tempo.tempo)
         #expect(tempo.tempoMinRank == 2)

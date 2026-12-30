@@ -53,13 +53,13 @@ public struct GenerationTimings: Equatable, Sendable {
 
     /// Routed-expert lookups this request made that were already resident,
     /// that had to be read from the SSD, and the bytes those reads moved.
-    /// A HotRod stand-in is resident, so it is one of the hits; the exact
+    /// A Tempo stand-in is resident, so it is one of the hits; the exact
     /// hits are `expertHits - expertStandIns`.
     public var expertHits: UInt64
     public var expertMisses: UInt64
     public var expertBytesRead: UInt64
-    /// Lookups HotRod served with a resident stand-in instead of the expert
-    /// the router chose. Zero without HotRod.
+    /// Lookups Tempo served with a resident stand-in instead of the expert
+    /// the router chose. Zero without Tempo.
     public var expertStandIns: UInt64
 
     /// MTP speculative decoding, when it ran: tokens drafted and accepted.
@@ -280,7 +280,7 @@ public struct RequestTimings: Equatable, Sendable {
         object["expert_misses"] = g.expertMisses
         object["expert_hit_rate"] = lookups == 0 ? 0
             : (Double(g.expertHits) / Double(lookups) * 10000).rounded() / 10000
-        // The hit rate counts a HotRod stand-in as a hit (it is resident);
+        // The hit rate counts a Tempo stand-in as a hit (it is resident);
         // these say how many were stand-ins and how often the router's own
         // choice was there.
         let standIns = min(g.expertStandIns, g.expertHits)

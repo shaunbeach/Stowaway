@@ -48,9 +48,9 @@ struct PageSchemeHandlerTests {
             == ["layout_fit", "--model=m", "--prompt=short", "--day=2026-12-27", "--run_id=r1"])
         #expect(try ask("/history/run_replay?run_id=r1&limit=50")
             == ["run_replay", "--run_id=r1", "--limit=50"])
-        #expect(try ask("/history/requests?from_ts=10&to_ts=20&run_id=r1&server_id=s1&hotrod_budget=off&cache_tier=ram&git_sha=ab12&workspace=ws&q=err&sort_by=ttft_ms&sort_dir=asc")
+        #expect(try ask("/history/requests?from_ts=10&to_ts=20&run_id=r1&server_id=s1&tempo_budget=off&cache_tier=ram&git_sha=ab12&workspace=ws&q=err&sort_by=ttft_ms&sort_dir=asc")
             == ["requests", "--from_ts=10", "--to_ts=20", "--run_id=r1", "--server_id=s1",
-                "--hotrod_budget=off", "--cache_tier=ram", "--git_sha=ab12", "--workspace=ws",
+                "--tempo_budget=off", "--cache_tier=ram", "--git_sha=ab12", "--workspace=ws",
                 "--q=err", "--sort_by=ttft_ms", "--sort_dir=asc"])
         // A value cannot become an option of its own.
         #expect(try ask("/history/request?id=--dir%3D%2Fetc") == ["request", "--id=--dir=/etc"])

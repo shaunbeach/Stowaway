@@ -35,7 +35,7 @@ public enum RuntimeDecodeExpertExecution: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimeDecodeExpertExecution {
-        guard let raw = environment["TINYTITAN_DECODE_EXPERT_EXECUTION"] else {
+        guard let raw = environment["STOWAWAY_DECODE_EXPERT_EXECUTION"] else {
             return .hitFixup
         }
         guard let value = RuntimeDecodeExpertExecution(rawValue: raw) else {
@@ -52,7 +52,7 @@ public enum RuntimeExpertIOSynchronization: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimeExpertIOSynchronization {
-        guard let raw = environment["TINYTITAN_EXPERT_IO_SYNC"] else { return .host }
+        guard let raw = environment["STOWAWAY_EXPERT_IO_SYNC"] else { return .host }
         guard let value = RuntimeExpertIOSynchronization(rawValue: raw) else {
             throw RuntimeConfigurationError.invalidExpertIOSynchronization(raw)
         }
@@ -67,7 +67,7 @@ public enum RuntimeExpertIOSubmission: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimeExpertIOSubmission {
-        guard let raw = environment["TINYTITAN_EXPERT_IO_SUBMISSION"] else { return .deferred }
+        guard let raw = environment["STOWAWAY_EXPERT_IO_SUBMISSION"] else { return .deferred }
         guard let value = RuntimeExpertIOSubmission(rawValue: raw) else {
             throw RuntimeConfigurationError.invalidExpertIOSubmission(raw)
         }
@@ -87,7 +87,7 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
     public var isQuantized: Bool { self != .fp16 }
 
     /// The precision `family` actually stores its KV cache at when `requested`
-    /// is asked for. Inkling 2 keeps 16-bit unless `TINYTITAN_INKLING_KV8=1`
+    /// is asked for. Inkling 2 keeps 16-bit unless `STOWAWAY_INKLING_KV8=1`
     /// opts it in to 8-bit: its attention kernels read 16- and 8-bit rows, but
     /// 8-bit changes output and stays opt-in until its long-context quality
     /// check is accepted. A quantized request on that opt-in gets 8-bit (there
@@ -105,7 +105,7 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> KVCachePrecision {
         guard family == .inkling2 else { return requested }
-        let optedIn = environment["TINYTITAN_INKLING_KV8"] == "1"
+        let optedIn = environment["STOWAWAY_INKLING_KV8"] == "1"
         return optedIn && requested.isQuantized ? .int8 : .fp16
     }
 }
@@ -500,7 +500,7 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     public let yarnContextTokens: Int
     public let tempoMode: Bool
     public let tempoMinRank: Int
-    /// HotRod's stand-in budget (routing weight x router-logit gap), or nil
+    /// Tempo's stand-in budget (routing weight x router-logit gap), or nil
     /// for the family's measured default (`RealForwardRunner.defaultTempoBudget`).
     public let tempoBudget: Float?
 
@@ -544,13 +544,13 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         self.yarnContextTokens = yarnContextTokens
 
         let env = ProcessInfo.processInfo.environment
-        let envTempo = env["TINYTITAN_HOTROD"] == "1" || env["TINYTITAN_HOTROD"] == "true"
+        let envTempo = env["STOWAWAY_TEMPO"] == "1" || env["STOWAWAY_TEMPO"] == "true"
         self.tempoMode = tempoMode ?? envTempo
 
-        let envMinRank = env["TINYTITAN_HOTROD_MIN_RANK"].flatMap(Int.init)
+        let envMinRank = env["STOWAWAY_TEMPO_MIN_RANK"].flatMap(Int.init)
         self.tempoMinRank = tempoMinRank ?? envMinRank ?? 1
 
-        let envBudget = env["TINYTITAN_HOTROD_BUDGET"].flatMap(Float.init)
+        let envBudget = env["STOWAWAY_TEMPO_BUDGET"].flatMap(Float.init)
         self.tempoBudget = tempoBudget ?? envBudget
     }
 
@@ -594,7 +594,7 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         }
     }
     /// The configured policy as the streaming stack spells it. The
-    /// `TINYTITAN_EXPERT_CACHE_POLICY` override that used to sit here also
+    /// `STOWAWAY_EXPERT_CACHE_POLICY` override that used to sit here also
     /// reached two experiment variants (aging-lfu and a decayed use count), and
     /// every arm measured a wash on this engine, so the switch and the variants
     /// are gone and the configured lfu/lru choice is the whole surface.

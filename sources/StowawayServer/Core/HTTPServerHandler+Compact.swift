@@ -68,7 +68,7 @@ extension ServerHTTPHandler {
                     output.append(ResponsesAPIBuilder.compactionItem(
                         id: "cmp_" + resourceID.dropFirst("resp_cmp_".count),
                         encryptedContent: try ServerCompaction.encode(result.envelope),
-                        createdBy: "tinytitan"))
+                        createdBy: "stowaway"))
                     self.writeJSON(contextBox.value, status: .ok,
                                    object: ResponsesAPIBuilder.compactResource(
                                        id: resourceID, created: created, output: output,

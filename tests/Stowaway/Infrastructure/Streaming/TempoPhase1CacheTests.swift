@@ -14,7 +14,7 @@ import Testing
 
     private static func writeSyntheticLayer() throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("hotrod-p1-\(UUID().uuidString).bin")
+            .appendingPathComponent("tempo-p1-\(UUID().uuidString).bin")
         var data = Data(capacity: numExperts * expertStride)
         for e in 0..<numExperts {
             data.append(Data(repeating: tagByte(e), count: expertStride))
@@ -93,7 +93,7 @@ import Testing
         // Load residents 0 and 1.
         _ = try streamer.loadExpertsCached(experts: [0, 1])
 
-        // For 5 decode steps, true router wants [0, 5], but HotRod substitutes 1 for 5.
+        // For 5 decode steps, true router wants [0, 5], but Tempo substitutes 1 for 5.
         // Under Ghost-LFU, expert 1 must NOT gain LFU counts from being a stand-in,
         // while missing expert 5 accumulates ghost counts.
         for _ in 0..<5 {

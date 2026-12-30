@@ -4,7 +4,7 @@ import Foundation
 /// `Stowaway.app` under `/layouts/<action>?...`.
 ///
 /// Keeps `slot_layout_tool.py` as the single source of truth for telemetry
-/// fitting, byte-budget verification, and `~/.tinytitan/slot-layouts/` file I/O.
+/// fitting, byte-budget verification, and `~/.stowaway/slot-layouts/` file I/O.
 public struct LayoutTool: Sendable {
     static let actions: [String: Set<String>] = [
         "list": [],

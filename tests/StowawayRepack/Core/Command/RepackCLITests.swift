@@ -91,7 +91,7 @@ struct RepackCLITests {
 
     private func temporaryOutput(_ tag: String) -> String {
         (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("tinytitanrepack-\(tag)-\(UUID().uuidString).gturbo")
+            .appendingPathComponent("stowawayrepack-\(tag)-\(UUID().uuidString).gturbo")
     }
 
     private func clean(_ output: String) {

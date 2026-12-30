@@ -7,7 +7,7 @@ import Testing
 enum InstalledInkling {
     static let directory: URL? = ["inkling-2-mini_4Bit", "swift-inkling-2-mini_4Bit"]
         .map { FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models").appendingPathComponent($0) }
+            .appendingPathComponent(".stowaway/models").appendingPathComponent($0) }
         .first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("tokenizer").path) }
     static var isMissing: Bool { directory == nil }
 }

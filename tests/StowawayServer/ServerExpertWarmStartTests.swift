@@ -9,7 +9,7 @@ import Testing
 struct ServerExpertWarmStartTests {
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-warm-tests-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-warm-tests-\(UUID().uuidString)")
     }
 
     @Test func aListRoundTripsForItsOwnModelOnly() throws {

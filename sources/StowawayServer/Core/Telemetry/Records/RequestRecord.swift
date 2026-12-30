@@ -176,7 +176,7 @@ enum RequestRecord {
         return [
             "experts": [
                 "exact_hits": exact,
-                "hotrod_standins": standIns,
+                "tempo_standins": standIns,
                 "misses": misses,
                 // Also written out, as old logs have the shares alone.
                 "exact_hit_rate": share(exact),
@@ -201,7 +201,7 @@ enum RequestRecord {
             "stages_ms": usage.stageMilliseconds,
             "layers": [
                 "exact_hits": layers.map(\.exactHits),
-                "hotrod_standins": layers.map(\.standIns),
+                "tempo_standins": layers.map(\.standIns),
                 "misses": layers.map(\.misses),
                 "demand_read_bytes": layers.map(\.demandBytesRead),
                 "prefetch_read_bytes": layers.map(\.prefetchBytesRead),

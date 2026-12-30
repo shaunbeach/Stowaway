@@ -551,9 +551,9 @@ public struct ValidatedChatRequest: Sendable {
     public let generationConfig: GenerationConfig
     public let maximumCompletionTokens: Int
     /// Set when the request named the "<model>-fast" alias: the CLI-strip
-    /// heuristic runs for this request regardless of TINYTITAN_STRIP_CLI_PROMPT.
+    /// heuristic runs for this request regardless of STOWAWAY_STRIP_CLI_PROMPT.
     public let stripCLIPrompt: Bool
-    /// Memory workspace named by the X-TinyTitan-Workspace header, when the
+    /// Memory workspace named by the X-Stowaway-Workspace header, when the
     /// server allows a request to choose one. Nil means the workspace the
     /// server was launched with.
     public let workspace: String?
@@ -685,7 +685,7 @@ public struct ValidatedChatRequest: Sendable {
         copy(messages: messages, tools: tools)
     }
 
-    /// The memory workspace this request names, from the X-TinyTitan-Workspace
+    /// The memory workspace this request names, from the X-Stowaway-Workspace
     /// header. Nil takes the server's launch-time workspace, which is the
     /// usual case: one server, one checkout.
     public func withWorkspace(_ workspace: String?) -> ValidatedChatRequest {

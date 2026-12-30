@@ -76,12 +76,12 @@ struct CoreLoopAdapterTests {
 
     @Test func settingsComeFromTheEnvironment() throws {
         #expect(try CoreLoopSettings.fromEnvironment([:]) == CoreLoopSettings(adapter: nil, passes: nil))
-        #expect(try CoreLoopSettings.fromEnvironment(["TINYTITAN_LOOP_ADAPTER": "identity",
-                                                      "TINYTITAN_LOOP_PASSES": "2"])
+        #expect(try CoreLoopSettings.fromEnvironment(["STOWAWAY_LOOP_ADAPTER": "identity",
+                                                      "STOWAWAY_LOOP_PASSES": "2"])
                 == CoreLoopSettings(adapter: "identity", passes: 2))
         for bad in ["0", "9", "three"] {
             #expect(throws: CoreLoopError.self) {
-                try CoreLoopSettings.fromEnvironment(["TINYTITAN_LOOP_PASSES": bad])
+                try CoreLoopSettings.fromEnvironment(["STOWAWAY_LOOP_PASSES": bad])
             }
         }
     }

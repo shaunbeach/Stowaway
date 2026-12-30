@@ -8,7 +8,7 @@ import Testing
 
     private func makeDirectory() throws -> URL {
         let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("tinytitan-sweep-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("stowaway-sweep-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -52,9 +52,9 @@ import Testing
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date()
-        let locked = directory.appendingPathComponent("tinytitan/local/locked.ndjson")
-        let free = directory.appendingPathComponent("tinytitan/local/free.ndjson")
-        let kept = directory.appendingPathComponent("tinytitan/local/kept.ndjson")
+        let locked = directory.appendingPathComponent("stowaway/local/locked.ndjson")
+        let free = directory.appendingPathComponent("stowaway/local/free.ndjson")
+        let kept = directory.appendingPathComponent("stowaway/local/kept.ndjson")
         try write(locked, modified: now.addingTimeInterval(-300))
         try write(free, modified: now.addingTimeInterval(-200))
         try write(kept, modified: now.addingTimeInterval(-100))
@@ -81,8 +81,8 @@ import Testing
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let now = Date()
-        let older = directory.appendingPathComponent("tinytitan/local/older.ndjson")
-        let newer = directory.appendingPathComponent("tinytitan/local/newer.ndjson")
+        let older = directory.appendingPathComponent("stowaway/local/older.ndjson")
+        let newer = directory.appendingPathComponent("stowaway/local/newer.ndjson")
         try write(older, modified: now.addingTimeInterval(-300))
         try write(newer, modified: now.addingTimeInterval(-100))
 
@@ -101,7 +101,7 @@ import Testing
     @Test func aWorkspaceWithoutALockFileIsNotHeld() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let journal = directory.appendingPathComponent("tinytitan/local/never-opened.ndjson")
+        let journal = directory.appendingPathComponent("stowaway/local/never-opened.ndjson")
         try write(journal, modified: Date())
         #expect(!MemoryService.isLockHeld(at: journal))
     }

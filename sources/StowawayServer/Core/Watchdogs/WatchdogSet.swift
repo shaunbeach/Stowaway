@@ -3,7 +3,7 @@ import Foundation
 /// The one place a watchdog's report becomes a decision.
 ///
 /// Detectors observe; this decides. A concern is logged always and stops the
-/// generation only when its kind is named in `TINYTITAN_WATCHDOG_ACT`, so the
+/// generation only when its kind is named in `STOWAWAY_WATCHDOG_ACT`, so the
 /// blast radius of a mis-calibrated threshold is a log line until an
 /// operator deliberately widens it.
 ///

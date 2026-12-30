@@ -63,9 +63,9 @@ extension ServerHTTPHandler {
                 object: "list",
                 data: [
                     .init(id: modelID, object: "model", created: nil,
-                          ownedBy: "tinytitan", capabilities: inputCapabilities),
+                          ownedBy: "stowaway", capabilities: inputCapabilities),
                     .init(id: modelID + "-fast", object: "model", created: nil,
-                          ownedBy: "tinytitan", capabilities: inputCapabilities),
+                          ownedBy: "stowaway", capabilities: inputCapabilities),
                 ])
             writeCodable(context, status: .ok, response)
         case (.HEAD, "/health"), (.HEAD, "/v1/models"):
@@ -214,7 +214,7 @@ extension ServerHTTPHandler {
         writeCodable(context, status: .ok, OpenAIModelList(
             object: "list",
             data: models.map {
-                .init(id: $0.id, object: "model", created: nil, ownedBy: "tinytitan",
+                .init(id: $0.id, object: "model", created: nil, ownedBy: "stowaway",
                       capabilities: imageInput && $0.reasoningProfile.family.acceptsImages
                           ? ["text", "image"] : ["text"])
             }))
@@ -250,7 +250,7 @@ extension ServerHTTPHandler {
                       surface: .anthropic)
         } else {
             writeCodable(context, status: .ok,
-                         OpenAIModelList.Model(id: id, object: "model", created: nil, ownedBy: "tinytitan",
+                         OpenAIModelList.Model(id: id, object: "model", created: nil, ownedBy: "stowaway",
                                                capabilities: router == nil ? inputCapabilities : nil))
         }
     }

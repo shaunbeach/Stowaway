@@ -412,7 +412,7 @@ struct ServerArgumentTests {
         #expect(on.thinkingMode == .on)
         let environmentOn = try ServerArguments.parse(
             ["--model", "model.gturbo"],
-            environment: ["TINYTITAN_THINKING_MODE": "true"])
+            environment: ["STOWAWAY_THINKING_MODE": "true"])
         #expect(environmentOn.thinkingMode == .on)
         #expect(throws: ServerArgumentError.self) {
             try ServerArguments.parse([
@@ -497,13 +497,13 @@ struct ServerArgumentTests {
             "--prompt-cache-mode", "multi-prefix",
             "--prompt-cache-entries", "8",
             "--prompt-cache-memory-mib", "512",
-            "--prompt-cache-disk", "/tmp/tinytitan-cache",
+            "--prompt-cache-disk", "/tmp/stowaway-cache",
             "--prompt-cache-disk-mib", "16384",
         ])
         #expect(multi.promptCacheMode == .multiPrefix)
         #expect(multi.promptCacheMaximumEntries == 8)
         #expect(multi.promptCacheMemoryMiB == 512)
-        #expect(multi.promptCacheDiskDirectory == "/tmp/tinytitan-cache")
+        #expect(multi.promptCacheDiskDirectory == "/tmp/stowaway-cache")
         #expect(multi.promptCacheDiskMiB == 16_384)
         let ramOnly = try ServerArguments.parse([
             "--model", "model.gturbo",
@@ -831,12 +831,12 @@ struct ServerArgumentTests {
     }
 
     /// Header parsing, on its own. Trimming and the empty case matter
-    /// because a proxy that adds `X-TinyTitan-Workspace:` with nothing after it
+    /// because a proxy that adds `X-Stowaway-Workspace:` with nothing after it
     /// must not create a workspace called "".
     @Test func workspaceHeaderIsReadAndTrimmed() {
         func head(_ value: String?) -> HTTPRequestHead {
             var headers = HTTPHeaders()
-            if let value { headers.add(name: "X-TinyTitan-Workspace", value: value) }
+            if let value { headers.add(name: "X-Stowaway-Workspace", value: value) }
             return HTTPRequestHead(version: .http1_1, method: .POST,
                                    uri: "/v1/chat/completions", headers: headers)
         }

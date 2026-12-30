@@ -232,7 +232,7 @@ enum DenseModelError: Error, CustomStringConvertible {
         let snapshot = try Self.loadDenseSnapshot(path)
         // Width is the side-engine's scheduling knob, so it is settable
         // here: the measurement that produced the policy is a sweep of it.
-        let requested = ProcessInfo.processInfo.environment["TINYTITAN_CPU35_THREADS"]
+        let requested = ProcessInfo.processInfo.environment["STOWAWAY_CPU35_THREADS"]
             .flatMap(Int.init)
         let model = try CPUQwen35(snapshot: snapshot, threads: requested)
         func seconds(_ from: ContinuousClock.Instant) -> Double {
@@ -321,7 +321,7 @@ enum DenseModelError: Error, CustomStringConvertible {
                                        nllOutput: URL?) throws {
         let directory = URL(fileURLWithPath: path)
         let snapshot = try Self.loadDenseSnapshot(path)
-        let requested = ProcessInfo.processInfo.environment["TINYTITAN_CPU35_THREADS"]
+        let requested = ProcessInfo.processInfo.environment["STOWAWAY_CPU35_THREADS"]
             .flatMap(Int.init)
         let model = try CPUQwen35(snapshot: snapshot, threads: requested)
         guard let tokenizer = try loadTokenizer(directory) else {
@@ -462,7 +462,7 @@ enum DenseModelError: Error, CustomStringConvertible {
                                        limit: Int) throws {
         let directory = URL(fileURLWithPath: path)
         let snapshot = try Self.loadDenseSnapshot(path)
-        let requested = ProcessInfo.processInfo.environment["TINYTITAN_CPU35_THREADS"]
+        let requested = ProcessInfo.processInfo.environment["STOWAWAY_CPU35_THREADS"]
             .flatMap(Int.init)
         let model = try CPUQwen35(snapshot: snapshot, threads: requested)
         guard let tokenizer = try loadTokenizer(directory) else {
@@ -496,7 +496,7 @@ enum DenseModelError: Error, CustomStringConvertible {
                                   output: URL) throws {
         let directory = URL(fileURLWithPath: path)
         let snapshot = try Self.loadDenseSnapshot(path)
-        let requested = ProcessInfo.processInfo.environment["TINYTITAN_CPU35_THREADS"]
+        let requested = ProcessInfo.processInfo.environment["STOWAWAY_CPU35_THREADS"]
             .flatMap(Int.init)
         let model = try CPUQwen35(snapshot: snapshot, threads: requested)
         let tokenizer = try loadTokenizer(directory)

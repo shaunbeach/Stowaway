@@ -163,19 +163,19 @@ struct ChatTemplateOverrideTests {
 }
 
 /// Tiel's real Sharp template (`qwen3.8-froggeric-v22.5.0`, 30 KB) through
-/// TinyTitan's Jinja engine. The template is not ours to vendor, so these run
-/// only when `TINYTITAN_TEST_CHAT_TEMPLATE` names a copy of it. When
-/// `TINYTITAN_TEST_RENDER_DIR` is set too, each render is written there, so a
+/// Stowaway's Jinja engine. The template is not ours to vendor, so these run
+/// only when `STOWAWAY_TEST_CHAT_TEMPLATE` names a copy of it. When
+/// `STOWAWAY_TEST_RENDER_DIR` is set too, each render is written there, so a
 /// script can compare it byte for byte with llama.cpp's render of the same
 /// conversation.
 @Suite("Sharp template renders",
-       .enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_TEST_CHAT_TEMPLATE"] != nil))
+       .enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_TEST_CHAT_TEMPLATE"] != nil))
 struct SharpTemplateRenderTests {
     private typealias Message = GFTokenizer.Message
     private let env = ProcessInfo.processInfo.environment
 
     private func template() throws -> String {
-        try String(contentsOfFile: try #require(env["TINYTITAN_TEST_CHAT_TEMPLATE"]), encoding: .utf8)
+        try String(contentsOfFile: try #require(env["STOWAWAY_TEST_CHAT_TEMPLATE"]), encoding: .utf8)
     }
 
     private let tools = [GFTokenizer.FunctionDefinition(
@@ -187,7 +187,7 @@ struct SharpTemplateRenderTests {
         ]))]
 
     private func renderToFile(_ name: String, _ text: String) throws {
-        guard let dir = env["TINYTITAN_TEST_RENDER_DIR"] else { return }
+        guard let dir = env["STOWAWAY_TEST_RENDER_DIR"] else { return }
         try text.write(toFile: dir + "/" + name + ".txt", atomically: true, encoding: .utf8)
     }
 

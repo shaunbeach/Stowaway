@@ -21,14 +21,14 @@ public struct OffRAMEmbedding: Sendable, Equatable {
 
     public var bytes: Int { Int(fileRange.upperBound - fileRange.lowerBound) }
 
-    /// `TINYTITAN_EMBED_IN_RAM=1` keeps the table resident, as it was before.
+    /// `STOWAWAY_EMBED_IN_RAM=1` keeps the table resident, as it was before.
     /// So does a DFlash drafter, whose blocks look up the target's table.
     static let disabled = {
         let env = ProcessInfo.processInfo.environment
-        let drafter = ["TINYTITAN_DFLASH", "TINYTITAN_DFLASH_SHADOW"].contains {
+        let drafter = ["STOWAWAY_DFLASH", "STOWAWAY_DFLASH_SHADOW"].contains {
             !["", "0"].contains(env[$0] ?? "")
         }
-        return env["TINYTITAN_EMBED_IN_RAM"] == "1" || drafter
+        return env["STOWAWAY_EMBED_IN_RAM"] == "1" || drafter
     }()
 
     /// The table's plan, or nil when it has to stay resident: a tied model

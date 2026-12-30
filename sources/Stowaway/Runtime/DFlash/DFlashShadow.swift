@@ -9,24 +9,24 @@ import Metal
 /// (phase 6's sample-and-compare rule accepts a draft when the target's
 /// sample at that position equals it). Output is untouched.
 ///
-/// `TINYTITAN_DFLASH_SHADOW` names the drafter directory, or `1` for one
+/// `STOWAWAY_DFLASH_SHADOW` names the drafter directory, or `1` for one
 /// next to the target install whose manifest pairs with it.
-/// `TINYTITAN_DFLASH_SHADOW_LOG` names a JSON-lines file that gets one line
+/// `STOWAWAY_DFLASH_SHADOW_LOG` names a JSON-lines file that gets one line
 /// per scored draft: the drafts, the emitted tokens, the selector's
 /// confidence and the head's top candidate per slot, and the pass's GPU time.
 ///
 /// Only slot 0 is shadowed, and a context the drafter did not see (a prompt
 /// restored from the prompt cache past its window) is not drafted on.
 ///
-/// `TINYTITAN_DFLASH` (phase 4) instead verifies: the generation loop asks
+/// `STOWAWAY_DFLASH` (phase 4) instead verifies: the generation loop asks
 /// the runner for a block (`produceDFlashBlock`), whose drafts the target
 /// checks row by row, keeping the agreeing prefix and rolling back the rest.
 /// The drafter, its taps and its context commits are the same object; in
 /// that mode the decode step leaves drafting and committing to the block.
-/// `TINYTITAN_DFLASH_CUT` (default 0.7) cuts a block at the first draft after
+/// `STOWAWAY_DFLASH_CUT` (default 0.7) cuts a block at the first draft after
 /// the first whose selector confidence falls below it;
-/// `TINYTITAN_DFLASH_CUT0` (default 0.5) drops the first draft too below it,
-/// and the block is then a plain decode step; `TINYTITAN_DFLASH_KMAX`
+/// `STOWAWAY_DFLASH_CUT0` (default 0.5) drops the first draft too below it,
+/// and the block is then a plain decode step; `STOWAWAY_DFLASH_KMAX`
 /// (default 7, at most block - 1) caps it.
 final class DFlashShadow {
     let drafter: DFlashDrafter
@@ -38,7 +38,7 @@ final class DFlashShadow {
     let cut: Float
     /// The first draft's own cut: below it the block drafts nothing. Lower
     /// than `cut`, because a first draft decides whether the block is a pass
-    /// at all. The drafter's logs (phase 1, HotRod off and 0.05) keep a first
+    /// at all. The drafter's logs (phase 1, Tempo off and 0.05) keep a first
     /// draft below 0.5 confidence 0-40% of the time on a document and about
     /// 80% above 0.6; a two-row pass costs 1.2-1.8 plain decode tokens.
     let cutFirst: Float
@@ -98,7 +98,7 @@ final class DFlashShadow {
     /// Whether the environment asks for verify mode. Read before the runner
     /// allocates its GDN state: verify mode needs the speculative copy.
     static var verifyRequested: Bool {
-        let value = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH"] ?? ""
+        let value = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH"] ?? ""
         return !value.isEmpty && value != "0"
     }
 
@@ -108,13 +108,13 @@ final class DFlashShadow {
     static func fromEnvironment(model: Model, context: MetalContext) -> DFlashShadow? {
         let env = ProcessInfo.processInfo.environment
         let verifying = verifyRequested
-        let shadowRequest = env["TINYTITAN_DFLASH_SHADOW"] ?? ""
+        let shadowRequest = env["STOWAWAY_DFLASH_SHADOW"] ?? ""
         let shadowing = !shadowRequest.isEmpty && shadowRequest != "0"
         guard verifying || shadowing else { return nil }
-        let request = verifying ? env["TINYTITAN_DFLASH"] ?? "1" : shadowRequest
+        let request = verifying ? env["STOWAWAY_DFLASH"] ?? "1" : shadowRequest
         let tag = verifying ? "[dflash]" : "[dflash-shadow]"
         if verifying, shadowing {
-            StandardError.write(Data("[dflash] TINYTITAN_DFLASH_SHADOW ignored: verify mode is on\n".utf8))
+            StandardError.write(Data("[dflash] STOWAWAY_DFLASH_SHADOW ignored: verify mode is on\n".utf8))
         }
         do {
             let directory = try locate(request: request, model: model)
@@ -127,13 +127,13 @@ final class DFlashShadow {
                                             head: model.lmHead(), headBits: model.lmHeadWeightBits,
                                             vocab: model.config.vocabSize)
             var log: FileHandle?
-            if let path = env["TINYTITAN_DFLASH_SHADOW_LOG"], !path.isEmpty {
+            if let path = env["STOWAWAY_DFLASH_SHADOW_LOG"], !path.isEmpty {
                 FileManager.default.createFile(atPath: path, contents: nil)
                 log = FileHandle(forWritingAtPath: path)
             }
-            let cut = Float(env["TINYTITAN_DFLASH_CUT"] ?? "") ?? 0.7
-            let cutFirst = Float(env["TINYTITAN_DFLASH_CUT0"] ?? "") ?? 0.5
-            let kMax = min(max(Int(env["TINYTITAN_DFLASH_KMAX"] ?? "") ?? 7, 1), drafter.blockSize - 1)
+            let cut = Float(env["STOWAWAY_DFLASH_CUT"] ?? "") ?? 0.7
+            let cutFirst = Float(env["STOWAWAY_DFLASH_CUT0"] ?? "") ?? 0.5
+            let kMax = min(max(Int(env["STOWAWAY_DFLASH_KMAX"] ?? "") ?? 7, 1), drafter.blockSize - 1)
             let mode = verifying ? String(format: ", verify cut %.2f (first %.2f) k<=%d", cut, cutFirst, kMax) : ""
             StandardError.write(Data(
                 "\(tag) drafter \(weights.modelID) (\(directory.path)), block \(drafter.blockSize), taps \(drafter.targetLayers)\(mode)\n".utf8))

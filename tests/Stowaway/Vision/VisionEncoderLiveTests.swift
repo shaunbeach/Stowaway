@@ -5,20 +5,20 @@ import Testing
 
 /// Opt-in: runs a real mmproj on a real image and dumps what
 /// `tools/vision_reference.py` compares against transformers. Skipped unless
-/// `TINYTITAN_TEST_MMPROJ`, `TINYTITAN_TEST_VISION_IMAGE` and
-/// `TINYTITAN_TEST_VISION_DUMP` are all set, so CI never needs the 900 MB file.
+/// `STOWAWAY_TEST_MMPROJ`, `STOWAWAY_TEST_VISION_IMAGE` and
+/// `STOWAWAY_TEST_VISION_DUMP` are all set, so CI never needs the 900 MB file.
 @Suite struct VisionEncoderLiveTests {
     private static let environment = ProcessInfo.processInfo.environment
 
-    @Test(.enabled(if: environment["TINYTITAN_TEST_MMPROJ"] != nil
-                   && environment["TINYTITAN_TEST_VISION_IMAGE"] != nil
-                   && environment["TINYTITAN_TEST_VISION_DUMP"] != nil))
+    @Test(.enabled(if: environment["STOWAWAY_TEST_MMPROJ"] != nil
+                   && environment["STOWAWAY_TEST_VISION_IMAGE"] != nil
+                   && environment["STOWAWAY_TEST_VISION_DUMP"] != nil))
     func encodeRealImageAndDump() throws {
         let env = Self.environment
-        let mmproj = URL(fileURLWithPath: env["TINYTITAN_TEST_MMPROJ"]!)
-        let image = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_IMAGE"]!)
-        let dump = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_DUMP"]!, isDirectory: true)
-        let maxTokens = Int(env["TINYTITAN_TEST_VISION_MAX_TOKENS"] ?? "") ?? 1024
+        let mmproj = URL(fileURLWithPath: env["STOWAWAY_TEST_MMPROJ"]!)
+        let image = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_IMAGE"]!)
+        let dump = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_DUMP"]!, isDirectory: true)
+        let maxTokens = Int(env["STOWAWAY_TEST_VISION_MAX_TOKENS"] ?? "") ?? 1024
 
         let context = try MetalContext()
         let projector = try VisionProjector(url: mmproj, device: context.device)

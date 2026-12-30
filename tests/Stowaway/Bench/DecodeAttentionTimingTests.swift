@@ -4,10 +4,10 @@ import Testing
 @testable import Stowaway
 
 /// Decode (one query token) full-attention GPU time at the 35B-A3B shape with
-/// an int8 KV cache, serial vs simdgroup pass 1. Runs when TINYTITAN_FLASH_BENCH=1.
+/// an int8 KV cache, serial vs simdgroup pass 1. Runs when STOWAWAY_FLASH_BENCH=1.
 @Suite struct DecodeAttentionTimingTests {
     @Test func decodeAttentionTimings() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let ctx = try MetalContext()
         let cfg = ArchConfig.qwen36_35B_A3B
         let maxContext = 65536

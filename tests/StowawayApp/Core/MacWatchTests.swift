@@ -92,9 +92,9 @@ struct MacWatchTests {
     }
 
     @Test func theSettingMovesTheRecordsOrTurnsThemOff() {
-        #expect(SampleLog.place(["TINYTITAN_TELEMETRY_RECORDS": "off"]) == nil)
-        #expect(SampleLog.place(["TINYTITAN_TELEMETRY_RECORDS": "/tmp/x"])?.path == "/tmp/x")
-        #expect(SampleLog.place([:])?.path.hasSuffix("/.tinytitan/telemetry") == true)
+        #expect(SampleLog.place(["STOWAWAY_TELEMETRY_RECORDS": "off"]) == nil)
+        #expect(SampleLog.place(["STOWAWAY_TELEMETRY_RECORDS": "/tmp/x"])?.path == "/tmp/x")
+        #expect(SampleLog.place([:])?.path.hasSuffix("/.stowaway/telemetry") == true)
     }
 
     @Test func nothingIsRecordedWithoutAServerOrWhenTurnedOff() async throws {

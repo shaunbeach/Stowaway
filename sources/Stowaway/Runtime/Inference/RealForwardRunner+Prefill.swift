@@ -5,7 +5,7 @@ import Metal
 /// Chunked prefill: the chunk executor, both attention encoders, the KV cache writes, the routed-MoE tile stage, and the final head.
 extension RealForwardRunner {
     /// Prefill-to-decode transition: forget prefill's LFU counts so decode's
-    /// working set can take the slots. Opt-in (TINYTITAN_EXPERT_USE_RESET=1):
+    /// working set can take the slots. Opt-in (STOWAWAY_EXPERT_USE_RESET=1):
     /// measured decode-only on a 3.7k-token prompt, the first 64 decode
     /// tokens hit 68% / 82% / 87% (tokens 0-16 / 16-32 / 32-64) with and
     /// without it, identical to three decimals. The cache is not cold after
@@ -13,7 +13,7 @@ extension RealForwardRunner {
     /// statistic with prefill's tile misses mixed in -- and the leftovers
     /// decode reuses outweigh the ones it has to evict.
     var expertUseResetEnabled: Bool {
-        ProcessInfo.processInfo.environment["TINYTITAN_EXPERT_USE_RESET"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_EXPERT_USE_RESET"] == "1"
     }
     func resetExpertUseCountsAfterPrefill() {
         guard expertUseResetEnabled else { return }
@@ -56,7 +56,7 @@ extension RealForwardRunner {
     ///
     /// In practice this is a no-op and has always been: the cache is not
     /// wired until the first decode token, so `slotsPinned` is already
-    /// false when prefill asks. Measured with `TINYTITAN_WIRE_TRACE=1` over a
+    /// false when prefill asks. Measured with `STOWAWAY_WIRE_TRACE=1` over a
     /// full ANE-prefill request: 40 `mlock` calls at the handover, zero
     /// `munlock` calls anywhere. The shipped behaviour is "wire once, at
     /// the handover", not the release/re-apply cycle `703f35a`'s message
@@ -160,7 +160,7 @@ extension RealForwardRunner {
         // state and logits the batched path must reproduce. It is also
         // unusably slow -- every token pays a full pass over the routed
         // experts, where a chunk amortizes them -- so it is not the default.
-        // TINYTITAN_SEQUENTIAL_PREFILL=1 sends any family through the same
+        // STOWAWAY_SEQUENTIAL_PREFILL=1 sends any family through the same
         // one-token-at-a-time oracle (LFM2's batched path is checked
         // against it).
         if (cfg.hyperConnections.enabled && Self.sequentialHyperConnectionPrefill)
@@ -241,16 +241,16 @@ extension RealForwardRunner {
                              seed: .logitsWritten)
     }
 
-    /// `TINYTITAN_PREFILL_YIELD=0` skips the suspension after each prefill
+    /// `STOWAWAY_PREFILL_YIELD=0` skips the suspension after each prefill
     /// chunk (see `runPrefillChunked`), for A/B runs. Output is the same.
     static let prefillYieldsPerChunk =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_YIELD"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_YIELD"] != "0"
 
-    /// `TINYTITAN_PREFILL_MEMTRACE=1` prints the Metal allocation, the QSA
+    /// `STOWAWAY_PREFILL_MEMTRACE=1` prints the Metal allocation, the QSA
     /// indexer's prefill scratch, the K/V and the process footprint after each
     /// prefill chunk (diagnosing memory that grows with the prompt).
     static let prefillMemoryTrace =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_MEMTRACE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_MEMTRACE"] == "1"
 
     func ensurePrefillScratch(config: PrefillRuntimeConfig) throws -> PrefillChunkScratchBuffers {
         let layout = PrefillChunkScratchLayout(config: cfg, runtime: config)
@@ -470,7 +470,7 @@ extension RealForwardRunner {
             return ane
         }()
 
-        let prefillProfile = ProcessInfo.processInfo.environment["TURBO_FIELDFARE_PHASES"] != nil
+        let prefillProfile = ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_PHASES"] != nil
         var prefillRouteNanos: UInt64 = 0
         var prefillTileNanos: UInt64 = 0
         var prefillTailNanos: UInt64 = 0
@@ -1215,7 +1215,7 @@ extension RealForwardRunner {
                 try beginPrefillStaging(layer: L, tokenCount: t)
                 try waitForCompletion(cb)
                 // Prefill had no occupancy instrumentation at all: these buffers
-                // never reached recordKernelGPU, so TINYTITAN_KERNEL_STATS reported
+                // never reached recordKernelGPU, so STOWAWAY_KERNEL_STATS reported
                 // only the decode tokens of a request and prefill looked idle.
                 // Split by layer kind: the Track A go/no-go needs to know how
                 // the attention-block time divides between full-attention
@@ -1492,7 +1492,7 @@ extension RealForwardRunner {
                         // The batched kernels below read affine experts only.
                         throw ModelError.internalInconsistency(
                             detail: "layer \(L): NVFP4 and GGUF experts need the simdgroup-matrix prefill kernels "
-                                + "(TINYTITAN_ROUTED_SGMM=0, or a shape they do not cover)")
+                                + "(STOWAWAY_ROUTED_SGMM=0, or a shape they do not cover)")
                     }
                     if !sgmmEncoded {
                     _ = try prefillGroupedMoE.encodeStreamedBatched(
@@ -1682,11 +1682,11 @@ extension RealForwardRunner {
         try stager.begin(model: model, device: ctx.device, layer: L, experts: order)
     }
 
-    /// TINYTITAN_SEQUENTIAL_PREFILL=1: every family prefills one token at a
+    /// STOWAWAY_SEQUENTIAL_PREFILL=1: every family prefills one token at a
     /// time through the decode step -- the oracle a batched path is checked
     /// against, far too slow to ship.
     static let sequentialPrefill =
-        ProcessInfo.processInfo.environment["TINYTITAN_SEQUENTIAL_PREFILL"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_SEQUENTIAL_PREFILL"] == "1"
 
     /// One LFM2 short-convolution block over a prefill chunk: in_proj into
     /// `q` (`[t, 3D]`), the gated causal conv into `normed` (free once in_proj
@@ -1719,15 +1719,15 @@ extension RealForwardRunner {
                                    useTwoRowProjection: false)
     }
 
-    /// TINYTITAN_PREFILL_SHARED_OVERLAP=0 waits for the shared expert before
+    /// STOWAWAY_PREFILL_SHARED_OVERLAP=0 waits for the shared expert before
     /// the routed tiles start reading experts, for an A/B on one build.
     static let prefillSharedOverlap =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_SHARED_OVERLAP"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_SHARED_OVERLAP"] != "0"
 
-    /// TINYTITAN_PREFILL_RESIDENT_FIRST=0 visits a chunk's routed experts in
+    /// STOWAWAY_PREFILL_RESIDENT_FIRST=0 visits a chunk's routed experts in
     /// plain file order instead of resident-first, for an A/B on one build.
     static let prefillResidentFirst =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_RESIDENT_FIRST"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_RESIDENT_FIRST"] != "0"
 
     /// One layer's prefill pass over one chunk.
     ///
@@ -1908,10 +1908,10 @@ extension RealForwardRunner {
     }
 }
 
-/// TINYTITAN_PROJ_TRACE=1: log, once per shape, which kernel a prefill
+/// STOWAWAY_PROJ_TRACE=1: log, once per shape, which kernel a prefill
 /// projection took, so a per-row fallback on a hot path is visible.
 private let prefillProjectionTraceEnabled =
-    ProcessInfo.processInfo.environment["TINYTITAN_PROJ_TRACE"] == "1"
+    ProcessInfo.processInfo.environment["STOWAWAY_PROJ_TRACE"] == "1"
 private let prefillProjectionTraceLock = NSLock()
 nonisolated(unsafe) private var prefillProjectionTraceSeen = Set<String>()
 

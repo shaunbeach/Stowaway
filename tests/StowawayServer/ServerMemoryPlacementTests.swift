@@ -67,9 +67,9 @@ import StowawayMemory
         #expect(ServerMemory.declaredWorkingDirectory(in: messages)
                 == "/Users/ada/novels/photograph")
 
-        let plain = [system("Working directory: /Users/ada/src/tinytitan\nPlatform: darwin"),
+        let plain = [system("Working directory: /Users/ada/src/stowaway\nPlatform: darwin"),
                      user("hi")]
-        #expect(ServerMemory.declaredWorkingDirectory(in: plain) == "/Users/ada/src/tinytitan")
+        #expect(ServerMemory.declaredWorkingDirectory(in: plain) == "/Users/ada/src/stowaway")
 
         // A folder name may hold spaces: cut at the first one, two projects
         // under "My Novel ..." shared a workspace.
@@ -80,10 +80,10 @@ import StowawayMemory
 
     @Test func codexStyleEnvironmentContextIsRecognised() {
         let messages = [
-            system("<environment_context>\n  <cwd>/Users/ada/src/tinytitan</cwd>\n  <shell>zsh</shell>\n</environment_context>"),
+            system("<environment_context>\n  <cwd>/Users/ada/src/stowaway</cwd>\n  <shell>zsh</shell>\n</environment_context>"),
             user("fix the build"),
         ]
-        #expect(ServerMemory.declaredWorkingDirectory(in: messages) == "/Users/ada/src/tinytitan")
+        #expect(ServerMemory.declaredWorkingDirectory(in: messages) == "/Users/ada/src/stowaway")
     }
 
     @Test func onlySystemMessagesAndAbsolutePathsCount() {
@@ -92,7 +92,7 @@ import StowawayMemory
                       user("Working directory: /Users/eve/secret")]
         #expect(ServerMemory.declaredWorkingDirectory(in: pasted) == nil)
 
-        let relative = [system("Working directory: src/tinytitan"), user("hi")]
+        let relative = [system("Working directory: src/stowaway"), user("hi")]
         #expect(ServerMemory.declaredWorkingDirectory(in: relative) == nil)
 
         let none = [system("You are helpful."), user("hi")]
@@ -111,12 +111,12 @@ import StowawayMemory
         configuration.toolSurface = .full
         configuration.workspace = "launch-dir"
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         let service = MemoryService(configuration: configuration)
 
         let novelPrompt = system("Working directory: /Users/ada/novels/photograph")
-        let codePrompt = system("<cwd>/Users/ada/src/tinytitan</cwd>")
+        let codePrompt = system("<cwd>/Users/ada/src/stowaway</cwd>")
 
         // Session one: the novel writes a fact.
         let inner = ScriptedBackend([
@@ -151,7 +151,7 @@ import StowawayMemory
         // One file per declared project, named for it, and nothing landed in
         // the launch workspace.
         #expect(files.contains { $0.contains("/photograph-") && $0.hasSuffix(".ndjson") })
-        #expect(files.contains { $0.contains("/tinytitan-") && $0.hasSuffix(".ndjson") })
+        #expect(files.contains { $0.contains("/stowaway-") && $0.hasSuffix(".ndjson") })
         #expect(!files.contains { $0.contains("launch-dir") })
     }
 
@@ -163,7 +163,7 @@ import StowawayMemory
         configuration.isEnabled = true
         configuration.workspace = "launch-dir"
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         let service = MemoryService(configuration: configuration)
         let home = FileManager.default.homeDirectoryForCurrentUser.path

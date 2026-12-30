@@ -27,7 +27,7 @@ public struct StreamingMTPMemoryPlan: Sendable, Equatable {
     /// Read once: the plan is constructed per session and the value must not
     /// change under a running decoder.
     public static let expertSlots: Int = {
-        guard let raw = ProcessInfo.processInfo.environment["TINYTITAN_MTP_EXPERT_SLOTS"],
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_MTP_EXPERT_SLOTS"],
               let value = Int(raw), allowedExpertSlots.contains(value) else {
             return defaultExpertSlots
         }
@@ -233,7 +233,7 @@ public enum RuntimeMTPVerifySchedule: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimeMTPVerifySchedule {
-        guard let raw = environment["TINYTITAN_MTP_VERIFY"] else { return .pair }
+        guard let raw = environment["STOWAWAY_MTP_VERIFY"] else { return .pair }
         guard let value = RuntimeMTPVerifySchedule(rawValue: raw) else {
             throw StreamingMTPError.invalidVerifySchedule(raw)
         }
@@ -342,12 +342,12 @@ public final class StreamingMTPDecoder: LogitProducer, ContextWindowReporting,
             : targetConfig.hiddenSize
     }
 
-    /// Per-step draft/verify decisions on stderr (`TINYTITAN_MTP_TRACE=1`).
+    /// Per-step draft/verify decisions on stderr (`STOWAWAY_MTP_TRACE=1`).
     /// Speculative decoding is supposed to be exact, so when its output
     /// differs from the scalar path the question is always which of these
     /// four numbers is wrong, and the text cannot answer that.
     static let traceEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_MTP_TRACE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_MTP_TRACE"] == "1"
 
     public func reset() {
         target.reset()

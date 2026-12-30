@@ -90,7 +90,7 @@ private struct GGUFWriter {
 
 @Suite struct GGUFReaderTests {
     private static var realModelPath: String? {
-        ProcessInfo.processInfo.environment["TINYTITAN_GGUF_MODEL"]
+        ProcessInfo.processInfo.environment["STOWAWAY_GGUF_MODEL"]
     }
 
     private static func tempDirectory() throws -> URL {
@@ -365,7 +365,7 @@ private struct GGUFWriter {
     /// test, so this reads its directories only: 1,224 tensors across four
     /// shards, with the byte counts that identified `Q2_0` before the type table
     /// was read. Gated rather than skipped, so a run without the model says so.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_GGUF_MODEL"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_GGUF_MODEL"] != nil))
     func readsTheInstalledUnslothCheckpoint() throws {
         let path = try #require(Self.realModelPath)
         let url = URL(fileURLWithPath: path)
@@ -404,7 +404,7 @@ private struct GGUFWriter {
     /// types the decoder implements against this file. The synthetic vectors
     /// prove the arithmetic; this proves the addressing: a shard index, a data
     /// offset and a block size that agree with 83 GB of bytes on disk.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_GGUF_MODEL"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_GGUF_MODEL"] != nil))
     func decodesRealBlocksAtTheirDirectoryOffsets() throws {
         let path = try #require(Self.realModelPath)
         let model = try GGUFModelReader.read(modelAt: URL(fileURLWithPath: path))

@@ -10,7 +10,7 @@ public struct HistoryTool: Sendable {
     static let questions: [String: Set<String>] = [
         "requests": [
             "limit", "model", "status", "setup", "before",
-            "from_ts", "to_ts", "run_id", "server_id", "hotrod_budget",
+            "from_ts", "to_ts", "run_id", "server_id", "tempo_budget",
             "cache_tier", "git_sha", "workspace", "q", "sort_by", "sort_dir",
         ],
         "request": ["id"],

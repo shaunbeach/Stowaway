@@ -95,7 +95,7 @@ final class ServerPromptStateStore: @unchecked Sendable {
     private let fileManager: FileManager
     private let state = Mutex(State())
     private let diskQueue = DispatchQueue(
-        label: "tinytitan.prompt-state-store.disk",
+        label: "stowaway.prompt-state-store.disk",
         qos: .utility)
 
     var maximumSnapshotBytes: Int {

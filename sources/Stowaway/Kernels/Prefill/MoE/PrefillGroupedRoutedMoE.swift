@@ -390,9 +390,9 @@ final class PrefillGroupedRoutedMoE {
 
     /// Simdgroup-matrix routed tiles (`prefill_routed_moe_sgmm_*`): one
     /// dispatch pair per tile instead of per 32-pair microbatch.
-    /// TINYTITAN_ROUTED_SGMM=0 keeps the batched kernels; tests set it.
+    /// STOWAWAY_ROUTED_SGMM=0 keeps the batched kernels; tests set it.
     var sgmmEnabled: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_ROUTED_SGMM"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_ROUTED_SGMM"] != "0"
     private var sgmmPhase1PSO: MTLComputePipelineState?
     private var sgmmDownPSO: MTLComputePipelineState?
     /// The same kernels reading NVFP4 experts (function constant 121).

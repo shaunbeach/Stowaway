@@ -298,15 +298,15 @@ public func run(args: Args,
                 }
             }
 
-        if ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
+        if ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil {
             // Per-role GPU milliseconds, plus the occupancy that says whether
             // the gaps are the problem or the kernels are. The runner has
             // collected both all along and nothing printed them.
             let summary = runner.kernelGPUTimingSummary()
             let occupancy = runner.kernelGPUOccupancy()
             var lines = "\n[gpu by role over \(stats.newTokens) tokens]\n"
-            // TINYTITAN_KERNEL_STATS=all lists every role, not the top 14.
-            let roleCount = ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] == "all" ? summary.count : 14
+            // STOWAWAY_KERNEL_STATS=all lists every role, not the top 14.
+            let roleCount = ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] == "all" ? summary.count : 14
             for entry in summary.prefix(roleCount) {
                 lines += String(format: "  %-24s %8.1f ms  x%d\n",
                                 (entry.role as NSString).utf8String!,
@@ -325,7 +325,7 @@ public func run(args: Args,
             }
             stderr.write(Data(lines.utf8))
         }
-        if ProcessInfo.processInfo.environment["TURBO_FIELDFARE_PHASES"] == "1" {
+        if ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_PHASES"] == "1" {
             let ms = { (n: UInt64) in String(format: "%.1f", Double(n) / 1e6) }
             let total = stats.decodeSeconds * 1000
             let accounted = Double(runner.totalCb1Nanos + runner.totalIoNanos
@@ -374,7 +374,7 @@ public func run(args: Args,
             let exact = max(0, hits - tempo)
             report += String(format: "     - RAM Cache Hits:        %8.1f / token (%5.1f%%, stand-ins included)\n", hits / n, totalLookups > 0 ? (hits / totalLookups) * 100.0 : 0)
             report += String(format: "       - Exact (router's own): %7.1f / token (%5.1f%%)\n", exact / n, totalLookups > 0 ? (exact / totalLookups) * 100.0 : 0)
-            report += String(format: "       - HotRod Stand-ins:    %7.1f / token (%5.1f%%)\n", tempo / n, totalLookups > 0 ? (tempo / totalLookups) * 100.0 : 0)
+            report += String(format: "       - Tempo Stand-ins:    %7.1f / token (%5.1f%%)\n", tempo / n, totalLookups > 0 ? (tempo / totalLookups) * 100.0 : 0)
             report += String(format: "     - SSD Misses:            %8.1f / token (%5.1f%%)\n", misses / n, totalLookups > 0 ? (misses / totalLookups) * 100.0 : 0)
             report += String(format: "     - Prefetches Issued:     %8.1f / token\n", Double(runner.totalPrefetchIssued) / n)
             report += String(format: "     - Prefetches Adopted:    %8.1f / token\n", Double(runner.totalPrefetchAdopted) / n)

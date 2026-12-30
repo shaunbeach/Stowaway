@@ -339,9 +339,9 @@ import StowawayValidationSupport
         #expect(maxAbs <= 5e-3, "\(precision.label) flash vs tiled maxAbs=\(maxAbs)")
     }
 
-    /// Timing only; runs when TINYTITAN_FLASH_BENCH=1.
+    /// Timing only; runs when STOWAWAY_FLASH_BENCH=1.
     @Test func flashPrefillAttentionBenchmark() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let ctx = try MetalContext()
         let headDim = 256, qHeads = 16, kvHeads = 2
         for (start, chunk) in [(0, 2048), (8192, 2048), (18432, 2048)] {
@@ -381,9 +381,9 @@ import StowawayValidationSupport
     }
 
     /// Accuracy against the float reference at long context; runs when
-    /// TINYTITAN_FLASH_BENCH=1.
+    /// STOWAWAY_FLASH_BENCH=1.
     @Test func flashPrefillAttentionLongContextAccuracy() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         for (start, scale) in [(4000, Float(1.0)), (4000, Float(4.0)), (9000, Float(2.0))] {
             var fixture = Self.makeFixture(start: start, chunk: 24, window: 0, seed: 0xACC0 + UInt64(start),
                                            headDim: 256, qHeads: 16, kvHeads: 2)
@@ -480,9 +480,9 @@ import StowawayValidationSupport
         }
     }
 
-    /// Timing only; runs when TINYTITAN_FLASH_BENCH=1.
+    /// Timing only; runs when STOWAWAY_FLASH_BENCH=1.
     @Test func sharedKVSelectionBenchmark() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let keys = (0..<128).flatMap { block in (0..<16).map { UInt32(block * 24 + $0) } }
         let r = try Self.runSelected(start: 3072, chunk: 1024, scale: 0.0625, rows: [keys], stride: 2048, reps: 4)
         let differing = zip(r.old, r.new).reduce(0) { $0 + ($1.0 == $1.1 ? 0 : 1) }

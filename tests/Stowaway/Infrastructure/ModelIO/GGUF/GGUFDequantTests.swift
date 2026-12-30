@@ -12,7 +12,7 @@ import Testing
     }
 
     /// Vectors were generated from ggml's own `dequantize_row_*` by upstream
-    /// TinyTitan's `gguf-ref-vectors.c` (not in this tree). The bytes are in the file, so the Swift decoder is
+    /// Stowaway's `gguf-ref-vectors.c` (not in this tree). The bytes are in the file, so the Swift decoder is
     /// fed exactly the block the reference decoded.
     private static func vectors() throws -> [Vector] {
         let url = try #require(

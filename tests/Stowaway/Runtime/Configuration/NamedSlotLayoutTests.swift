@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import Stowaway
 
-/// User-saved named slot layouts (`~/.tinytitan/slot-layouts/<name>.json`),
-/// loaded via `--slot-layout <name>` or `TINYTITAN_SLOT_LAYOUT=<name>`.
+/// User-saved named slot layouts (`~/.stowaway/slot-layouts/<name>.json`),
+/// loaded via `--slot-layout <name>` or `STOWAWAY_SLOT_LAYOUT=<name>`.
 @Suite struct NamedSlotLayoutTests {
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
@@ -95,10 +95,10 @@ import Testing
         #expect(byPath.name == "cpp-code")
         #expect(byPath.counts == [120, 104, 88, 72])
 
-        // --slot-layout flag beats TINYTITAN_SLOT_LAYOUT env.
+        // --slot-layout flag beats STOWAWAY_SLOT_LAYOUT env.
         let flagWins = try NamedSlotLayout.resolve(
             override: "uniform",
-            environment: ["TINYTITAN_SLOT_LAYOUT": "cpp-code"],
+            environment: ["STOWAWAY_SLOT_LAYOUT": "cpp-code"],
             modelID: "qwen4-35b-a3b-ud-q4_k_m",
             family: .qwen38flash,
             weightBits: 4,
@@ -111,10 +111,10 @@ import Testing
         #expect(flagWins.name == "uniform")
         #expect(flagWins.counts == [96, 96, 96, 96])
 
-        // TINYTITAN_LAYER_SLOTS beats --slot-layout.
+        // STOWAWAY_LAYER_SLOTS beats --slot-layout.
         let rawWins = try NamedSlotLayout.resolve(
             override: "cpp-code",
-            environment: ["TINYTITAN_LAYER_SLOTS": "88,104,96,96"],
+            environment: ["STOWAWAY_LAYER_SLOTS": "88,104,96,96"],
             modelID: "qwen4-35b-a3b-ud-q4_k_m",
             family: .qwen38flash,
             weightBits: 4,

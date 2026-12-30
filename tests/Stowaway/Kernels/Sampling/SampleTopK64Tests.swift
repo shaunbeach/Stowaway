@@ -83,14 +83,14 @@ import Testing
     @Test func samplerPathControlDefaultsToTiledAndFailsClosed() throws {
         #expect(try RuntimeSamplerPath.environmentValue([:]) == .tiled)
         #expect(try RuntimeSamplerPath.environmentValue(
-            ["TINYTITAN_SAMPLER_PATH": "tiled"]) == .tiled)
+            ["STOWAWAY_SAMPLER_PATH": "tiled"]) == .tiled)
         #expect(try RuntimeSamplerPath.environmentValue(
-            ["TINYTITAN_SAMPLER_PATH": "generic"]) == .generic)
+            ["STOWAWAY_SAMPLER_PATH": "generic"]) == .generic)
         #expect(throws: GeneratorError.self) {
-            try RuntimeSamplerPath.environmentValue(["TINYTITAN_SAMPLER_PATH": "fast"])
+            try RuntimeSamplerPath.environmentValue(["STOWAWAY_SAMPLER_PATH": "fast"])
         }
         #expect(throws: GeneratorError.self) {
-            try RuntimeSamplerPath.environmentValue(["TINYTITAN_SAMPLER_PATH": ""])
+            try RuntimeSamplerPath.environmentValue(["STOWAWAY_SAMPLER_PATH": ""])
         }
     }
 

@@ -6,7 +6,7 @@ import Testing
     /// that describes its cache reads this, so a 16-bit snapshot is never filed
     /// under an 8-bit prompt-cache domain. Other families keep the request.
     @Test func effectiveKVPrecisionPinsInklingTo16BitUnlessOptedIn() {
-        let optIn = ["TINYTITAN_INKLING_KV8": "1"]
+        let optIn = ["STOWAWAY_INKLING_KV8": "1"]
         for requested in KVCachePrecision.allCases {
             #expect(KVCachePrecision.effective(requested: requested, family: .inkling2,
                                                environment: [:]) == .fp16)
@@ -87,14 +87,14 @@ import Testing
     @Test func decodeExpertExecutionEnvironmentIsFailClosed() throws {
         #expect(try RuntimeDecodeExpertExecution.environmentValue([:]) == .hitFixup)
         #expect(try RuntimeDecodeExpertExecution.environmentValue([
-            "TINYTITAN_DECODE_EXPERT_EXECUTION": "barrier",
+            "STOWAWAY_DECODE_EXPERT_EXECUTION": "barrier",
         ]) == .barrier)
         #expect(try RuntimeDecodeExpertExecution.environmentValue([
-            "TINYTITAN_DECODE_EXPERT_EXECUTION": "gpu-residency",
+            "STOWAWAY_DECODE_EXPERT_EXECUTION": "gpu-residency",
         ]) == .gpuResidency)
         #expect(throws: RuntimeConfigurationError.self) {
             try RuntimeDecodeExpertExecution.environmentValue([
-                "TINYTITAN_DECODE_EXPERT_EXECUTION": "typo",
+                "STOWAWAY_DECODE_EXPERT_EXECUTION": "typo",
             ])
         }
     }
@@ -102,11 +102,11 @@ import Testing
     @Test func expertIOSynchronizationEnvironmentIsFailClosed() throws {
         #expect(try RuntimeExpertIOSynchronization.environmentValue([:]) == .host)
         #expect(try RuntimeExpertIOSynchronization.environmentValue([
-            "TINYTITAN_EXPERT_IO_SYNC": "event",
+            "STOWAWAY_EXPERT_IO_SYNC": "event",
         ]) == .event)
         #expect(throws: RuntimeConfigurationError.self) {
             try RuntimeExpertIOSynchronization.environmentValue([
-                "TINYTITAN_EXPERT_IO_SYNC": "typo",
+                "STOWAWAY_EXPERT_IO_SYNC": "typo",
             ])
         }
     }
@@ -114,11 +114,11 @@ import Testing
     @Test func expertIOSubmissionEnvironmentIsFailClosed() throws {
         #expect(try RuntimeExpertIOSubmission.environmentValue([:]) == .deferred)
         #expect(try RuntimeExpertIOSubmission.environmentValue([
-            "TINYTITAN_EXPERT_IO_SUBMISSION": "immediate",
+            "STOWAWAY_EXPERT_IO_SUBMISSION": "immediate",
         ]) == .immediate)
         #expect(throws: RuntimeConfigurationError.self) {
             try RuntimeExpertIOSubmission.environmentValue([
-                "TINYTITAN_EXPERT_IO_SUBMISSION": "typo",
+                "STOWAWAY_EXPERT_IO_SUBMISSION": "typo",
             ])
         }
     }

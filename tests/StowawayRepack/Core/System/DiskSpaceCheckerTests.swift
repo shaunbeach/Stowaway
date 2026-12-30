@@ -5,7 +5,7 @@ import Testing
 @Suite struct DiskSpaceCheckerTests {
     @Test func assessmentDoesNotCreateMissingTargetAndUsesExistingAncestor() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-space-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("stowaway-space-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("nested/model.gturbo", isDirectory: true)
@@ -19,7 +19,7 @@ import Testing
 
     @Test func authoritativeCheckUsesSameRequirement() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-space-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("stowaway-space-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("model.gturbo", isDirectory: true)
@@ -33,7 +33,7 @@ import Testing
 
     @Test func insufficientCheckReportsRequiredAndAvailableBytes() throws {
         let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-space-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("stowaway-space-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("model.gturbo", isDirectory: true)

@@ -36,10 +36,10 @@ final class GDN {
     /// input projection for the decode shape. Measured elsewhere in this
     /// package: an unspecialized INT4 GEMV runs ~102 GB/s against ~141 GB/s
     /// specialized, so the runtime path must not be the only one available.
-    /// TINYTITAN_GDN_DELTA_MULTIROW=0 keeps the prefill recurrence on the
+    /// STOWAWAY_GDN_DELTA_MULTIROW=0 keeps the prefill recurrence on the
     /// one-row kernel, for an A/B on one build. On by default.
     static let deltaMultiRowDefault =
-        ProcessInfo.processInfo.environment["TINYTITAN_GDN_DELTA_MULTIROW"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_GDN_DELTA_MULTIROW"] != "0"
 
     /// The four-row prefill kernel exists for key widths 32, 64 and 128 and
     /// needs whole 16-row groups of value rows; anything else takes the
@@ -98,7 +98,7 @@ final class GDN {
         // 22.5 MiB of actual weights. Staging x once per threadgroup divides
         // that by the rows-per-threadgroup.
         //
-        // TINYTITAN_GDN_INPROJ picks one so the four can be measured against each
+        // STOWAWAY_GDN_INPROJ picks one so the four can be measured against each
         // other; the default is the historical kernel until a winner is
         // demonstrated on this machine.
         let variant = GDNInProjVariant.environmentValue()
@@ -472,6 +472,6 @@ enum GDNInProjVariant: String {
     static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> GDNInProjVariant {
-        environment["TINYTITAN_GDN_INPROJ"].flatMap(GDNInProjVariant.init(rawValue:)) ?? .base
+        environment["STOWAWAY_GDN_INPROJ"].flatMap(GDNInProjVariant.init(rawValue:)) ?? .base
     }
 }

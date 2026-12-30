@@ -79,10 +79,10 @@ final class PrefillAttention {
     private let psoCausalTiled: MTLComputePipelineState
     private let psoCausalQSATiled: MTLComputePipelineState?
     /// The same attention with one load of each key and value for the eight
-    /// query heads that share it; bit-identical. `TINYTITAN_QSA_SHARED_KV=0`
+    /// query heads that share it; bit-identical. `STOWAWAY_QSA_SHARED_KV=0`
     /// falls back for A/B on one build. Tests set it directly.
     private let psoQSASharedKV: MTLComputePipelineState?
-    var qsaSharedKVEnabled = ProcessInfo.processInfo.environment["TINYTITAN_QSA_SHARED_KV"] != "0"
+    var qsaSharedKVEnabled = ProcessInfo.processInfo.environment["STOWAWAY_QSA_SHARED_KV"] != "0"
     /// Dispatches that took it; tests use it to prove the path ran.
     private(set) var qsaSharedKVDispatchCount = 0
     /// One byte, bound whenever no selection is in play; `useKeep` is what
@@ -93,10 +93,10 @@ final class PrefillAttention {
     /// throw the real reason instead of a bare `preconditionFailure`.
     private let tensorOpsUnavailableReason: String
     /// Simdgroup-matrix flash attention for GPUs without Apple10 tensor ops.
-    /// On by default; TINYTITAN_FLASH_ATTN=0 falls back to the per-key tiled
+    /// On by default; STOWAWAY_FLASH_ATTN=0 falls back to the per-key tiled
     /// kernel for A/B on one build. Tests set it directly.
     var flashAttentionEnabled: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_FLASH_ATTN"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_FLASH_ATTN"] != "0"
     /// Dispatches that took the flash kernel; tests use it to prove the path ran.
     private(set) var flashDispatchCount = 0
 
@@ -104,7 +104,7 @@ final class PrefillAttention {
         self.context = context
         self.psoCausalTiled = try context.pipeline("attention_prefill_causal_tiled")
         // Tile-synchronised variant: one barrier per tile of keys instead of
-        // one per key. TINYTITAN_QSA_TILED=0 falls back for A/B on one build.
+        // one per key. STOWAWAY_QSA_TILED=0 falls back for A/B on one build.
         self.psoCausalQSATiled = (try? context.pipeline(
             "attention_prefill_causal_qsa_tiled"))
         self.psoQSASharedKV = try? context.pipeline("attention_prefill_causal_qsa_shared_kv")
@@ -137,11 +137,11 @@ final class PrefillAttention {
         }
     }
 
-    /// `TINYTITAN_QSA_COMPACT=0` makes the kernel scan the mask instead of
+    /// `STOWAWAY_QSA_COMPACT=0` makes the kernel scan the mask instead of
     /// the index list (the runner then builds the selection on the host,
     /// where the mask is made).
     static let compactionAllowed =
-        ProcessInfo.processInfo.environment["TINYTITAN_QSA_COMPACT"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_QSA_COMPACT"] != "0"
 
     func encodeCausal(commandBuffer: MTLCommandBuffer,
                              q: MTLBuffer, qOffset: Int = 0,
@@ -230,7 +230,7 @@ final class PrefillAttention {
                          + "TensorOps prefill path")
         // useKeep 2 means "the selection arrived compacted": loop over the
         // index list instead of scanning every visible key for a mask byte.
-        // TINYTITAN_QSA_COMPACT=0 keeps the mask scan, so the two forms can be
+        // STOWAWAY_QSA_COMPACT=0 keeps the mask scan, so the two forms can be
         // compared on one build. They must agree token for token: the
         // compacted list is the same selection, only enumerated.
         let compacted = Self.compactionAllowed && keepIndices != nil && keepCounts != nil
@@ -267,7 +267,7 @@ final class PrefillAttention {
     /// the per-tile bookkeeping buys nothing. Nil falls back to the per-key one.
     private func qsaPipeline(params: PrefillAttentionParams,
                              hasIndices: Bool) -> (MTLComputePipelineState, Bool)? {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_QSA_TILED"] != "0" else { return nil }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_QSA_TILED"] != "0" else { return nil }
         if hasIndices, Self.compactionAllowed, let shared = qsaSharedKVPipeline(params: params) {
             qsaSharedKVDispatchCount += 1
             return (shared, true)

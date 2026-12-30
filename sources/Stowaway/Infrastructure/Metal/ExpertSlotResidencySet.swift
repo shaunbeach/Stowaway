@@ -9,7 +9,7 @@ import Metal
 /// resident on every commit: on Qwen4 (2026-12-06, docs/studies/qwen4.md) that was
 /// 49 µs of driver time and 114 µs before the GPU ran, per layer, with the
 /// GPU idle. With the slots in a residency set the
-/// routed buffers launch ~1.5 ms a token sooner: +2-4% decode under HotRod,
+/// routed buffers launch ~1.5 ms a token sooner: +2-4% decode under Tempo,
 /// ~+1% with it off. Residency changes no arithmetic, so output is the same.
 ///
 /// Owned by the `Model` whose streamers allocate the slots, and attached by
@@ -20,13 +20,13 @@ import Metal
 /// life of the queue kept every unloaded model's slots (~6 GB for Qwen4)
 /// alive.
 ///
-/// `TINYTITAN_RESIDENCY_SET=0` turns it off; the encoders then name the slots
+/// `STOWAWAY_RESIDENCY_SET=0` turns it off; the encoders then name the slots
 /// with `useResource` again.
 ///
 /// unchecked-invariant: `members` and `attachments` are read and written only
 /// under `lock`; `set` is a `let`, and MTLResidencySet is thread-safe.
 final class ExpertSlotResidencySet: @unchecked Sendable {
-    static let enabled = ProcessInfo.processInfo.environment["TINYTITAN_RESIDENCY_SET"] != "0"
+    static let enabled = ProcessInfo.processInfo.environment["STOWAWAY_RESIDENCY_SET"] != "0"
 
     private let lock = NSLock()
     private let set: MTLResidencySet

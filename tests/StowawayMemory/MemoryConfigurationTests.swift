@@ -7,27 +7,27 @@ import Testing
     /// novel was about 100 KB; a bound sized for the machine could never bind
     /// and only confused. The env var still sets one for anyone who wants it.
     @Test func thereIsNoCeilingUnlessAsked() {
-        let plain = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1"])
+        let plain = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1"])
         #expect(plain.storage.maximumMemoryBytes == nil)
         #expect(plain.storage.budget.factBytes == 0)
         #expect(plain.storage.budget.logBytes == 0)
         #expect(plain.summary.contains("cap=none"))
 
-        let capped = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1",
-                                                          "TINYTITAN_MEMORY_CACHE_MIB": "256"])
+        let capped = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1",
+                                                          "STOWAWAY_MEMORY_CACHE_MIB": "256"])
         #expect(capped.storage.maximumMemoryBytes == 256 << 20)
         #expect(capped.summary.contains("cap=256MiB"))
 
         // Zero and junk are "no cap", not "a cap of nothing".
-        let zero = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1",
-                                                        "TINYTITAN_MEMORY_CACHE_MIB": "0"])
+        let zero = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1",
+                                                        "STOWAWAY_MEMORY_CACHE_MIB": "0"])
         #expect(zero.storage.maximumMemoryBytes == nil)
     }
 
     @Test func toolSurfaceIsChosenByName() {
         func surface(_ value: String) -> MemoryToolSurface {
-            MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1",
-                                                 "TINYTITAN_MEMORY_TOOLS": value]).toolSurface
+            MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1",
+                                                 "STOWAWAY_MEMORY_TOOLS": value]).toolSurface
         }
         #expect(MemoryConfiguration().toolSurface == .off)
         #expect(surface("off") == .off)
@@ -49,39 +49,39 @@ import Testing
     @Test func memoryIsOffUnlessAskedFor() {
         // Nothing about serving changes for someone who has not enabled it.
         #expect(!MemoryConfiguration.fromEnvironment([:]).isEnabled)
-        #expect(!MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY_DIR": "/tmp/x"]).isEnabled)
-        #expect(MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1"]).isEnabled)
-        #expect(MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "on"]).isEnabled)
+        #expect(!MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY_DIR": "/tmp/x"]).isEnabled)
+        #expect(MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1"]).isEnabled)
+        #expect(MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "on"]).isEnabled)
     }
 
     @Test func storageLandsOneFilePerWorkspace() throws {
         var storage = ContinuityStorageConfiguration(
             directory: URL(fileURLWithPath: "/tmp/stowaway-memory"))
-        let scope = try MemoryScope(namespace: "tinytitan", user: "ada", workspace: "repo-1234abcd")
+        let scope = try MemoryScope(namespace: "stowaway", user: "ada", workspace: "repo-1234abcd")
         #expect(storage.journalURL(for: scope).path
-                == "/tmp/stowaway-memory/tinytitan/ada/repo-1234abcd.ndjson")
+                == "/tmp/stowaway-memory/stowaway/ada/repo-1234abcd.ndjson")
         // Two workspaces never share a file, which is what makes deleting one
         // project's memory a file removal rather than an edit.
-        let other = try MemoryScope(namespace: "tinytitan", user: "ada", workspace: "repo-5678ef00")
+        let other = try MemoryScope(namespace: "stowaway", user: "ada", workspace: "repo-5678ef00")
         #expect(storage.journalURL(for: scope) != storage.journalURL(for: other))
-        storage.directory = URL(fileURLWithPath: "/var/lib/tinytitan")
-        #expect(storage.journalURL(for: scope).path.hasPrefix("/var/lib/tinytitan/"))
+        storage.directory = URL(fileURLWithPath: "/var/lib/stowaway")
+        #expect(storage.journalURL(for: scope).path.hasPrefix("/var/lib/stowaway/"))
     }
 
     @Test func environmentOverridesEveryDocumentedKnob() {
         let configuration = MemoryConfiguration.fromEnvironment([
-            "TINYTITAN_MEMORY": "1",
-            "TINYTITAN_MEMORY_DIR": "/tmp/stowaway-memory-test",
-            "TINYTITAN_MEMORY_FSYNC": "1",
-            "TINYTITAN_MEMORY_CACHE_MIB": "128",
-            "TINYTITAN_MEMORY_NAMESPACE": "team",
-            "TINYTITAN_MEMORY_USER": "ada",
-            "TINYTITAN_MEMORY_WORKSPACE": "explicit-workspace",
-            "TINYTITAN_MEMORY_MAX_VALUE_BYTES": "2048",
-            "TINYTITAN_MEMORY_BOOTSTRAP_LIMIT": "5",
-            "TINYTITAN_MEMORY_TOOL_ROUNDS": "2",
-            "TINYTITAN_MEMORY_TOOLS": "minimal",
-            "TINYTITAN_MEMORY_CONSOLIDATION": "1",
+            "STOWAWAY_MEMORY": "1",
+            "STOWAWAY_MEMORY_DIR": "/tmp/stowaway-memory-test",
+            "STOWAWAY_MEMORY_FSYNC": "1",
+            "STOWAWAY_MEMORY_CACHE_MIB": "128",
+            "STOWAWAY_MEMORY_NAMESPACE": "team",
+            "STOWAWAY_MEMORY_USER": "ada",
+            "STOWAWAY_MEMORY_WORKSPACE": "explicit-workspace",
+            "STOWAWAY_MEMORY_MAX_VALUE_BYTES": "2048",
+            "STOWAWAY_MEMORY_BOOTSTRAP_LIMIT": "5",
+            "STOWAWAY_MEMORY_TOOL_ROUNDS": "2",
+            "STOWAWAY_MEMORY_TOOLS": "minimal",
+            "STOWAWAY_MEMORY_CONSOLIDATION": "1",
         ])
         #expect(configuration.storage.directory.path == "/tmp/stowaway-memory-test")
         #expect(configuration.storage.synchronizesEveryWrite)
@@ -100,16 +100,16 @@ import Testing
     /// would put a novel and a codebase in one fact store. It has to refuse
     /// visibly rather than mix quietly.
     @Test func theHomeDirectoryIsNotAWorkspace() {
-        let base = ["TINYTITAN_MEMORY": "1", "HOME": "/Users/ada"]
+        let base = ["STOWAWAY_MEMORY": "1", "HOME": "/Users/ada"]
         for (directory, label) in [("/Users/ada", "home"),
                                    ("/Users/ada/", "home with slash"),
                                    ("/Users", "parent of home"),
                                    ("/", "root")] {
             let configuration = MemoryConfiguration.fromEnvironment(
-                base.merging(["TINYTITAN_WORKSPACE_DIR": directory]) { $1 })
+                base.merging(["STOWAWAY_WORKSPACE_DIR": directory]) { $1 })
             #expect(!configuration.isEnabled, "\(label) should be refused")
             #expect(configuration.disabledReason?.contains("not a project") == true, "\(label)")
-            #expect(configuration.disabledReason?.contains("TINYTITAN_MEMORY_WORKSPACE") == true,
+            #expect(configuration.disabledReason?.contains("STOWAWAY_MEMORY_WORKSPACE") == true,
                     "the refusal names the fix")
         }
 
@@ -117,40 +117,40 @@ import Testing
         // workspace is named explicitly: naming it is the person saying
         // they mean it.
         let project = MemoryConfiguration.fromEnvironment(
-            base.merging(["TINYTITAN_WORKSPACE_DIR": "/Users/ada/src/novel"]) { $1 })
+            base.merging(["STOWAWAY_WORKSPACE_DIR": "/Users/ada/src/novel"]) { $1 })
         #expect(project.isEnabled)
         #expect(project.disabledReason == nil)
         let named = MemoryConfiguration.fromEnvironment(
-            base.merging(["TINYTITAN_WORKSPACE_DIR": "/Users/ada",
-                          "TINYTITAN_MEMORY_WORKSPACE": "novel"]) { $1 })
+            base.merging(["STOWAWAY_WORKSPACE_DIR": "/Users/ada",
+                          "STOWAWAY_MEMORY_WORKSPACE": "novel"]) { $1 })
         #expect(named.isEnabled)
         #expect(named.workspace == "novel")
 
         // Off stays off, with no reason to report: nothing was refused.
         let off = MemoryConfiguration.fromEnvironment(
-            ["HOME": "/Users/ada", "TINYTITAN_WORKSPACE_DIR": "/Users/ada"])
+            ["HOME": "/Users/ada", "STOWAWAY_WORKSPACE_DIR": "/Users/ada"])
         #expect(!off.isEnabled)
         #expect(off.disabledReason == nil)
     }
 
     @Test func workspaceComesFromTheLaunchDirectoryWhenNotNamed() {
         let configuration = MemoryConfiguration.fromEnvironment([
-            "TINYTITAN_MEMORY": "1",
-            "TINYTITAN_WORKSPACE_DIR": "/Users/ada/src/tinytitan",
+            "STOWAWAY_MEMORY": "1",
+            "STOWAWAY_WORKSPACE_DIR": "/Users/ada/src/stowaway",
         ])
-        #expect(configuration.workspace.hasPrefix("tinytitan-"))
+        #expect(configuration.workspace.hasPrefix("stowaway-"))
         #expect(configuration.scope() != nil)
     }
 
     @Test func twoCheckoutsOfOneRepositoryGetDifferentWorkspaces() {
         // Same directory name, different paths: sharing memory between them
         // would be the cross-project leak the scoping exists to prevent.
-        let first = MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/a/tinytitan")
-        let second = MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/b/tinytitan")
+        let first = MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/a/stowaway")
+        let second = MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/b/stowaway")
         #expect(first != second)
-        #expect(first.hasPrefix("tinytitan-") && second.hasPrefix("tinytitan-"))
+        #expect(first.hasPrefix("stowaway-") && second.hasPrefix("stowaway-"))
         // Stable across processes: a restart must land on the same memory.
-        #expect(first == MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/a/tinytitan/"))
+        #expect(first == MemoryConfiguration.workspaceIdentifier(forPath: "/Users/ada/a/stowaway/"))
     }
 
     @Test func perRequestWorkspaceCanBeRefused() throws {
@@ -207,14 +207,14 @@ import Testing
     /// them.
     @Test func theGuardIsOffUnlessExplicitlyAskedFor() {
         for value in ["0", "off", "false", "no", ""] {
-            let configuration = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY_GUARD": value])
+            let configuration = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY_GUARD": value])
             #expect(configuration.guardsUserFacts == false,
-                    Comment(rawValue: "TINYTITAN_MEMORY_GUARD=\(value) must not enable it"))
+                    Comment(rawValue: "STOWAWAY_MEMORY_GUARD=\(value) must not enable it"))
         }
         for value in ["1", "on", "true", "TRUE"] {
-            let configuration = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY_GUARD": value])
+            let configuration = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY_GUARD": value])
             #expect(configuration.guardsUserFacts,
-                    Comment(rawValue: "TINYTITAN_MEMORY_GUARD=\(value) must enable it"))
+                    Comment(rawValue: "STOWAWAY_MEMORY_GUARD=\(value) must enable it"))
         }
         // On by default: measured on three runs, and it closes the one
         // scenario where memory lost.

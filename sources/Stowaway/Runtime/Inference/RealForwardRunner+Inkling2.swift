@@ -47,23 +47,23 @@ extension RealForwardRunner {
                                elementCount: 1024)
     }
 
-    /// `TINYTITAN_INKLING_STAGED_COMMITS=0` encodes each layer's attention
+    /// `STOWAWAY_INKLING_STAGED_COMMITS=0` encodes each layer's attention
     /// side into one command buffer, as before.
     static let inklingStagedCommits =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_STAGED_COMMITS"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_STAGED_COMMITS"] != "0"
 
-    /// `TINYTITAN_FUSED_QRG=0` runs the query, relative and gate projections as
+    /// `STOWAWAY_FUSED_QRG=0` runs the query, relative and gate projections as
     /// three kernels instead of one.
-    static let fusedQRGEnabled = ProcessInfo.processInfo.environment["TINYTITAN_FUSED_QRG"] != "0"
+    static let fusedQRGEnabled = ProcessInfo.processInfo.environment["STOWAWAY_FUSED_QRG"] != "0"
 
     /// Commits a layer's attention-side work at a stage boundary and goes on
     /// in a new buffer. Fed in pieces, the GPU starts while the rest of the
     /// layer is still being encoded, and the same kernels in the same order
     /// ran in about 55 instead of 97 ms of GPU time a token (128 tokens, an
-    /// 84-token prompt, mixed build, HotRod on); decode measured +12%
-    /// (HotRod off) to +21-27% (HotRod on), output identical. The committed
+    /// 84-token prompt, mixed build, Tempo on); decode measured +12%
+    /// (Tempo off) to +21-27% (Tempo on), output identical. The committed
     /// stages are returned in `staged` so their error state is still checked
-    /// (`settleInklingSpunBuffers`). Under TINYTITAN_KERNEL_SPLIT the timed
+    /// (`settleInklingSpunBuffers`). Under STOWAWAY_KERNEL_SPLIT the timed
     /// split does the same and records each stage.
     private func commitInklingStage(_ cb: inout MTLCommandBuffer, role: String,
                                     staged: inout [(role: String, cb: MTLCommandBuffer)]) throws {
@@ -772,7 +772,7 @@ extension RealForwardRunner {
         enc.endEncoding()
     }
 
-    /// Encodes GPU-side expert slot resolution and HotRod zero-miss cliff
+    /// Encodes GPU-side expert slot resolution and Tempo zero-miss cliff
     /// selection into the router command buffer.
     private func encodeInklingGPUSelect(
         commandBuffer cb: MTLCommandBuffer,
@@ -872,7 +872,7 @@ extension RealForwardRunner {
 
     /// Lightweight CPU bookkeeping after the GPU fast-path succeeded: updates
     /// LFU/Ghost-LFU counts, adopts any completed prefetch into unused slots
-    /// for cache warming, records HotRod stats, and starts next-layer prefetch.
+    /// for cache warming, records Tempo stats, and starts next-layer prefetch.
     private func completeInklingGPUFastPath(
         layer L: Int,
         step: Int,
@@ -1184,9 +1184,9 @@ extension RealForwardRunner {
     /// experts it has just used rather than the cache's long-run favourites.
     /// Only below the staging cutoff: staged experts bypass the cache, and at
     /// 1,304 tokens retention cost 0.4 s. Which experts are resident never
-    /// changes prefill's output. TINYTITAN_INKLING_CHUNK_RETENTION=0 turns it off.
+    /// changes prefill's output. STOWAWAY_INKLING_CHUNK_RETENTION=0 turns it off.
     static let inklingChunkRetention =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_CHUNK_RETENTION"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_CHUNK_RETENTION"] != "0"
 
     struct Inkling2PrefillTiming {
         var routeNanos: UInt64 = 0

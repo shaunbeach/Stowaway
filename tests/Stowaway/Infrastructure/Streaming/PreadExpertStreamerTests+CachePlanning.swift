@@ -9,11 +9,11 @@ extension PreadExpertStreamerTests {
   @Test func expertIOBackendEnvironmentDefaultsAndFailsClosed() throws {
     #expect(try ExpertIOBackend.environmentValue([:]) == .pread)
     #expect(try ExpertIOBackend.environmentValue([
-      "TINYTITAN_EXPERT_IO_BACKEND": "metal",
+      "STOWAWAY_EXPERT_IO_BACKEND": "metal",
     ]) == .metal)
     #expect(throws: (any Error).self) {
       try ExpertIOBackend.environmentValue([
-        "TINYTITAN_EXPERT_IO_BACKEND": "unknown",
+        "STOWAWAY_EXPERT_IO_BACKEND": "unknown",
       ])
     }
   }

@@ -15,7 +15,7 @@ import Foundation
     /// pattern derived from `e`, so a misdirected read is detectable.
     private static func makeFixture(count: Int) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-io-\(UUID().uuidString).bin")
+            .appendingPathComponent("stowaway-io-\(UUID().uuidString).bin")
         var data = Data(capacity: count * stride)
         for expert in 0..<count {
             data.append(Data(repeating: UInt8(expert % 251), count: stride))
@@ -136,7 +136,7 @@ import Foundation
     @Test func missingFileFailsWithTheOpenErrno() {
         #expect(throws: ParallelExpertReader.Failure.self) {
             _ = try ParallelExpertReader(
-                path: "/nonexistent/tinytitan/experts.bin", expertStride: 4096)
+                path: "/nonexistent/stowaway/experts.bin", expertStride: 4096)
         }
     }
 

@@ -9,7 +9,7 @@ import Testing
 /// prepends the concise-mode system prompt.
 ///
 /// The two errors point in opposite directions — inflated for the
-/// `<model>-fast` alias and whenever `TINYTITAN_STRIP_CLI_PROMPT` is set,
+/// `<model>-fast` alias and whenever `STOWAWAY_STRIP_CLI_PROMPT` is set,
 /// under-reported in concise mode — which is why neither showed up as a single
 /// suspicious number. A client that budgets or compacts on this number gets it
 /// wrong in whichever direction its configuration happens to be.

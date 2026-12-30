@@ -102,9 +102,9 @@ final class PrefillInt4QMM {
             : nil
     }
 
-    /// TINYTITAN_PREFILL_QMM_NAIVE=1 keeps the naive kernel, for an A/B.
+    /// STOWAWAY_PREFILL_QMM_NAIVE=1 keeps the naive kernel, for an A/B.
     static let naiveFlag =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_QMM_NAIVE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_QMM_NAIVE"] == "1"
 
     func encode(commandBuffer: MTLCommandBuffer,
                        weights: MTLBuffer, weightsOffset: Int = 0,

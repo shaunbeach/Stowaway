@@ -88,7 +88,7 @@ extension RealForwardRunner {
     /// decode ones. The remaining **~200 ms/pass (0.93x a token)** is host and
     /// commit time — a fresh `MTLArgumentBuffer` and command buffer per tile, the
     /// cache plan, and the sequential fetch awaits nothing overlaps at width 2.
-    /// `TINYTITAN_MTP_VERIFY=pair` recovers only 3-5% of that. Acceptance must
+    /// `STOWAWAY_MTP_VERIFY=pair` recovers only 3-5% of that. Acceptance must
     /// still exceed ~0.585 merely to break even; reaching 92.6% did not help,
     /// which is what refutes the older "lever is acceptance" reading.
     /// Parsed once: the schedule cannot change mid-process, and

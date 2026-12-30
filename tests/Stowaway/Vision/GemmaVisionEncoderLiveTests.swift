@@ -5,20 +5,20 @@ import Testing
 
 /// Opt-in: runs a real Gemma 4 vision pack on a real image and dumps what
 /// `tools/vision_reference.py --gemma-pack` compares against transformers.
-/// Skipped unless `TINYTITAN_TEST_GEMMA_VISION_PACK`,
-/// `TINYTITAN_TEST_VISION_IMAGE` and `TINYTITAN_TEST_VISION_DUMP` are set.
+/// Skipped unless `STOWAWAY_TEST_GEMMA_VISION_PACK`,
+/// `STOWAWAY_TEST_VISION_IMAGE` and `STOWAWAY_TEST_VISION_DUMP` are set.
 @Suite struct GemmaVisionEncoderLiveTests {
     private static let environment = ProcessInfo.processInfo.environment
 
-    @Test(.enabled(if: environment["TINYTITAN_TEST_GEMMA_VISION_PACK"] != nil
-                   && environment["TINYTITAN_TEST_VISION_IMAGE"] != nil
-                   && environment["TINYTITAN_TEST_VISION_DUMP"] != nil))
+    @Test(.enabled(if: environment["STOWAWAY_TEST_GEMMA_VISION_PACK"] != nil
+                   && environment["STOWAWAY_TEST_VISION_IMAGE"] != nil
+                   && environment["STOWAWAY_TEST_VISION_DUMP"] != nil))
     func encodeRealImageAndDump() throws {
         let env = Self.environment
-        let packURL = URL(fileURLWithPath: env["TINYTITAN_TEST_GEMMA_VISION_PACK"]!, isDirectory: true)
-        let image = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_IMAGE"]!)
-        let dump = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_DUMP"]!, isDirectory: true)
-        let softTokens = Int(env["TINYTITAN_TEST_VISION_MAX_TOKENS"] ?? "") ?? 280
+        let packURL = URL(fileURLWithPath: env["STOWAWAY_TEST_GEMMA_VISION_PACK"]!, isDirectory: true)
+        let image = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_IMAGE"]!)
+        let dump = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_DUMP"]!, isDirectory: true)
+        let softTokens = Int(env["STOWAWAY_TEST_VISION_MAX_TOKENS"] ?? "") ?? 280
 
         let context = try MetalContext()
         let pack = try GemmaVisionPack(url: packURL, device: context.device)

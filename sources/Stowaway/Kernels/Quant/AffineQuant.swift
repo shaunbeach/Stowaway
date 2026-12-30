@@ -44,7 +44,7 @@ final class AffineQuantGEMV {
     /// coming from DRAM it measured 78-90 GB/s at the decode shapes (8192x2048
     /// 225 us, the 248,320-row head 6.0 ms) against 96-105 GB/s here (169 us,
     /// 5.25 ms). It reads x as half4, so an x offset that is not 8-byte
-    /// aligned keeps the generic kernel. TINYTITAN_INT8_GEMV=affine turns it
+    /// aligned keeps the generic kernel. STOWAWAY_INT8_GEMV=affine turns it
     /// off for an A/B.
     private let vectorizedPipeline: MTLComputePipelineState?
 
@@ -57,7 +57,7 @@ final class AffineQuantGEMV {
                                                value: .uint32(UInt32(weightBits)))],
             maxTotalThreadsPerThreadgroup: 256)
         let useVectorized = weightBits == 8
-            && ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
+            && ProcessInfo.processInfo.environment["STOWAWAY_INT8_GEMV"] != "affine"
         self.vectorizedPipeline = useVectorized
             ? try context.pipeline("dequant_int8_gemv_vec", constants: [],
                                    maxTotalThreadsPerThreadgroup: 256)

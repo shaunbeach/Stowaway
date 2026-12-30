@@ -1,7 +1,7 @@
 import Testing
 @testable import Stowaway
 
-/// The HotRod budget used when none is given is measured per family and, for
+/// The Tempo budget used when none is given is measured per family and, for
 /// Inkling 2, per build: the all-4-bit build keeps 0.25, the mixed build
 /// (8-bit attention) and the NVFP4 build take 1.0 (recalibrated under
 /// `4 * Δ(sigmoid + bias)`); Qwen4 (the hyper-connection Qwen3.8 build) takes

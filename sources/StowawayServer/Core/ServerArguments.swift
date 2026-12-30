@@ -19,7 +19,7 @@ public struct ServerArguments: Equatable, Sendable {
     /// it, image parts are refused.
     public let mmprojPath: String?
     /// Where a session's vision tower comes from: the `--mmproj` file, else
-    /// discovery in `~/.tinytitan/mmproj` (`TINYTITAN_MMPROJ_DIR`), else nil --
+    /// discovery in `~/.stowaway/mmproj` (`STOWAWAY_MMPROJ_DIR`), else nil --
     /// `--no-mmproj`, or the CPU engine, which takes text only.
     public let visionSource: ServerVisionOptions.Source?
     /// --image-max-tokens: most prompt tokens one image may take.
@@ -104,7 +104,7 @@ public struct ServerArguments: Equatable, Sendable {
     public let tempoMinRank: Int?
     public let tempoBudget: Float?
     /// `--slot-layout`: built-in layout name, saved layout under
-    /// `~/.tinytitan/slot-layouts/<name>.json`, or explicit `.json` file path.
+    /// `~/.stowaway/slot-layouts/<name>.json`, or explicit `.json` file path.
     public var slotLayout: String? = nil
     /// The explicit `--reasoning` level; nil when the older flags were used.
     public let reasoningLevel: ReasoningLevel?
@@ -180,9 +180,9 @@ public struct ServerArguments: Equatable, Sendable {
                              images (image_url / input_image / image blocks,
                              inline base64). Qwen 3.5/3.6-family installs.
                              Not with --models-dir or --cpu. Without it, each
-                             model looks for ~/.tinytitan/mmproj/<model-id>.gguf
+                             model looks for ~/.stowaway/mmproj/<model-id>.gguf
                              (with or without its -4bit/-8bit suffix;
-                             TINYTITAN_MMPROJ_DIR moves the folder) and takes
+                             STOWAWAY_MMPROJ_DIR moves the folder) and takes
                              images when one is there.
       --no-mmproj            Text only: skip that lookup.
       --image-max-tokens <n> Most prompt tokens one image may take, 64...16384
@@ -217,7 +217,7 @@ public struct ServerArguments: Equatable, Sendable {
                              RAM snapshot budget, 0...4096 (default 1024).
       --prompt-cache-disk <dir|off>
                              SSD directory that snapshots spill to when they
-                             leave RAM (default ~/.tinytitan/prompt-cache);
+                             leave RAM (default ~/.stowaway/prompt-cache);
                              off keeps the cache in RAM only.
       --prompt-cache-disk-mib <MiB>
                              SSD snapshot budget, 0...65536 (default 8192).
@@ -227,11 +227,11 @@ public struct ServerArguments: Equatable, Sendable {
                              35B-A3B text models).
       --kv-bits <4|8|16>     KV-cache storage precision (default 8).
       --thinking <off|on>    Ornith/Qwen reasoning mode (default off, or
-                             TINYTITAN_THINKING_MODE). The model does not expose
+                             STOWAWAY_THINKING_MODE). The model does not expose
                              low/medium/high effort levels.
       --reasoning-effort <minimal|low|medium|high|xhigh>
                              Reasoning-effort level (default unset, or
-                             TINYTITAN_REASONING_EFFORT). Requires --thinking on
+                             STOWAWAY_REASONING_EFFORT). Requires --thinking on
                              and a model family whose chat template defines
                              that level (Qwen3.8-Flash-Next: low, medium,
                              xhigh; Inkling 2: minimal to xhigh); Ornith 1.5
@@ -254,7 +254,7 @@ public struct ServerArguments: Equatable, Sendable {
                              The default is derived from the model
                              profile's tuned budget, not fixed.
                              Environment override:
-                             TINYTITAN_EXPERT_CACHE_SLOTS.
+                             STOWAWAY_EXPERT_CACHE_SLOTS.
       --ram-budget <size>    Resident-memory target for the whole server, e.g.
                              2.5G, 4G, 8G. The routed-expert cache gets what
                              is left after the resident weights, the runtime,
@@ -306,7 +306,7 @@ public struct ServerArguments: Equatable, Sendable {
                              Where a record of each run and request is kept, as
                              JSON lines: speeds, sizes, counts and settings,
                              never a prompt or a reply. Default
-                             ~/.tinytitan/telemetry; TINYTITAN_TELEMETRY_RECORDS
+                             ~/.stowaway/telemetry; STOWAWAY_TELEMETRY_RECORDS
                              sets the same.
       --telemetry-records-mib <MiB>
                              Size cap, 8...65536 (default 256); the oldest
@@ -322,7 +322,7 @@ public struct ServerArguments: Equatable, Sendable {
     /// spills to `defaultPromptCacheDiskDirectory` instead of being dropped
     /// and re-read from scratch; `--prompt-cache-disk off` keeps it RAM-only.
     public static let defaultPromptCacheMemoryMiB = 1_024
-    public static let defaultTelemetryRecordsDirectory = NSHomeDirectory() + "/.tinytitan/telemetry"
+    public static let defaultTelemetryRecordsDirectory = NSHomeDirectory() + "/.stowaway/telemetry"
     /// The prompt cache's RAM tier under `--ram-budget` when no size is
     /// given: the target counts it, and snapshots that do not fit go to the
     /// SSD tier instead, so half the usual tier leaves more for the experts.
@@ -331,7 +331,7 @@ public struct ServerArguments: Equatable, Sendable {
     /// Where prompt-cache snapshots spill when they leave RAM. Beside the
     /// models, binaries and mmproj files the install already keeps there.
     public static let defaultPromptCacheDiskDirectory =
-        NSHomeDirectory() + "/.tinytitan/prompt-cache"
+        NSHomeDirectory() + "/.stowaway/prompt-cache"
 
     /// lint:allow-long a flag table: one `case` per option plus its
     /// validation. Splitting it into per-group parsers would hide the
@@ -379,7 +379,7 @@ public struct ServerArguments: Equatable, Sendable {
         var modelsDirectory: String?
         var catalogOnly = false
         var mockTelemetry = false
-        var telemetryRecords = environment["TINYTITAN_TELEMETRY_RECORDS"].flatMap { $0.isEmpty ? nil : $0 }
+        var telemetryRecords = environment["STOWAWAY_TELEMETRY_RECORDS"].flatMap { $0.isEmpty ? nil : $0 }
             ?? defaultTelemetryRecordsDirectory
         var telemetryRecordsLimitMiB = RecordStore.defaultTotalLimit / 1_048_576
         var tempo = false
@@ -407,7 +407,7 @@ public struct ServerArguments: Equatable, Sendable {
                 index += 1
                 continue
             }
-            if flag == "--hotrod" {
+            if flag == "--tempo" {
                 tempo = true
                 index += 1
                 continue
@@ -627,15 +627,15 @@ public struct ServerArguments: Equatable, Sendable {
                         "--idle-unload-seconds must be between 0 and 86400")
                 }
                 idleUnloadSeconds = parsed
-            case "--hotrod-min-rank":
+            case "--tempo-min-rank":
                 guard let parsed = Int(value), parsed >= 0 else {
-                    throw ServerArgumentError.invalid("--hotrod-min-rank must be non-negative")
+                    throw ServerArgumentError.invalid("--tempo-min-rank must be non-negative")
                 }
                 tempo = true
                 tempoMinRank = parsed
-            case "--hotrod-budget":
+            case "--tempo-budget":
                 guard let parsed = Float(value), parsed.isFinite, parsed >= 0 else {
-                    throw ServerArgumentError.invalid("--hotrod-budget must be a finite non-negative number")
+                    throw ServerArgumentError.invalid("--tempo-budget must be a finite non-negative number")
                 }
                 tempo = true
                 tempoBudget = parsed
@@ -766,7 +766,7 @@ public struct ServerArguments: Equatable, Sendable {
                                reasoningLevel: reasoningLevel)
         arguments.mockTelemetry = mockTelemetry
         arguments.slotLayout = slotLayout
-        // "0" as well: it is how the other TINYTITAN_ switches are turned off.
+        // "0" as well: it is how the other STOWAWAY_ switches are turned off.
         arguments.telemetryRecordsDirectory = ["off", "0"].contains(telemetryRecords)
             ? nil : NSString(string: telemetryRecords).expandingTildeInPath
         arguments.telemetryRecordsLimitMiB = telemetryRecordsLimitMiB

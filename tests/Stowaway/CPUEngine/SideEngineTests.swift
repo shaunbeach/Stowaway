@@ -146,7 +146,7 @@ import Testing
         // <root>/tests/TinyTitan/CPUEngine/<this file>
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // CPUEngine
-            .deletingLastPathComponent()   // TinyTitan
+            .deletingLastPathComponent()   // Stowaway
             .deletingLastPathComponent()   // tests
             .deletingLastPathComponent()   // <root>
         let url = root.appendingPathComponent("benchmark/memory/side_engine_tasks.py")

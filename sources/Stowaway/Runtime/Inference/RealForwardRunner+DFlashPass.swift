@@ -35,7 +35,7 @@ extension RealForwardRunner {
         var h1: [MTLBuffer] = []
         var indices: [MTLBuffer] = []
         var weights: [MTLBuffer] = []
-        /// Each row's raw router logits, which HotRod's stand-in rule reads.
+        /// Each row's raw router logits, which Tempo's stand-in rule reads.
         var routerLogits: [MTLBuffer] = []
         var hcNormed: [MTLBuffer] = []
         var ple: [MTLBuffer] = []
@@ -77,10 +77,10 @@ extension RealForwardRunner {
         var gpuAttn: Double = 0
         var gpuRouted: Double = 0
         var gpuShared: Double = 0
-        /// `TINYTITAN_DFLASH_PASS_TRACE=<pass>`: that pass's buffers, printed
+        /// `STOWAWAY_DFLASH_PASS_TRACE=<pass>`: that pass's buffers, printed
         /// as a GPU timeline (diagnosis only).
         var trace: [(String, MTLCommandBuffer)] = []
-        static let tracePass = Int(ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_TRACE"] ?? "") ?? -1
+        static let tracePass = Int(ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_TRACE"] ?? "") ?? -1
         var tracing: Bool { passes == Self.tracePass }
 
         func add(_ key: String, since start: UInt64) -> UInt64 {
@@ -305,12 +305,12 @@ extension RealForwardRunner {
         }
     }
 
-    /// HotRod's stand-ins for one row, written back into its picks: decode's
+    /// Tempo's stand-ins for one row, written back into its picks: decode's
     /// rule (`TempoPlan`) on the row's own router logits and weights. What
     /// is available is what decode would find after the rows before it: the
     /// layer's resident experts, plus `alsoAvailable`, the experts the earlier
     /// rows of this pass started reading (they are in before this row's
-    /// routed MLP runs). Under HotRod output depends on what is resident, so
+    /// routed MLP runs). Under Tempo output depends on what is resident, so
     /// a pass matches decode's rule, not decode's bytes.
     private func applyPassStandIns(row r: Int, layer L: Int, rows: DFlashPassRows,
                                    alsoAvailable: Set<Int>) throws {
@@ -785,7 +785,7 @@ extension RealForwardRunner {
                     var views: [Int: TensorView] = [:]
                     var nextPart = 0
                     var rowCB: MTLCommandBuffer?
-                    // `TINYTITAN_DFLASH_PASS_ROW_ROUTED=0`: every read first,
+                    // `STOWAWAY_DFLASH_PASS_ROW_ROUTED=0`: every read first,
                     // then one buffer for all rows.
                     let perRow = Self.dflashPassRowRouted
                     let sharedCB = perRow ? nil : ctx.queue.makeCommandBuffer()

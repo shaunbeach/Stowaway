@@ -226,7 +226,7 @@ public enum RuntimeSamplerPath: String, Codable, Sendable {
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimeSamplerPath {
-        guard let raw = environment["TINYTITAN_SAMPLER_PATH"] else { return .tiled }
+        guard let raw = environment["STOWAWAY_SAMPLER_PATH"] else { return .tiled }
         guard let value = RuntimeSamplerPath(rawValue: raw) else {
             throw GeneratorError.invalidSamplerPath(raw)
         }

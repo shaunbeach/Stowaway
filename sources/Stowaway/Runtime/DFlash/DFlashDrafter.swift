@@ -7,7 +7,7 @@ final class DFlashKernels {
     let tapCopy, embed, rmsF32, rmsF16, headNormRope: MTLComputePipelineState
     /// The 8-bit GEMV by row count 1…8 (index 0 is 1 row), fp16 and fp32 out.
     let gemvF16, gemvF32: [MTLComputePipelineState]
-    /// Output rows a simdgroup computes (`TINYTITAN_DFLASH_GEMV_ROWS`, 1, 2 or 4; 2 measured fastest: head 6.0 ms against 16.1 at 1 and 8.0 at 4).
+    /// Output rows a simdgroup computes (`STOWAWAY_DFLASH_GEMV_ROWS`, 1, 2 or 4; 2 measured fastest: head 6.0 ms against 16.1 at 1 and 8.0 at 4).
     let gemvRows: Int
     let convF16, convAdd, swiglu, attention, top16: MTLComputePipelineState
 
@@ -20,7 +20,7 @@ final class DFlashKernels {
             return try context.device.makeComputePipelineState(function: function)
         }
         tapCopy = try make("dflash_tap_copy")
-        let rows = Int(ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_GEMV_ROWS"] ?? "") ?? 2
+        let rows = Int(ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_GEMV_ROWS"] ?? "") ?? 2
         let r = [1, 2, 4].contains(rows) ? rows : 2
         gemvRows = r
         gemvF16 = try (1...8).map { try make("dflash_gemv8_half_t\($0)_r\(r)") }

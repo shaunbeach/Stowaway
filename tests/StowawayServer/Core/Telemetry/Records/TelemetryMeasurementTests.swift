@@ -54,12 +54,12 @@ struct TelemetryMeasurementTests {
         let facts = RunFacts(
             arguments: ["--model", home + "/models/m", "--reasoning-budget-message", "Stop thinking now.",
                         "--port", "8081"],
-            environment: ["TINYTITAN_HOTROD_BUDGET": "0.04", "TINYTITAN_API_KEY": "abc",
-                          "TINYTITAN_UI_DIR": home + "/ui", "HOME": home, "AWS_SECRET": "x"])
+            environment: ["STOWAWAY_TEMPO_BUDGET": "0.04", "STOWAWAY_API_KEY": "abc",
+                          "STOWAWAY_UI_DIR": home + "/ui", "HOME": home, "AWS_SECRET": "x"])
         #expect(facts.arguments == ["--model", "~/models/m", "--reasoning-budget-message",
                                     "<18 characters>", "--port", "8081"])
-        #expect(facts.environment == ["TINYTITAN_HOTROD_BUDGET": "0.04", "TINYTITAN_API_KEY": "<hidden>",
-                                      "TINYTITAN_UI_DIR": "~/ui"])
+        #expect(facts.environment == ["STOWAWAY_TEMPO_BUDGET": "0.04", "STOWAWAY_API_KEY": "<hidden>",
+                                      "STOWAWAY_UI_DIR": "~/ui"])
     }
 
     @Test func expertFormatsAreSummedUp() {
@@ -85,10 +85,10 @@ struct TelemetryMeasurementTests {
         #expect(try parse([]).telemetryRecordsLimitMiB == 256)
         #expect(try parse(["--telemetry-records", "off"]).telemetryRecordsDirectory == nil)
         for value in ["off", "0"] {
-            #expect(try parse([], ["TINYTITAN_TELEMETRY_RECORDS": value]).telemetryRecordsDirectory == nil)
+            #expect(try parse([], ["STOWAWAY_TELEMETRY_RECORDS": value]).telemetryRecordsDirectory == nil)
         }
         // The flag is nearer than the environment.
-        #expect(try parse(["--telemetry-records", "/tmp/r"], ["TINYTITAN_TELEMETRY_RECORDS": "off"])
+        #expect(try parse(["--telemetry-records", "/tmp/r"], ["STOWAWAY_TELEMETRY_RECORDS": "off"])
             .telemetryRecordsDirectory == "/tmp/r")
         #expect(try parse(["--telemetry-records-mib", "64"]).telemetryRecordsLimitMiB == 64)
         for wrong in ["7", "many", "65537"] {

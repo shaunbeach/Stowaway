@@ -51,7 +51,7 @@ public struct Model {
     /// Uniform base slot count before non-uniform `ExpertSlotLayout` redistribution.
     public let baseExpertCacheSlots: Int
     /// Active slot layout name (`uniform`, `early-heavy`, `qwen4-sensitivity`,
-    /// `inkling2-sensitivity`, or `custom` for `TINYTITAN_LAYER_SLOTS`).
+    /// `inkling2-sensitivity`, or `custom` for `STOWAWAY_LAYER_SLOTS`).
     public let expertSlotLayoutName: String
     /// Per-layer expert traffic and the stores' sizes for `/v1/telemetry`.
     public let telemetry: ModelTelemetry
@@ -1096,7 +1096,7 @@ public struct Model {
         }
     }
 
-    /// Elastic expert slots (`TINYTITAN_ELASTIC_SLOTS=1`): every routed layer
+    /// Elastic expert slots (`STOWAWAY_ELASTIC_SLOTS=1`): every routed layer
     /// gives back or takes again slots until `count` of its own are retired,
     /// keeping at least `minimumActive`; layers that open later start that
     /// way. Returns false when a layer could not yet retire all it was asked
@@ -1170,7 +1170,7 @@ public struct Model {
         // Every decode step asks for the cache to be wired. Once every
         // streamer reports it is, there is nothing to do, and walking all of
         // them under the serial queue per token measured 73-91 ms on a
-        // 48-layer model (TINYTITAN_RUNNER_STATS pre_pin_ms). The walk only runs
+        // 48-layer model (STOWAWAY_RUNNER_STATS pre_pin_ms). The walk only runs
         // again after an unpin or a partial wire.
         let tEnter = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         var walked = 0

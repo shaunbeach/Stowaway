@@ -493,7 +493,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
 
     /// Decides the workspace for a request, in this order:
     ///
-    /// 1. The `X-TinyTitan-Workspace` header, when the client sent one.
+    /// 1. The `X-Stowaway-Workspace` header, when the client sent one.
     /// 2. The working directory the client declared in its system prompt.
     ///    This is the one that keeps a novel and a codebase apart with no
     ///    configuration at all: the coding CLIs already say where they are

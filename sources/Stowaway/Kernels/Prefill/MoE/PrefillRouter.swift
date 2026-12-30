@@ -30,10 +30,10 @@ public struct PrefillTokenExpertPair: Equatable, Sendable {
 final class PrefillRouter {
     private let pso: MTLComputePipelineState
     /// Block scores on simdgroup matrices, then the unchanged selection.
-    /// Nil for bf16 routers. TINYTITAN_ROUTER_SGMM=0 disables; tests set it.
+    /// Nil for bf16 routers. STOWAWAY_ROUTER_SGMM=0 disables; tests set it.
     private let scoresPSO: MTLComputePipelineState?
     var sgmmEnabled: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_ROUTER_SGMM"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_ROUTER_SGMM"] != "0"
     private var scoreScratch: MTLBuffer?
     private let device: MTLDevice
     private(set) var sgmmDispatchCount = 0

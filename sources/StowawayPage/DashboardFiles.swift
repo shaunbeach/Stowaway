@@ -8,7 +8,7 @@ import Foundation
 public struct DashboardFiles: Sendable {
     /// Names the built dashboard's folder, for a server that is not run from
     /// its checkout. The launcher sets it.
-    public static let environmentKey = "TINYTITAN_UI_DIR"
+    public static let environmentKey = "STOWAWAY_UI_DIR"
 
     /// The folder with every symbolic link resolved.
     public let root: URL

@@ -34,12 +34,12 @@ public enum ModelThinkingMode: String, Codable, CaseIterable, Sendable {
     public var isEnabled: Bool { self == .on }
 
     /// Backwards-compatible resolution for processes that still configure the
-    /// runtime through `TINYTITAN_THINKING_MODE`. Unknown values retain the
+    /// runtime through `STOWAWAY_THINKING_MODE`. Unknown values retain the
     /// historical safe default of off.
     public static func resolved(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ModelThinkingMode {
-        switch environment["TINYTITAN_THINKING_MODE"]?.lowercased() {
+        switch environment["STOWAWAY_THINKING_MODE"]?.lowercased() {
         case "1", "on", "true", "yes": return .on
         default: return .off
         }
@@ -66,12 +66,12 @@ public enum ModelReasoningEffort: String, Codable, CaseIterable, Sendable {
     case xhigh
 
     /// Environment resolution mirroring `ModelThinkingMode.resolved`:
-    /// `TINYTITAN_REASONING_EFFORT` selects a level, and unset or unknown values
+    /// `STOWAWAY_REASONING_EFFORT` selects a level, and unset or unknown values
     /// keep the safe default of nil (the template's own default applies).
     public static func resolved(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> ModelReasoningEffort? {
-        guard let raw = environment["TINYTITAN_REASONING_EFFORT"]?.lowercased() else {
+        guard let raw = environment["STOWAWAY_REASONING_EFFORT"]?.lowercased() else {
             return nil
         }
         return ModelReasoningEffort(rawValue: raw)
@@ -283,7 +283,7 @@ public struct GFTokenizer: @unchecked Sendable {
             return sidecar
         }
 
-        guard let override = environment["TURBO_FIELDFARE_TOKENIZER_DIR"], !override.isEmpty else {
+        guard let override = environment["STOWAWAY_TOKENIZER_DIR"], !override.isEmpty else {
             return nil
         }
         let overrideURL = URL(fileURLWithPath: override).standardizedFileURL

@@ -23,9 +23,9 @@ import StowawayMemory
 
     @Test func anExplicitOffMeansNoEngine() {
         #expect(ServerSideEngineFactory.resolve(
-            environment: ["TINYTITAN_SIDE_ENGINE": "0"], modelsDirectory: "/models") == nil)
+            environment: ["STOWAWAY_SIDE_ENGINE": "0"], modelsDirectory: "/models") == nil)
         #expect(ServerSideEngineFactory.resolve(
-            environment: ["TINYTITAN_SIDE_ENGINE": "off"], modelsDirectory: "/models") == nil)
+            environment: ["STOWAWAY_SIDE_ENGINE": "off"], modelsDirectory: "/models") == nil)
     }
 
     @Test func theDefaultInstallIsThe4BUnderTheModelsDirectory() throws {
@@ -47,7 +47,7 @@ import StowawayMemory
         try FileManager.default.createDirectory(at: install, withIntermediateDirectories: true)
 
         let resolved = ServerSideEngineFactory.resolve(
-            environment: ["TINYTITAN_SIDE_ENGINE": "qwen3.5_9B_4Bit"],
+            environment: ["STOWAWAY_SIDE_ENGINE": "qwen3.5_9B_4Bit"],
             modelsDirectory: models.path)
         #expect(resolved == install.path)
     }
@@ -60,7 +60,7 @@ import StowawayMemory
         #expect(ServerSideEngineFactory.resolve(environment: [:],
                                                 modelsDirectory: nil) == nil)
         #expect(ServerSideEngineFactory.resolve(
-            environment: ["TINYTITAN_SIDE_ENGINE": "qwen3.5_9B_4Bit"],
+            environment: ["STOWAWAY_SIDE_ENGINE": "qwen3.5_9B_4Bit"],
             modelsDirectory: models.path) == nil)
     }
 
@@ -68,7 +68,7 @@ import StowawayMemory
         let directory = try temporaryDirectory("install")
         defer { try? FileManager.default.removeItem(at: directory) }
         let resolved = ServerSideEngineFactory.resolve(
-            environment: ["TINYTITAN_SIDE_ENGINE": directory.path],
+            environment: ["STOWAWAY_SIDE_ENGINE": directory.path],
             modelsDirectory: nil)
         #expect(resolved == directory.path)
     }
@@ -157,7 +157,7 @@ import StowawayMemory
     ///
     /// A model run, and **release-only**: in a debug build the CPU engine is
     /// unoptimized and one judgement takes tens of minutes, so there is no
-    /// point running it there. `TINYTITAN_SIDE_ENGINE_E2E` names the install,
+    /// point running it there. `STOWAWAY_SIDE_ENGINE_E2E` names the install,
     /// defaulting to the shipped 4B (`=qwen3.5_9B_4Bit` for the 9B); run it
     /// with `swift test -c release --no-parallel --filter
     /// theRealInstallAnswersThroughTheFactoryAndTheAdapter`. Both installs
@@ -170,7 +170,7 @@ import StowawayMemory
             .deletingLastPathComponent()   // tests
             .deletingLastPathComponent()   // <root>
         let modelsDirectory = root.appendingPathComponent("models")
-        let requested = ProcessInfo.processInfo.environment["TINYTITAN_SIDE_ENGINE_E2E"]
+        let requested = ProcessInfo.processInfo.environment["STOWAWAY_SIDE_ENGINE_E2E"]
         let name = (requested?.isEmpty == false ? requested : nil)
             ?? ServerSideEngineFactory.defaultInstall
 
@@ -228,7 +228,7 @@ import StowawayMemory
 /// A debug build runs the CPU engine unoptimized: one judgement there takes
 /// tens of minutes, so the model-run test is release-only.
 private func sideEngineEndToEndEnabled() -> Bool {
-    ProcessInfo.processInfo.environment["TINYTITAN_SIDE_ENGINE_E2E"] != nil
+    ProcessInfo.processInfo.environment["STOWAWAY_SIDE_ENGINE_E2E"] != nil
         && !_isDebugAssertConfiguration()
 }
 

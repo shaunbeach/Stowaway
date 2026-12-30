@@ -9,12 +9,12 @@ import Testing
 /// prompts and asserts it produces the same next token, which is the bar the
 /// port had to clear before the family could be offered on that engine.
 ///
-/// Skipped unless `TINYTITAN_DENSE_GPU_EQUIV=1`. It needs a release CLI and a real
+/// Skipped unless `STOWAWAY_DENSE_GPU_EQUIV=1`. It needs a release CLI and a real
 /// install, and it is a model run, so the preconditions in `AGENTS.md` apply
 /// (macOS 26+, Swift 6.4+, disk, acceptable `memory_pressure`, no other model
 /// process).
 ///
-/// Set `TINYTITAN_DENSE_EQUIV_MODEL` to choose the install; it defaults to the 2B
+/// Set `STOWAWAY_DENSE_EQUIV_MODEL` to choose the install; it defaults to the 2B
 /// at 4 bits, the model the family was built against.
 @Suite("Dense GPU equivalence")
 struct DenseGPUEquivalenceTests {
@@ -31,7 +31,7 @@ struct DenseGPUEquivalenceTests {
         // <root>/tests/TinyTitan/CPUEngine/<this file>
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // CPUEngine
-            .deletingLastPathComponent()   // TinyTitan
+            .deletingLastPathComponent()   // Stowaway
             .deletingLastPathComponent()   // tests
             .deletingLastPathComponent()   // <root>
     }
@@ -40,7 +40,7 @@ struct DenseGPUEquivalenceTests {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["--model", ProcessInfo.processInfo
-            .environment["TINYTITAN_DENSE_EQUIV_MODEL"] ?? "models/qwen3.5_2B_4Bit",
+            .environment["STOWAWAY_DENSE_EQUIV_MODEL"] ?? "models/qwen3.5_2B_4Bit",
                              "--prompt", prompt,
                              "--max-new", "1",
                              "--temperature", "0"]
@@ -58,14 +58,14 @@ struct DenseGPUEquivalenceTests {
         return output
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_DENSE_GPU_EQUIV"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_DENSE_GPU_EQUIV"] != nil))
     func theGPUEngineContinuesTheOraclesOwnChecks() throws {
         let root = repositoryRoot()
         let executable = root.appendingPathComponent(".build/release/StowawayCLI")
         try #require(FileManager.default.isExecutableFile(atPath: executable.path),
                      "build it first: swift build -c release --product StowawayCLI")
 
-        let model = ProcessInfo.processInfo.environment["TINYTITAN_DENSE_EQUIV_MODEL"]
+        let model = ProcessInfo.processInfo.environment["STOWAWAY_DENSE_EQUIV_MODEL"]
             ?? "models/qwen3.5_2B_4Bit"
         try #require(FileManager.default.fileExists(
             atPath: root.appendingPathComponent(model).path),

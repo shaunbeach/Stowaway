@@ -12,7 +12,7 @@ import Stowaway
 /// back once after a load. The list names experts only -- a
 /// few kilobytes -- and only changes what is resident, never what is
 /// computed. A list from another model, install or layer count is ignored.
-/// TINYTITAN_WARM_START=0 turns it off.
+/// STOWAWAY_WARM_START=0 turns it off.
 struct ServerExpertWarmList: Codable, Equatable {
     static let currentVersion = 1
 
@@ -23,7 +23,7 @@ struct ServerExpertWarmList: Codable, Equatable {
     let layers: [[Int]]
 
     static var enabled: Bool {
-        ProcessInfo.processInfo.environment["TINYTITAN_WARM_START"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_WARM_START"] != "0"
     }
 
     /// One file per model inside the prompt-cache directory. The store only

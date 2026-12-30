@@ -57,15 +57,15 @@ import Testing
         #expect(qwen38.slotLayout == .uniform)
         let off = ModelProfile.resolve(modelID: "ornith-1.5-35b-a3b-4bit", family: .qwen36,
                                        weightBits: 4,
-                                       environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
+                                       environment: ["STOWAWAY_SLOT_LAYOUT": "uniform"])
         #expect(off.slotLayout == .uniform)
         let qwen4Off = ModelProfile.resolve(modelID: "qwen4-35b-a3b-ud-q4_k_m", family: .qwen38flash,
                                             weightBits: 4,
-                                            environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
+                                            environment: ["STOWAWAY_SLOT_LAYOUT": "uniform"])
         #expect(qwen4Off.slotLayout == .uniform)
         let inklingOff = ModelProfile.resolve(modelID: "swift-inkling-2-mini", family: .inkling2,
                                               weightBits: 4,
-                                              environment: ["TINYTITAN_SLOT_LAYOUT": "uniform"])
+                                              environment: ["STOWAWAY_SLOT_LAYOUT": "uniform"])
         #expect(inklingOff.slotLayout == .uniform)
     }
 

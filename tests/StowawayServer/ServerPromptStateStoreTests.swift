@@ -291,7 +291,7 @@ struct ServerPromptStateStoreTests {
 
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-prompt-cache-tests-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-prompt-cache-tests-\(UUID().uuidString)")
     }
 
     private func permissions(of url: URL) -> Int {

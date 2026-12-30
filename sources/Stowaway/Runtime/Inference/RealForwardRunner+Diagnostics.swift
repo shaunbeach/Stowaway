@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-/// Diagnostics: TINYTITAN_KERNEL_STATS timing, route/prefetch traces, and the RDAdvise policy. Never on the production hot path unless the corresponding env switch is set.
+/// Diagnostics: STOWAWAY_KERNEL_STATS timing, route/prefetch traces, and the RDAdvise policy. Never on the production hot path unless the corresponding env switch is set.
 extension RealForwardRunner {
     func recordRDAdvice(_ result: ExpertIOAdviceResult, wallNanos: UInt64) {
         totalRDAdviseNanos &+= wallNanos
@@ -105,7 +105,7 @@ extension RealForwardRunner {
     /// pattern measures the opposite. This dumps the real thing so a replay can
     /// be driven by it.
     ///
-    /// Off unless `TINYTITAN_ROUTE_TRACE` names a file. Diagnostic only.
+    /// Off unless `STOWAWAY_ROUTE_TRACE` names a file. Diagnostic only.
     func recordRouteTrace(layer: Int, position: Int, experts: [Int]) {
         guard routeTraceFD >= 0 else { return }
         var line = "\(position) \(layer)"

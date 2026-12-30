@@ -303,7 +303,7 @@ public actor ServerCoordinator {
 }
 
 /// Snapshot of the runner's lifetime stage counters at request start, so the
-/// TINYTITAN_RUNNER_STATS footer can report this request's per-stage deltas.
+/// STOWAWAY_RUNNER_STATS footer can report this request's per-stage deltas.
 private struct RunnerCounterSnapshot {
     let cb1: UInt64
     let io: UInt64
@@ -438,13 +438,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     /// save point so an edited or regenerated last message resumes there
     /// instead of re-reading the conversation (`dropSuperseded`).
     private var editCheckpointEntryID: UUID?
-    /// `TINYTITAN_EDIT_CHECKPOINT=0` drops the turn before the newest, as
-    /// before; `TINYTITAN_SYSTEM_CHECKPOINT=0` takes no system-prefix save
+    /// `STOWAWAY_EDIT_CHECKPOINT=0` drops the turn before the newest, as
+    /// before; `STOWAWAY_SYSTEM_CHECKPOINT=0` takes no system-prefix save
     /// points.
     private static let editCheckpointsEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_EDIT_CHECKPOINT"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_EDIT_CHECKPOINT"] != "0"
     private static let systemCheckpointsEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_SYSTEM_CHECKPOINT"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_SYSTEM_CHECKPOINT"] != "0"
     /// A system prefix shorter than this costs little to read again, so no
     /// save point is taken for it.
     static let systemCheckpointMinimumTokens = 1_024
@@ -596,7 +596,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             tempoMode: tempo ? true : nil,
             tempoMinRank: tempoMinRank,
             tempoBudget: tempoBudget)
-        let slotOverride = ProcessInfo.processInfo.environment["TINYTITAN_EXPERT_CACHE_SLOTS"]
+        let slotOverride = ProcessInfo.processInfo.environment["STOWAWAY_EXPERT_CACHE_SLOTS"]
             .flatMap(Int.init)
         // Precedence: --expert-cache-slots flag, then the env override, then a
         // count derived from the model's own expert stride against a 1 GiB budget.
@@ -774,7 +774,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let runtime = try RuntimeConfiguration(
             expertCacheSlots: loadSlots,
             expertCachePolicy: loadRuntime.expertCachePolicy,
-            rdadvisePolicy: ProcessInfo.processInfo.environment["TINYTITAN_RDADVISE_POLICY"]
+            rdadvisePolicy: ProcessInfo.processInfo.environment["STOWAWAY_RDADVISE_POLICY"]
                 .map(RDAdvicePolicyMode.parse)
                 ?? loadRuntime.rdadvisePolicy,
             prefillChunkTokens: requestedPrefillChunkTokens ?? plannedPrefillChunk
@@ -1011,15 +1011,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         ledger.expertCacheBytes = Int(Double(loadSlots) * cachePerSlotBytes)
         ledger.expertCacheSlots = loadSlots
         ledger.expertCacheSlotBytes = cachePerSlotBytes
-        // Elastic expert slots (TINYTITAN_ELASTIC_SLOTS=1): past the context
+        // Elastic expert slots (STOWAWAY_ELASTIC_SLOTS=1): past the context
         // the target covered, the cache pays for the K/V it did not plan
         // (RealForwardRunner+ElasticSlots). Needs a target to keep and one
         // sequence: a batched runner's K/V is planned per sequence.
         if PreadExpertStreamer.elasticSlotsEnabled, ledger.targetBytes != nil,
            effectiveSlots == 1, mtpModelDirectory == nil {
-            // TINYTITAN_ELASTIC_COVERED_TOKENS moves the point slots start
+            // STOWAWAY_ELASTIC_COVERED_TOKENS moves the point slots start
             // going back, for tests that need it inside a short prompt.
-            let covered = ProcessInfo.processInfo.environment["TINYTITAN_ELASTIC_COVERED_TOKENS"]
+            let covered = ProcessInfo.processInfo.environment["STOWAWAY_ELASTIC_COVERED_TOKENS"]
                 .flatMap { Int($0) } ?? ledger.coveredContextTokens
             runner.enableElasticExpertSlots(coveredTokens: covered, minimumSlots: minimumSlots)
             print("Stowaway elastic_slots on: \(loadSlots) slots up to "
@@ -1186,10 +1186,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
     }
 
-    /// TINYTITAN_CONCISE_MODE=1 (or "on") enables concise mode; the per-quant
+    /// STOWAWAY_CONCISE_MODE=1 (or "on") enables concise mode; the per-quant
     /// system prompt is then injected into every completion.
     private static func conciseModeEnabled() -> Bool {
-        switch ProcessInfo.processInfo.environment["TINYTITAN_CONCISE_MODE"]?.lowercased() {
+        switch ProcessInfo.processInfo.environment["STOWAWAY_CONCISE_MODE"]?.lowercased() {
         case "1", "on", "true", "yes": return true
         default: return false
         }
@@ -1197,12 +1197,12 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
 
     /// Render a validated request into prompt tokens.
     ///
-    /// TINYTITAN_STRIP_CLI_PROMPT: drop the coding-CLI's system/developer guidance,
+    /// STOWAWAY_STRIP_CLI_PROMPT: drop the coding-CLI's system/developer guidance,
     /// tool definitions, tool-call history, and in-message <system-reminder>
     /// scaffolding, keeping only the real user/assistant conversation (see
     /// CLIStrip). Guards ensure the real prompt can never be stripped into an
     /// empty turn or an empty request. Runs when the request names the
-    /// "<model>-fast" alias or TINYTITAN_STRIP_CLI_PROMPT is set.
+    /// "<model>-fast" alias or STOWAWAY_STRIP_CLI_PROMPT is set.
     ///
     /// Returns the encoded prompt alongside the `cacheRequest` — the post-strip
     /// view the prompt cache must key on. Cache entries describe a KV range
@@ -1596,7 +1596,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // wait is a safety net if the two ever disagree.
         let slot = try await acquireSlot()
         defer { releaseSlot(slot) }
-        // Stage-split measurement (TINYTITAN_RUNNER_STATS): snapshot the runner's
+        // Stage-split measurement (STOWAWAY_RUNNER_STATS): snapshot the runner's
         // lifetime counters so the footer can report this request's delta.
         let runnerSnapshot = RunnerCounterSnapshot(
             cb1: runner.totalCb1Nanos,
@@ -2437,7 +2437,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                                  concisePrompt: String? = nil) throws -> Int {
         // The same two transformations `preparePrompt` applies, in the same order.
         // This used to encode the request verbatim, so the count was inflated for
-        // the `<model>-fast` alias and whenever `TINYTITAN_STRIP_CLI_PROMPT` is set,
+        // the `<model>-fast` alias and whenever `STOWAWAY_STRIP_CLI_PROMPT` is set,
         // and under-reported in concise mode — the opposite direction in each case,
         // which is why neither showed up as a single discrepancy.
         let filteredMessages: [GFTokenizer.Message]
@@ -2530,8 +2530,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         return try tokenizer.encodeChat(messages)
     }
 
-    /// Optional per-request diagnostics: MTP acceptance, the TINYTITAN_RUNNER_STATS
-    /// stage split, and the TINYTITAN_KERNEL_STATS GPU breakdown. All three are
+    /// Optional per-request diagnostics: MTP acceptance, the STOWAWAY_RUNNER_STATS
+    /// stage split, and the STOWAWAY_KERNEL_STATS GPU breakdown. All three are
     /// env-gated and read-only, so they stay out of the generation path proper.
     private func emitGenerationDiagnostics(
         activeProducer: any LogitProducer,
@@ -2561,7 +2561,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 Double(activeMTP.memoryPlan.budgetBytes) / 1_048_576,
                 result.newTokens,
                 result.thinkingTokens))
-            if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil,
+            if ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] != nil,
                stats.targetBackbonePasses > 0 {
                 // Per-pass phase attribution for the Track B1 investigation:
                 // where a verify pass's wall time actually goes. Milliseconds
@@ -2596,10 +2596,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 reasoningBudget?.tokens ?? -1,
                 result.reasoningBudgetHit ? 1 : 0))
         }
-        if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil {
+        if ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] != nil {
             emitRunnerDiagnostics(result: result, snapshot: runnerSnapshot)
         }
-        if ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
+        if ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil {
             emitKernelDiagnostics(result: result)
         }
     }
@@ -2636,7 +2636,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 "loop_other": ms(runner.totalLoopOtherNanos, snapshot.loopOther),
             ],
             // Only this switch times what the GPU left uncovered.
-            exposedLoadMilliseconds: ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] == nil
+            exposedLoadMilliseconds: ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] == nil
                 ? nil : ms(runner.totalExposedIoNanos, snapshot.exposedIo),
             kvBytes: telemetry.kvBytes,
             expertCacheBytes: telemetry.expertCacheBytes)

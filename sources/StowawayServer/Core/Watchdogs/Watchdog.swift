@@ -13,7 +13,7 @@ import Foundation
 ///
 /// The design rule that matters is that a **detector never decides to stop**.
 /// It reports what it saw, and `WatchdogSet` alone turns a report into a
-/// stop, and only for the kinds the operator named in `TINYTITAN_WATCHDOG_ACT`.
+/// stop, and only for the kinds the operator named in `STOWAWAY_WATCHDOG_ACT`.
 /// A false stop costs the user a whole answer, so the policy lives in one
 /// place where it can be read in ten lines.
 public enum WatchdogKind: String, Sendable, CaseIterable {
@@ -81,7 +81,7 @@ public extension Watchdog {
 
 /// The whole configuration surface. Off by default, and observation-only
 /// even when on: a watchdog may stop a generation only when its name appears
-/// in `TINYTITAN_WATCHDOG_ACT`.
+/// in `STOWAWAY_WATCHDOG_ACT`.
 public struct WatchdogConfiguration: Sendable, Equatable {
     public var isEnabled: Bool
     /// Kinds allowed to stop a generation. Empty is observation only.
@@ -165,19 +165,19 @@ public struct WatchdogConfiguration: Sendable, Equatable {
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> WatchdogConfiguration {
         var configuration = WatchdogConfiguration()
-        let flag = environment["TINYTITAN_WATCHDOGS"]?.lowercased()
+        let flag = environment["STOWAWAY_WATCHDOGS"]?.lowercased()
         configuration.isEnabled = flag == "1" || flag == "on" || flag == "true"
-        if let list = environment["TINYTITAN_WATCHDOG_ACT"] {
+        if let list = environment["STOWAWAY_WATCHDOG_ACT"] {
             configuration.acting = Set(list
                 .split(separator: ",")
                 .compactMap { WatchdogKind(rawValue: $0.trimmingCharacters(in: .whitespaces)
                     .lowercased()) }
                 .filter(\.canAct))
         }
-        if let value = environment["TINYTITAN_WATCHDOG_STALL_SECONDS"].flatMap(Double.init) {
+        if let value = environment["STOWAWAY_WATCHDOG_STALL_SECONDS"].flatMap(Double.init) {
             configuration.stallSeconds = max(1, value)
         }
-        if let value = environment["TINYTITAN_WATCHDOG_LOOP_REPEATS"].flatMap(Int.init) {
+        if let value = environment["STOWAWAY_WATCHDOG_LOOP_REPEATS"].flatMap(Int.init) {
             configuration.loopRepeats = max(2, value)
         }
         return configuration

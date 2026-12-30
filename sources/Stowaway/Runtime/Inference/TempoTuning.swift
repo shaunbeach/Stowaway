@@ -1,6 +1,6 @@
 import Foundation
 
-/// Read-once feature switches for HotRod and the routed-expert cache.
+/// Read-once feature switches for Tempo and the routed-expert cache.
 ///
 /// The proven overhaul levers ship on by default with individual `=0` opt-outs
 /// for diagnostics and bisecting. Experimental switches stay off unless opted in.
@@ -16,27 +16,27 @@ enum TempoTuning {
 
     /// Seed the expert cache from `PrefillExpertStager` buffers at the end of
     /// each prefill layer (0 extra SSD reads) and weight short prefills.
-    static let prefillSeed: Bool = flag("TINYTITAN_PREFILL_SEED", default: true)
+    static let prefillSeed: Bool = flag("STOWAWAY_PREFILL_SEED", default: true)
 
-    /// Track rank-weighted Ghost-LFU on true pre-HotRod router picks and stop
+    /// Track rank-weighted Ghost-LFU on true pre-Tempo router picks and stop
     /// stand-ins from poisoning LFU counts and LRU recency.
-    static let ghostLFU: Bool = flag("TINYTITAN_GHOST_LFU", default: true)
+    static let ghostLFU: Bool = flag("STOWAWAY_GHOST_LFU", default: true)
 
     /// Halve LFU counts every 256 decode steps per layer (`>> 1`).
-    static let lfuDecay: Bool = flag("TINYTITAN_LFU_DECAY", default: true)
+    static let lfuDecay: Bool = flag("STOWAWAY_LFU_DECAY", default: true)
 
     /// Decouple speculative prefetch from demand `ParallelExpertReader`
-    /// (`fetchDirect`), expose completed prefetches to HotRod, eliminate
+    /// (`fetchDirect`), expose completed prefetches to Tempo, eliminate
     /// `matchedInFlightSkipped` duplicate reads, and launch prefetch after
     /// `routedCB.commit()`.
-    static let decouplePrefetch: Bool = flag("TINYTITAN_DECOUPLE_PREFETCH", default: true)
+    static let decouplePrefetch: Bool = flag("STOWAWAY_DECOUPLE_PREFETCH", default: true)
 
-    /// Per-layer EMA adoption threshold override from `TINYTITAN_PREFETCH_GATE`.
+    /// Per-layer EMA adoption threshold override from `STOWAWAY_PREFETCH_GATE`.
     /// When unset, defaults to `0.15` for non-Inkling families and `nil` (off)
     /// for Inkling 2 Mini, whose 3x looped core benefits from cache-warming
     /// prefetches across passes.
     private static let prefetchGateOverride: (set: Bool, value: Float?) = {
-        guard let raw = env["TINYTITAN_PREFETCH_GATE"], !raw.isEmpty else {
+        guard let raw = env["STOWAWAY_PREFETCH_GATE"], !raw.isEmpty else {
             return (false, nil)
         }
         if raw == "0" { return (true, nil) }
@@ -51,10 +51,10 @@ enum TempoTuning {
     }
 
     /// Probe layer 0's router from the token embedding inside `embedCB`.
-    static let l0Prefetch: Bool = flag("TINYTITAN_L0_PREFETCH", default: true)
+    static let l0Prefetch: Bool = flag("STOWAWAY_L0_PREFETCH", default: true)
 
     /// How `routerSigmoidBias` families use `sigmoid(logit) + selection_bias`
-    /// in HotRod:
+    /// in Tempo:
     /// - `.off`: raw logit ranking and raw logit cost.
     /// - `.rank`: `sigmoid(logit) + selection_bias` candidate ranking with
     ///   raw logit cost.
@@ -67,7 +67,7 @@ enum TempoTuning {
     }
 
     private static let sigmoidBiasOverride: SigmoidBiasMode? = {
-        guard let raw = env["TINYTITAN_HOTROD_SIGMOID_BIAS"], !raw.isEmpty else {
+        guard let raw = env["STOWAWAY_TEMPO_SIGMOID_BIAS"], !raw.isEmpty else {
             return nil
         }
         switch raw.lowercased() {
@@ -85,32 +85,32 @@ enum TempoTuning {
 
     /// Rescale Gemma 4 stand-in routing weights by
     /// `per_expert_scale[standIn] / per_expert_scale[orig]`.
-    static let gemmaScale: Bool = flag("TINYTITAN_HOTROD_GEMMA_SCALE", default: true)
+    static let gemmaScale: Bool = flag("STOWAWAY_TEMPO_GEMMA_SCALE", default: true)
 
     /// Track decayed per-expert `ghostRegret` (`*= 0.985`) to prevent eternal
     /// substitution starvation via piggyback (`m >= 1`) and hard promotion
     /// thresholds.
-    static let regretPromote: Bool = flag("TINYTITAN_REGRET_PROMOTE", default: true)
+    static let regretPromote: Bool = flag("STOWAWAY_REGRET_PROMOTE", default: true)
 
     /// Layer-level two-regime marginal-time planner matching the real SSD
     /// latency curve (`m -> 0` cliff vs `m >= 1` sunk-cost tightening + layer
     /// cumulative regret cap).
-    static let knapsack: Bool = flag("TINYTITAN_HOTROD_KNAPSACK", default: true)
+    static let knapsack: Bool = flag("STOWAWAY_TEMPO_KNAPSACK", default: true)
 
-    /// Scale per-layer effective HotRod budget by `stride[L] / meanStride`
+    /// Scale per-layer effective Tempo budget by `stride[L] / meanStride`
     /// (clamped `[0.75, 1.35]`) so larger, lower-damage late-layer experts
     /// absorb more substitutions than smaller early-layer experts.
-    static let byteScale: Bool = flag("TINYTITAN_HOTROD_BYTE_SCALE", default: true)
+    static let byteScale: Bool = flag("STOWAWAY_TEMPO_BYTE_SCALE", default: true)
 
-    /// GPU-side expert slot resolution and HotRod zero-miss cliff fast-path on
+    /// GPU-side expert slot resolution and Tempo zero-miss cliff fast-path on
     /// Inkling 2 Mini, removing the GPU->CPU->GPU router bubble on all-resident
     /// / all-stand-in visits while falling back cleanly on misses (`=0` opt-out).
-    static let inklingGPUSelect: Bool = flag("TINYTITAN_INKLING_GPU_SELECT", default: true)
+    static let inklingGPUSelect: Bool = flag("STOWAWAY_INKLING_GPU_SELECT", default: true)
 
     /// Batch Inkling 2 Mini's 3 attention-side controllers and norms into one
     /// compute encoder with higher-occupancy `down` dispatches and zero
     /// `blitCopy` encoders (`=0` opt-out; bit-identical).
-    static let inklingCtrlBatch: Bool = flag("TINYTITAN_INKLING_CTRL_BATCH", default: true)
+    static let inklingCtrlBatch: Bool = flag("STOWAWAY_INKLING_CTRL_BATCH", default: true)
 
     /// Fixed-point rank weights (`sum = 100` for top-8) used by both Ghost-LFU
     /// and prompt-aware prefill seeding.

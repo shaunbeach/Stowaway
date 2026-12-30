@@ -4,13 +4,13 @@ import Testing
 @testable import Stowaway
 @testable import StowawayFormat
 
-/// Opt-in: reads real GGUF files end to end. `TINYTITAN_GGUF_FILES` is a
+/// Opt-in: reads real GGUF files end to end. `STOWAWAY_GGUF_FILES` is a
 /// colon-separated list of paths; each file's directory must parse, every
 /// tensor must lie inside the file, and the first block of one tensor of every
 /// decodable type must decode to finite values.
 @Suite struct GGUFRealFileTests {
     @Test func realFilesParseAndDecode() throws {
-        guard let list = ProcessInfo.processInfo.environment["TINYTITAN_GGUF_FILES"] else { return }
+        guard let list = ProcessInfo.processInfo.environment["STOWAWAY_GGUF_FILES"] else { return }
         for path in list.split(separator: ":").map(String.init) {
             let url = URL(fileURLWithPath: path)
             let shard = try GGUFReader.read(shardAt: url)

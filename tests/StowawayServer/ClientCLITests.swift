@@ -22,9 +22,9 @@ private actor GreetingBackend: ServerInferenceBackend, PromptTokenCounting {
         onEvent: @escaping @Sendable (ServerInferenceEvent) -> Void
     ) async throws -> ServerCompletion {
         lock.withLock { seen.append(request) }
-        onEvent(.content("hello from tinytitan"))
+        onEvent(.content("hello from stowaway"))
         return ServerCompletion(
-            content: "hello from tinytitan", toolCalls: [], finishReason: "stop",
+            content: "hello from stowaway", toolCalls: [], finishReason: "stop",
             usage: OpenAIUsage(promptTokens: 20, completionTokens: 4, totalTokens: 24))
     }
 
@@ -76,16 +76,16 @@ struct ClientCLITests {
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-codex-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-codex-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let result = try await run(codex, [
             "exec", "--skip-git-repo-check", "-s", "read-only",
-            "-c", "model_providers.tinytitan.name=TinyTitan",
-            "-c", "model_providers.tinytitan.base_url=http://127.0.0.1:\(port)/v1",
-            "-c", "model_providers.tinytitan.wire_api=responses",
-            "-c", "model_provider=tinytitan",
+            "-c", "model_providers.stowaway.name=Stowaway",
+            "-c", "model_providers.stowaway.base_url=http://127.0.0.1:\(port)/v1",
+            "-c", "model_providers.stowaway.wire_api=responses",
+            "-c", "model_provider=stowaway",
             "-m", "test-model",
             "Reply with one word.",
         ], environment: ["OPENAI_API_KEY": "unused", "CODEX_HOME": directory.path],
@@ -94,7 +94,7 @@ struct ClientCLITests {
 
         let requests = backend.requests
         #expect(!requests.isEmpty, "codex never reached the server (exit \(result.status)): \(result.output)")
-        #expect(result.output.contains("hello from tinytitan"), result.output.isEmpty ? "no output" : Comment(rawValue: result.output))
+        #expect(result.output.contains("hello from stowaway"), result.output.isEmpty ? "no output" : Comment(rawValue: result.output))
         if let first = requests.first {
             // Codex sends its instructions as a leading system message and
             // its tool suite as function tools; both must have mapped.
@@ -113,7 +113,7 @@ struct ClientCLITests {
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-claude-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-claude-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -138,7 +138,7 @@ struct ClientCLITests {
 
         let requests = backend.requests
         #expect(!requests.isEmpty, "claude never reached the server (exit \(result.status)): \(result.output)")
-        #expect(result.output.contains("hello from tinytitan"), result.output.isEmpty ? "no output" : Comment(rawValue: result.output))
+        #expect(result.output.contains("hello from stowaway"), result.output.isEmpty ? "no output" : Comment(rawValue: result.output))
         if let first = requests.first {
             #expect(first.messages.first?.role == .system)
             #expect(first.messages.contains { $0.role == .user })
@@ -146,18 +146,18 @@ struct ClientCLITests {
     }
 }
 
-/// Not a test of anything: with TINYTITAN_STUB_SERVER_SECONDS set, keeps a
+/// Not a test of anything: with STOWAWAY_STUB_SERVER_SECONDS set, keeps a
 /// scripted server up for that long and prints its port, so a CLI can be
 /// run against it by hand while debugging a client's request grammar.
 @Suite struct StubServerForManualRuns {
     @Test func stubServer() async throws {
-        guard let seconds = ProcessInfo.processInfo.environment["TINYTITAN_STUB_SERVER_SECONDS"]
+        guard let seconds = ProcessInfo.processInfo.environment["STOWAWAY_STUB_SERVER_SECONDS"]
             .flatMap(Double.init) else { return }
         let backend = GreetingBackend()
         let server = StowawayHTTPServer(modelID: "test-model", queueLimit: 2, backend: backend)
         let channel = try await server.start(port: 0)
         let port = try #require(channel.localAddress?.port)
-        let file = ProcessInfo.processInfo.environment["TINYTITAN_STUB_SERVER_PORT_FILE"] ?? "/tmp/tinytitan-stub-port"
+        let file = ProcessInfo.processInfo.environment["STOWAWAY_STUB_SERVER_PORT_FILE"] ?? "/tmp/stowaway-stub-port"
         try String(port).write(toFile: file, atomically: true, encoding: .utf8)
         print("stub server on port \(port) for \(seconds)s")
         try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

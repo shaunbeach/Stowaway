@@ -928,7 +928,7 @@ struct HTTPServerTests {
         try await server.shutdown()
     }
 
-    /// `X-TinyTitan-Workspace` has to reach the generation path, over a real
+    /// `X-Stowaway-Workspace` has to reach the generation path, over a real
     /// socket, on both API surfaces.
     ///
     /// A unit test on the header parser is not enough and was not: the
@@ -948,7 +948,7 @@ struct HTTPServerTests {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "content-type")
             if let workspace {
-                request.setValue(workspace, forHTTPHeaderField: "X-TinyTitan-Workspace")
+                request.setValue(workspace, forHTTPHeaderField: "X-Stowaway-Workspace")
             }
             request.httpBody = Data(body.utf8)
             _ = try await URLSession.shared.data(for: request)

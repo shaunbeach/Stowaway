@@ -118,7 +118,7 @@ struct RequestTimingsTests {
         #expect(json["setup_ms"] as? Double == 50)
         #expect(json["cache_tier"] as? String == "disk")
         #expect(json["expert_hit_rate"] as? Double == 0.75)
-        // One of the three hits was a HotRod stand-in.
+        // One of the three hits was a Tempo stand-in.
         #expect(json["expert_stand_ins"] as? UInt64 == 1)
         #expect(json["expert_exact_hit_rate"] as? Double == 0.5)
         #expect(json["ssd_read_mib"] as? Double == 1)

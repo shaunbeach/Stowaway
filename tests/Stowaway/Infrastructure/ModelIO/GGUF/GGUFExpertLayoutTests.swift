@@ -6,7 +6,7 @@ import Testing
 
 @Suite struct GGUFExpertLayoutTests {
     private static var realModelPath: String? {
-        ProcessInfo.processInfo.environment["TINYTITAN_GGUF_MODEL"]
+        ProcessInfo.processInfo.environment["STOWAWAY_GGUF_MODEL"]
     }
 
     private static func tensor(
@@ -122,7 +122,7 @@ import Testing
     /// The real checkpoint: 48 layers, 512 experts, and the layout facts this
     /// component exists to prove — 4,096 slices tile 50.29 GB of experts with no
     /// gaps, and the widening types are where the inventory said they are.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_GGUF_MODEL"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_GGUF_MODEL"] != nil))
     func addressesTheInstalledCheckpointsExperts() throws {
         let path = try #require(Self.realModelPath)
         let model = try GGUFModelReader.read(modelAt: URL(fileURLWithPath: path))

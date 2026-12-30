@@ -4,10 +4,10 @@ import Testing
 @testable import Stowaway
 
 /// GPU time of the per-layer prefill kernels at the 35B-A3B shapes and a
-/// 4096-token chunk. Timing only; runs when TINYTITAN_FLASH_BENCH=1.
+/// 4096-token chunk. Timing only; runs when STOWAWAY_FLASH_BENCH=1.
 @Suite struct PrefillLayerKernelTimingTests {
     @Test func prefillLayerKernelTimings() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let ctx = try MetalContext()
         let cfg = ArchConfig.qwen36_35B_A3B
         let la = cfg.linearAttention
@@ -86,7 +86,7 @@ import Testing
     /// attention shapes (sliding 256/16/8 over a 1024 window, full 512/16/2
     /// over 12,288 keys) and every projection a layer runs.
     @Test func gemmaPrefillLayerKernelTimings() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let ctx = try MetalContext()
         let t = 4096, start = 8192, D = 2816
         func buf(_ bytes: Int) -> MTLBuffer {

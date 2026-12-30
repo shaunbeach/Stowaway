@@ -95,7 +95,7 @@ public final class QSAIndexer {
     private var pooled: [Int: MTLBuffer] = [:]
     /// `[n_blocks]` float scores, and the `[capacity]` byte selection.
     /// Bytes of the prefill scratch currently held (scores, selection mask,
-    /// compacted indices and chunk queries), for TINYTITAN_PREFILL_MEMTRACE.
+    /// compacted indices and chunk queries), for STOWAWAY_PREFILL_MEMTRACE.
     var prefillScratchBytes: Int {
         scoresBuf.length + keepBuf.length + (queryRowsBuf?.length ?? 0)
             + (keepIndexBuf?.length ?? 0) + (keepCountBuf?.length ?? 0)
@@ -756,9 +756,9 @@ public final class QSAIndexer {
     }
 
     /// Threads per row of the GPU prefill selection
-    /// (`TINYTITAN_QSA_SELECT_THREADS`, for tuning; a multiple of 32, at most 1024).
+    /// (`STOWAWAY_QSA_SELECT_THREADS`, for tuning; a multiple of 32, at most 1024).
     static let selectThreads: Int = {
-        let asked = Int(ProcessInfo.processInfo.environment["TINYTITAN_QSA_SELECT_THREADS"] ?? "") ?? 256
+        let asked = Int(ProcessInfo.processInfo.environment["STOWAWAY_QSA_SELECT_THREADS"] ?? "") ?? 256
         return min(1024, max(32, asked / 32 * 32))
     }()
 
@@ -775,9 +775,9 @@ public final class QSAIndexer {
         }
     }
 
-    /// `TINYTITAN_QSA_SELECT_TRACE=1`: how long each selection took on the CPU.
+    /// `STOWAWAY_QSA_SELECT_TRACE=1`: how long each selection took on the CPU.
     private static let selectTrace =
-        ProcessInfo.processInfo.environment["TINYTITAN_QSA_SELECT_TRACE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_QSA_SELECT_TRACE"] == "1"
 
     /// The chunk's selection, or nil when every query in the chunk is inside
     /// the dense-exact window. Carries both forms: the mask that existing

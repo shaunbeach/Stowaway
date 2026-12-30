@@ -75,9 +75,9 @@ struct ChatMLTemplateTests {
     func thinkingModeEnvironmentCompatibility() {
         #expect(ModelThinkingMode.resolved(environment: [:]) == .off)
         #expect(ModelThinkingMode.resolved(
-            environment: ["TINYTITAN_THINKING_MODE": "on"]) == .on)
+            environment: ["STOWAWAY_THINKING_MODE": "on"]) == .on)
         #expect(ModelThinkingMode.resolved(
-            environment: ["TINYTITAN_THINKING_MODE": "medium"]) == .off)
+            environment: ["STOWAWAY_THINKING_MODE": "medium"]) == .off)
     }
 
     @Test("Multi-turn renders roles verbatim with assistant unrenamed")

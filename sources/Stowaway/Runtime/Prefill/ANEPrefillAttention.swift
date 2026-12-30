@@ -13,16 +13,16 @@ import Metal
 /// chunk, so shorter prompts never reach it.
 ///
 /// **Off by default.** `environmentValue` returns `.off` when
-/// `TINYTITAN_PREFILL_ANE` is unset, because a path that changes output must be
+/// `STOWAWAY_PREFILL_ANE` is unset, because a path that changes output must be
 /// asked for: the project's quality rule keeps the default byte-identical to the
 /// GPU, and upstream TinyTitan measured its own Ornith sidecar diverging from
 /// the GPU's greedy output (TT-099) and withdrew it. It was on by default from
 /// upstream's v4.6, which meant exporting a sidecar silently changed what the
-/// server wrote. `TINYTITAN_PREFILL_ANE=on` opts in; someone who asked for `on`
+/// server wrote. `STOWAWAY_PREFILL_ANE=on` opts in; someone who asked for `on`
 /// and has no sidecar is told so (`wasRequestedExplicitly`), with the export
 /// command.
 ///
-/// `tools/golden-baseline.sh` still exports `TINYTITAN_PREFILL_ANE=off`, so a
+/// `tools/golden-baseline.sh` still exports `STOWAWAY_PREFILL_ANE=off`, so a
 /// golden check stays pinned whatever the environment says.
 public enum RuntimePrefillANE: String, Codable, Sendable {
     case off
@@ -32,23 +32,23 @@ public enum RuntimePrefillANE: String, Codable, Sendable {
     /// default.
     ///
     /// The two want different failure behaviour. Someone who wrote
-    /// `TINYTITAN_PREFILL_ANE=on` and has no sidecar should be told so, with the
+    /// `STOWAWAY_PREFILL_ANE=on` and has no sidecar should be told so, with the
     /// export command. The default is off, so it never meets a missing
     /// sidecar; the distinction stays for callers that read the value
     /// without the environment.
     public static func wasRequestedExplicitly(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment["TINYTITAN_PREFILL_ANE"] != nil
+        environment["STOWAWAY_PREFILL_ANE"] != nil
     }
 
     public static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> RuntimePrefillANE {
-        guard let raw = environment["TINYTITAN_PREFILL_ANE"] else { return .off }
+        guard let raw = environment["STOWAWAY_PREFILL_ANE"] else { return .off }
         guard let value = RuntimePrefillANE(rawValue: raw) else {
             throw PrefillError.chunkedUnsupported(
-                "unsupported TINYTITAN_PREFILL_ANE '\(raw)'; allowed: off, on")
+                "unsupported STOWAWAY_PREFILL_ANE '\(raw)'; allowed: off, on")
         }
         return value
     }
@@ -139,10 +139,10 @@ final class ANEPrefillAttention: @unchecked Sendable {
         static func environmentValue(
             _ environment: [String: String] = ProcessInfo.processInfo.environment
         ) throws -> MaskMode {
-            guard let raw = environment["TINYTITAN_ANE_MASK"] else { return .folded }
+            guard let raw = environment["STOWAWAY_ANE_MASK"] else { return .folded }
             guard let mode = MaskMode(rawValue: raw) else {
                 throw PrefillError.chunkedUnsupported(
-                    "unsupported TINYTITAN_ANE_MASK '\(raw)'; allowed: folded, causal")
+                    "unsupported STOWAWAY_ANE_MASK '\(raw)'; allowed: folded, causal")
             }
             return mode
         }
@@ -245,7 +245,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
     ///   found must be built for exactly this chunk — the gate below is a
     ///   contract with the graph's fixed shapes, so a nearer one is not usable.
     /// - Parameter maskMode: `.folded` everywhere except a verification run;
-    ///   nil reads `TINYTITAN_ANE_MASK` (the tests pass it explicitly).
+    ///   nil reads `STOWAWAY_ANE_MASK` (the tests pass it explicitly).
     /// lint:allow-long a gate per property of the sidecar, each with its own error.
     init(modelDirectory: URL, device: MTLDevice,
          hiddenSize: Int, kvDim: Int, weightsSha256: String?,
@@ -259,7 +259,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
         let metaURL = dir.appendingPathComponent("ane_prefill.json")
         guard FileManager.default.fileExists(atPath: metaURL.path) else {
             throw PrefillError.chunkedUnsupported(
-                "TINYTITAN_PREFILL_ANE=on but \(metaURL.path) is missing; run "
+                "STOWAWAY_PREFILL_ANE=on but \(metaURL.path) is missing; run "
                 + "tools/export_ane_prefill.py --model \(modelDirectory.path) "
                 + "--chunk \(configChunkTokens) for this model first")
         }
@@ -341,7 +341,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
         // fine and then runs the whole prefill on the CPU, ~38x slower than the
         // GPU path. Only an exporter that verified the compilation sets this.
         // Refusing here means the GPU path is used instead (or, with
-        // TINYTITAN_PREFILL_ANE=on, the load fails with the reason).
+        // STOWAWAY_PREFILL_ANE=on, the load fails with the reason).
         guard meta.aneCompileVerified == true else {
             throw PrefillError.chunkedUnsupported(
                 "ANE prefill sidecar does not record a verified ANE compilation "
@@ -474,11 +474,11 @@ final class ANEPrefillAttention: @unchecked Sendable {
         return loaded
     }
 
-    /// `TINYTITAN_ANE_MEMORY_TRACE=1`: the footprint with one E5RT arena
+    /// `STOWAWAY_ANE_MEMORY_TRACE=1`: the footprint with one E5RT arena
     /// resident, so it can be compared with the decode-start line and with a
     /// GPU-prefilled run — the arena's size is that difference.
     private func traceResident(layer: Int, history: Int) {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_ANE_MEMORY_TRACE"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_ANE_MEMORY_TRACE"] == "1" else { return }
         StandardError.write(Data(String(format:
             "[ane-mem] resident layer=%d history=%d footprint=%.1f MiB\n",
             layer, history, ProcessMemory.physFootprintMiB()).utf8))
@@ -536,12 +536,12 @@ final class ANEPrefillAttention: @unchecked Sendable {
     /// construction, so `shadowTokens` resets with them and a later chunk
     /// correctly falls back rather than attending to a freed history.
     func releaseModels() {
-        // `TINYTITAN_ANE_MEMORY_TRACE=1`: what dropping the Core ML model does to
+        // `STOWAWAY_ANE_MEMORY_TRACE=1`: what dropping the Core ML model does to
         // the process footprint, which is the TT-004 question — an E5RT arena
         // that is *not* returned keeps costing residency and bandwidth through
         // decode. Measured before the drop, after it, and after our own scratch
         // buffers are freed, so the model's share is separable from the masks'.
-        let trace = ProcessInfo.processInfo.environment["TINYTITAN_ANE_MEMORY_TRACE"] == "1"
+        let trace = ProcessInfo.processInfo.environment["STOWAWAY_ANE_MEMORY_TRACE"] == "1"
         let before = trace ? ProcessMemory.physFootprintMiB() : 0
         residentModel = nil
         preloaded?.task.cancel()
@@ -742,7 +742,7 @@ final class ANEPrefillAttention: @unchecked Sendable {
                 // stderr for the same reason as the fallback notice: stdout is
                 // the generated text.
                 StandardError.write(Data(
-                    ("Stowaway ane-prefill: TINYTITAN_ANE_MASK=causal feeds the "
+                    ("Stowaway ane-prefill: STOWAWAY_ANE_MASK=causal feeds the "
                      + "causal-only mask, which is WRONG for this sparse-indexed "
                      + "model past \(exact) visible keys; verification control "
                      + "only\n").utf8))

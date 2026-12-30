@@ -12,7 +12,7 @@ import ContinuityCore
 @Suite struct ContinuityStoreTests {
     private func scope(_ workspace: String = "repo-a",
                        user: String = "local",
-                       namespace: String = "tinytitan") throws -> MemoryScope {
+                       namespace: String = "stowaway") throws -> MemoryScope {
         try MemoryScope(namespace: namespace, user: user, workspace: workspace)
     }
 
@@ -270,7 +270,7 @@ import ContinuityCore
 
 @Suite struct ContinuityJournalStoreTests {
     private func scope() throws -> MemoryScope {
-        try MemoryScope(namespace: "tinytitan", user: "local", workspace: "repo-a")
+        try MemoryScope(namespace: "stowaway", user: "local", workspace: "repo-a")
     }
 
     private func pair() -> (ContinuityStore, ContinuityJournalStore) {
@@ -378,14 +378,14 @@ import ContinuityCore
         configuration.isEnabled = true
         configuration.workspace = "wiring-test"
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         return configuration
     }
 
     @Test func factsWrittenThroughTheServiceOutliveIt() async throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-wiring-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-wiring-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = configuration(directory: directory)
 
@@ -427,7 +427,7 @@ import ContinuityCore
 
     @Test func theJournalCapturesTurnsAndSurvivesARestart() async throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-wiring-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-wiring-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         let configuration = configuration(directory: directory)
 
@@ -471,7 +471,7 @@ import ContinuityCore
 /// Reads have to stay bounded and prefixes have to mean what they say.
 @Suite struct ContinuityStoreReadTests {
     private func scope(_ workspace: String = "repo-a") throws -> MemoryScope {
-        try MemoryScope(namespace: "tinytitan", user: "local", workspace: workspace)
+        try MemoryScope(namespace: "stowaway", user: "local", workspace: workspace)
     }
 
     private func key(_ raw: String) throws -> MemoryKey { try MemoryKey(validating: raw) }
@@ -591,14 +591,14 @@ import ContinuityCore
         configuration.isEnabled = true
         configuration.workspace = workspace
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         return configuration
     }
 
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-ws-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-ws-\(UUID().uuidString)")
     }
 
     /// A request that names another workspace used to have its facts written
@@ -627,8 +627,8 @@ import ContinuityCore
                                   in: other)
         await service.shutDown()
 
-        let first = directory.appendingPathComponent("tinytitan/local/repo-a.ndjson")
-        let second = directory.appendingPathComponent("tinytitan/local/repo-b.ndjson")
+        let first = directory.appendingPathComponent("stowaway/local/repo-a.ndjson")
+        let second = directory.appendingPathComponent("stowaway/local/repo-b.ndjson")
         #expect(FileManager.default.fileExists(atPath: first.path))
         #expect(FileManager.default.fileExists(atPath: second.path))
 
@@ -669,7 +669,7 @@ import ContinuityCore
         await first.shutDown()
         await second.shutDown()
 
-        let file = directory.appendingPathComponent("tinytitan/local/repo-a.ndjson")
+        let file = directory.appendingPathComponent("stowaway/local/repo-a.ndjson")
         let contents = String(data: try Data(contentsOf: file), encoding: .utf8) ?? ""
         #expect(contents.contains("from first"))
         #expect(contents.contains("from second") == false)
@@ -707,7 +707,7 @@ import ContinuityCore
         await service.shutDown()
 
         // Everything written is still on disk; only residency was bounded.
-        let first = directory.appendingPathComponent("tinytitan/local/repo-0.ndjson")
+        let first = directory.appendingPathComponent("stowaway/local/repo-0.ndjson")
         #expect(FileManager.default.fileExists(atPath: first.path))
         let contents = try Data(contentsOf: first)
         #expect(contents.count > 0)
@@ -810,7 +810,7 @@ import ContinuityCore
         configuration.isEnabled = true
         configuration.workspace = "live"
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         configuration.storage.retentionDays = days
         configuration.storage.maximumWorkspaces = cap
@@ -819,7 +819,7 @@ import ContinuityCore
 
     /// Writes a project file with a chosen last-write time.
     private func plant(_ name: String, in directory: URL, daysOld: Int) throws -> URL {
-        let folder = directory.appendingPathComponent("tinytitan/local")
+        let folder = directory.appendingPathComponent("stowaway/local")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("\(name).ndjson")
         try Data("{}\n".utf8).write(to: url)
@@ -830,7 +830,7 @@ import ContinuityCore
     }
 
     private func names(in directory: URL) -> Set<String> {
-        let folder = directory.appendingPathComponent("tinytitan/local")
+        let folder = directory.appendingPathComponent("stowaway/local")
         let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         return Set(files.filter { $0.hasSuffix(".ndjson") })
     }
@@ -876,7 +876,7 @@ import ContinuityCore
         #expect(kept.contains("live.ndjson"))
         #expect(kept.count == 2)
         // And the live file is older-proof: backdate it and sweep again.
-        let live = directory.appendingPathComponent("tinytitan/local/live.ndjson")
+        let live = directory.appendingPathComponent("stowaway/local/live.ndjson")
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(-90 * 86_400)], ofItemAtPath: live.path)
         await service.sweepStaleWorkspaces()
@@ -897,12 +897,12 @@ import ContinuityCore
 
     @Test func retentionIsReadFromTheEnvironment() {
         let configuration = MemoryConfiguration.fromEnvironment([
-            "TINYTITAN_MEMORY": "1", "TINYTITAN_MEMORY_RETENTION_DAYS": "7",
-            "TINYTITAN_MEMORY_MAX_WORKSPACES": "12",
+            "STOWAWAY_MEMORY": "1", "STOWAWAY_MEMORY_RETENTION_DAYS": "7",
+            "STOWAWAY_MEMORY_MAX_WORKSPACES": "12",
         ])
         #expect(configuration.storage.retentionDays == 7)
         #expect(configuration.storage.maximumWorkspaces == 12)
-        let defaults = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1"])
+        let defaults = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1"])
         #expect(defaults.storage.retentionDays == 30)
         #expect(defaults.storage.maximumWorkspaces == 100)
     }
@@ -915,7 +915,7 @@ import ContinuityCore
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("retention-facts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let folder = directory.appendingPathComponent("tinytitan/local")
+        let folder = directory.appendingPathComponent("stowaway/local")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("old-novel.ndjson")
 
@@ -945,7 +945,7 @@ import ContinuityCore
         configuration.isEnabled = true
         configuration.workspace = "live"
         configuration.user = "local"
-        configuration.namespace = "tinytitan"
+        configuration.namespace = "stowaway"
         configuration.storage.directory = directory
         configuration.storage.retentionDays = 30
         let service = MemoryService(configuration: configuration)
@@ -964,7 +964,7 @@ import ContinuityCore
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("reader-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let folder = directory.appendingPathComponent("tinytitan/local")
+        let folder = directory.appendingPathComponent("stowaway/local")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("photograph-851a1c1a.ndjson")
         let engine = ContinuityEngine(journal: try FileJournal(url: url))

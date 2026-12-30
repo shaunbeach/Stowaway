@@ -169,7 +169,7 @@ struct Inkling2FastPathTests {
         #expect((0..<(3 * c)).allSatisfy { skipSPtr[$0] == sVals[$0] })
     }
 
-    @Test("moe_gpu_select_experts matches HotRodPlan and MTLArgumentEncoder GPU addresses")
+    @Test("moe_gpu_select_experts matches TempoPlan and MTLArgumentEncoder GPU addresses")
     func gpuSelectMatchesTempoPlanAndArgBuffer() throws {
         let ctx = try MetalContext()
         let moe = try MoE(context: ctx, eventGatedIO: true,
@@ -211,7 +211,7 @@ struct Inkling2FastPathTests {
         let statusBuf = try #require(ctx.device.makeBuffer(length: 4, options: .storageModeShared))
         let outBuf = try #require(ctx.device.makeBuffer(length: (k + 1) * 4, options: .storageModeShared))
 
-        // 1. HotRod OFF with missing experts -> status == 2 (fallback)
+        // 1. Tempo OFF with missing experts -> status == 2 (fallback)
         memset(regretBuf.contents(), 0, n * 4)
         let cbOff = try #require(ctx.queue.makeCommandBuffer())
         try moe.encodeGPUSelectExperts(
@@ -228,7 +228,7 @@ struct Inkling2FastPathTests {
         cbOff.waitUntilCompleted()
         #expect(statusBuf.contents().load(as: UInt32.self) == 2)
 
-        // 2. HotRod ON with sigmoid_bias_mode = 2 (both), matching CPU TempoPlan
+        // 2. Tempo ON with sigmoid_bias_mode = 2 (both), matching CPU TempoPlan
         memset(regretBuf.contents(), 0, n * 4)
         let cpuDecision = TempoPlan.applyStandInsKnapsack(
             experts: topK.map(Int.init),
@@ -269,7 +269,7 @@ struct Inkling2FastPathTests {
             #expect(gpuArgPtr[i] == refArgPtr[i], "Arg buffer pointer mismatch at rank \(i)")
         }
 
-        // 3. HotRod budget == 0 with regretPromote enabled must allow an exact zero-gap tie.
+        // 3. Tempo budget == 0 with regretPromote enabled must allow an exact zero-gap tie.
         // Set missing experts 4 and 15 to tie resident experts 0 and 5 on raw logit (mode 0).
         var tieLogits = [Float](repeating: -10.0, count: n)
         for e in residentIDs { tieLogits[e] = -5.0 }

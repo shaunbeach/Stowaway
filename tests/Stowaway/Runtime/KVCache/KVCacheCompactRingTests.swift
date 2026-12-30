@@ -39,7 +39,7 @@ import Testing
         let gemma = ArchConfig.gemma4_26B_A4B
         #expect(KVCacheManager.usesCompactRings(family: .gemma4, environment: [:]))
         #expect(!KVCacheManager.usesCompactRings(family: .gemma4,
-                                                 environment: ["TINYTITAN_COMPACT_RINGS": "0"]))
+                                                 environment: ["STOWAWAY_COMPACT_RINGS": "0"]))
         #expect(!KVCacheManager.usesCompactRings(family: .qwen36, environment: [:]))
         let kv = try KVCacheManager(device: try MetalContext().device, config: gemma,
                                     maxContext: 16_384, fp16RingEnabled: true,

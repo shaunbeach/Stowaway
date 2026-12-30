@@ -1,15 +1,15 @@
 import Foundation
 
 /// A user-saved per-layer expert-cache slot layout loaded from
-/// `~/.tinytitan/slot-layouts/<name>.json` (or an explicit `.json` path).
+/// `~/.stowaway/slot-layouts/<name>.json` (or an explicit `.json` path).
 ///
 /// Created by `tools/slot_layout_tool.py` (`stowaway-layouts`) and selected
-/// with `--slot-layout <name>` or `TINYTITAN_SLOT_LAYOUT=<name>`. Stores the
+/// with `--slot-layout <name>` or `STOWAWAY_SLOT_LAYOUT=<name>`. Stores the
 /// reference base slot count alongside the per-layer counts so the layout
 /// scales proportionally if the server is later launched at a different RAM
 /// target, while staying within the uniform base's byte budget.
 public struct NamedSlotLayout: Codable, Sendable, Equatable {
-    public static let directoryEnvironmentKey = "TINYTITAN_SLOT_LAYOUTS_DIR"
+    public static let directoryEnvironmentKey = "STOWAWAY_SLOT_LAYOUTS_DIR"
 
     public let name: String
     public let modelID: String?
@@ -55,7 +55,7 @@ public struct NamedSlotLayout: Codable, Sendable, Equatable {
                        isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/slot-layouts", isDirectory: true)
+            .appendingPathComponent(".stowaway/slot-layouts", isDirectory: true)
     }
 
     /// Resolve a layout name (e.g. `cpp-code`) or explicit `.json` file path.
@@ -120,7 +120,7 @@ public struct NamedSlotLayout: Codable, Sendable, Equatable {
                          elasticSlots: Bool) throws -> [Int] {
         guard !elasticSlots else {
             throw RuntimeConfigurationError.invalidSlotLayout(
-                "'\(name)' cannot be combined with TINYTITAN_ELASTIC_SLOTS=1")
+                "'\(name)' cannot be combined with STOWAWAY_ELASTIC_SLOTS=1")
         }
         guard numLayers == slots.count else {
             throw RuntimeConfigurationError.invalidSlotLayout(
@@ -171,8 +171,8 @@ public struct NamedSlotLayout: Codable, Sendable, Equatable {
     }
 
     /// Resolve the active slot layout name and per-layer counts following the
-    /// runtime precedence: `TINYTITAN_LAYER_SLOTS` > `--slot-layout` /
-    /// `TINYTITAN_SLOT_LAYOUT` (built-in or saved JSON) > model profile default.
+    /// runtime precedence: `STOWAWAY_LAYER_SLOTS` > `--slot-layout` /
+    /// `STOWAWAY_SLOT_LAYOUT` (built-in or saved JSON) > model profile default.
     static func resolve(
         override: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -196,7 +196,7 @@ public struct NamedSlotLayout: Codable, Sendable, Equatable {
             return ("custom", counts)
         }
         let rawOverride = override?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let envOverride = environment["TINYTITAN_SLOT_LAYOUT"]?
+        let envOverride = environment["STOWAWAY_SLOT_LAYOUT"]?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let requested = (rawOverride?.isEmpty == false ? rawOverride : nil)
             ?? (envOverride?.isEmpty == false ? envOverride : nil)
@@ -217,7 +217,7 @@ public struct NamedSlotLayout: Codable, Sendable, Equatable {
         if let requested, let builtin = ExpertSlotLayout(rawValue: requested) {
             if elasticSlots, builtin == .qwen4Sensitivity || builtin == .inkling2Sensitivity {
                 throw RuntimeConfigurationError.invalidSlotLayout(
-                    "'\(builtin.rawValue)' cannot be combined with TINYTITAN_ELASTIC_SLOTS=1")
+                    "'\(builtin.rawValue)' cannot be combined with STOWAWAY_ELASTIC_SLOTS=1")
             }
             return (builtin.rawValue, builtin.slotCounts(
                 base: baseSlots, layers: slotBytes.count,

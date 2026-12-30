@@ -278,7 +278,7 @@ public final class KVCacheManager {
     /// visits keep only their 1,024-row window (plus a small margin) between
     /// prompt chunks and read each chunk against one shared ring, instead of
     /// a window + 4,096-row ring each: about 600 MiB less once a conversation
-    /// passes ~5,000 tokens, output identical. `TINYTITAN_COMPACT_RINGS=0`
+    /// passes ~5,000 tokens, output identical. `STOWAWAY_COMPACT_RINGS=0`
     /// restores a full ring per visit. Gemma 4's 25 sliding-window layers
     /// take the same layout through the shared prefill path (about 400 MiB
     /// at its 8-bit rows).
@@ -286,7 +286,7 @@ public final class KVCacheManager {
         family: ModelFamily,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        (family == .inkling2 || family == .gemma4) && environment["TINYTITAN_COMPACT_RINGS"] != "0"
+        (family == .inkling2 || family == .gemma4) && environment["STOWAWAY_COMPACT_RINGS"] != "0"
     }
 
     /// Rows a compact ring keeps beyond the sliding window. Decode writes a

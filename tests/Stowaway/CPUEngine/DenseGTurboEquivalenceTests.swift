@@ -8,8 +8,8 @@ import Testing
 ///
 /// It is opt-in, and deliberately not part of the default suite: it loads two
 /// real 2B-9B models and runs inference, which the unit tests otherwise never
-/// do (`AGENTS.md`). Enable it with `TINYTITAN_DENSE_EQUIV=1` and point
-/// `TINYTITAN_DENSE_EQUIV_PAIRS` at `<snapshot>:<install>,...`; `tools/repack_dense.sh`
+/// do (`AGENTS.md`). Enable it with `STOWAWAY_DENSE_EQUIV=1` and point
+/// `STOWAWAY_DENSE_EQUIV_PAIRS` at `<snapshot>:<install>,...`; `tools/repack_dense.sh`
 /// does both for you.
 ///
 /// The reason this is a permanent test rather than a one-off probe: the failure
@@ -21,7 +21,7 @@ struct DenseGTurboEquivalenceTests {
 
     /// `<snapshot dir>:<gturbo dir>` pairs, comma separated.
     private static var pairs: [(snapshot: URL, install: URL)] {
-        guard let raw = ProcessInfo.processInfo.environment["TINYTITAN_DENSE_EQUIV_PAIRS"] else {
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_DENSE_EQUIV_PAIRS"] else {
             return []
         }
         return raw.split(separator: ",").compactMap { pair in
@@ -36,11 +36,11 @@ struct DenseGTurboEquivalenceTests {
     /// arithmetic on the same bytes, not merely that they agree today.
     private static let tokens = [9707, 11, 1879, 13, 3838, 374]
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TINYTITAN_DENSE_EQUIV"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["STOWAWAY_DENSE_EQUIV"] != nil))
     func denseInstallMatchesItsSnapshot() throws {
         let pairs = Self.pairs
         try #require(!pairs.isEmpty,
-                      "set TINYTITAN_DENSE_EQUIV_PAIRS to <snapshot>:<install>[,<snapshot>:<install>]")
+                      "set STOWAWAY_DENSE_EQUIV_PAIRS to <snapshot>:<install>[,<snapshot>:<install>]")
 
         for pair in pairs {
             try #require(FileManager.default.fileExists(atPath: pair.snapshot.path),

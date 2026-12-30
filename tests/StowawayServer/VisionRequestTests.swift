@@ -112,7 +112,7 @@ struct VisionRequestTests {
     /// Without --mmproj each model looks for its own file; --no-mmproj and
     /// the CPU engine turn the lookup off.
     @Test func visionSourceDefaultsToDiscovery() throws {
-        let env = ["TINYTITAN_MMPROJ_DIR": "/v"]
+        let env = ["STOWAWAY_MMPROJ_DIR": "/v"]
         #expect(try ServerArguments.parse(["--model", "/m"], environment: env).visionSource
                 == .discover(URL(fileURLWithPath: "/v", isDirectory: true)))
         #expect(try ServerArguments.parse(["--model", "/m", "--mmproj", "/p/x.gguf"], environment: env)

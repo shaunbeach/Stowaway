@@ -453,8 +453,8 @@ import Testing
     /// dropped at parse time rather than honoured into a worse failure.
     @Test func pingPongNeverActs() {
         let configuration = WatchdogConfiguration.fromEnvironment([
-            "TINYTITAN_WATCHDOGS": "1",
-            "TINYTITAN_WATCHDOG_ACT": "pingpong,loop",
+            "STOWAWAY_WATCHDOGS": "1",
+            "STOWAWAY_WATCHDOG_ACT": "pingpong,loop",
         ])
         #expect(configuration.acting == [.loop])
         #expect(configuration.acts(.pingpong) == false)
@@ -510,7 +510,7 @@ import Testing
     }
 
     /// Observation changes nothing a client can see. This is what makes
-    /// `TINYTITAN_WATCHDOGS=1` safe to run on a real workload while the
+    /// `STOWAWAY_WATCHDOGS=1` safe to run on a real workload while the
     /// thresholds are being judged.
     @Test func observationIsInvisibleToTheClient() {
         var set = WatchdogSet(configuration: WatchdogConfiguration(isEnabled: true))
@@ -575,10 +575,10 @@ import Testing
 
     @Test func configurationReadsTheEnvironment() {
         let configuration = WatchdogConfiguration.fromEnvironment([
-            "TINYTITAN_WATCHDOGS": "1",
-            "TINYTITAN_WATCHDOG_ACT": "stall, loop",
-            "TINYTITAN_WATCHDOG_STALL_SECONDS": "45",
-            "TINYTITAN_WATCHDOG_LOOP_REPEATS": "6",
+            "STOWAWAY_WATCHDOGS": "1",
+            "STOWAWAY_WATCHDOG_ACT": "stall, loop",
+            "STOWAWAY_WATCHDOG_STALL_SECONDS": "45",
+            "STOWAWAY_WATCHDOG_LOOP_REPEATS": "6",
         ])
         #expect(configuration.isEnabled)
         #expect(configuration.acting == [.stall, .loop])
@@ -591,14 +591,14 @@ import Testing
     /// an env var must not stop a server from starting.
     @Test func configurationDropsUnknownActingNames() {
         let configuration = WatchdogConfiguration.fromEnvironment([
-            "TINYTITAN_WATCHDOGS": "1",
-            "TINYTITAN_WATCHDOG_ACT": "loop,nonsense",
+            "STOWAWAY_WATCHDOGS": "1",
+            "STOWAWAY_WATCHDOG_ACT": "loop,nonsense",
         ])
         #expect(configuration.acting == [.loop])
     }
 
     @Test func enabledWithoutActingReportsObservation() {
-        let configuration = WatchdogConfiguration.fromEnvironment(["TINYTITAN_WATCHDOGS": "on"])
+        let configuration = WatchdogConfiguration.fromEnvironment(["STOWAWAY_WATCHDOGS": "on"])
         #expect(configuration.summary == "watchdogs=observe")
     }
 }

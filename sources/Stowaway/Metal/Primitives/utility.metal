@@ -407,7 +407,7 @@ void hc_stream_mean_fp16(
     out[tid] = half(acc / float(S));
 }
 
-// TINYTITAN_DECODE_AWAKE: the one thread of the buffer `CompletionSpinner`
+// STOWAWAY_DECODE_AWAKE: the one thread of the buffer `CompletionSpinner`
 // queues behind each decode router buffer, waiting for its signal. A queued
 // buffer that waits on an event keeps the GPU out of its lowest performance
 // state between handoffs (docs/studies/qwen4.md); what it writes is never read.

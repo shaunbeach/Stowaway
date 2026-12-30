@@ -60,15 +60,15 @@ final class ResidentBuffer {
         // faults (net +1.4%); with the pin the decode gains ~10% interleaved.
         // An 8 GB allocation (128 slots) still hurts even pinned (memory
         // pressure), so the pin alone is not enough there. Best-effort: a
-        // low RLIMIT_MEMLOCK must not fail the load. Set TINYTITAN_NO_PIN=1 to
+        // low RLIMIT_MEMLOCK must not fail the load. Set STOWAWAY_NO_PIN=1 to
         // opt out.
         if !PreadExpertStreamer.pinningDisabled {
             let pinned = mlock(base, mappedLen) == 0
             let pinErrno = errno
             // The pin is best-effort, but a silent failure leaves the resident
-            // weights evictable; TINYTITAN_WIRE_TRACE=1 reports the outcome
+            // weights evictable; STOWAWAY_WIRE_TRACE=1 reports the outcome
             // beside the expert-slot wiring it competes with.
-            if ProcessInfo.processInfo.environment["TINYTITAN_WIRE_TRACE"] == "1" {
+            if ProcessInfo.processInfo.environment["STOWAWAY_WIRE_TRACE"] == "1" {
                 StandardError.write(Data(
                     ("[wire] resident mlock \(pinned ? "ok" : "FAILED errno=\(pinErrno)") "
                         + "\(mappedLen / 1_048_576) MiB\n").utf8))

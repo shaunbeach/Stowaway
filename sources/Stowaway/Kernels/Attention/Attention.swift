@@ -156,30 +156,30 @@ final class Attention {
     private let splitStateLock: NSLock
     /// Simdgroup-per-key pass 1 (attention_decode_partial_simd), used when a
     /// sparse selection is in play. Built per (head_dim, heads, chunks) on
-    /// first use. TINYTITAN_ATTN_SIMD_PARTIAL=0 keeps the serial kernel.
+    /// first use. STOWAWAY_ATTN_SIMD_PARTIAL=0 keeps the serial kernel.
     private var simdPartialCache: [String: MTLComputePipelineState] = [:]
     /// Test hook: forces the simd (true) or serial (false) pass 1.
     var simdPartialOverride: Bool?
     private static let simdPartialDefault =
-        ProcessInfo.processInfo.environment["TINYTITAN_ATTN_SIMD_PARTIAL"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_ATTN_SIMD_PARTIAL"] != "0"
     private var simdPartialEnabled: Bool { simdPartialOverride ?? Self.simdPartialDefault }
     /// Also use the simdgroup pass 1 for dense full attention (no selection).
     /// The serial kernel pays two threadgroup barriers per key, which is what
-    /// makes decode slow down as the context grows. TINYTITAN_DECODE_SIMD=0
+    /// makes decode slow down as the context grows. STOWAWAY_DECODE_SIMD=0
     /// keeps dense attention on the serial kernel; tests set it directly.
     var denseSimdPartial: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SIMD"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_DECODE_SIMD"] != "0"
     /// Dense full attention with several query heads per KV head: one
     /// threadgroup per (KV head, chunk) stages each key once for all of them
-    /// (attention_decode_partial_gqa). TINYTITAN_DECODE_GQA=0 turns it off.
+    /// (attention_decode_partial_gqa). STOWAWAY_DECODE_GQA=0 turns it off.
     var gqaDecode: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_GQA"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_DECODE_GQA"] != "0"
     private(set) var gqaDispatchCount = 0
     /// Under a selection, one threadgroup carries four of the query heads that
     /// share a KV head through a chunk (attention_decode_partial_shared);
-    /// bit-identical. TINYTITAN_DECODE_SHARED_KV=0 turns it off; tests set it.
+    /// bit-identical. STOWAWAY_DECODE_SHARED_KV=0 turns it off; tests set it.
     var sharedKVDecode: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_SHARED_KV"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_DECODE_SHARED_KV"] != "0"
     private(set) var sharedKVDispatchCount = 0
     private lazy var sharedKVPSO = try? ctx.pipeline("attention_decode_partial_shared")
     private static let sharedKVHeads = 4

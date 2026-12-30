@@ -80,7 +80,7 @@ public enum ServerSideEngineFactory {
     public static let defaultInstall = "qwen3.5_4B_4Bit"
 
     /// Names a directory, an install under the models directory, or `0`/`off`.
-    public static let environmentKey = "TINYTITAN_SIDE_ENGINE"
+    public static let environmentKey = "STOWAWAY_SIDE_ENGINE"
 
     /// The engine, or nil when none is installed or it was turned off.
     ///

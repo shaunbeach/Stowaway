@@ -32,8 +32,8 @@ final class DequantInt8GEMV {
         Shape(m: 2048, n: 512),     // Qwen4 shared expert down
     ]
 
-    /// `TINYTITAN_INT8_PAIR_LOADS=0` keeps the byte-at-a-time loads (A/B).
-    static let pairLoads = ProcessInfo.processInfo.environment["TINYTITAN_INT8_PAIR_LOADS"] != "0"
+    /// `STOWAWAY_INT8_PAIR_LOADS=0` keeps the byte-at-a-time loads (A/B).
+    static let pairLoads = ProcessInfo.processInfo.environment["STOWAWAY_INT8_PAIR_LOADS"] != "0"
     static let pairConstant = MetalFunctionConstant(index: 75, value: .bool(true))
 
     init(context: MetalContext,

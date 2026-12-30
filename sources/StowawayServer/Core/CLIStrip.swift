@@ -1,7 +1,7 @@
 import Foundation
 import Stowaway
 
-/// Helpers for TINYTITAN_STRIP_CLI_PROMPT: drop coding-CLI boilerplate (agent
+/// Helpers for STOWAWAY_STRIP_CLI_PROMPT: drop coding-CLI boilerplate (agent
 /// system prompts, tool definitions, tool-call history, and in-message
 /// <system-reminder> scaffolding) before encoding, keeping only the real
 /// user/assistant conversation. Prefill then processes a few hundred tokens
@@ -29,19 +29,19 @@ enum CLIStrip {
         var emptyRequestFallback = false
     }
 
-    /// TINYTITAN_STRIP_CLI_PROMPT=1 (or "on", "true", "yes") enables stripping.
+    /// STOWAWAY_STRIP_CLI_PROMPT=1 (or "on", "true", "yes") enables stripping.
     static func isEnabled() -> Bool {
-        switch ProcessInfo.processInfo.environment["TINYTITAN_STRIP_CLI_PROMPT"]?.lowercased() {
+        switch ProcessInfo.processInfo.environment["STOWAWAY_STRIP_CLI_PROMPT"]?.lowercased() {
         case "1", "on", "true", "yes": return true
         default: return false
         }
     }
 
-    /// Comma-separated block tag list from TINYTITAN_STRIP_TAGS, defaulting to
+    /// Comma-separated block tag list from STOWAWAY_STRIP_TAGS, defaulting to
     /// ["system-reminder"] (qwen-code's scaffolding). Lets a template rename
     /// be handled by env var instead of a rebuild.
     static func tags() -> [String] {
-        guard let raw = ProcessInfo.processInfo.environment["TINYTITAN_STRIP_TAGS"] else {
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_STRIP_TAGS"] else {
             return ["system-reminder"]
         }
         let parsed = raw.split(separator: ",")

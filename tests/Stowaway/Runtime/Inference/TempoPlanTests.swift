@@ -1,7 +1,7 @@
 import Testing
 @testable import Stowaway
 
-/// HotRod's stand-in rule (`TempoPlan`).
+/// Tempo's stand-in rule (`TempoPlan`).
 @Suite struct TempoPlanTests {
     // Logits by expert id; weights by rank.
     private static let logits: [Int: Float] = [0: 5, 1: 4, 2: 3.5, 3: 1, 10: 3.75, 11: 3.0, 12: 0.5]

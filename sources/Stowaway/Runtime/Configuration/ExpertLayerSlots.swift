@@ -1,14 +1,14 @@
 import Foundation
 
 /// An explicit expert-cache slot count for every layer, from
-/// `TINYTITAN_LAYER_SLOTS`: one number a layer, comma-separated.
+/// `STOWAWAY_LAYER_SLOTS`: one number a layer, comma-separated.
 ///
 /// Off unless set. Replaces the profile's `ExpertSlotLayout` and only moves
 /// slots between layers: total slot bytes may not exceed what the base count
 /// would take (checked in bytes because mixed-quant GGUF models pack layers at
 /// different expert strides). Anything malformed or over budget throws.
 struct ExpertLayerSlots: Sendable, Equatable {
-    static let environmentKey = "TINYTITAN_LAYER_SLOTS"
+    static let environmentKey = "STOWAWAY_LAYER_SLOTS"
 
     let counts: [Int]
 
@@ -36,7 +36,7 @@ struct ExpertLayerSlots: Sendable, Equatable {
             throw Self.failure("\(counts.count) counts for a \(slotBytes.count)-layer model")
         }
         guard !elasticSlots else {
-            throw Self.failure("cannot be combined with TINYTITAN_ELASTIC_SLOTS=1")
+            throw Self.failure("cannot be combined with STOWAWAY_ELASTIC_SLOTS=1")
         }
         let step = ExpertSlotLayout.granularity
         for (layer, count) in counts.enumerated() {

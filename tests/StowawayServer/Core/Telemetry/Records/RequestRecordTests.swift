@@ -67,7 +67,7 @@ struct RequestRecordTests {
         let folder = RecordFolder()
         let recorder = TelemetryRecorder(
             store: RecordStore(directory: folder.url),
-            facts: RunFacts(arguments: ["--hotrod"], environment: ["TINYTITAN_X": "1"]), port: 9)
+            facts: RunFacts(arguments: ["--tempo"], environment: ["STOWAWAY_X": "1"]), port: 9)
         let server = StowawayHTTPServer(modelID: "test-model", queueLimit: 1,
                                          backend: ReportingBackend(ending: ending), recorder: recorder)
         let channel = try await server.start(port: 0)
@@ -92,11 +92,11 @@ struct RequestRecordTests {
         #expect(records.map { $0["record"] as? String } == ["run", "request"])
         let run = records[0], request = records[1]
         #expect(run["run_id"] as? String == request["run_id"] as? String)
-        #expect(run["flags"] as? [String] == ["--hotrod"])
-        #expect(run["env"] as? [String: String] == ["TINYTITAN_X": "1"])
+        #expect(run["flags"] as? [String] == ["--tempo"])
+        #expect(run["env"] as? [String: String] == ["STOWAWAY_X": "1"])
         #expect((run["ram_bytes"] as? Int ?? 0) > 1 << 30)
         // No model is loaded in a test, and an unknown field says so.
-        #expect(run["manifest_sha256"] is NSNull && run["hotrod"] is NSNull)
+        #expect(run["manifest_sha256"] is NSNull && run["tempo"] is NSNull)
         #expect(run["schema_version"] as? Int == 1 && run["backfilled"] as? Bool == false)
 
         #expect(request["status"] as? String == "completed")
@@ -109,7 +109,7 @@ struct RequestRecordTests {
         #expect(itl["count"] as? Int == 2)
         #expect((itl["p50_ms"] as? Double ?? 0) >= 4)
         let experts = try #require(request["experts"] as? [String: Any])
-        #expect(experts["exact_hits"] as? Int == 136 && experts["hotrod_standins"] as? Int == 4)
+        #expect(experts["exact_hits"] as? Int == 136 && experts["tempo_standins"] as? Int == 4)
         #expect(experts["misses"] as? Int == 60 && experts["decode_lookups"] as? Int == 120)
         #expect(experts["exact_hit_rate"] as? Double == 0.68 && experts["miss_rate"] as? Double == 0.3)
         #expect(experts["usage_entropy_bits"] as? Double == 3 && experts["churn"] as? Double == 0.5)
@@ -172,7 +172,7 @@ struct RequestRecordTests {
         let folder = RecordFolder()
         let recorder = TelemetryRecorder(
             store: RecordStore(directory: folder.url),
-            facts: RunFacts(arguments: ["--hotrod"], environment: [:]), port: 9)
+            facts: RunFacts(arguments: ["--tempo"], environment: [:]), port: 9)
         let server = StowawayHTTPServer(modelID: "test-model", queueLimit: 1,
                                          backend: ReportingBackend(ending: .finish), recorder: recorder)
         let channel = try await server.start(port: 0)
@@ -181,7 +181,7 @@ struct RequestRecordTests {
         request.httpMethod = "POST"
         request.timeoutInterval = 2
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("stowaway-dev", forHTTPHeaderField: "x-tinytitan-workspace")
+        request.setValue("stowaway-dev", forHTTPHeaderField: "x-stowaway-workspace")
         request.setValue("codex-cli/1.2.3 (darwin)", forHTTPHeaderField: "user-agent")
         request.httpBody = Data(#"""
         {"model":"test-model","stream":false,"messages":[{"role":"user","content":"hi"}]}
@@ -227,14 +227,14 @@ struct RequestRecordTests {
         #expect(run["expert_slots"] as? Int == 144)
         #expect(run["base_expert_slots"] as? Int == 96)
         #expect(run["slot_layout"] as? String == "qwen4-sensitivity")
-        #expect(run["hotrod"] as? Bool == true)
-        #expect(run["hotrod_min_rank"] as? Int == 1)
-        #expect(run["hotrod_knapsack"] as? Bool == true)
-        #expect(run["hotrod_regret_promote"] as? Bool == true)
-        #expect(run["hotrod_ghost_lfu"] as? Bool == true)
-        #expect(run["hotrod_prefill_seed"] as? Bool == true)
-        #expect(run["hotrod_prefetch_gate_threshold"] as? Double == 0.15)
-        #expect(run["hotrod_byte_scale"] as? Bool == true)
+        #expect(run["tempo"] as? Bool == true)
+        #expect(run["tempo_min_rank"] as? Int == 1)
+        #expect(run["tempo_knapsack"] as? Bool == true)
+        #expect(run["tempo_regret_promote"] as? Bool == true)
+        #expect(run["tempo_ghost_lfu"] as? Bool == true)
+        #expect(run["tempo_prefill_seed"] as? Bool == true)
+        #expect(run["tempo_prefetch_gate_threshold"] as? Double == 0.15)
+        #expect(run["tempo_byte_scale"] as? Bool == true)
 
         LoadedModelTelemetry.clear()
         #expect(LoadedModelTelemetry.current.loaded == nil)
@@ -271,19 +271,19 @@ struct RequestRecordTests {
     }
 
     @Test func serverArgumentsTempoBudgetImpliesTempoAndRejectsInfinity() throws {
-        let parsed = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "0.02"])
+        let parsed = try ServerArguments.parse(["--model", "/tmp/m", "--tempo-budget", "0.02"])
         #expect(parsed.tempo == true)
         #expect(parsed.tempoBudget == 0.02)
 
-        let parsedRank = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-min-rank", "2"])
+        let parsedRank = try ServerArguments.parse(["--model", "/tmp/m", "--tempo-min-rank", "2"])
         #expect(parsedRank.tempo == true)
         #expect(parsedRank.tempoMinRank == 2)
 
         #expect(throws: ServerArgumentError.self) {
-            _ = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "inf"])
+            _ = try ServerArguments.parse(["--model", "/tmp/m", "--tempo-budget", "inf"])
         }
         #expect(throws: ServerArgumentError.self) {
-            _ = try ServerArguments.parse(["--model", "/tmp/m", "--hotrod-budget", "nan"])
+            _ = try ServerArguments.parse(["--model", "/tmp/m", "--tempo-budget", "nan"])
         }
 
         let withLayout = try ServerArguments.parse(["--model", "/tmp/m", "--slot-layout", "cpp-code"])
@@ -306,7 +306,7 @@ struct RequestRecordTests {
         request.httpMethod = "POST"
         request.timeoutInterval = 2
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("ws-compact", forHTTPHeaderField: "x-tinytitan-workspace")
+        request.setValue("ws-compact", forHTTPHeaderField: "x-stowaway-workspace")
         request.setValue("curl/8.7.1", forHTTPHeaderField: "user-agent")
         request.httpBody = Data(#"""
         {"model":"compact-model","input":[{"role":"user","content":"hello"}]}

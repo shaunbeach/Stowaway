@@ -75,7 +75,7 @@ final class MoE {
     /// Default on: both Qwen3.8 goldens are byte-identical with it, and it
     /// takes the router pair (real + next-layer probe) from 11.0 to 3.8
     /// ms/token because the serial kernel's insertion sort over 512 logits
-    /// was the router's cost, not the GEMV. TINYTITAN_ROUTER_TOPK_SIMD=0 restores
+    /// was the router's cost, not the GEMV. STOWAWAY_ROUTER_TOPK_SIMD=0 restores
     /// the serial kernel.
     private let routerSelectKNSimdPSO: MTLComputePipelineState?
     private let routerTopKSimd: Bool
@@ -307,7 +307,7 @@ final class MoE {
                                    routeScale: Float = 1.0,
                                    logits: MTLBuffer? = nil) throws {
         // Where the raw logits land. The layer's own router uses
-        // `routerLogits`, which HotRod reads back to pick stand-ins; probe
+        // `routerLogits`, which Tempo reads back to pick stand-ins; probe
         // routers (next-layer prediction, traces) must pass
         // `predictionLogits`, or they overwrite it with another layer's scores.
         let logitsScratch = logits ?? routerLogits

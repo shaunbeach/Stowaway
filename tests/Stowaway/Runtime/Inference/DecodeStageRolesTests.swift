@@ -1,7 +1,7 @@
 import Testing
 @testable import Stowaway
 
-/// Which staged-commit boundaries commit: the coarse set under HotRod on a
+/// Which staged-commit boundaries commit: the coarse set under Tempo on a
 /// hyper-connection family (Qwen4), every boundary otherwise, where the
 /// coarse sets measured slower.
 @Suite struct DecodeStageRolesTests {

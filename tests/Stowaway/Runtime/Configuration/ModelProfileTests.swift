@@ -134,10 +134,10 @@ import StowawayRepackCore
             #expect(q4.qsaGPUSelect, "\(id)")
         }
         let q4cpu = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
-                                         environment: ["TINYTITAN_QSA_GPU_SELECT": "0"])
+                                         environment: ["STOWAWAY_QSA_GPU_SELECT": "0"])
         #expect(!q4cpu.qsaGPUSelect)
         let q4off = ModelProfile.resolve(modelID: "qwen4-35b-a3b", family: .qwen38flash, weightBits: 4,
-                                         environment: ["TINYTITAN_HC_FUSED": "0"])
+                                         environment: ["STOWAWAY_HC_FUSED": "0"])
         #expect(!q4off.hcFused)
         let q36 = ModelProfile.resolve(modelID: "qwen3.6-35b-a3b", family: .qwen36, weightBits: 8, environment: [:])
         #expect(q36.expertCacheBudgetBytes == 10 << 30)
@@ -183,20 +183,20 @@ import StowawayRepackCore
     }
 
     @Test func environmentOverridesTheTable() {
-        let env = ["TINYTITAN_ROUTER_TOPK_SIMD": "0", "TINYTITAN_HC_FUSED": "1",
-                   "TINYTITAN_PREDICTIVE_PREFETCH": "1",
-                   "TINYTITAN_QSA_GPU_SELECT": "verify"]
+        let env = ["STOWAWAY_ROUTER_TOPK_SIMD": "0", "STOWAWAY_HC_FUSED": "1",
+                   "STOWAWAY_PREDICTIVE_PREFETCH": "1",
+                   "STOWAWAY_QSA_GPU_SELECT": "verify"]
         let p = ModelProfile.resolve(modelID: "qwen3.6-35b-a3b", family: .qwen36, weightBits: 4, environment: env)
         #expect(!p.routerTopKSimd)
         #expect(p.hcFused)
         #expect(p.qsaGPUSelect)
         let off = ModelProfile.resolve(modelID: "qwen3.8-flash-next", family: .qwen38flash, weightBits: 4,
-                                       environment: ["TINYTITAN_PREDICTIVE_PREFETCH": "0"])
+                                       environment: ["STOWAWAY_PREDICTIVE_PREFETCH": "0"])
         #expect(off.prefetchDepth == 0)
     }
 
     @Test func theRowDecidesWhetherTheCacheStaysWired() {
-        // The tri-state `TINYTITAN_KEEP_WIRED` override is gone: it measured a
+        // The tri-state `STOWAWAY_KEEP_WIRED` override is gone: it measured a
         // wash on decode (-0.37%) and the row's own value is the decision, so
         // every streaming row keeps its cache wired and a dense row does not.
         let streaming = ModelProfile.resolve(modelID: "qwen3.8-flash-next", family: .qwen38flash,

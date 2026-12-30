@@ -5,19 +5,19 @@ import Testing
 
 /// Opt-in: runs a real MiniCPM-V 4.7 mmproj on a real image and dumps what
 /// `tools/vision_reference.py --minicpm` compares against. Skipped unless
-/// `TINYTITAN_TEST_MINICPM_MMPROJ`, `TINYTITAN_TEST_VISION_IMAGE` and
-/// `TINYTITAN_TEST_VISION_DUMP` are all set.
+/// `STOWAWAY_TEST_MINICPM_MMPROJ`, `STOWAWAY_TEST_VISION_IMAGE` and
+/// `STOWAWAY_TEST_VISION_DUMP` are all set.
 @Suite struct MiniCPMVisionEncoderLiveTests {
     private static let environment = ProcessInfo.processInfo.environment
 
-    @Test(.enabled(if: environment["TINYTITAN_TEST_MINICPM_MMPROJ"] != nil
-                   && environment["TINYTITAN_TEST_VISION_IMAGE"] != nil
-                   && environment["TINYTITAN_TEST_VISION_DUMP"] != nil))
+    @Test(.enabled(if: environment["STOWAWAY_TEST_MINICPM_MMPROJ"] != nil
+                   && environment["STOWAWAY_TEST_VISION_IMAGE"] != nil
+                   && environment["STOWAWAY_TEST_VISION_DUMP"] != nil))
     func encodeRealImageAndDump() throws {
         let env = Self.environment
-        let mmproj = URL(fileURLWithPath: env["TINYTITAN_TEST_MINICPM_MMPROJ"]!)
-        let image = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_IMAGE"]!)
-        let dump = URL(fileURLWithPath: env["TINYTITAN_TEST_VISION_DUMP"]!, isDirectory: true)
+        let mmproj = URL(fileURLWithPath: env["STOWAWAY_TEST_MINICPM_MMPROJ"]!)
+        let image = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_IMAGE"]!)
+        let dump = URL(fileURLWithPath: env["STOWAWAY_TEST_VISION_DUMP"]!, isDirectory: true)
 
         let context = try MetalContext()
         let projector = try MiniCPMVisionProjector(url: mmproj, device: context.device)

@@ -167,7 +167,7 @@ struct GPUSelectParams {
     float regret_decay;
 };
 
-/// GPU-side expert slot resolution and HotRod zero-miss cliff stand-in planner.
+/// GPU-side expert slot resolution and Tempo zero-miss cliff stand-in planner.
 ///
 /// Mirrors `TempoPlan.tryClearZeroMissCliff` (exact hit resolution when
 /// `tempo_enabled == 0`). When every pick resolves to a resident cache slot,

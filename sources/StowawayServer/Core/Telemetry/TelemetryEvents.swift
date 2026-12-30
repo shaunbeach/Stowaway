@@ -27,7 +27,7 @@ struct TelemetryInit: Codable, Sendable, Equatable {
     }
 
     struct Config: Codable, Sendable, Equatable {
-        /// Nil, and `null` on the wire, when HotRod is off.
+        /// Nil, and `null` on the wire, when Tempo is off.
         var tempoBudget: Double?
         var elasticSlots: Bool
         /// Nil, and `null` on the wire, without a `--ram-budget` target.
@@ -36,7 +36,7 @@ struct TelemetryInit: Codable, Sendable, Equatable {
         var slotsPerLayer: [Int]
 
         enum CodingKeys: String, CodingKey {
-            case tempoBudget = "hotrod_budget"
+            case tempoBudget = "tempo_budget"
             case elasticSlots = "elastic_slots"
             case ramCapBytes = "ram_cap_bytes"
             case maxContext = "max_context"
@@ -136,7 +136,7 @@ struct TelemetryTick: Codable, Sendable, Equatable {
         enum CodingKeys: String, CodingKey {
             case activeSlots = "active_slots"
             case exactHits = "exact_hits"
-            case tempoStandins = "hotrod_standins"
+            case tempoStandins = "tempo_standins"
             case misses
         }
     }

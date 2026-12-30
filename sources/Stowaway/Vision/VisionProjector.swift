@@ -244,7 +244,7 @@ public final class VisionProjector: @unchecked Sendable {
         let projector = m["clip.projector_type"]?.string ?? "(none)"
         guard projector == "qwen3vl_merger" else {
             throw VisionProjectorError.unsupported(
-                "projector type \(projector); TinyTitan runs the Qwen3-VL merger (Qwen 3.5/3.6 mmproj files)")
+                "projector type \(projector); Stowaway runs the Qwen3-VL merger (Qwen 3.5/3.6 mmproj files)")
         }
         if let deepstack = m["clip.vision.is_deepstack_layers"]?.array,
            deepstack.contains(where: { $0.bool == true }) {

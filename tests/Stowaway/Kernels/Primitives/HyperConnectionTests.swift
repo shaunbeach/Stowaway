@@ -34,7 +34,7 @@ struct HyperConnectionTests {
     }
 
     /// The fused kernels decode int4. Qwen4's GGUF install stores its gates
-    /// 8-bit, and with TINYTITAN_HC_FUSED=1 the int4 inject read those bytes
+    /// 8-bit, and with STOWAWAY_HC_FUSED=1 the int4 inject read those bytes
     /// as nibbles: a 256-token answer stopped after 2 tokens. The width is
     /// now part of the check, so an 8-bit gate takes the composed path.
     /// A bf16 read gate still takes the composed path; a bf16 write gate has

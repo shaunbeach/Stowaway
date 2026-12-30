@@ -294,7 +294,7 @@ func assertNoInternalRemoteDirs(outputDir: String) throws {
 
 func tmpDirForRemote(_ tag: String) -> String {
     let path = (NSTemporaryDirectory() as NSString)
-        .appendingPathComponent("tinytitan-remote-\(tag)-\(UUID().uuidString)")
+        .appendingPathComponent("stowaway-remote-\(tag)-\(UUID().uuidString)")
     try? FileManager.default.removeItem(atPath: path)
     try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
     return path
@@ -302,7 +302,7 @@ func tmpDirForRemote(_ tag: String) -> String {
 
 func tmpPathForRemote(_ tag: String) -> String {
     let path = (NSTemporaryDirectory() as NSString)
-        .appendingPathComponent("tinytitan-remote-\(tag)-\(UUID().uuidString)")
+        .appendingPathComponent("stowaway-remote-\(tag)-\(UUID().uuidString)")
     try? FileManager.default.removeItem(atPath: path)
     return path
 }

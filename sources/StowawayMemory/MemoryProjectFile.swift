@@ -121,12 +121,12 @@ public struct MemoryProjectFile: Sendable {
     }
 
     /// Where the project files are, by the same rule the server uses:
-    /// `TINYTITAN_MEMORY_DIR`, else `memory/` under the current directory when it
+    /// `STOWAWAY_MEMORY_DIR`, else `memory/` under the current directory when it
     /// exists, else the binary's own fallback.
     public static func defaultDirectory(environment: [String: String] = ProcessInfo.processInfo.environment,
                                         currentDirectory: String = FileManager.default.currentDirectoryPath)
         -> URL {
-        if let explicit = environment["TINYTITAN_MEMORY_DIR"], !explicit.isEmpty {
+        if let explicit = environment["STOWAWAY_MEMORY_DIR"], !explicit.isEmpty {
             return URL(fileURLWithPath: explicit)
         }
         let local = URL(fileURLWithPath: currentDirectory).appendingPathComponent("memory")

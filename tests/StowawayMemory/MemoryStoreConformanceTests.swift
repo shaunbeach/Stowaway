@@ -11,7 +11,7 @@ import Testing
 @Suite struct MemoryStoreConformanceTests {
     private func scope(_ workspace: String = "repo-a",
                        user: String = "local",
-                       namespace: String = "tinytitan") throws -> MemoryScope {
+                       namespace: String = "stowaway") throws -> MemoryScope {
         try MemoryScope(namespace: namespace, user: user, workspace: workspace)
     }
 

@@ -28,9 +28,9 @@ struct TelemetryReadingTests {
         #expect(Set(model.keys) == ["name", "architecture", "num_layers", "num_experts",
                                     "active_experts", "layer_types"])
         let config = try #require(opening["config"] as? [String: Any])
-        #expect(Set(config.keys) == ["hotrod_budget", "elastic_slots", "ram_cap_bytes",
+        #expect(Set(config.keys) == ["tempo_budget", "elastic_slots", "ram_cap_bytes",
                                      "max_context", "slots_per_layer"])
-        #expect(config["hotrod_budget"] is NSNull)
+        #expect(config["tempo_budget"] is NSNull)
         #expect(config["ram_cap_bytes"] is NSNull)
         #expect(Set(try #require(opening["hardware"] as? [String: Any]).keys)
             == ["total_ram_bytes", "wired_limit_bytes"])
@@ -47,7 +47,7 @@ struct TelemetryReadingTests {
             == ["footprint_bytes", "pinned_non_experts_bytes", "expert_cache_bytes", "kv_cache_bytes",
                 "swap_used_bytes", "pressure"])
         #expect(Set(try #require(tick["layers"] as? [String: Any]).keys)
-            == ["active_slots", "exact_hits", "hotrod_standins", "misses"])
+            == ["active_slots", "exact_hits", "tempo_standins", "misses"])
     }
 
     @Test func countsAreSinceTheLastTick() {

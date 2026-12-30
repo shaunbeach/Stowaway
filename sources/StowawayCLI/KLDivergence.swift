@@ -88,12 +88,12 @@ public enum KLDError: Error, CustomStringConvertible {
 public struct KLDAccumulator {
     public private(set) var kldValues: [Float] = []
     /// The model's negative log-likelihood of the target at each position,
-    /// in scoring order (`TINYTITAN_KLD_NLL_OUT` writes them out).
+    /// in scoring order (`STOWAWAY_KLD_NLL_OUT` writes them out).
     public private(set) var nllValues: [Float] = []
     /// The model's top token and its log-probability at each position.
     public private(set) var topIDs: [Int32] = []
     public private(set) var topLogProbs: [Float] = []
-    /// HotRod stand-ins in the forward pass that produced each position's
+    /// Tempo stand-ins in the forward pass that produced each position's
     /// logits (filled by the scorer, not by `add`).
     public var standIns: [UInt32] = []
     var sumNLL = 0.0
@@ -229,13 +229,13 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
         stdout.write(Data(formatKLDSummary(acc.summary()).utf8))
         // Per-position NLL and KLD as raw little-endian float32, for paired
         // comparisons of two runs over the same reference.
-        if let path = ProcessInfo.processInfo.environment["TINYTITAN_KLD_NLL_OUT"], !path.isEmpty {
+        if let path = ProcessInfo.processInfo.environment["STOWAWAY_KLD_NLL_OUT"], !path.isEmpty {
             let nll = acc.nllValues.withUnsafeBytes { Data($0) }
             let kld = acc.kldValues.withUnsafeBytes { Data($0) }
             try nll.write(to: URL(fileURLWithPath: path))
             try kld.write(to: URL(fileURLWithPath: path + ".kld"))
             // Per position: the model's top token (int32), its log-probability
-            // (float32) and the HotRod stand-ins behind it (uint32).
+            // (float32) and the Tempo stand-ins behind it (uint32).
             try acc.topIDs.withUnsafeBytes { Data($0) }
                 .write(to: URL(fileURLWithPath: path + ".top"))
             try acc.topLogProbs.withUnsafeBytes { Data($0) }
@@ -341,8 +341,8 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
         prefillAttentionPath: loadRuntime.prefillAttentionPath,
         forceLogitsHead: true,
         kvCachePrecision: args.kvCachePrecision,
-        // --hotrod and its knobs were dropped here, so a scored run with the
-        // flag silently measured HotRod off (only TINYTITAN_HOTROD=1 worked).
+        // --tempo and its knobs were dropped here, so a scored run with the
+        // flag silently measured Tempo off (only STOWAWAY_TEMPO=1 worked).
         tempoMode: args.tempo ? true : nil,
         tempoMinRank: args.tempoMinRank,
         tempoBudget: args.tempoBudget)

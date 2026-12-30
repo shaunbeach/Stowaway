@@ -11,9 +11,9 @@ final class PrefillSharedExpert {
     private let activationPSO: MTLComputePipelineState
     /// Grown on demand to queryCount x intermediate halves each.
     private var batchedScratch: (gate: MTLBuffer, up: MTLBuffer, act: MTLBuffer)?
-    /// TINYTITAN_BATCHED_SHARED_EXPERT=0 keeps the per-row form; tests set it.
+    /// STOWAWAY_BATCHED_SHARED_EXPERT=0 keeps the per-row form; tests set it.
     var batchedEnabled: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_BATCHED_SHARED_EXPERT"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_BATCHED_SHARED_EXPERT"] != "0"
     /// Chunks shorter than this keep the per-row GEMVs, which are cheaper for
     /// a handful of rows (decode verify, short tails).
     static let batchedMinRows = 32

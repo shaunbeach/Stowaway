@@ -95,11 +95,11 @@ final class Inkling2Controller: Sendable {
     private let psoGFBBatch3: MTLComputePipelineState
     private let bf16GEMV: BF16GEMV
 
-    /// `TINYTITAN_INKLING_FUSED_CONTROLLER=0` runs the decode controllers as
+    /// `STOWAWAY_INKLING_FUSED_CONTROLLER=0` runs the decode controllers as
     /// five dispatches again (prep, down, gain, forget, blend); the fused
     /// pair is bit-identical to them.
     static let fusedDecodeDefault =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_FUSED_CONTROLLER"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_FUSED_CONTROLLER"] != "0"
 
     init(context: MetalContext) throws {
         self.psoPrep = try context.pipeline("inkling2_controller_prep")
@@ -707,17 +707,17 @@ final class Inkling2AttentionDecode: Sendable {
     /// `splitPartials`: 24 heads x 1,024 splits x (max, sum, 128 accumulators).
     static let splitPartialsBytes = 24 * 1024 * 130 * MemoryLayout<Float>.stride
 
-    /// Decode attention runs split-K unless `TINYTITAN_INKLING_SPLIT_DECODE=0`
+    /// Decode attention runs split-K unless `STOWAWAY_INKLING_SPLIT_DECODE=0`
     /// selects the per-key kernel, which stays as the reference it is tested
     /// against.
     static let splitDecodeDefault: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_SPLIT_DECODE"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_SPLIT_DECODE"] != "0"
 
     /// An 8-bit cache's split-K pass 1 loads each key and value once for the
     /// three query heads that share it, bit-identically, unless
-    /// `TINYTITAN_INKLING_SHARED_KV=0` selects the per-head kernel.
+    /// `STOWAWAY_INKLING_SHARED_KV=0` selects the per-head kernel.
     static let sharedKVDecodeDefault: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_SHARED_KV"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_SHARED_KV"] != "0"
 
     /// Split-K decode attention: `inkling2_attn_rel_decode_split` over chunks
     /// of at most 256 keys (more per chunk only past 262,144 visible keys, to
@@ -817,10 +817,10 @@ final class Inkling2AttentionDecode: Sendable {
     }
 
     /// Prefill attention runs the tiled (flash) kernel unless
-    /// `TINYTITAN_INKLING_FLASH_PREFILL=0` selects the per-key kernel, which
+    /// `STOWAWAY_INKLING_FLASH_PREFILL=0` selects the per-key kernel, which
     /// stays as the reference the tiled one is tested against.
     static let tiledPrefillDefault: Bool =
-        ProcessInfo.processInfo.environment["TINYTITAN_INKLING_FLASH_PREFILL"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_INKLING_FLASH_PREFILL"] != "0"
 }
 
 final class Inkling2SConv: Sendable {

@@ -51,7 +51,7 @@ extension RealForwardRunner {
     }
 
     /// Fused hyper-connection gates. Default off until the golden has proven
-    /// the fused kernels bit-identical; TINYTITAN_HC_FUSED=1 turns them on.
+    /// the fused kernels bit-identical; STOWAWAY_HC_FUSED=1 turns them on.
     var hcFusedEnabled: Bool { profile.hcFused }
 
     /// Residual -> block input, for one decode token.
@@ -209,14 +209,14 @@ extension RealForwardRunner {
         }
     }
 
-    /// `TINYTITAN_PREFILL_GATES_MPP=1` sends the hyper-connection gates' and
+    /// `STOWAWAY_PREFILL_GATES_MPP=1` sends the hyper-connection gates' and
     /// the n-gram block's affine prefill GEMMs to the MPP tensor kernel the
     /// attention projections already use (same width: these weights are the
     /// attention slot's). The tensor kernel sums in its own order, so the
     /// output is not bit-identical to the simdgroup QMM: opt-in until its
     /// quality has been compared and the user has agreed.
     static let prefillGatesMPP =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_GATES_MPP"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_GATES_MPP"] == "1"
 
     func encodeGatePrefillGEMM(commandBuffer: MTLCommandBuffer,
                                weights: MTLBuffer, weightsOffset: Int,
@@ -383,10 +383,10 @@ extension RealForwardRunner {
     /// Decode key selection on the GPU (qsa_select_decode) instead of a
     /// CPU sort behind a command-buffer round trip per full-attention layer.
     /// On per model in the profile table (Qwen4 since 2026-12-05, after
-    /// =verify matched on a 9k-token prompt): TINYTITAN_QSA_GPU_SELECT=1 or 0
+    /// =verify matched on a 9k-token prompt): STOWAWAY_QSA_GPU_SELECT=1 or 0
     /// overrides it, =verify runs both and reports any mask difference.
     var qsaGPUSelectEnabled: Bool { profile.qsaGPUSelect }
-    static let qsaSelectVerifyFlag = ProcessInfo.processInfo.environment["TINYTITAN_QSA_GPU_SELECT"] == "verify"
+    static let qsaSelectVerifyFlag = ProcessInfo.processInfo.environment["STOWAWAY_QSA_GPU_SELECT"] == "verify"
     var qsaSelectVerify: Bool { Self.qsaSelectVerifyFlag }
 
     func encodeQSAEntryAndSelect(passthrough: inout MTLCommandBuffer,
@@ -557,7 +557,7 @@ extension RealForwardRunner {
     /// offset 0. `prepare_qwen38.py` promotes index_q_proj and index_k_proj
     /// exactly that way for an 8-bit build, and decode already branches on
     /// dtype. bf16 rows take one batched dispatch, bit-identical per token to
-    /// the per-row GEMV that `TINYTITAN_BF16_PREFILL_ROWS=1` restores.
+    /// the per-row GEMV that `STOWAWAY_BF16_PREFILL_ROWS=1` restores.
     func encodeIndexerProjection(commandBuffer: MTLCommandBuffer, view: TensorView,
                                  x: MTLBuffer, y: MTLBuffer, yOffset: Int = 0,
                                  rows: Int, columns: Int, count: Int) throws {
@@ -587,12 +587,12 @@ extension RealForwardRunner {
         }
     }
 
-    /// `TINYTITAN_QSA_PREFILL_SELECT`: `gpu` (the default) selects a prefill
+    /// `STOWAWAY_QSA_PREFILL_SELECT`: `gpu` (the default) selects a prefill
     /// chunk's keys on the GPU in the chunk's command buffer; `cpu` waits for
     /// the scores and selects on the host, as before; `verify` does both and
     /// logs whether every row agrees. The selection is the same either way.
     static let qsaPrefillSelectMode =
-        ProcessInfo.processInfo.environment["TINYTITAN_QSA_PREFILL_SELECT"] ?? "gpu"
+        ProcessInfo.processInfo.environment["STOWAWAY_QSA_PREFILL_SELECT"] ?? "gpu"
 
     /// `hostReadsSelection`: the caller reads the selection on the CPU (the
     /// ANE path), so it is made there.
@@ -629,7 +629,7 @@ extension RealForwardRunner {
         else { return nil }
 
         // The host path is kept for the activation dump (it reads the mask),
-        // the mask-scanning kernel (TINYTITAN_QSA_COMPACT=0), a host reader
+        // the mask-scanning kernel (STOWAWAY_QSA_COMPACT=0), a host reader
         // and the A/B switch.
         let mode = Self.qsaPrefillSelectMode
         if mode != "cpu", indexer.canSelectPrefillOnGPU, !hostReadsSelection,
@@ -746,27 +746,27 @@ extension RealForwardRunner {
         try table.gather(rows: rows, into: ple.embedding.contents())
     }
 
-    /// `TINYTITAN_BF16_PREFILL_ROWS=1` encodes the bf16 indexer and n-gram
+    /// `STOWAWAY_BF16_PREFILL_ROWS=1` encodes the bf16 indexer and n-gram
     /// projections of a prefill chunk one row at a time, as before, for an
     /// A/B: on Qwen4's GGUF install `index_k_proj`, `index_q_proj` and
     /// `ple.key_proj` are bf16, one dispatch per prompt token each. The
     /// batched kernel's per-token arithmetic is the single-row kernel's.
     static let bf16PrefillPerRow =
-        ProcessInfo.processInfo.environment["TINYTITAN_BF16_PREFILL_ROWS"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_BF16_PREFILL_ROWS"] == "1"
 
-    /// `TINYTITAN_PLE_PREFILL_GATHER=per-token` gathers a prefill chunk one
+    /// `STOWAWAY_PLE_PREFILL_GATHER=per-token` gathers a prefill chunk one
     /// token at a time, as before; `=sync` batched but before the layers;
     /// unset, batched and overlapping the layers ahead of the n-gram layer.
     /// The bytes are the same every way.
     static let plePrefillGatherMode =
-        ProcessInfo.processInfo.environment["TINYTITAN_PLE_PREFILL_GATHER"] ?? "async"
+        ProcessInfo.processInfo.environment["STOWAWAY_PLE_PREFILL_GATHER"] ?? "async"
     static var plePrefillGatherBatched: Bool { plePrefillGatherMode != "per-token" }
     static var plePrefillGatherAsync: Bool { plePrefillGatherMode == "async" }
 
-    /// `TINYTITAN_PLE_GATHER=inline` keeps the decode gather on the decode
+    /// `STOWAWAY_PLE_GATHER=inline` keeps the decode gather on the decode
     /// thread, as before; the rows and their bytes are the same either way.
     static let pleGatherAsync =
-        ProcessInfo.processInfo.environment["TINYTITAN_PLE_GATHER"] != "inline"
+        ProcessInfo.processInfo.environment["STOWAWAY_PLE_GATHER"] != "inline"
 
     /// Starts this token's n-gram gather on `pleGatherQueue` and returns at
     /// once. The rows depend only on token ids, so they are known before any
@@ -1010,7 +1010,7 @@ extension RealForwardRunner {
 
     /// `y[r] *= sigmoid(gate . x[r])` for `rows` contiguous rows of width `n`
     /// in one dispatch; bit-identical to `encodeScalarGate` plus
-    /// `encodeSigmoidScalarMul` per row. TINYTITAN_BATCHED_SCALAR_GATE=0 keeps
+    /// `encodeSigmoidScalarMul` per row. STOWAWAY_BATCHED_SCALAR_GATE=0 keeps
     /// the per-row form.
     func encodeScalarGateRows(commandBuffer: MTLCommandBuffer,
                               view: TensorView,
@@ -1020,7 +1020,7 @@ extension RealForwardRunner {
                               rows: Int,
                               n: Int) throws {
         let halfBytes = MemoryLayout<Float16>.stride
-        if ProcessInfo.processInfo.environment["TINYTITAN_BATCHED_SCALAR_GATE"] == "0" {
+        if ProcessInfo.processInfo.environment["STOWAWAY_BATCHED_SCALAR_GATE"] == "0" {
             for row in 0..<rows {
                 try encodeScalarGate(commandBuffer: commandBuffer, view: view,
                                      x: x, xOffset: row * n * halfBytes,

@@ -73,7 +73,7 @@ import Testing
 
     private static let installedTokenizer = GFTokenizer.tokenizerFolder(
         forModelDirectory: FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/models/lfm2.5_8B_A1B_4Bit"))
+            .appendingPathComponent(".stowaway/models/lfm2.5_8B_A1B_4Bit"))
 
     @Test(.enabled(if: Self.installedTokenizer != nil, "no LFM2.5 8B install here"))
     func encodesToolCallsAndToolResultsInChatTemplate() async throws {

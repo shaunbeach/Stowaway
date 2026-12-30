@@ -382,7 +382,7 @@ void hc_read_phase1_int4(
     // and in the reduction), so `streams` is read from device memory instead.
     // The values are identical, so the arithmetic and its rounding are
     // unchanged; what the fused path loses is one device->threadgroup staging
-    // pass, which is why it stays opt-in (`TINYTITAN_HC_FUSED`) until it is measured
+    // pass, which is why it stays opt-in (`STOWAWAY_HC_FUSED`) until it is measured
     // against the unfused path on the family that uses it.
     threadgroup half  nrm[kHCMaxWide];
     threadgroup float partial[kHCThreads / 32u];

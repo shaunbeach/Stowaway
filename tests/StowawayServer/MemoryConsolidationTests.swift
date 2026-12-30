@@ -150,7 +150,7 @@ import ContinuityCore
                                     configuration: configuration)
         _ = try await backend.generate(request("write chapter 34"), onEvent: { _ in })
 
-        let scope = try MemoryScope(namespace: "tinytitan", user: "local", workspace: "repo-a")
+        let scope = try MemoryScope(namespace: "stowaway", user: "local", workspace: "repo-a")
         var written: [MemoryRecord] = []
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(25))
@@ -191,7 +191,7 @@ import ContinuityCore
         let second = try await backend.generate(request("write chapter 11"), onEvent: { _ in })
         #expect(second.content == "Chapter 11.", "the rollover request got its own answer")
 
-        let scope = try MemoryScope(namespace: "tinytitan", user: "local", workspace: "repo-a")
+        let scope = try MemoryScope(namespace: "stowaway", user: "local", workspace: "repo-a")
         var written: [MemoryRecord] = []
         for _ in 0..<100 {
             try await Task.sleep(for: .milliseconds(25))
@@ -243,14 +243,14 @@ import ContinuityCore
     }
 
     @Test func consolidationIsOnByDefaultWithMemory() {
-        let on = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1"])
+        let on = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1"])
         #expect(on.sessionConsolidation)
         #expect(on.consolidationIdleSeconds == 30)
-        let off = MemoryConfiguration.fromEnvironment(["TINYTITAN_MEMORY": "1",
-                                                        "TINYTITAN_MEMORY_CONSOLIDATION": "0"])
+        let off = MemoryConfiguration.fromEnvironment(["STOWAWAY_MEMORY": "1",
+                                                        "STOWAWAY_MEMORY_CONSOLIDATION": "0"])
         #expect(!off.sessionConsolidation)
         let quick = MemoryConfiguration.fromEnvironment(
-            ["TINYTITAN_MEMORY": "1", "TINYTITAN_MEMORY_CONSOLIDATION_IDLE_SECONDS": "5"])
+            ["STOWAWAY_MEMORY": "1", "STOWAWAY_MEMORY_CONSOLIDATION_IDLE_SECONDS": "5"])
         #expect(quick.consolidationIdleSeconds == 5)
     }
 }
@@ -474,7 +474,7 @@ import ContinuityCore
 /// first, and a reversion is a dispute rather than a silent overwrite.
 @Suite struct MemoryBootstrapQualityTests {
     private func scope() throws -> MemoryScope {
-        try MemoryScope(namespace: "tinytitan", user: "local", workspace: "novel")
+        try MemoryScope(namespace: "stowaway", user: "local", workspace: "novel")
     }
     private func key(_ raw: String) throws -> MemoryKey { try MemoryKey(validating: raw) }
 

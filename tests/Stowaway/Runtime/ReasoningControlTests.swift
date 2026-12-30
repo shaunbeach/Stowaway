@@ -95,13 +95,13 @@ struct ReasoningControlTests {
     func environmentResolution() {
         #expect(ModelReasoningEffort.resolved(environment: [:]) == nil)
         #expect(ModelReasoningEffort.resolved(
-            environment: ["TINYTITAN_REASONING_EFFORT": "XHigh"]) == .xhigh)
+            environment: ["STOWAWAY_REASONING_EFFORT": "XHigh"]) == .xhigh)
         // "high" is a level now (Inkling 2's default); whether a family
         // renders it is checked at load, not here.
         #expect(ModelReasoningEffort.resolved(
-            environment: ["TINYTITAN_REASONING_EFFORT": "high"]) == .high)
+            environment: ["STOWAWAY_REASONING_EFFORT": "high"]) == .high)
         #expect(ModelReasoningEffort.resolved(
-            environment: ["TINYTITAN_REASONING_EFFORT": "max"]) == nil)
+            environment: ["STOWAWAY_REASONING_EFFORT": "max"]) == nil)
     }
 
     // MARK: Thinking levels

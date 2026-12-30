@@ -38,7 +38,7 @@ final class HyperConnection {
     /// Optional because a kernel may fail to build; a promoted (bf16) gate
     /// falls back to the composed path. The int8 twins match the composed
     /// path's default 8-bit GEMV (`dequant_int8_gemv_vec`), not the generic
-    /// one `TINYTITAN_INT8_GEMV=affine` selects.
+    /// one `STOWAWAY_INT8_GEMV=affine` selects.
     private let psoReadPhase1: MTLComputePipelineState?
     private let psoReadPhase2: MTLComputePipelineState?
     private let psoInject: MTLComputePipelineState?
@@ -309,16 +309,16 @@ final class HyperConnection {
             && dim * streams % 64 == 0 && (dim * streams) % 256 == 0
     }
 
-    /// `TINYTITAN_HC_ROWS=0` dispatches the fused gates one row a simdgroup
+    /// `STOWAWAY_HC_ROWS=0` dispatches the fused gates one row a simdgroup
     /// per threadgroup, as before 2026-12-04 (and has no bf16 inject, so a
     /// bf16 write gate goes back to the composed path). Same bits either way.
-    static let rowsLayout = ProcessInfo.processInfo.environment["TINYTITAN_HC_ROWS"] != "0"
+    static let rowsLayout = ProcessInfo.processInfo.environment["STOWAWAY_HC_ROWS"] != "0"
     /// The row-layout factors: rows a phase-1 simdgroup takes
-    /// (`TINYTITAN_HC_P1_ROWS`), passes a phase-2 simdgroup makes
-    /// (`TINYTITAN_HC_P2_STEPS`, at most 8) and stream elements an inject
-    /// thread updates (`TINYTITAN_HC_INJ`). Any value gives the same bits.
+    /// (`STOWAWAY_HC_P1_ROWS`), passes a phase-2 simdgroup makes
+    /// (`STOWAWAY_HC_P2_STEPS`, at most 8) and stream elements an inject
+    /// thread updates (`STOWAWAY_HC_INJ`). Any value gives the same bits.
     ///
-    /// Measured on the Qwen4 GGUF install (M4 Air, warm document, HotRod,
+    /// Measured on the Qwen4 GGUF install (M4 Air, warm document, Tempo,
     /// split kernel timing, GPU ms a token for the attention / MLP entry
     /// read): one row a simdgroup as before 3.10-3.23 / 3.30-3.36; rows 1
     /// with the single-pass norm 3.26-3.32 / 3.45-3.55; rows 2 3.04-3.14 /
@@ -330,9 +330,9 @@ final class HyperConnection {
         guard let v = ProcessInfo.processInfo.environment[name].flatMap(Int.init), v >= 1 else { return value }
         return min(v, max)
     }
-    static let phase1RowsPerSG = layoutFactor("TINYTITAN_HC_P1_ROWS", default: 2, max: 32)
-    static let phase2Steps = layoutFactor("TINYTITAN_HC_P2_STEPS", default: 2, max: 8)
-    static let injectPerThread = layoutFactor("TINYTITAN_HC_INJ", default: 1, max: 32)
+    static let phase1RowsPerSG = layoutFactor("STOWAWAY_HC_P1_ROWS", default: 2, max: 32)
+    static let phase2Steps = layoutFactor("STOWAWAY_HC_P2_STEPS", default: 2, max: 8)
+    static let injectPerThread = layoutFactor("STOWAWAY_HC_INJ", default: 1, max: 32)
     /// This instance's layout (tests compare several on one instance).
     var layout = (p1Rows: HyperConnection.phase1RowsPerSG, p2Steps: HyperConnection.phase2Steps,
                   injectPerThread: HyperConnection.injectPerThread)

@@ -134,7 +134,7 @@ extension RealForwardRunner {
         /// (waitIfNeeded: false) runs right after the next layer's tailCB
         /// wait, so the routed CBs have completed on the GPU and their spans
         /// are valid — recording them here (not only in the waitIfNeeded
-        /// drain) makes TINYTITAN_KERNEL_STATS cover every layer instead of just
+        /// drain) makes STOWAWAY_KERNEL_STATS cover every layer instead of just
         /// the final layer of each token.
 
         totalPreambleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPreamble
@@ -281,7 +281,7 @@ extension RealForwardRunner {
 
             let tCb1Start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             // Attention+router split into measured sub-command-buffers
-            // (TINYTITAN_KERNEL_STATS): attnCB = input norm + QKV + epilogue
+            // (STOWAWAY_KERNEL_STATS): attnCB = input norm + QKV + epilogue
             // (or the linear/gated attention), softmaxCB = the softmax
             // attention pass on full layers, tailCB = O-proj + residual +
             // post-norm + router. Same queue, same order, one wait on the
@@ -383,8 +383,8 @@ extension RealForwardRunner {
                 // Probe only: score the next router against the current
                 // post-attention normalized residual. The exact router above
                 // remains authoritative; this result never selects experts for
-                // this layer. It drives TINYTITAN_PREFETCH_TRACE and, when
-                // TINYTITAN_PREDICTIVE_PREFETCH is set, the speculative ring.
+                // this layer. It drives STOWAWAY_PREFETCH_TRACE and, when
+                // STOWAWAY_PREDICTIVE_PREFETCH is set, the speculative ring.
                 let nextPerExpertScale: (buffer: any MTLBuffer, offset: Int)
                 if sandwich {
                     let view = try model.routerPerExpertScale(layer: L + 1)
@@ -465,7 +465,7 @@ extension RealForwardRunner {
                 ? try encodeAndCommitSharedExpert(layer: L,
                                                   completionClock: overlapCompletionClock)
                 : nil
-            // TINYTITAN_DECODE_AWAKE: a buffer waiting on the router's signal
+            // STOWAWAY_DECODE_AWAKE: a buffer waiting on the router's signal
             // keeps the GPU's clocks up through the round trip; orders nothing.
             if let spinner, let tailTicket {
                 spinner.commitAwakeBuffer(on: ctx.queue, after: tailTicket)
@@ -546,7 +546,7 @@ extension RealForwardRunner {
                 }
                 if prefetchTraceFD >= 0 {
                     // The probe's routing weights, for the trace only: the
-                    // prefetch gate that used them (TINYTITAN_PREFETCH_MIN_MARGIN)
+                    // prefetch gate that used them (STOWAWAY_PREFETCH_MIN_MARGIN)
                     // measured -4.2% and is gone. Width follows the buffer:
                     // fp32 at 4 bytes per entry, fp16 otherwise.
                     let k = cfg.topKExperts
@@ -766,7 +766,7 @@ extension RealForwardRunner {
     /// Gated-DeltaNet linear attention (layer mask 2), one decode step.
     /// Reads `normed`, updates the layer's recurrent state + conv tail in
     /// place, and leaves the attention-branch output in `oOut`.
-    /// Attribution only. TINYTITAN_ABLATE=<name> skips one kernel of the GDN
+    /// Attribution only. STOWAWAY_ABLATE=<name> skips one kernel of the GDN
     /// decode chain so the attention command buffer's GPU time can be
     /// differenced per kernel. Output is wrong while it is set; the timing is
     /// not, because none of these kernels' cost depends on the data.
@@ -775,51 +775,51 @@ extension RealForwardRunner {
     /// environ every time; at ~20 kernels per layer that was ~800 rebuilds a
     /// token, and on the 35B family's 65 ms token it showed up as the
     /// hottest CPU frames in a decode sample (Swift String indexing).
-    static let ablationTarget = ProcessInfo.processInfo.environment["TINYTITAN_ABLATE"]
+    static let ablationTarget = ProcessInfo.processInfo.environment["STOWAWAY_ABLATE"]
     func ablated(_ name: String) -> Bool { Self.ablationTarget == name }
-    /// `TINYTITAN_LAYER_TRACE`: one line a layer.
-    static let layerTrace = ProcessInfo.processInfo.environment["TINYTITAN_LAYER_TRACE"] != nil
+    /// `STOWAWAY_LAYER_TRACE`: one line a layer.
+    static let layerTrace = ProcessInfo.processInfo.environment["STOWAWAY_LAYER_TRACE"] != nil
 
     /// Per-kernel GPU attribution for the GDN decode chain.
     ///
-    /// TINYTITAN_KERNEL_SPLIT=1 gives every kernel of this chain its own command
+    /// STOWAWAY_KERNEL_SPLIT=1 gives every kernel of this chain its own command
     /// buffer, committed in order on the same queue, so `recordKernelGPU` can
     /// time each one rather than the chain as a whole. Data stays valid --
     /// unlike ablation, which feeds garbage downstream and measures NaN
     /// slow-paths and shortened generations instead of the kernel. The split
     /// buffers are collected here and recorded after the layer's tail wait,
     /// where their GPU timestamps exist.
-    static let splitKernelTimingFlag = ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_SPLIT"] == "1"
+    static let splitKernelTimingFlag = ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_SPLIT"] == "1"
     var splitKernelTiming: Bool { Self.splitKernelTimingFlag }
 
-    /// `TINYTITAN_DECODE_STAGED_COMMITS=0` keeps each decode stage group in
+    /// `STOWAWAY_DECODE_STAGED_COMMITS=0` keeps each decode stage group in
     /// one command buffer, as before.
     static let decodeStagedCommitsFlag =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_STAGED_COMMITS"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_DECODE_STAGED_COMMITS"] != "0"
 
     /// Whether `rotate` commits at its stage boundaries. Committed in pieces,
     /// the GPU starts while the rest of the layer is still being encoded:
-    /// Ornith 1.5 4-bit decodes +18-43% faster with HotRod off (cold cache)
-    /// and +26-30% over 512 tokens, output identical. With HotRod on, where
+    /// Ornith 1.5 4-bit decodes +18-43% faster with Tempo off (cold cache)
+    /// and +26-30% over 512 tokens, output identical. With Tempo on, where
     /// decode is GPU-bound rather than waiting on the SSD, it measured -1 to
     /// -4%, so it stays off there. The timed split always commits.
     ///
-    /// A hyper-connection family keeps the pieces under HotRod too. Its layer
+    /// A hyper-connection family keeps the pieces under Tempo too. Its layer
     /// encodes 10-15 ms of CPU work per token (four residual streams, the
     /// gates, the sparse indexer), and in one buffer the GPU idles until all
-    /// of it is encoded: Qwen4 35B-A3B with HotRod measured 9.96 / 11.38
+    /// of it is encoded: Qwen4 35B-A3B with Tempo measured 9.96 / 11.38
     /// tok/s (document / code prompt) in one buffer against 14.52 / 14.71
     /// staged, the GPU wait falling from 60-66 to 43 ms a token (2026-12-04).
-    /// The `rotate` boundaries that commit under HotRod on a
+    /// The `rotate` boundaries that commit under Tempo on a
     /// hyper-connection family (Qwen4): the layer's first piece, the
     /// attention core, the attention output, and the routed phase 1, instead
     /// of every kernel group. Qwen4 GGUF at budget 0.05, server, 4 runs over
     /// 2 interleaved batches (2026-12-04), against every boundary: warm
     /// 1.8k-token document 14.83 -> 15.72 tok/s, cold 13.50 -> 13.91, code
-    /// prompt ~12.95 -> 13.34 (HotRod text differs run to run there, +-5%),
+    /// prompt ~12.95 -> 13.34 (Tempo text differs run to run there, +-5%),
     /// the GPU wait ~49 -> ~46 ms a token. Without the attention output
     /// boundary: 15.70 / 13.76 / 13.00; with the tail's boundaries as well:
-    /// 14.97 / 13.28 / 13.20. With HotRod off every coarse set measured
+    /// 14.97 / 13.28 / 13.20. With Tempo off every coarse set measured
     /// slower, output identical (code prompt 8.19 tok/s at every boundary,
     /// 6.91 with this set, 7.56 with the tail's added), so every boundary
     /// commits there.
@@ -841,17 +841,17 @@ extension RealForwardRunner {
 
         var roles: Set<String>? { self == .coarse ? RealForwardRunner.tempoCoarseStageRoles : nil }
 
-        /// Coarse under HotRod on a hyper-connection family, else all.
+        /// Coarse under Tempo on a hyper-connection family, else all.
         static func defaultFor(tempo: Bool, hyperConnections: Bool) -> DecodeStages {
             tempo && hyperConnections ? .coarse : .all
         }
     }
 
-    /// `TINYTITAN_DECODE_STAGES=all|coarse` overrides the default, for A/B
+    /// `STOWAWAY_DECODE_STAGES=all|coarse` overrides the default, for A/B
     /// runs. Splitting a buffer at these boundaries never changes what runs
     /// or in which order.
     static let decodeStagesOverride = ProcessInfo.processInfo
-        .environment["TINYTITAN_DECODE_STAGES"].flatMap(DecodeStages.init(rawValue:))
+        .environment["STOWAWAY_DECODE_STAGES"].flatMap(DecodeStages.init(rawValue:))
 
     /// The boundaries that commit in this runner, nil for all of them.
     var activeStageRoles: Set<String>? {
@@ -1495,7 +1495,7 @@ extension RealForwardRunner {
         }
     }
 
-    /// Shared HotRod stand-in selector used by both single-token decode and
+    /// Shared Tempo stand-in selector used by both single-token decode and
     /// multi-row DFlash verification passes so both apply the exact same
     /// knapsack, byte-scale, and ghost-regret rules.
     func chooseTempoStandIns(
@@ -1603,7 +1603,7 @@ extension RealForwardRunner {
     }
 
     /// Replaces non-resident expert picks with the closest resident stand-in
-    /// in the same layer when HotRod mode is enabled, avoiding SSD stalls.
+    /// in the same layer when Tempo mode is enabled, avoiding SSD stalls.
     /// The rule itself is `TempoPlan`.
     private func applyTempoStandIns(
         layer: Int,

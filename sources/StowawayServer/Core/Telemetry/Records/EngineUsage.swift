@@ -14,7 +14,7 @@ struct EngineUsage: Sendable {
     var prefetchUsed: UInt64
     /// Milliseconds by stage. The stages overlap: do not add them up.
     var stageMilliseconds: [String: Double]
-    /// SSD time that nothing else hid; measured under TINYTITAN_RUNNER_STATS only.
+    /// SSD time that nothing else hid; measured under STOWAWAY_RUNNER_STATS only.
     var exposedLoadMilliseconds: Double?
     var kvBytes: Int
     var expertCacheBytes: Int

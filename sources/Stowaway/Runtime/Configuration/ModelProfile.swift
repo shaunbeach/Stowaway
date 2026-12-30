@@ -15,7 +15,7 @@ import Foundation
 ///
 /// The table spells every entry out in full, even where it equals the family
 /// default, precisely so that editing one row cannot change another. The
-/// resolved profile is logged once at load under TINYTITAN_RUNNER_STATS.
+/// resolved profile is logged once at load under STOWAWAY_RUNNER_STATS.
 public struct ModelProfile: Sendable, Equatable {
     public struct Key: Hashable, Sendable {
         public let modelID: String
@@ -180,13 +180,13 @@ public struct ModelProfile: Sendable, Equatable {
         // top-p 0.95), Flash-Next's thinking row. Fused hyper-connection gates
         // on (2026-12-04): their int4/int8 kernels are bit-identical to the
         // composed path (HyperConnectionTests; qwen4-4 golden identical) and
-        // measured +0.3-1.3% decode on the C1-style build with HotRod.
-        // TINYTITAN_HC_FUSED=0 restores the composed path. Decode key
-        // selection on the GPU on (2026-12-05): TINYTITAN_QSA_GPU_SELECT=verify
+        // measured +0.3-1.3% decode on the C1-style build with Tempo.
+        // STOWAWAY_HC_FUSED=0 restores the composed path. Decode key
+        // selection on the GPU on (2026-12-05): STOWAWAY_QSA_GPU_SELECT=verify
         // matched the CPU selection on all 40 checks of a 9,223-token prompt,
-        // and HotRod-off output was the same text; under HotRod that prompt
+        // and Tempo-off output was the same text; under Tempo that prompt
         // decoded 10.55-10.91 tok/s against 9.30-10.06 on the CPU (3 rounds,
-        // the router stage 14 -> 2.6 ms a token). TINYTITAN_QSA_GPU_SELECT=0
+        // the router stage 14 -> 2.6 ms a token). STOWAWAY_QSA_GPU_SELECT=0
         // restores the CPU sort.
         Key("qwen4-35b-a3b", 4): (9 << 30, 1, 4_096,
                                   GenerationDefaults.qwen38Thinking,
@@ -288,11 +288,11 @@ public struct ModelProfile: Sendable, Equatable {
             profile.slotLayout = .uniform
         }
         if let layout = ExpertSlotLayout.environmentOverride(env) { profile.slotLayout = layout }
-        if let v = env["TINYTITAN_ROUTER_TOPK_SIMD"] { profile.routerTopKSimd = v != "0" }
-        if let v = env["TINYTITAN_ATTN_SIMD_PARTIAL"] { profile.attentionSimdPartial = v != "0" }
-        if let v = env["TINYTITAN_HC_FUSED"] { profile.hcFused = v == "1" }
-        if let v = env["TINYTITAN_QSA_GPU_SELECT"] { profile.qsaGPUSelect = v == "1" || v == "verify" }
-        if let v = env["TINYTITAN_PREDICTIVE_PREFETCH"] {
+        if let v = env["STOWAWAY_ROUTER_TOPK_SIMD"] { profile.routerTopKSimd = v != "0" }
+        if let v = env["STOWAWAY_ATTN_SIMD_PARTIAL"] { profile.attentionSimdPartial = v != "0" }
+        if let v = env["STOWAWAY_HC_FUSED"] { profile.hcFused = v == "1" }
+        if let v = env["STOWAWAY_QSA_GPU_SELECT"] { profile.qsaGPUSelect = v == "1" || v == "verify" }
+        if let v = env["STOWAWAY_PREDICTIVE_PREFETCH"] {
             profile.prefetchDepth = v == "1" ? max(1, profile.prefetchDepth) : 0
         }
         // The ring depth itself has no override: every value but 1 measured a

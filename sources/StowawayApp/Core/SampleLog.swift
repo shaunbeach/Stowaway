@@ -50,12 +50,12 @@ struct SampleLog {
 
     init(folder: URL) { self.folder = folder }
 
-    /// Where the records are kept; nil when `TINYTITAN_TELEMETRY_RECORDS` turns them off.
+    /// Where the records are kept; nil when `STOWAWAY_TELEMETRY_RECORDS` turns them off.
     static func place(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
-        switch environment["TINYTITAN_TELEMETRY_RECORDS"] {
+        switch environment["STOWAWAY_TELEMETRY_RECORDS"] {
         case "off", "0": nil
         case let folder? where !folder.isEmpty: URL(fileURLWithPath: (folder as NSString).expandingTildeInPath)
-        default: FileManager.default.homeDirectoryForCurrentUser.appending(path: ".tinytitan/telemetry")
+        default: FileManager.default.homeDirectoryForCurrentUser.appending(path: ".stowaway/telemetry")
         }
     }
 

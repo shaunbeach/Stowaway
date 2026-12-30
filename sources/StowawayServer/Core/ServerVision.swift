@@ -34,13 +34,13 @@ public struct ServerVisionOptions: Sendable, Equatable {
     public static let defaultMaxImageTokens = 1024
     public static let defaultMinImageTokens = 1024
 
-    /// Where discovery looks unless `TINYTITAN_MMPROJ_DIR` says otherwise.
+    /// Where discovery looks unless `STOWAWAY_MMPROJ_DIR` says otherwise.
     public static func defaultDiscoveryDirectory(environment: [String: String]) -> URL {
-        if let dir = environment["TINYTITAN_MMPROJ_DIR"], !dir.isEmpty {
+        if let dir = environment["STOWAWAY_MMPROJ_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir, isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".tinytitan/mmproj", isDirectory: true)
+            .appendingPathComponent(".stowaway/mmproj", isDirectory: true)
     }
 
     public init(source: Source,

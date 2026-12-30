@@ -72,7 +72,7 @@ import StowawayValidationSupport
 
     private static func write(_ data: Data) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("tinytitan-inkling-vision-\(UUID().uuidString).gguf")
+            .appendingPathComponent("stowaway-inkling-vision-\(UUID().uuidString).gguf")
         try data.write(to: url)
         return url
     }

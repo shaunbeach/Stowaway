@@ -123,7 +123,7 @@ struct TokenizerTests {
     @Test("Streaming detokenizer preserves long mixed output", arguments: [
         "The quick brown fox jumps over the lazy dog. 0123456789\n",
         "\u{E000}\u{E001}\u{E002}\u{E003}\u{E004}\u{E005}\u{E006}\u{E007}",
-        "TinyTitan 漢字 Здравствуй 🦝 café Ελληνικά \u{E000}\n",
+        "Stowaway 漢字 Здравствуй 🦝 café Ελληνικά \u{E000}\n",
     ])
     func streamingLongOutput(_ seed: String) throws {
         var text = seed

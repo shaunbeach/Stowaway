@@ -189,10 +189,10 @@ public enum ExpertIOBackend: String, Sendable {
     static func environmentValue(
         _ environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> ExpertIOBackend {
-        guard let raw = environment["TINYTITAN_EXPERT_IO_BACKEND"] else { return .pread }
+        guard let raw = environment["STOWAWAY_EXPERT_IO_BACKEND"] else { return .pread }
         guard let backend = ExpertIOBackend(rawValue: raw) else {
             throw ModelError.internalInconsistency(
-                detail: "unsupported TINYTITAN_EXPERT_IO_BACKEND '\(raw)'; allowed: pread, metal")
+                detail: "unsupported STOWAWAY_EXPERT_IO_BACKEND '\(raw)'; allowed: pread, metal")
         }
         return backend
     }

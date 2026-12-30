@@ -1,7 +1,7 @@
 import Testing
 @testable import Stowaway
 
-/// `TINYTITAN_LAYER_SLOTS` (`ExpertLayerSlots`): enforces exact layer counts
+/// `STOWAWAY_LAYER_SLOTS` (`ExpertLayerSlots`): enforces exact layer counts
 /// strictly inside the base count's memory budget.
 @Suite struct ExpertLayerSlotsTests {
     private func resolve(_ text: String, base: Int = 96, bytes: [Int] = [2, 2, 3, 3],
@@ -12,7 +12,7 @@ import Testing
 
     @Test func unsetKeepsTheProfilesLayout() throws {
         #expect(try ExpertLayerSlots.fromEnvironment([:]) == nil)
-        #expect(try ExpertLayerSlots.fromEnvironment(["TINYTITAN_LAYER_SLOTS": "96, 88"])?.counts
+        #expect(try ExpertLayerSlots.fromEnvironment(["STOWAWAY_LAYER_SLOTS": "96, 88"])?.counts
                 == [96, 88])
     }
 

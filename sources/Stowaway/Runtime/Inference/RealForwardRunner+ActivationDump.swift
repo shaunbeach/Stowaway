@@ -20,7 +20,7 @@ struct PendingActivationDump {
     var offset: Int = 0
 }
 
-/// Off unless `TINYTITAN_ACT_DUMP` names a directory, and every call site is
+/// Off unless `STOWAWAY_ACT_DUMP` names a directory, and every call site is
 /// wrapped so a normal run does no work and takes no synchronization.
 extension RealForwardRunner {
     /// Highest layer index the detailed per-layer dumps cover. Layers 0-3 span
@@ -29,17 +29,17 @@ extension RealForwardRunner {
     /// entry is dumped regardless -- it is 20 KB a layer and it is what
     /// locates the first stage where a run leaves the reference.
     /// Deepest layer whose per-layer stages are dumped (3 unless
-    /// `TINYTITAN_ACT_DUMP_LAYERS` raises it).
+    /// `STOWAWAY_ACT_DUMP_LAYERS` raises it).
     var dumpLayerLimit: Int { Self.actDumpLayerLimit }
     static let actDumpLayerLimit = ProcessInfo.processInfo
-        .environment["TINYTITAN_ACT_DUMP_LAYERS"].flatMap(Int.init) ?? 3
+        .environment["STOWAWAY_ACT_DUMP_LAYERS"].flatMap(Int.init) ?? 3
 
     /// Positions to dump, from 0. One is enough to check the per-layer math;
     /// more is what catches state threaded between tokens -- the KV cache,
     /// the delta-rule state, and the two convolution histories -- which a
     /// single position cannot exercise at all.
     static let dumpPositionCount = ProcessInfo.processInfo
-        .environment["TINYTITAN_ACT_DUMP_POSITIONS"].flatMap(Int.init) ?? 1
+        .environment["STOWAWAY_ACT_DUMP_POSITIONS"].flatMap(Int.init) ?? 1
 
     func activationDumpActive(position: Int) -> Bool {
         activationDumpDirectory != nil && position < Self.dumpPositionCount
@@ -143,7 +143,7 @@ extension RealForwardRunner {
             // writes nothing looks exactly like a stage computing zeros, which
             // is the confusion this facility exists to remove.
             StandardError.write(Data(
-                ("TINYTITAN_ACT_DUMP: \(name) needs \(offset + bytes) bytes but the buffer "
+                ("STOWAWAY_ACT_DUMP: \(name) needs \(offset + bytes) bytes but the buffer "
                  + "holds \(buffer.length); nothing written\n").utf8))
             return
         }

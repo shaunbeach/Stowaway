@@ -122,7 +122,7 @@ enum DFlashReplay {
                                         headTop1: draft.headTop1, candidates: draft.candidates,
                                         logits: draft.candidateLogits, accepted: accepted,
                                         gpuMs: (cb.gpuEndTime - cb.gpuStartTime) * 1e3, walkMs: walkMs))
-            if p == last, ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PROFILE"] == "1" {
+            if p == last, ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PROFILE"] == "1" {
                 let parts = try drafter.profile(anchor: tokens[p], position: p)
                 print("profile at anchor \(p) (GPU ms): " + parts.sorted { $0.key < $1.key }
                     .map { "\($0.key) \(String(format: "%.2f", $0.value))" }.joined(separator: ", "))

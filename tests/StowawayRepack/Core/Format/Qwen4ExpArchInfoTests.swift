@@ -135,7 +135,7 @@ struct Qwen4ExpArchInfoTests {
 struct Qwen4ExpRealConfigTests {
     @Test("The pinned checkpoint's own config.json parses and matches")
     func realConfig() throws {
-        let path = ProcessInfo.processInfo.environment["TINYTITAN_QWEN38_CONFIG"]
+        let path = ProcessInfo.processInfo.environment["STOWAWAY_QWEN38_CONFIG"]
         guard let path, FileManager.default.fileExists(atPath: path) else { return }
         let a = try ArchInfo.load(configPath: path)
         #expect(a.family == .qwen38flash)

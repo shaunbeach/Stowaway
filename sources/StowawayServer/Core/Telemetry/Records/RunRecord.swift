@@ -30,10 +30,10 @@ struct RunFacts: Sendable {
         return result
     }
 
-    /// The `TINYTITAN_*` settings, without anything that looks like a secret.
+    /// The `STOWAWAY_*` settings, without anything that looks like a secret.
     static func cleaned(_ environment: [String: String]) -> [String: String] {
         let secret = ["TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL"]
-        return environment.filter { $0.key.hasPrefix("TINYTITAN_") }
+        return environment.filter { $0.key.hasPrefix("STOWAWAY_") }
             .reduce(into: [:]) { result, item in
                 let parts = item.key.split(separator: "_").map(String.init)
                 result[item.key] = parts.contains(where: secret.contains) ? "<hidden>" : homeless(item.value)
@@ -145,16 +145,16 @@ enum RunRecord {
             "slot_layout": orNull(details?.slotLayout),
             "slots_per_layer": orNull(config?.slotsPerLayer),
             "elastic_slots": orNull(config?.elasticSlots),
-            // Null with HotRod off, and `tempo` says which null it is.
-            "hotrod": orNull(details?.tempo ?? config.map { $0.tempoBudget != nil }),
-            "hotrod_budget": orNull(config?.tempoBudget),
-            "hotrod_min_rank": orNull(details?.tempoMinRank),
-            "hotrod_knapsack": orNull(details?.tempoFlags?.knapsack),
-            "hotrod_regret_promote": orNull(details?.tempoFlags?.regretPromote),
-            "hotrod_ghost_lfu": orNull(details?.tempoFlags?.ghostLFU),
-            "hotrod_prefill_seed": orNull(details?.tempoFlags?.prefillSeed),
-            "hotrod_prefetch_gate_threshold": orNull(details?.tempoFlags?.prefetchGateThreshold),
-            "hotrod_byte_scale": orNull(details?.tempoFlags?.byteScale),
+            // Null with Tempo off, and `tempo` says which null it is.
+            "tempo": orNull(details?.tempo ?? config.map { $0.tempoBudget != nil }),
+            "tempo_budget": orNull(config?.tempoBudget),
+            "tempo_min_rank": orNull(details?.tempoMinRank),
+            "tempo_knapsack": orNull(details?.tempoFlags?.knapsack),
+            "tempo_regret_promote": orNull(details?.tempoFlags?.regretPromote),
+            "tempo_ghost_lfu": orNull(details?.tempoFlags?.ghostLFU),
+            "tempo_prefill_seed": orNull(details?.tempoFlags?.prefillSeed),
+            "tempo_prefetch_gate_threshold": orNull(details?.tempoFlags?.prefetchGateThreshold),
+            "tempo_byte_scale": orNull(details?.tempoFlags?.byteScale),
             "ram_target_bytes": orNull(config?.ramCapBytes),
             "max_context": orNull(config?.maxContext),
             "kv_bits": orNull(details?.kvBits),

@@ -71,9 +71,9 @@ struct MPPLoaderTests {
     func productionLoaderSelection() throws {
         #expect(MPPPrefillInt4QMM.Loader.resolved(environment: [:]) == .rows)
         #expect(MPPPrefillInt4QMM.Loader.resolved(
-            environment: ["TINYTITAN_MPP_LOADER": "reference"]) == .reference)
+            environment: ["STOWAWAY_MPP_LOADER": "reference"]) == .reference)
         #expect(MPPPrefillInt4QMM.Loader.resolved(
-            environment: ["TINYTITAN_MPP_LOADER": "rows"]) == .rows)
+            environment: ["STOWAWAY_MPP_LOADER": "rows"]) == .rows)
         if mppAvailable {
             let context = try MetalContext()
             #expect(MPPPrefillInt4QMM(context: context, loader: .rows).loader == .rows)
@@ -115,12 +115,12 @@ struct MPPLoaderTests {
         }
     }
 
-    /// TINYTITAN_FLASH_BENCH=1. Interleaves the loaders (reference, rows,
+    /// STOWAWAY_FLASH_BENCH=1. Interleaves the loaders (reference, rows,
     /// reference, ...) on each production shape and reports the best GPU time
     /// of each, so a clock change mid-run hits both arms alike.
     @Test(.enabled(if: mppAvailable, "Requires runtime MPP TensorOps support"))
     func loaderBenchmark() throws {
-        guard ProcessInfo.processInfo.environment["TINYTITAN_FLASH_BENCH"] == "1" else { return }
+        guard ProcessInfo.processInfo.environment["STOWAWAY_FLASH_BENCH"] == "1" else { return }
         let context = try MetalContext()
         let env = ProcessInfo.processInfo.environment
         let m = env["MPP_BENCH_M"].flatMap(Int.init) ?? 4096

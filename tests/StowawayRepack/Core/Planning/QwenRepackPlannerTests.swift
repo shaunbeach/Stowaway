@@ -428,7 +428,7 @@ struct QwenRepackPlannerTests {
 
     private func temporaryRoot(_ tag: String) -> String {
         let path = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("tinytitan-qwen-plan-\(tag)-\(UUID().uuidString)")
+            .appendingPathComponent("stowaway-qwen-plan-\(tag)-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(
             atPath: path,
             withIntermediateDirectories: true)

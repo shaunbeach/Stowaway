@@ -9,14 +9,14 @@ import Metal
 
 extension RealForwardRunner {
     /// The vectorized int8 GEMV and the fused 8-bit GDN input projection;
-    /// TINYTITAN_INT8_GEMV=affine keeps the generic kernels for an A/B.
+    /// STOWAWAY_INT8_GEMV=affine keeps the generic kernels for an A/B.
     static let int8VectorizedGEMV =
-        ProcessInfo.processInfo.environment["TINYTITAN_INT8_GEMV"] != "affine"
+        ProcessInfo.processInfo.environment["STOWAWAY_INT8_GEMV"] != "affine"
 
-    /// TINYTITAN_GDN_AB_FUSED=0 keeps bf16 `a`/`b` out of the fused input
+    /// STOWAWAY_GDN_AB_FUSED=0 keeps bf16 `a`/`b` out of the fused input
     /// projection (four separate GEMVs), for an A/B; output is identical.
     static let gdnFuseBF16AB =
-        ProcessInfo.processInfo.environment["TINYTITAN_GDN_AB_FUSED"] != "0"
+        ProcessInfo.processInfo.environment["STOWAWAY_GDN_AB_FUSED"] != "0"
 
     func encodeLinearAttentionDecode(_ cb: inout MTLCommandBuffer, layer L: Int,
                                      slot: Int = 0) throws {
@@ -75,7 +75,7 @@ extension RealForwardRunner {
         // Reading bf16 bytes as nibbles is silent nonsense, not an error.
         // The 8-bit fused kernel covers the calibrated UD layout (GDN
         // projections at 8 bits): one dispatch instead of four 8-bit GEMVs.
-        // TINYTITAN_INT8_GEMV=affine keeps the four separate generic GEMVs.
+        // STOWAWAY_INT8_GEMV=affine keeps the four separate generic GEMVs.
         //
         // `a` and `b` may instead be bf16 together (a GGUF import keeps
         // ssm_alpha / ssm_beta unquantized): the 8-bit fused kernel then

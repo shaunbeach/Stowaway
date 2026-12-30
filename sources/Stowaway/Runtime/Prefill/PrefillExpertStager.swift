@@ -35,7 +35,7 @@ import Metal
 /// in `views(for:layer:)` indexing empty `operations` (or, with cache seeding
 /// disabled, falsely bypass the cache and double-count misses).
 final class PrefillExpertStager {
-    /// TINYTITAN_PREFILL_STAGING=<experts> sizes the pool; 0 turns staging
+    /// STOWAWAY_PREFILL_STAGING=<experts> sizes the pool; 0 turns staging
     /// off. Each entry is one expert stride (1.69 MiB on the 35B-A3B models),
     /// held only while a prompt is read. Measured on Ornith 1.5 4-bit at 96
     /// slots, 11.8k / 3.3k-token prompts, two rounds, identical output:
@@ -44,7 +44,7 @@ final class PrefillExpertStager {
     /// ~96% of staged experts used at every size.
     static let defaultCapacity = 192
     static let configuredCapacity: Int = {
-        guard let raw = ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_STAGING"],
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_STAGING"],
               let value = Int(raw) else { return defaultCapacity }
         return max(0, value)
     }()
@@ -73,9 +73,9 @@ final class PrefillExpertStager {
         default: return minimumChunkTokens
         }
     }
-    /// TINYTITAN_PREFILL_STAGING_MIN=<tokens> overrides it for every family.
+    /// STOWAWAY_PREFILL_STAGING_MIN=<tokens> overrides it for every family.
     private static let configuredMinimumChunkTokens =
-        ProcessInfo.processInfo.environment["TINYTITAN_PREFILL_STAGING_MIN"].flatMap { Int($0) }
+        ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_STAGING_MIN"].flatMap { Int($0) }
     /// Reads per storage operation: a tile waits only for the batch holding
     /// its experts, not for the whole pool.
     static let batchSize = 8

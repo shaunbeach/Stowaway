@@ -261,7 +261,7 @@ do {
 
     // Persistent memory wraps whatever backend was built: one decorator on
     // the way in, and nothing at all when it is disabled. The side-engine is
-    // built inside, from `TINYTITAN_SIDE_ENGINE` or the default install.
+    // built inside, from `STOWAWAY_SIDE_ENGINE` or the default install.
     let servingBackend = ServerMemoryFactory.wrap(
         backend,
         modelsDirectory: arguments.modelsDirectory,

@@ -186,19 +186,19 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let elementwise: Elementwise?
     /// The Gated Residual, for families that carry one. Owns its own scratch,
     /// so a family without hyper-connections allocates nothing.
-    /// Set by `TINYTITAN_ACT_DUMP`; nil disables every dump call site.
+    /// Set by `STOWAWAY_ACT_DUMP`; nil disables every dump call site.
     let activationDumpDirectory: URL?
     /// Dumps recorded mid-layer, performed once the layer's work is awaited.
     /// The runner is single-flight per generation, so this needs no lock; it is
     /// only ever touched from the encoding task.
     var pendingDumps: [PendingActivationDump] = []
-    /// DFlash shadow mode (`TINYTITAN_DFLASH_SHADOW`), nil when off.
+    /// DFlash shadow mode (`STOWAWAY_DFLASH_SHADOW`), nil when off.
     var dflashShadow: DFlashShadow?
     /// The multi-row verify pass's per-row buffers (RealForwardRunner+DFlashPass).
     var dflashPassRows: DFlashPassRows?
     /// Whether the multi-row pass stages linear layers with N-row
-    /// projections: on under HotRod, off without it
-    /// (`dflashPassStagedGDNDefault`; `TINYTITAN_DFLASH_PASS_GEMV` overrides,
+    /// projections: on under Tempo, off without it
+    /// (`dflashPassStagedGDNDefault`; `STOWAWAY_DFLASH_PASS_GEMV` overrides,
     /// tests set it directly).
     public var dflashPassStagedGDN = false
     let hyperConnection: HyperConnection?
@@ -221,7 +221,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// (`enableElasticExpertSlots`); see `RealForwardRunner+ElasticSlots`.
     var elasticSlots: ElasticExpertSlots?
     /// The loop adapter's kernels and weights when a core loop is on
-    /// (TINYTITAN_LOOP_ADAPTER; see `CoreLoopAdapter`), else nil.
+    /// (STOWAWAY_LOOP_ADAPTER; see `CoreLoopAdapter`), else nil.
     let coreLoopKernels: CoreLoopKernels?
     /// The core-loop pass of the layer visit being encoded; 0 outside one.
     /// `stateLayer(_:)` reads it, so every K/V, indexer and recurrent-state
@@ -296,10 +296,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Trace-only next-layer router result. It is never read by inference.
     let prefetchPredictionIndices: MTLBuffer
     let prefetchPredictionWeights: MTLBuffer
-    /// TINYTITAN_PROBE2_TRACE=1: a second probe scores layer L+2's router on the
+    /// STOWAWAY_PROBE2_TRACE=1: a second probe scores layer L+2's router on the
     /// current residual, trace-only, to measure whether a two-layer-ahead
     /// prediction is accurate enough to widen the prefetch window.
-    static let probe2TraceEnabled = ProcessInfo.processInfo.environment["TINYTITAN_PROBE2_TRACE"] == "1"
+    static let probe2TraceEnabled = ProcessInfo.processInfo.environment["STOWAWAY_PROBE2_TRACE"] == "1"
     let prefetchPrediction2Indices: MTLBuffer
     let prefetchPrediction2Weights: MTLBuffer
     var lastPredictedNext2Layer: [Int] = []
@@ -372,7 +372,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingAttnPartials: MTLBuffer?
     /// Low-latency router and head waits for the Inkling decode loop (see
     /// `CompletionSpinner`); nil for other families or under
-    /// `TINYTITAN_DECODE_WAIT=block`.
+    /// `STOWAWAY_DECODE_WAIT=block`.
     let inklingSpinner: CompletionSpinner?
     /// Per layer: routed experts stored as NVFP4 (read by the NVFP4 kernels)
     /// rather than affine. From the manifest's per-tensor schemes.
@@ -385,7 +385,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var inklingSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
     /// The same low-latency wait in the shared decode loop, for the router
     /// readback of every layer and the head: hyper-connection families
-    /// (Qwen4) by default, any family under `TINYTITAN_DECODE_WAIT=spin`,
+    /// (Qwen4) by default, any family under `STOWAWAY_DECODE_WAIT=spin`,
     /// none under `block`. Keys are the layer index, plus `numLayers` for
     /// the head.
     let decodeSpinner: CompletionSpinner?
@@ -435,7 +435,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// never allocates an MTLBuffer per chunk.
     var prefillTokenBuffer: MTLBuffer?
     /// Reads each prefill layer's likely misses during its attention; nil
-    /// when TINYTITAN_PREFILL_STAGING=0. Its pool is released after each
+    /// when STOWAWAY_PREFILL_STAGING=0. Its pool is released after each
     /// prefill, so decode's footprint is unchanged.
     let prefillStager: PrefillExpertStager? = PrefillExpertStager.configuredCapacity > 0
         ? PrefillExpertStager(capacity: PrefillExpertStager.configuredCapacity) : nil
@@ -528,11 +528,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let tempoMode: Bool
     let tempoMinRank: Int
     let tempoBudget: Float
-    /// Whether HotRod stand-in substitution is active on this runner.
+    /// Whether Tempo stand-in substitution is active on this runner.
     public var isTempoActive: Bool { tempoMode }
-    /// Effective HotRod minimum rank when HotRod is active, else nil.
+    /// Effective Tempo minimum rank when Tempo is active, else nil.
     public var activeTempoMinRank: Int? { tempoMode ? tempoMinRank : nil }
-    /// Snapshot of active HotRod & expert-cache overhaul levers for telemetry.
+    /// Snapshot of active Tempo & expert-cache overhaul levers for telemetry.
     public struct TempoTelemetryFlags: Sendable, Equatable {
         public let knapsack: Bool
         public let regretPromote: Bool
@@ -559,16 +559,16 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Decayed cumulative regret per `(layer, expert)` for Phase 2A anti-starvation.
     var tempoGhostRegret: [[Float]] = []
 
-    /// The HotRod budget used when none is given. Its units depend on a
+    /// The Tempo budget used when none is given. Its units depend on a
     /// family's routing scale (Inkling's eight weights sum to 8, Qwen's to
     /// 1), so it is measured per family. Inkling 2 Mini 4-bit, teacher-forced
     /// over 320 positions each of prose and code after 2.3k/3.5k-token
-    /// prefills: 0.25 drifts KL 0.019 / 0.010 from HotRod off with perplexity
+    /// prefills: 0.25 drifts KL 0.019 / 0.010 from Tempo off with perplexity
     /// unchanged within noise, and lifts decode after a 3.7k-token prompt
     /// from 5.1 to 8.1 tok/s; 1 drifts 0.027 / 0.018 for 9.3 tok/s; 4 and
     /// above cost +4-7% perplexity. The mixed build (8-bit attention,
     /// embedding and head over 4-bit experts) takes 1: it drifts 0.026 /
-    /// 0.022 from the 8-bit reference (all-4-bit with HotRod off: 0.037 /
+    /// 0.022 from the 8-bit reference (all-4-bit with Tempo off: 0.037 /
     /// 0.033) for 6.4-6.7 tok/s at 3.7k. The NVFP4 build (the checkpoint's
     /// own experts, 8-bit dense) takes 1.0 under the calibrated
     /// `4 * Δ(sigmoid(logit) + selection_bias)` rule (2026-12-26,
@@ -579,14 +579,14 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// against llama.cpp on the release's own experts, c2048 x 4, prose /
     /// code, cache at --ram 10): off 0.030 / 0.026, 1 0.033 / 0.029, 2 0.037
     /// / 0.029, against the NVFP4 build's 0.004 / 0.007 off and 0.028 / 0.026
-    /// at 2; HotRod gains that install little speed (decode is GPU-bound in
+    /// at 2; Tempo gains that install little speed (decode is GPU-bound in
     /// the IQ kernels), so it is best run without. Qwen4 35B-A3B (the
     /// hyper-connection build of the Qwen3.8 family) takes 0.02: after the
-    /// HotRod & cache overhaul on UD-Q4_K_M at 96 slots (2026-12-25,
+    /// Tempo & cache overhaul on UD-Q4_K_M at 96 slots (2026-12-25,
     /// docs/studies/qwen4.md), 0.02 scores 0.0494 WikiText / 0.0102 code KLD
     /// (-55% / -46% added KLD vs pre-overhaul 0.04) while running faster
     /// (17.2 / 17.8 / 16.1 tok/s cold/warm/code). Gemma 4 takes 0.04. Families
-    /// not yet measured keep the former unbounded budget; `--hotrod-budget 1e30`
+    /// not yet measured keep the former unbounded budget; `--tempo-budget 1e30`
     /// restores it.
     static func defaultTempoBudget(for family: ModelFamily, attentionBits: Int = 4,
                                     nvfp4Experts: Bool = false,
@@ -612,7 +612,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// prefetch builds.
     var predictivePrefetch: ExpertPrefetchRing?
     /// Self-tuning per-layer prefetch adoption gate (on by default at 0.15;
-    /// `TINYTITAN_PREFETCH_GATE=0` disables it).
+    /// `STOWAWAY_PREFETCH_GATE=0` disables it).
     let prefetchGate: PrefetchLayerGate?
     let anePrefill: ANEPrefillAttention?
     public let rdadviseEnabled: Bool
@@ -670,7 +670,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             && model.attentionWeightBits == 4
         self.prefillAttentionPath = runtimeConfiguration.prefillAttentionPath
         // The family's measured optimum is the default; an explicit
-        // TINYTITAN_PREDICTIVE_PREFETCH still wins either way, so a probe can turn
+        // STOWAWAY_PREDICTIVE_PREFETCH still wins either way, so a probe can turn
         // it on where it ships off and off where it ships on.
         let profile = ModelProfile.resolve(modelID: model.modelID, family: cfg.family,
                                            weightBits: model.routedExpertWeightBits)
@@ -707,13 +707,13 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             StandardError.write(Data("[slots] by layer: \(list)\n".utf8))
         }
         self.dflashPassStagedGDN = Self.dflashPassStagedGDNDefault(
-            environment: ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_PASS_GEMV"],
+            environment: ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_GEMV"],
             tempo: tempoMode)
         if tempoMode {
             StandardError.write(Data("[tempo] active: min_rank=\(tempoMinRank) budget=\(tempoBudget)\n".utf8))
         }
-        if ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
-            || ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil {
+        if ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] != nil
+            || ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil {
             StandardError.write(Data(("Stowaway \(profile.summary)\n").utf8))
         }
         // A model with no routed experts has nothing to prefetch -- the ring
@@ -757,7 +757,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // family qualifies (the one-layer MTP draft has no exported sidecar
         // and must stay silently on the GPU); with the switch on and the
         // sidecar missing, construction fails closed with the export command.
-        // Off unless `TINYTITAN_PREFILL_ANE` asks for it. Measured on TinyTitan's
+        // Off unless `STOWAWAY_PREFILL_ANE` asks for it. Measured on TinyTitan's
         // 24 GB M3, end to end on an idle machine with a
         // 9,316-token prompt: 313.6 s against 99.9 s at 4-bit, a 3.14x
         // request, and 1.91x at 8-bit. It costs about 0.023 s per generated
@@ -878,7 +878,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.shared    = try SharedExpertRuntime(context: context,
                                                   weightBits: model.ffnWeightBits,
                                                   siluActivation: silu)
-        if ProcessInfo.processInfo.environment["TINYTITAN_DEBUG_PROMOTION"] != nil {
+        if ProcessInfo.processInfo.environment["STOWAWAY_DEBUG_PROMOTION"] != nil {
             StandardError.write(Data((
                 "promotion: routerBits=\(model.effectiveRouterWeightBits) "
                 + "slotRouterBits=\(model.routerWeightBits) "
@@ -897,9 +897,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                  specializedNumExperts: UInt32(cfg.numExperts),
                                  topKExperts: cfg.topKExperts,
                                  // Routed expert wide kernels (2048/2304 x F, top-K, uint4 vector loads):
-                                 // LFM2 and Inkling 2. TINYTITAN_WIDE_MOE=0 for A/B.
+                                 // LFM2 and Inkling 2. STOWAWAY_WIDE_MOE=0 for A/B.
                                  wideExpertKernels: (cfg.family == .lfm2moe || cfg.family == .inkling2)
-                                     && ProcessInfo.processInfo.environment["TINYTITAN_WIDE_MOE"] != "0")
+                                     && ProcessInfo.processInfo.environment["STOWAWAY_WIDE_MOE"] != "0")
         self.fusionHead = try LMHeadChainInt4(context: context,
                                               maxD: cfg.hiddenSize,
                                               maxVocab: cfg.vocabSize)
@@ -961,7 +961,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // Elementwise kernels: residual adds, HC stream broadcast/expand, gate multiplications.
         self.elementwise = try Elementwise(context: context)
         self.activationDumpDirectory = ProcessInfo.processInfo
-            .environment["TINYTITAN_ACT_DUMP"].map { URL(fileURLWithPath: $0) }
+            .environment["STOWAWAY_ACT_DUMP"].map { URL(fileURLWithPath: $0) }
         // Both gated blocks keep a whole prefill chunk resident: the write
         // gate consumes what its matching read produced, and the block runs
         // in between, so the rows cannot be streamed one at a time.
@@ -1323,7 +1323,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             || (CompletionSpinner.enabled && cfg.hyperConnections.enabled)
         // The awake buffer was measured on the hyper-connection families
         // (Qwen4, Qwen3.8) only; a spinner forced on elsewhere
-        // (TINYTITAN_DECODE_WAIT=spin) runs without it.
+        // (STOWAWAY_DECODE_WAIT=spin) runs without it.
         let awakePipeline = CompletionSpinner.awakeEnabled && cfg.hyperConnections.enabled
             ? try ctx.pipeline("decode_awake_noop") : nil
         self.decodeSpinner = cfg.family != .inkling2 && spinDecode
@@ -1494,7 +1494,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                             compressRatio: cfg.sparseIndexer.compressRatio)
     }
 
-    /// The indexer's key budget, with `TINYTITAN_QSA_BUDGET` able to lower it.
+    /// The indexer's key budget, with `STOWAWAY_QSA_BUDGET` able to lower it.
     ///
     /// Verification knob, not a tuning one. At the shipped budget the sparse
     /// path only engages past 2,051 tokens, which makes every check of it a
@@ -1502,7 +1502,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// so the same code runs against a reference at a length that can be
     /// diffed in seconds. It only ever lowers.
     static func qsaBudget(_ config: SparseIndexerConfig) -> Int {
-        guard let raw = ProcessInfo.processInfo.environment["TINYTITAN_QSA_BUDGET"],
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_QSA_BUDGET"],
               let value = Int(raw), value > 0 else { return config.budget }
         return min(value, config.budget)
     }
@@ -1530,10 +1530,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     static let qsaSnapshotLayer = 3
 
     /// Forces the one-token-at-a-time prefill for hyper-connection families
-    /// (`TINYTITAN_SEQUENTIAL_HC_PREFILL=1`). It is the reference the batched
+    /// (`STOWAWAY_SEQUENTIAL_HC_PREFILL=1`). It is the reference the batched
     /// path is checked against, and far too slow to ship.
     static let sequentialHyperConnectionPrefill =
-        ProcessInfo.processInfo.environment["TINYTITAN_SEQUENTIAL_HC_PREFILL"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_SEQUENTIAL_HC_PREFILL"] == "1"
 
     /// Residual width for a config, before `self` is fully initialized.
     private static func residualWidthFor(_ config: ArchConfig) -> Int {
@@ -1543,9 +1543,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     }
 
     /// Expert-cache statistics as of the prefill/decode handover, so the
-    /// decode phase's own I/O can be reported (`TINYTITAN_DECODE_IO_TRACE=1`).
+    /// decode phase's own I/O can be reported (`STOWAWAY_DECODE_IO_TRACE=1`).
     static let decodeIOTraceEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_DECODE_IO_TRACE"] == "1"
+        ProcessInfo.processInfo.environment["STOWAWAY_DECODE_IO_TRACE"] == "1"
     var decodeIOBaseline: ExpertStreamingStatistics?
 
     /// Expert I/O attributable to decode alone: totals now, minus the
@@ -1879,7 +1879,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         rdadviseAdaptivePositionBytes = 0
     }
 
-    /// Clears HotRod's cross-token anti-starvation regret. Only called on a
+    /// Clears Tempo's cross-token anti-starvation regret. Only called on a
     /// full runner reset or snapshot restore (after any Inkling GPU queue
     /// drain), never between DFlash verify blocks or per-slot resets.
     func resetTempoGhostRegret() {
@@ -1901,19 +1901,19 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public internal(set) var totalInklingMoEGPUNanos: UInt64 = 0
     public internal(set) var totalInklingMoEWaitNanos: UInt64 = 0
     public internal(set) var totalInklingHeadWaitNanos: UInt64 = 0
-    // Overlap-analysis counters (TINYTITAN_RUNNER_STATS): the per-layer wall spent
+    // Overlap-analysis counters (STOWAWAY_RUNNER_STATS): the per-layer wall spent
     // waiting on the attention+router command buffer (covers the previous
     // layer's routed CB plus this layer's cb1 on the GPU) and the per-layer
     // loop-body wall. body = cb1 + wait + readback/plan + rdadvise + io + cb2.
     public internal(set) var totalWaitNanos: UInt64 = 0
     public internal(set) var totalBodyNanos: UInt64 = 0
-    // Between-token segments (TINYTITAN_RUNNER_STATS): what a decode step spends
+    // Between-token segments (STOWAWAY_RUNNER_STATS): what a decode step spends
     // before its layer loop starts -- the produce preamble (cache pin, KV
     // reserve, QSA check), the embed dispatches, the n-gram gather -- and,
     // filled in by the completion loop, the sampler wait, the progress
     // callback and the loop's own remainder. Together with `body` and `head`
     // these account for the whole token, so a GPU gap can be placed.
-    /// Prefetch accounting (TINYTITAN_RUNNER_STATS): ring reads issued, and
+    /// Prefetch accounting (STOWAWAY_RUNNER_STATS): ring reads issued, and
     /// prefetched experts the cache plan adopted (each one a miss avoided).
     public var totalPrefetchIssued: UInt64 { UInt64(predictivePrefetch?.issuedReads ?? 0) }
     public var totalPrefetchMatchedCompleted: UInt64 { UInt64(predictivePrefetch?.matchedCompleted ?? 0) }
@@ -1956,7 +1956,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     }
 
 
-    // MARK: - Per-command-buffer GPU timing (TINYTITAN_KERNEL_STATS)
+    // MARK: - Per-command-buffer GPU timing (STOWAWAY_KERNEL_STATS)
 
     /// One command buffer's GPU span for a named kernel role. The decode path
     /// is synchronous (commit + wait), so `gpuStartTime`/`gpuEndTime` are
@@ -1967,20 +1967,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         let end: TimeInterval
     }
     var kernelGPUTimings: [KernelGPUTiming] = []
-    /// Command buffers split out per kernel under TINYTITAN_KERNEL_SPLIT, awaiting
+    /// Command buffers split out per kernel under STOWAWAY_KERNEL_SPLIT, awaiting
     /// their GPU timestamps; drained into `kernelGPUTimings` after the layer's
     /// tail wait.
     var splitTimedBuffers: [(role: String, cb: MTLCommandBuffer)] = []
     let kernelGPUTimingsEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_KERNEL_STATS"] != nil
+        ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil
     let runnerStatsEnabled =
-        ProcessInfo.processInfo.environment["TINYTITAN_RUNNER_STATS"] != nil
+        ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] != nil
 
-    /// Open file descriptor for TINYTITAN_ROUTE_TRACE, or -1. Opened once and
+    /// Open file descriptor for STOWAWAY_ROUTE_TRACE, or -1. Opened once and
     /// never closed: the runner lives as long as the process, and a decode
     /// loop is the wrong place to manage a diagnostic file's lifetime.
     let routeTraceFD: Int32 = {
-        guard let path = ProcessInfo.processInfo.environment["TINYTITAN_ROUTE_TRACE"],
+        guard let path = ProcessInfo.processInfo.environment["STOWAWAY_ROUTE_TRACE"],
               !path.isEmpty else { return -1 }
         return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
     }()
@@ -1988,9 +1988,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// JSONL trace for the v4.3 predictive-prefetch qualification probe.
     /// It deliberately records only exact routing and authoritative cache
     /// residency before planning; enabling it cannot submit I/O or alter cache
-    /// decisions. Kept separate from TINYTITAN_ROUTE_TRACE for compatibility.
+    /// decisions. Kept separate from STOWAWAY_ROUTE_TRACE for compatibility.
     let prefetchTraceFD: Int32 = {
-        guard let path = ProcessInfo.processInfo.environment["TINYTITAN_PREFETCH_TRACE"],
+        guard let path = ProcessInfo.processInfo.environment["STOWAWAY_PREFETCH_TRACE"],
               !path.isEmpty else { return -1 }
         return open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
     }()
@@ -2004,7 +2004,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
 
 
-    // MARK: - Routing trace (TINYTITAN_ROUTE_TRACE)
+    // MARK: - Routing trace (STOWAWAY_ROUTE_TRACE)
 
 
 
@@ -2092,7 +2092,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
 
     /// Diagnostic-only completion clock used to measure the I/O tail left
     /// after already-runnable GPU work. It is allocated only with
-    /// TINYTITAN_RUNNER_STATS, never in the production hot path.
+    /// STOWAWAY_RUNNER_STATS, never in the production hot path.
     /// unchecked-invariant: completion timestamps are mutated and read only
     /// while holding `lock`.
     final class CommandCompletionClock: @unchecked Sendable {

@@ -37,19 +37,19 @@ final class CompletionSpinner {
     /// the spin's CPU time.
     private static let sleepShare = 0.7
 
-    /// `TINYTITAN_DECODE_WAIT=block` restores `waitUntilCompleted`, for A/B
+    /// `STOWAWAY_DECODE_WAIT=block` restores `waitUntilCompleted`, for A/B
     /// runs; output is identical either way.
-    static let enabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] != "block"
+    static let enabled = ProcessInfo.processInfo.environment["STOWAWAY_DECODE_WAIT"] != "block"
 
-    /// `TINYTITAN_DECODE_WAIT=spin` also spins in the shared decode loop of
+    /// `STOWAWAY_DECODE_WAIT=spin` also spins in the shared decode loop of
     /// families that block by default, for A/B runs.
-    static let forcedOn = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_WAIT"] == "spin"
+    static let forcedOn = ProcessInfo.processInfo.environment["STOWAWAY_DECODE_WAIT"] == "spin"
 
     /// Queues a small buffer behind each armed buffer (`commitAwakeBuffer`).
     /// On by default where the runner asks for it (the hyper-connection
     /// families, docs/studies/qwen4.md: code decode +7-13%);
-    /// `TINYTITAN_DECODE_AWAKE=0` turns it off.
-    static let awakeEnabled = ProcessInfo.processInfo.environment["TINYTITAN_DECODE_AWAKE"] != "0"
+    /// `STOWAWAY_DECODE_AWAKE=0` turns it off.
+    static let awakeEnabled = ProcessInfo.processInfo.environment["STOWAWAY_DECODE_AWAKE"] != "0"
 
     /// The awake buffer's one-thread kernel and the word it writes; nil when
     /// the switch is off.

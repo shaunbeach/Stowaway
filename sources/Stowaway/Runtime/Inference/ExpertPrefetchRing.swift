@@ -198,10 +198,10 @@ final class ExpertPrefetchRing: @unchecked Sendable {
 
     /// Snapshot of prefetch slots targeting `layer`:
     /// - `completed`: every finished read for `layer` (including non-top-k
-    ///   prefetches that HotRod may evaluate as paid-for stand-in candidates).
+    ///   prefetches that Tempo may evaluate as paid-for stand-in candidates).
     /// - `urgentPending`: in-flight reads matching `rank < awaitMinRank`.
     /// - `deferredPending`: in-flight reads matching `rank >= awaitMinRank`,
-    ///   awaited only if HotRod keeps the expert instead of substituting it.
+    ///   awaited only if Tempo keeps the expert instead of substituting it.
     /// - `wrongCount`: slots targeting `layer` whose expert is not in `experts`.
     struct LayerPrefetchInspection {
         let completed: [Int: MTLBuffer]
@@ -240,7 +240,7 @@ final class ExpertPrefetchRing: @unchecked Sendable {
                 } else {
                     matchedWrong += 1
                     wrongCount += 1
-                    // Already paid for and landed: expose to HotRod as an
+                    // Already paid for and landed: expose to Tempo as an
                     // optional zero-I/O stand-in candidate.
                     if slot.operation?.state == .completed {
                         completed[slot.expert] = slot.buffer
@@ -255,8 +255,8 @@ final class ExpertPrefetchRing: @unchecked Sendable {
         }
     }
 
-    /// Resolves deferred in-flight prefetches after HotRod has chosen stand-ins:
-    /// experts HotRod kept are awaited directly (eliminating duplicate SSD
+    /// Resolves deferred in-flight prefetches after Tempo has chosen stand-ins:
+    /// experts Tempo kept are awaited directly (eliminating duplicate SSD
     /// reads), while substituted ones are skipped without waiting.
     func resolveDeferred(
         _ deferred: [(expert: Int, buffer: MTLBuffer, op: ExpertLoadOperation)],

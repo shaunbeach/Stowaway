@@ -178,7 +178,7 @@ public enum ServerCompaction {
     /// window stands in for the opening of the conversation anyway.
     public static func replayNote(_ envelope: CompactionEnvelope) -> String {
         """
-        Compacted earlier session (TinyTitan compaction v\(envelope.v), \
+        Compacted earlier session (Stowaway compaction v\(envelope.v), \
         \(envelope.mode.rawValue)). Treat the note below as the conversation so \
         far, study it, and continue from it:
 

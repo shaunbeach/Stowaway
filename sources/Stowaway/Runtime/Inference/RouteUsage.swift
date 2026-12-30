@@ -3,7 +3,7 @@ import Foundation
 /// Which experts the router chose for the tokens of one reply: how widely each
 /// layer spreads its choices, and how much they change from token to token.
 ///
-/// The router's own choice, before HotRod puts a stand-in in its place. Written
+/// The router's own choice, before Tempo puts a stand-in in its place. Written
 /// by the decode step, which already has the ids on the CPU: a few additions
 /// per layer and token. It measures and never steers, so output is unchanged.
 /// Prefill is left out, since a chunk asks for most experts at once.

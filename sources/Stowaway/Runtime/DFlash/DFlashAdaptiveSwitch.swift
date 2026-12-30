@@ -7,7 +7,7 @@ import Foundation
 /// `rows` rows run and `emitted` tokens out, when tokens kept per row run
 /// (`emitted / rows`) exceed what a row costs in plain decode tokens
 /// (`blockTime / rows / plainTime`). Both sides are measured here, on line:
-/// the row cost changes with context length, HotRod and the expert cache,
+/// the row cost changes with context length, Tempo and the expert cache,
 /// so no fixed threshold fits (measured 0.62-0.99 across prompts).
 ///
 /// - It starts with `warmup` plain steps, to know what a plain token costs.
@@ -23,8 +23,8 @@ import Foundation
 /// detokenizing, the callback) counts for both kinds alike. Both paths
 /// produce exactly the target's tokens, so switching never changes output.
 struct DFlashAdaptiveSwitch {
-    /// `TINYTITAN_DFLASH_ADAPTIVE=0` drafts every step.
-    static let enabledByEnvironment = ProcessInfo.processInfo.environment["TINYTITAN_DFLASH_ADAPTIVE"] != "0"
+    /// `STOWAWAY_DFLASH_ADAPTIVE=0` drafts every step.
+    static let enabledByEnvironment = ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_ADAPTIVE"] != "0"
 
     let enabled: Bool
     let warmup: Int

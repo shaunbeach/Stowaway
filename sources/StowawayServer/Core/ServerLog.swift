@@ -67,7 +67,7 @@ enum ServerLog {
             + "error=\(String(reflecting: error))")
     }
 
-    /// Strip report for one request (TINYTITAN_STRIP_CLI_PROMPT on). The reminder
+    /// Strip report for one request (STOWAWAY_STRIP_CLI_PROMPT on). The reminder
     /// and token counters are the early-warning signal: if a CLI changes its
     /// bloat template, "reminders=" drops to 0 or "prompt=" jumps back to the
     /// thousands, visible here without a model run.

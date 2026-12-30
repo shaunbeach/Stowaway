@@ -11,7 +11,7 @@ import StowawayMemory
 ///   stowaway-memory forget <project> --yes    delete a project's memory outright
 ///
 /// `<project>` is a workspace id or a unique prefix of one; `global` is the
-/// person's shared facts. `--dir` overrides TINYTITAN_MEMORY_DIR. Reads take no
+/// person's shared facts. `--dir` overrides STOWAWAY_MEMORY_DIR. Reads take no
 /// lock and work while a server is running; delete and forget need the
 /// workspace, and refuse it while a server holds it.
 

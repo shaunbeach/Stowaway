@@ -5,7 +5,7 @@ import Stowaway
 /// Writes a `run` record for each server start and loaded model, and a
 /// `request` record for each request, to a folder that outlives the server.
 /// On in the server program, off with `--telemetry-records off` or
-/// `TINYTITAN_TELEMETRY_RECORDS=off`; a server made in a test has none.
+/// `STOWAWAY_TELEMETRY_RECORDS=off`; a server made in a test has none.
 public final class TelemetryRecorder: Sendable {
     static let schemaVersion = 1
 
