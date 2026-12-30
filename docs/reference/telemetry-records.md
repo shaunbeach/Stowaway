@@ -77,7 +77,7 @@ on with the run.
 | Field | Meaning |
 | --- | --- |
 | `git_sha`, `git_dirty` | the commit it was built from, and whether the sources or the package manifest had been edited. Null in a build without git |
-| `app_version`, `upstream_base` | Stowaway's version, and the TinyTitan release it is from |
+| `app_version` | Stowaway's version |
 | `built_ts_ms`, `build_uuid` | when it was linked, and the linker's id: two builds of one commit differ in it |
 | `server_id`, `server_started_ts_ms`, `port` | the server process |
 | `flags`, `env` | the server's flags and `TINYTITAN_*` settings. The home folder is written `~`, wording such as `--reasoning-budget-message` as its length, and anything named like a secret as `<hidden>` |

@@ -16,7 +16,7 @@ cd "$repo"
 program="$(swift build -c release --show-bin-path)/StowawayApp"
 [ -x "$program" ] || { echo "Not built yet: run swift build -c release first." >&2; exit 1; }
 [ -f ui/dist/index.html ] || { echo "ui/dist is missing: cd ui && npm ci && npm run build" >&2; exit 1; }
-version=$(sed -n 's/.*static let current = "\([0-9.]*\)".*/\1/p' sources/TinyTitanServer/Core/ServerVersion.swift)
+version=$(sed -n 's/.*static let current = "\([0-9.]*\)".*/\1/p' sources/StowawayServer/Core/ServerVersion.swift)
 
 mkdir -p "$folder"
 rm -rf "$new"

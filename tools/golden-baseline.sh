@@ -53,8 +53,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # GOLDEN_CLI points at another build's CLI, to capture a reference from an
 # older commit (GOLDEN_COMMIT then names it in the file header).
-CLI="${GOLDEN_CLI:-$ROOT/.build/release/TinyTitanCLI}"
-SERVER="$ROOT/.build/release/TinyTitanServer"
+CLI="${GOLDEN_CLI:-$ROOT/.build/release/StowawayCLI}"
+SERVER="$ROOT/.build/release/StowawayServer"
 LAUNCHER="$ROOT/tools/server_launcher.sh"
 
 # The launcher resolves a model key or the catalog id the server advertises,
@@ -161,7 +161,7 @@ if [ ! -x "$CLI" ]; then
   exit 2
 fi
 if [ "$server_mode" = 1 ] && [ ! -x "$SERVER" ]; then
-  echo "missing $SERVER — run: swift build -c release --product TinyTitanServer" >&2
+  echo "missing $SERVER — run: swift build -c release --product StowawayServer" >&2
   exit 2
 fi
 
@@ -175,7 +175,7 @@ fi
 # "a model process is already running" sent the operator looking for the wrong
 # thing when it was another project's tests. Do not narrow the pattern to fix
 # that: reporting the matches is what lets a human judge.
-if busy=$(pgrep -fl 'TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' 2>/dev/null); then
+if busy=$(pgrep -fl 'StowawayServer|StowawayCLI|StowawayPackageTests|TinyTitanServer|TinyTitanCLI|TinyTitanPackageTests|swiftpm-testing-helper|mlx_lm|mlx-lm' 2>/dev/null); then
   echo "refusing to start: these processes match the model-process guard" >&2
   echo "$busy" | sed 's/^/  /' >&2
   echo "stop them yourself, or re-run when they are gone. This script never terminates a process it did not start." >&2

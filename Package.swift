@@ -9,28 +9,28 @@ import PackageDescription
 /// added later cannot quietly opt out. The ones deliberately *not* adopted
 /// (and why, with their measured diagnostic counts) are recorded in
 /// `docs/contributing/swift-language-standard.md`.
-let tinytitanLanguageStandard: [SwiftSetting] = [
+let stowawayLanguageStandard: [SwiftSetting] = [
     .enableUpcomingFeature("InferIsolatedConformances"),
     .enableUpcomingFeature("ImmutableWeakCaptures"),
     .enableUpcomingFeature("MemberImportVisibility"),
 ]
 
 let package = Package(
-    name: "TinyTitan",
+    name: "Stowaway",
     platforms: [
         .macOS(.v26),
     ],
     products: [
-        .library(name: "TinyTitan", targets: ["TinyTitan"]),
-        .library(name: "TinyTitanFormat", targets: ["TinyTitanFormat"]),
+        .library(name: "Stowaway", targets: ["Stowaway"]),
+        .library(name: "StowawayFormat", targets: ["StowawayFormat"]),
         .library(name: "ContinuityCore", targets: ["ContinuityCore"]),
-        .executable(name: "TinyTitanRepack", targets: ["TinyTitanRepack"]),
-        .executable(name: "TinyTitanCLI", targets: ["TinyTitanCLI"]),
-        .executable(name: "TinyTitanServer", targets: ["TinyTitanServer"]),
-        .executable(name: "TinyTitanBench", targets: ["TinyTitanBench"]),
+        .executable(name: "StowawayRepack", targets: ["StowawayRepack"]),
+        .executable(name: "StowawayCLI", targets: ["StowawayCLI"]),
+        .executable(name: "StowawayServer", targets: ["StowawayServer"]),
+        .executable(name: "StowawayBench", targets: ["StowawayBench"]),
         .executable(name: "ContinuityDemo", targets: ["ContinuityDemo"]),
         .executable(name: "StowawayApp", targets: ["StowawayApp"]),
-        .executable(name: "tinytitan-memory", targets: ["TinyTitanMemoryTool"]),
+        .executable(name: "stowaway-memory", targets: ["StowawayMemoryTool"]),
     ],
     dependencies: [
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
@@ -38,9 +38,9 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "TinyTitanFormat",
-            path: "sources/TinyTitanFormat",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayFormat",
+            path: "sources/StowawayFormat",
+            swiftSettings: stowawayLanguageStandard
         ),
         // C99 + NEON for the inner loops where Swift's vector types do not
         // lower well. Kept deliberately small: one file, one entry point,
@@ -52,53 +52,53 @@ let package = Package(
         // the CPU int8 GEMV is 1.24x -- 2.06 against 1.66 ms per pass, min of
         // six interleaved rounds an arm, checksum identical
         // (390266.62). `.unsafeFlags` is the only way to set it, which is why
-        // this package cannot be consumed as a dependency; TinyTitan is an
+        // this package cannot be consumed as a dependency; Stowaway is an
         // application package and nothing depends on it. Raising Swift to
         // `-O3` was tried and rejected for the same constraint, having measured
         // the same as the release default (0.675 vs 0.680 ms).
         .target(
-            name: "TinyTitanKernelsC",
-            path: "sources/TinyTitanKernelsC",
+            name: "StowawayKernelsC",
+            path: "sources/StowawayKernelsC",
             cSettings: [.unsafeFlags(["-O2"])],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .target(
-            name: "TinyTitan",
+            name: "Stowaway",
             dependencies: [
-                "TinyTitanFormat",
-                "TinyTitanKernelsC",
+                "StowawayFormat",
+                "StowawayKernelsC",
                 .product(name: "Tokenizers", package: "swift-transformers"),
             ],
-            path: "sources/TinyTitan",
+            path: "sources/Stowaway",
             resources: [
                 .copy("Metal"),
             ],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .target(
-            name: "TinyTitanRepackCore",
-            dependencies: ["TinyTitanFormat"],
-            path: "sources/TinyTitanRepack/Core",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayRepackCore",
+            dependencies: ["StowawayFormat"],
+            path: "sources/StowawayRepack/Core",
+            swiftSettings: stowawayLanguageStandard
         ),
         .executableTarget(
-            name: "TinyTitanRepack",
-            dependencies: ["TinyTitanRepackCore"],
-            path: "sources/TinyTitanRepack/Command",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayRepack",
+            dependencies: ["StowawayRepackCore"],
+            path: "sources/StowawayRepack/Command",
+            swiftSettings: stowawayLanguageStandard
         ),
         .target(
-            name: "TinyTitanCLICore",
-            dependencies: ["TinyTitan"],
-            path: "sources/TinyTitanCLI",
+            name: "StowawayCLICore",
+            dependencies: ["Stowaway"],
+            path: "sources/StowawayCLI",
             exclude: ["Command"],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .executableTarget(
-            name: "TinyTitanCLI",
-            dependencies: ["TinyTitanCLICore"],
-            path: "sources/TinyTitanCLI/Command",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayCLI",
+            dependencies: ["StowawayCLICore"],
+            path: "sources/StowawayCLI/Command",
+            swiftSettings: stowawayLanguageStandard
         ),
         // Continuity: sessions, task memory and context assembly, in this
         // process. Depends on nothing at all, not even NIO, so it cannot
@@ -109,10 +109,10 @@ let package = Package(
             // Documentation that lives next to the code it describes. SwiftPM
             // treats any undeclared file under a target path as unhandled and
             // warns on every clean plan; excluding it says so explicitly and
-            // leaves the file where it is. (`sources/TinyTitanCLICore`'s
+            // leaves the file where it is. (`sources/StowawayCLI`'s
             // `exclude: ["Command"]` is the same mechanism.)
             exclude: ["README.md"],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         // Worked examples and a scale check for ContinuityCore. Not part of
         // the server; it exists so the package's claims can be run.
@@ -120,7 +120,7 @@ let package = Package(
             name: "ContinuityDemo",
             dependencies: ["ContinuityCore"],
             path: "sources/ContinuityDemo",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         // Agent memory: the model-facing surface (keys, tools, prompt
         // fragment, journal filter) over ContinuityCore. Depends on nothing
@@ -128,25 +128,25 @@ let package = Package(
         // subsystem being able to reach back into inference, and on no
         // networking, so it cannot reach off the machine.
         .target(
-            name: "TinyTitanMemory",
+            name: "StowawayMemory",
             dependencies: ["ContinuityCore"],
-            path: "sources/TinyTitanMemory",
-            swiftSettings: tinytitanLanguageStandard
+            path: "sources/StowawayMemory",
+            swiftSettings: stowawayLanguageStandard
         ),
         // See and correct what the server remembers: list, show, delete.
         // Reads take no lock; writes need the workspace.
         .executableTarget(
-            name: "TinyTitanMemoryTool",
-            dependencies: ["TinyTitanMemory", "ContinuityCore"],
-            path: "sources/TinyTitanMemoryTool",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayMemoryTool",
+            dependencies: ["StowawayMemory", "ContinuityCore"],
+            path: "sources/StowawayMemoryTool",
+            swiftSettings: stowawayLanguageStandard
         ),
         // The files of the built page, for the two that show it: the server
         // at `/`, and the app in its window.
         .target(
             name: "StowawayPage",
             path: "sources/StowawayPage",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         // The app: a window around the page, and the recorded history. It
         // talks to a server over loopback like any client, so it depends on
@@ -155,26 +155,26 @@ let package = Package(
             name: "StowawayAppCore",
             dependencies: ["StowawayPage"],
             path: "sources/StowawayApp/Core",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .executableTarget(
             name: "StowawayApp",
             dependencies: ["StowawayAppCore"],
             path: "sources/StowawayApp/Command",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .target(
-            name: "TinyTitanServerCore",
+            name: "StowawayServerCore",
             dependencies: [
                 "StowawayPage",
-                "TinyTitan",
-                "TinyTitanMemory",
+                "Stowaway",
+                "StowawayMemory",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
             ],
-            path: "sources/TinyTitanServer/Core",
-            swiftSettings: tinytitanLanguageStandard,
+            path: "sources/StowawayServer/Core",
+            swiftSettings: stowawayLanguageStandard,
             plugins: ["BuildStamp"]
         ),
         .plugin(
@@ -183,75 +183,75 @@ let package = Package(
             path: "plugins/BuildStamp"
         ),
         .executableTarget(
-            name: "TinyTitanServer",
-            dependencies: ["StowawayPage", "TinyTitanServerCore"],
-            path: "sources/TinyTitanServer/Command",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayServer",
+            dependencies: ["StowawayPage", "StowawayServerCore"],
+            path: "sources/StowawayServer/Command",
+            swiftSettings: stowawayLanguageStandard
         ),
         .executableTarget(
-            name: "TinyTitanBench",
-            dependencies: ["TinyTitan"],
-            path: "sources/TinyTitanBench",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayBench",
+            dependencies: ["Stowaway"],
+            path: "sources/StowawayBench",
+            swiftSettings: stowawayLanguageStandard
         ),
         .target(
-            name: "TinyTitanValidationSupport",
-            dependencies: ["TinyTitan"],
-            path: "sources/TinyTitanValidation/Support",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayValidationSupport",
+            dependencies: ["Stowaway"],
+            path: "sources/StowawayValidation/Support",
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
-            name: "TinyTitanTests",
-            dependencies: ["TinyTitan", "TinyTitanFormat", "TinyTitanValidationSupport", "TinyTitanRepackCore", "TinyTitanCLICore"],
-            path: "tests/TinyTitan",
+            name: "StowawayTests",
+            dependencies: ["Stowaway", "StowawayFormat", "StowawayValidationSupport", "StowawayRepackCore", "StowawayCLICore"],
+            path: "tests/Stowaway",
             resources: [.copy("Tokenization/Fixtures"),
                         .copy("Runtime/qwen38_tensor_names.txt"),
                         .copy("Runtime/ple_golden.json"),
                         .copy("Infrastructure/ModelIO/GGUF/GGUFDequantVectors.txt")],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
-            name: "TinyTitanRepackTests",
-            // `TinyTitanFormat` directly: the manifest and resident-index validation
+            name: "StowawayRepackTests",
+            // `StowawayFormat` directly: the manifest and resident-index validation
             // tests assert on those types rather than on JSON dictionaries.
-            dependencies: ["TinyTitanRepackCore", "TinyTitanFormat"],
-            path: "tests/TinyTitanRepack/Core",
+            dependencies: ["StowawayRepackCore", "StowawayFormat"],
+            path: "tests/StowawayRepack/Core",
             resources: [.copy("Support/qwen38_tensor_names.txt")],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
             name: "ContinuityCoreTests",
             dependencies: ["ContinuityCore"],
             path: "tests/ContinuityCore",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
-            name: "TinyTitanMemoryTests",
-            dependencies: ["TinyTitanMemory", "ContinuityCore"],
-            path: "tests/TinyTitanMemory",
-            swiftSettings: tinytitanLanguageStandard
+            name: "StowawayMemoryTests",
+            dependencies: ["StowawayMemory", "ContinuityCore"],
+            path: "tests/StowawayMemory",
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
             name: "StowawayAppTests",
             dependencies: ["StowawayAppCore", "StowawayPage"],
             path: "tests/StowawayApp",
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
         .testTarget(
-            name: "TinyTitanServerTests",
+            name: "StowawayServerTests",
             dependencies: [
                 "StowawayPage",
-                "TinyTitanServerCore",
-                "TinyTitanMemory",
+                "StowawayServerCore",
+                "StowawayMemory",
                 // `GenerationDefaults.Sampling`, so the mapper tests can pin
                 // that an omitted field follows the served model's profile
                 // rather than a hardcoded house default.
-                "TinyTitan",
+                "Stowaway",
                 .product(name: "NIOEmbedded", package: "swift-nio"),
             ],
-            path: "tests/TinyTitanServer",
+            path: "tests/StowawayServer",
             resources: [.copy("Fixtures")],
-            swiftSettings: tinytitanLanguageStandard
+            swiftSettings: stowawayLanguageStandard
         ),
     ],
     swiftLanguageModes: [.v6]

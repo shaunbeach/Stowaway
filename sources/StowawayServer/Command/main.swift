@@ -1,0 +1,350 @@
+import Darwin
+import Foundation
+import StowawayPage
+// `MemberImportVisibility`: `ServerArguments` exposes `ModelFamily` (an TinyTitan
+// type) and its `rawValue`, so this file names that module directly rather than
+// relying on StowawayServerCore re-exporting it.
+import Stowaway
+import StowawayMemory
+import StowawayServerCore
+
+/// Says where the web dashboard is, when one has been built.
+func announceDashboard(_ dashboard: DashboardFiles?, port: Int) {
+    guard dashboard != nil else { return }
+    print("Stowaway dashboard at http://127.0.0.1:\(port)/")
+}
+
+/// Whether any session may take images, so request bodies big enough to
+/// carry them are admitted: an explicit --mmproj, or a discovery folder that
+/// holds at least one GGUF.
+func visionPossible(_ arguments: ServerArguments) -> Bool {
+    switch arguments.visionSource {
+    case .file: return true
+    case .discover(let directory):
+        // An mmproj or a Gemma vision pack in the folder, or a pack beside
+        // the install.
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        let install = URL(fileURLWithPath: arguments.model).standardizedFileURL
+        let sibling = install.deletingLastPathComponent()
+            .appendingPathComponent("\(install.deletingPathExtension().lastPathComponent).vision.gturbo")
+        return names.contains { $0.hasSuffix(".gguf") || $0.hasSuffix(".vision.gturbo") }
+            || FileManager.default.fileExists(atPath: sibling.path)
+    case nil: return false
+    }
+}
+
+// Standard output usually goes to a log file (a client's server log), where it
+// is block-buffered: the per-request lines (`Stowaway prompt_cache hit`,
+// `stored`, `generation`) reached the file kilobytes later or only at exit,
+// out of order with standard error, which hid a cache bug on 2026-12-07.
+// Line buffering writes each line as it is printed, a few per request. Only
+// the timing changes, never the bytes a launcher parses.
+setvbuf(stdout, nil, _IOLBF, 0)
+
+// Whoever reads the log may go away first (a client that piped it and quit).
+// The default action for writing to it then ends the process on the spot, with
+// the prompt cache and the warm-start list unsaved. `print` and `StandardError`
+// drop the line instead.
+signal(SIGPIPE, SIG_IGN)
+
+let arguments: ServerArguments
+do {
+    arguments = try ServerArguments.parse(Array(CommandLine.arguments.dropFirst()))
+} catch ServerArgumentError.help {
+    print(ServerArguments.usage)
+    exit(0)
+} catch {
+    StandardError.write(Data("error: \(error)\n\n\(ServerArguments.usage)\n".utf8))
+    exit(2)
+}
+
+// A launcher parses stdout, so the catalog is the only thing written there;
+// skipped directories go to stderr.
+if arguments.catalogOnly, let directory = arguments.modelsDirectory {
+    let catalog = ModelCatalog.scan(directory: URL(fileURLWithPath: directory))
+    catalog.reportSkipped()
+    do {
+        try FileHandle.standardOutput.write(contentsOf: catalog.jsonData() + Data("\n".utf8))
+        exit(0)
+    } catch {
+        StandardError.write(Data("error: \(error)\n".utf8))
+        exit(1)
+    }
+}
+
+do {
+    // The listener binds after the model is loaded, so an occupied port would
+    // otherwise cost a full multi-gigabyte load before it was reported. The
+    // bind below stays authoritative; this only moves the common refusal ahead
+    // of the load.
+    if !ServerPortCheck.isAvailable(port: arguments.port) {
+        StandardError.write(
+            Data("error: --port \(arguments.port) is already in use on 127.0.0.1\n".utf8))
+        exit(2)
+    }
+    let signals = ServerTerminationSignals()
+    let dashboard = DashboardFiles.locate()
+    if arguments.mockTelemetry {
+        let server = StowawayHTTPServer.mockTelemetry(dashboard: dashboard)
+        _ = try await server.start(port: arguments.port)
+        print("Stowaway \(ServerVersion.current) mock telemetry (no model loaded) at "
+            + "http://127.0.0.1:\(arguments.port)/v1/telemetry")
+        announceDashboard(dashboard, port: arguments.port)
+        _ = await signals.wait()
+        try await server.shutdown()
+        await signals.cancel()
+        exit(0)
+    }
+    let modelURL = URL(fileURLWithPath: arguments.model).standardizedFileURL
+    // Without --reasoning these are the --thinking / --reasoning-effort
+    // values verbatim and nothing is read from disk; the router fits the
+    // level per model itself, so it needs nothing from here.
+    let reasoning = arguments.modelsDirectory == nil
+        ? try arguments.singleModelReasoning(directory: modelURL)
+        : (thinking: arguments.thinkingMode, effort: arguments.reasoningEffort)
+    // Built lazily: the CPU engine serves an affine snapshot, which has no
+    // manifest and would be rejected by a plan that expects an install.
+    // Constructing it eagerly printed that rejection on every CPU launch.
+    // Batched serving: one runner with this many KV/GDN slots, and a
+    // coordinator that admits that many at once. `sessionSlots` caps the width
+    // to one under MTP, and both the plan and the coordinator read it so they
+    // cannot disagree.
+    let concurrency = arguments.sessionSlots
+    // Read once at launch, so a missing or unreadable --chat-template fails
+    // here rather than on the first request.
+    let chatTemplate: String? = try arguments.chatTemplatePath.map { path in
+        do {
+            return try String(contentsOfFile: path, encoding: .utf8)
+        } catch {
+            throw ServerArgumentError.invalid("--chat-template: cannot read \(path): \(error.localizedDescription)")
+        }
+    }
+    if let path = arguments.mmprojPath {
+        guard FileManager.default.isReadableFile(atPath: path) else {
+            throw ServerArgumentError.invalid("--mmproj: cannot read \(path)")
+        }
+        StandardError.write(Data(
+            "vision: \(path) (images \(arguments.imageMinTokens)...\(arguments.imageMaxTokens) tokens)\n".utf8))
+    }
+    if let path = arguments.chatTemplatePath {
+        // stderr, which is unbuffered: stdout reaches a log file only when its
+        // buffer fills or the process exits cleanly, so a stopped server's log
+        // would otherwise not say which template it rendered with.
+        StandardError.write(Data(
+            "chat template: \(path) (rendered instead of the install's own)\n".utf8))
+    }
+    let makePlan = { ModelSessionPlan.from(
+        arguments: arguments,
+        modelDirectory: modelURL,
+        thinking: reasoning.thinking,
+        reasoningEffort: reasoning.effort,
+        mtpModelDirectory: arguments.mtpModel.map {
+            URL(fileURLWithPath: $0).standardizedFileURL
+        },
+        chatTemplate: chatTemplate) }
+
+    let backend: any ServerInferenceBackend
+    let facts: ModelSessionFacts
+    var managed: ManagedModelBackend?
+    var router: ModelRouter?
+    /// The initial model's engine, set on the catalog path so the routing banner
+    /// can name it beside `prompt_cache`: the two only make sense together,
+    /// because a CPU entry has no cache and reports `.off` rather than the mode
+    /// the server was asked for.
+    var initialEngine: String?
+    // The reasoning profile comes from an install's manifest, which a CPU
+    // snapshot does not have. These models carry no reasoning-effort control
+    // either, so the profile is the family's plain default.
+    var reasoningProfile: ServerReasoningProfile?
+
+    if let modelsDirectory = arguments.modelsDirectory {
+        var catalog = ModelCatalog.scan(directory: URL(fileURLWithPath: modelsDirectory))
+        // --model may name a directory outside the models directory; it is
+        // served beside the catalog rather than refused.
+        var initial = catalog.entry(idOrPath: arguments.model)
+        if initial == nil, FileManager.default.fileExists(atPath: modelURL.path) {
+            initial = catalog.add(probing: modelURL)
+        }
+        catalog.reportSkipped()
+        guard let initial else { throw ModelRouterError.notInCatalog(arguments.model) }
+        let routing = try ModelRouter(
+            catalog: catalog,
+            initialModelID: initial.id,
+            reasoning: arguments.requestedReasoningLevel,
+            maximumContext: arguments.maxContext,
+            loader: ModelRouter.standardLoader(arguments: arguments),
+            idleTimeout: arguments.idleUnloadSeconds > 0
+                ? .seconds(arguments.idleUnloadSeconds) : nil)
+        if !arguments.lazyLoad {
+            try await routing.preload()
+        }
+        let gpu = catalog.entries.filter { $0.backend == .gpu }.count
+        print("catalog: \(catalog.entries.count) models (\(gpu) gpu, "
+            + "\(catalog.entries.count - gpu) cpu) in \(catalog.directory.path); "
+            + (arguments.lazyLoad ? "\(initial.id) loads on the first request" : "loaded \(initial.id)"))
+        router = routing
+        backend = routing
+        initialEngine = initial.backend.rawValue
+        facts = ModelSessionFacts(modelID: initial.id,
+                                  prefillChunkTokens: 0,
+                                  // The mode the initial model will really run,
+                                  // not the one requested: the rule lives in
+                                  // `initialPromptCacheMode` so the banner, the
+                                  // residency line and a test all read the same
+                                  // answer, and the CPU arm is testable without
+                                  // a catalog on disk.
+                                  promptCacheMode: ServerModelSession.initialPromptCacheMode(
+                                      backend: initial.backend,
+                                      requested: arguments.promptCacheMode,
+                                      maxConcurrentSequences: concurrency))
+        reasoningProfile = routing.servedModel(named: initial.id)?.reasoningProfile
+    } else if arguments.cpu {
+        // A different engine entirely: no Metal context, no expert
+        // streaming, no prompt cache. Everything above it -- both API
+        // surfaces, the memory subsystem, the watchdogs -- is unchanged,
+        // which is the point of putting it behind the same protocol.
+        let directory = URL(fileURLWithPath: arguments.model).standardizedFileURL
+        let started = ContinuousClock.now
+        let cpuBackend = try await CPUModelBackend(
+            snapshotDirectory: directory,
+            maximumContext: arguments.maxContext,
+            resident: arguments.cpuResident,
+            thinkingMode: reasoning.thinking)
+        backend = cpuBackend
+        let elapsed = started.duration(to: .now)
+        let seconds = Double(elapsed.components.seconds)
+            + Double(elapsed.components.attoseconds) / 1e18
+        let identifier = arguments.modelIDOverride
+            ?? directory.lastPathComponent
+        facts = ModelSessionFacts(
+            modelID: identifier,
+            prefillChunkTokens: 0,
+            promptCacheMode: .off,
+            expertCacheSlots: 0)
+        print(String(format: "CPU engine: %@ %@in %.1fs, %d threads",
+                     identifier,
+                     cpuBackend.residentBytes > 0
+                        ? "\(cpuBackend.residentBytes / 1_000_000) MB resident, " : "",
+                     seconds, cpuBackend.threads))
+        reasoningProfile = ServerReasoningProfile(
+            family: .qwen36,
+            thinkingMode: reasoning.thinking,
+            reasoningEffort: nil)
+    } else if arguments.managesResidency {
+        let plan = makePlan()
+        // Reads manifest.json only; a bad --model still fails here at launch
+        // rather than on the first request.
+        facts = try plan.previewFacts(modelIDOverride: arguments.modelIDOverride)
+        let residency = ManagedModelBackend(
+            plan: plan,
+            facts: facts,
+            idleTimeout: arguments.idleUnloadSeconds > 0
+                ? .seconds(arguments.idleUnloadSeconds) : nil)
+        managed = residency
+        backend = residency
+    } else {
+        let plan = makePlan()
+        let session = try await plan.makeSession()
+        backend = session
+        facts = ModelSessionFacts(
+            modelID: arguments.modelIDOverride ?? session.defaultModelID,
+            prefillChunkTokens: session.prefillChunkTokens,
+            promptCacheMode: session.promptCacheMode,
+            expertCacheSlots: session.expertCacheSlots)
+    }
+
+    // The coordinator owns the "a client generation is in flight" signal, and
+    // the resident side-engine reads it to choose its width, so it is built
+    // here and handed to both.
+    let coordinator = ServerCoordinator(queueLimit: arguments.queueLimit,
+                                        width: concurrency)
+
+    // Persistent memory wraps whatever backend was built: one decorator on
+    // the way in, and nothing at all when it is disabled. The side-engine is
+    // built inside, from `TINYTITAN_SIDE_ENGINE` or the default install.
+    let servingBackend = ServerMemoryFactory.wrap(
+        backend,
+        modelsDirectory: arguments.modelsDirectory,
+        isClientGenerating: { coordinator.generating.isBusy })
+
+    let recorder = arguments.telemetryRecordsDirectory.map {
+        TelemetryRecorder(directory: URL(fileURLWithPath: $0),
+                          limitBytes: arguments.telemetryRecordsLimitMiB * 1_048_576,
+                          port: arguments.port,
+                          arguments: Array(CommandLine.arguments.dropFirst()))
+    }
+    let server = StowawayHTTPServer(
+        modelID: facts.modelID,
+        queueLimit: arguments.queueLimit,
+        maxConcurrentSequences: concurrency,
+        backend: servingBackend,
+        reasoningProfile: try reasoningProfile ?? makePlan().reasoningProfile(),
+        router: router,
+        coordinator: coordinator,
+        maximumBodyBytes: visionPossible(arguments)
+            ? StowawayHTTPServer.visionMaximumBodyBytes
+            : StowawayHTTPServer.maximumBodyBytes,
+        // A loaded session knows; a lazily loaded one is judged by whether a
+        // vision tower could be found for it.
+        imageInput: (backend as? ServerModelSession)?.acceptsImages ?? visionPossible(arguments),
+        dashboard: dashboard,
+        recorder: recorder)
+    _ = try await server.start(port: arguments.port)
+    recorder?.recordRun()
+    let diskCache = facts.promptCacheMode == .off
+        ? "off" : arguments.promptCacheDiskDirectory ?? "off"
+    let cacheMemoryMiB = facts.promptCacheMode == .off
+        ? 0 : plannedPromptCacheMemoryMiB() ?? arguments.promptCacheMemoryMiB
+    let mtp = arguments.mtpModel == nil ? "off" : "on:\(arguments.mtpMemoryMiB)MiB"
+    let residencyBanner = arguments.managesResidency
+        ? " lazy_load=on idle_unload=\(arguments.idleUnloadSeconds > 0 ? "\(arguments.idleUnloadSeconds)s" : "off")"
+        : ""
+    if let router {
+        // Prefill chunk and expert slots belong to whichever install is
+        // loaded, so the routing banner states the server's own settings. The
+        // exception is `prompt_cache`, which belongs to the model: it reports
+        // the initial model's engine and real mode, and the residency line
+        // reports both again on every load and switch.
+        let engine = initialEngine.map { " engine=\($0)" } ?? ""
+        print("Stowaway \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) models=\(router.servedModels.count) initial=\(facts.modelID)\(engine) context=\(arguments.maxContext) concurrency=\(concurrency) prompt_cache=\(facts.promptCacheMode.rawValue) reasoning=\(arguments.requestedReasoningLevel.rawValue) dynamic=on idle_unload=\(arguments.idleUnloadSeconds > 0 ? "\(arguments.idleUnloadSeconds)s" : "off")")
+    } else {
+        print("Stowaway \(ServerVersion.current) ready at http://127.0.0.1:\(arguments.port) model=\(facts.modelID) context=\(arguments.maxContext) concurrency=\(concurrency) prefill_chunk=\(facts.prefillChunkTokens)\(facts.expertCacheSlots > 0 ? " expert_slots=\(facts.expertCacheSlots)" : "") prompt_cache=\(facts.promptCacheMode.rawValue) prompt_cache_memory_mib=\(cacheMemoryMiB) prompt_cache_disk=\(diskCache) thinking=\(reasoning.thinking.rawValue) mtp=\(mtp)\(residencyBanner)\(arguments.chatTemplatePath.map { " chat_template=\($0)" } ?? "")\(arguments.mmprojPath.map { " mmproj=\($0)" } ?? "")")
+    }
+    announceDashboard(dashboard, port: arguments.port)
+    print("Stowaway telemetry_records \(arguments.telemetryRecordsDirectory ?? "off")")
+    WatchdogConfiguration.shared.announce()
+    if arguments.unloadDiscardsWarmCache {
+        StandardError.write(Data(
+            ("warning: --idle-unload-seconds drops the in-memory prompt cache with "
+                + "the model; add --prompt-cache-disk <dir> so entries survive an "
+                + "unload, or the first request after each unload pays a full "
+                + "cold prefill\n").utf8))
+    }
+
+    if await signals.wait() == SIGHUP {
+        // The terminal is gone, so nothing written to it is seen; send the
+        // shutdown's output somewhere that accepts it.
+        let null = open("/dev/null", O_WRONLY)
+        if null >= 0 {
+            dup2(null, STDOUT_FILENO)
+            dup2(null, STDERR_FILENO)
+        }
+    }
+    try await server.shutdown()
+    recorder?.flush()
+    // After the server, so nothing is still writing: this flushes memory that
+    // has not reached a session boundary and releases the workspace lock.
+    if let memory = servingBackend as? MemoryBackend {
+        await memory.shutDown()
+    }
+    // After the server, so the reaper cannot outlive it.
+    await managed?.shutdown()
+    await router?.shutdown()
+    // Snapshots are saved off this task; exiting now would cut one short.
+    // A second signal still forces the exit.
+    await PromptCacheWrites.shared.waitUntilIdle()
+    await signals.cancel()
+} catch {
+    StandardError.write(Data("error: \(error)\n".utf8))
+    exit(1)
+}

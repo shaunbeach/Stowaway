@@ -50,7 +50,7 @@ def commands(program, *texts):
 
 class DocsMatchCode(unittest.TestCase):
     def fields(self):
-        server = "sources/TinyTitanServer/Core/Telemetry/Records/"
+        server = "sources/StowawayServer/Core/Telemetry/Records/"
         written = set(re.findall(r'"([a-z][a-z0-9_]+)":', read(
             server + "RunRecord.swift", server + "RequestRecord.swift")))
         written |= set(re.findall(r'fields\["([a-z0-9_]+)"\] =', read(
@@ -80,7 +80,7 @@ class DocsMatchCode(unittest.TestCase):
 
     def test_the_flags_of_documented_commands_exist(self):
         launcher = set(re.findall(r"(--[a-z][a-z0-9-]+)[|)]", read("tools/server_launcher.sh")))
-        server = set(re.findall(r'"(--[a-z][a-z0-9-]+)"', read("sources/TinyTitanServer/Core/ServerArguments.swift")))
+        server = set(re.findall(r'"(--[a-z][a-z0-9-]+)"', read("sources/StowawayServer/Core/ServerArguments.swift")))
         texts = [read(path) for path in LIVING]
         found = 0
         for program, known in (("stowaway", launcher), ("tools/server_launcher.sh", launcher),
