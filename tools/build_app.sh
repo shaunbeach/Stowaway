@@ -9,6 +9,7 @@
 set -e
 repo=$(cd "$(dirname "$0")/.." && pwd)
 folder="${1:?usage: tools/build_app.sh <folder>}"
+case "$folder" in /*) ;; *) folder="$PWD/$folder" ;; esac
 app="$folder/Stowaway.app"
 new="$folder/.Stowaway.new.app"
 

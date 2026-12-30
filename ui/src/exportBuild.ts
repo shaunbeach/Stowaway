@@ -64,10 +64,14 @@ export interface ExportedProviderBlock {
 
 export type ExportedConfigDocument = Record<string, ExportedProviderBlock>
 
-/** Strip telemetry `_4-Bit` width suffix so `--model` matches launcher stems cleanly. */
+/** Preserve the catalog model ID leaf (including `_4-Bit` / `_8-Bit`) for `--model`. */
+export function catalogModelId(modelId: string): string {
+  return modelId.split('/').at(-1) ?? modelId
+}
+
+/** Strip telemetry `_4-Bit` width suffix strictly for human-readable display IDs. */
 export function launcherModelStem(modelId: string): string {
-  const leaf = modelId.split('/').at(-1) ?? modelId
-  return leaf.replace(/_[0-9]+-Bit$/i, '')
+  return catalogModelId(modelId).replace(/_[0-9]+-Bit$/i, '')
 }
 
 /** Readable model display ID for the exported YAML/JSON `id` field. */
@@ -90,12 +94,12 @@ export function configFromRun(
 ): ExportBuildConfig {
   const launch: Partial<RunLaunchConfig> = run?.launch ?? {}
   const port = launch.port ?? 8081
-  const thinking = launch.thinking ?? 'high'
+  const thinking = launch.thinking ?? 'on'
   const base: ExportBuildConfig = {
     profileName: layoutName,
     layoutName,
     modelId: displayModelId(modelId),
-    modelStem: launcherModelStem(modelId),
+    modelStem: catalogModelId(modelId),
     baseUrl: `http://localhost:${port}/v1`,
     contextWindow: 122880,
     maxTokens: 32768,

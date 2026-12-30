@@ -38,7 +38,7 @@ test('CLI, YAML, and JSON exports match the exact schema and never emit elastic 
   const cli = buildCliCommand(cfg)
   assert.equal(
     cli,
-    `stowaway --ram 11.3 --prompt-cache-ram 0 --tempo-budget 0.02 --slot-layout cpp-code --reasoning-budget 16384 --reasoning-budget-message "${DEFAULT_REASONING_BUDGET_MESSAGE}" --no-mmproj --client server --model qwen4-35b-a3b-ud-q4_k_m --answers default --thinking high --concurrency 1`,
+    `stowaway --ram 11.3 --prompt-cache-ram 0 --tempo-budget 0.02 --slot-layout cpp-code --reasoning-budget 16384 --reasoning-budget-message "${DEFAULT_REASONING_BUDGET_MESSAGE}" --no-mmproj --client server --model qwen4-35b-a3b-ud-q4_k_m_4-Bit --answers default --thinking high --concurrency 1`,
   )
   assert.ok(!cli.includes('STOWAWAY_ELASTIC_SLOTS'))
 
@@ -87,6 +87,27 @@ test('presets switch Tempo budget cleanly while keeping edited fields', () => {
   const preciseCli = buildCliCommand(precise)
   assert.ok(!preciseCli.includes('--tempo'))
   assert.match(preciseCli, /--slot-layout cpp-code/)
+})
+
+test('missing thinking defaults to on and --model preserves the full catalog leaf', () => {
+  const withoutRun = configFromRun('org/ornith-1.5-35b-a3b_4-Bit', 'ornith-tuned', null, 'daily')
+  assert.equal(withoutRun.modelId, 'Ornith-1.5-35B-A3B')
+  assert.equal(withoutRun.modelStem, 'ornith-1.5-35b-a3b_4-Bit')
+  assert.equal(withoutRun.thinking, 'on')
+  const cli = buildCliCommand(withoutRun)
+  assert.match(cli, /--model ornith-1\.5-35b-a3b_4-Bit\b/)
+  assert.match(cli, /--thinking on\b/)
+  const obj = buildConfigObject(withoutRun)['stowaway-ornith-tuned']!
+  assert.equal(obj.models[0]!.reasoning, true)
+  assert.equal(obj.models[0]!.sampling.thinking.reasoningEffort, 'high')
+
+  const runWithoutThinking: LayoutFitRun = {
+    ...sampleRun,
+    launch: { ...sampleRun.launch!, thinking: null },
+  }
+  const fromRun = configFromRun('gemma-4-26b-a4b-it_4-Bit', 'gemma-tuned', runWithoutThinking, 'from-run')
+  assert.equal(fromRun.thinking, 'on')
+  assert.match(buildCliCommand(fromRun), /--model gemma-4-26b-a4b-it_4-Bit\b.*--thinking on\b/)
 })
 
 test('layout name validation mirrors NamedSlotLayout rules and rejects built-ins', () => {

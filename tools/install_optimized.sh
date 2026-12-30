@@ -14,6 +14,9 @@
 set -e
 repo=$(cd "$(dirname "$0")/.." && pwd)
 bin="${STOWAWAY_BIN_DIR:-$HOME/.stowaway/bin}"
+case "$bin" in /*) ;; *) bin="$PWD/$bin" ;; esac
+command_path="${STOWAWAY_COMMAND:-$HOME/.local/bin/stowaway}"
+case "$command_path" in /*) ;; *) command_path="$PWD/$command_path" ;; esac
 products="StowawayServer StowawayCLI StowawayRepack StowawayBench"
 
 cd "$repo"
@@ -30,7 +33,7 @@ for product in $products StowawayApp; do
   fi
 done
 
-mkdir -p "$bin"
+mkdir -p "$bin" "$HOME/.stowaway/models"
 # Copy then rename, so a server that is running keeps its old file intact.
 for product in $products; do
   # -p: the file's time is when it was built, which telemetry records.
@@ -57,10 +60,9 @@ echo "Installed Stowaway ($commit) in $bin. Restart the server to use it."
 # in ~/.stowaway/models, port 8081 (8080 is often taken by llama.cpp). Written
 # when there is none, and rewritten only when it is one this script wrote, so a
 # command of your own is never replaced. STOWAWAY_COMMAND sets where it goes.
-command_path="${STOWAWAY_COMMAND:-$HOME/.local/bin/stowaway}"
 marker="# Written by Stowaway's tools/install_optimized.sh."
 if [ ! -e "$command_path" ] || grep -qF "$marker" "$command_path" 2>/dev/null; then
-  mkdir -p "$(dirname "$command_path")" "$HOME/.stowaway/models"
+  mkdir -p "$(dirname "$command_path")"
   cat > "$command_path.new" <<EOF
 #!/bin/sh
 $marker Run it again to update.
