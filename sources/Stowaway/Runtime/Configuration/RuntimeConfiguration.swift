@@ -110,6 +110,93 @@ public enum KVCachePrecision: Int, Codable, CaseIterable, Sendable {
     }
 }
 
+/// Supported `(K, V)` storage-precision pairs for the attention KV cache.
+///
+/// Symmetric pairs (`16/16`, `8/8`, `4/4`) and asymmetric `K8/V4` are
+/// supported; any other combination fails fast at configuration/parse time.
+public struct KVCachePrecisionPair: Codable, Equatable, Hashable, Sendable {
+    public let key: KVCachePrecision
+    public let value: KVCachePrecision
+
+    public static let supported: [KVCachePrecisionPair] = [
+        KVCachePrecisionPair(uncheckedKey: .fp16, value: .fp16),
+        KVCachePrecisionPair(uncheckedKey: .int8, value: .int8),
+        KVCachePrecisionPair(uncheckedKey: .int4, value: .int4),
+        KVCachePrecisionPair(uncheckedKey: .int8, value: .int4),
+    ]
+
+    fileprivate init(uncheckedKey: KVCachePrecision, value: KVCachePrecision) {
+        self.key = uncheckedKey
+        self.value = value
+    }
+
+    public init(key: KVCachePrecision, value: KVCachePrecision) throws {
+        let pair = KVCachePrecisionPair(uncheckedKey: key, value: value)
+        guard Self.supported.contains(pair) else {
+            throw RuntimeConfigurationError.unsupportedKVCachePrecisionPair(
+                key: key, value: value)
+        }
+        self = pair
+    }
+
+    public init(symmetric precision: KVCachePrecision) {
+        self.key = precision
+        self.value = precision
+    }
+
+    public var isSymmetric: Bool { key == value }
+    public var isQuantized: Bool { key.isQuantized || value.isQuantized }
+
+    /// Label used in logs and `ServerPromptCacheDomain.kvStorage`. Preserves
+    /// `"16-bit"`, `"8-bit"`, `"4-bit"` for symmetric pairs and writes
+    /// `"k8-v4"` for asymmetric pairs.
+    public var label: String {
+        isSymmetric ? key.label : "k\(key.rawValue)-v\(value.rawValue)"
+    }
+
+    /// Compact token hashed into the server's runtime digest. Symmetric pairs
+    /// keep their single-number spelling so existing prompt caches stay valid.
+    public var digestToken: String {
+        isSymmetric ? String(key.rawValue) : "k\(key.rawValue)v\(value.rawValue)"
+    }
+
+    /// Supported pair description for error messages and help text.
+    public static var supportedDescription: String {
+        supported.map { "K\($0.key.rawValue)/V\($0.value.rawValue)" }
+            .joined(separator: ", ")
+    }
+
+    /// The `(K, V)` pair `family` actually allocates for `requested`. Inkling 2
+    /// has only 16-bit and opt-in symmetric 8-bit kernels (no 4-bit V path).
+    public static func effective(
+        requested: KVCachePrecisionPair,
+        family: ModelFamily,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> KVCachePrecisionPair {
+        guard family == .inkling2 else { return requested }
+        let optedIn = environment["STOWAWAY_INKLING_KV8"] == "1"
+        return KVCachePrecisionPair(
+            symmetric: optedIn && requested.isQuantized ? .int8 : .fp16)
+    }
+}
+
+/// Storage precision for Gated-DeltaNet recurrent state `S` inside
+/// prompt-cache snapshots. Live GDN state always remains FP32 during prefill
+/// and decode; `.q8_0` compresses `S` into 32-element Q8_0 blocks (FP16 scale
+/// + 32 signed Int8 values) only when writing a snapshot and unpacks back to
+/// FP32 on restore.
+public enum GDNSnapshotPrecision: Int, Codable, CaseIterable, Sendable {
+    case fp32 = 32
+    case q8_0 = 8
+
+    public var label: String {
+        switch self {
+        case .fp32: "fp32"
+        case .q8_0: "q8_0"
+        }
+    }
+}
+
 public enum RuntimeRoPEScalingMode: String, Codable, CaseIterable, Sendable {
     case none
     case yarn
@@ -127,6 +214,7 @@ public enum RuntimeConfigurationError: Error, CustomStringConvertible, Equatable
     case invalidExpertIOSubmission(String)
     case invalidExpertLayerSlots(String)
     case invalidSlotLayout(String)
+    case unsupportedKVCachePrecisionPair(key: KVCachePrecision, value: KVCachePrecision)
 
     public var description: String {
         switch self {
@@ -152,6 +240,10 @@ public enum RuntimeConfigurationError: Error, CustomStringConvertible, Equatable
             return "\(ExpertLayerSlots.environmentKey): \(detail)"
         case .invalidSlotLayout(let detail):
             return "slot layout: \(detail)"
+        case .unsupportedKVCachePrecisionPair(let key, let value):
+            return "unsupported KV cache precision pair K=\(key.rawValue)-bit / "
+                + "V=\(value.rawValue)-bit; supported combinations: "
+                + KVCachePrecisionPair.supportedDescription
         }
     }
 }
@@ -495,7 +587,16 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     public let decodeExpertExecution: RuntimeDecodeExpertExecution
     public let expertIOSynchronization: RuntimeExpertIOSynchronization
     public let expertIOSubmission: RuntimeExpertIOSubmission
-    public let kvCachePrecision: KVCachePrecision
+    public let kvCacheKeyPrecision: KVCachePrecision
+    public let kvCacheValuePrecision: KVCachePrecision
+    /// Symmetric shorthand (equal to `kvCacheKeyPrecision`). Callers that care
+    /// about asymmetric K/V should read `kvCacheKeyPrecision` and
+    /// `kvCacheValuePrecision` (or `kvCachePrecisionPair`).
+    public var kvCachePrecision: KVCachePrecision { kvCacheKeyPrecision }
+    public var kvCachePrecisionPair: KVCachePrecisionPair {
+        KVCachePrecisionPair(uncheckedKey: kvCacheKeyPrecision, value: kvCacheValuePrecision)
+    }
+    public let gdnSnapshotPrecision: GDNSnapshotPrecision
     public let ropeScalingMode: RuntimeRoPEScalingMode
     public let yarnContextTokens: Int
     public let tempoMode: Bool
@@ -515,6 +616,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
                 expertIOSynchronization: RuntimeExpertIOSynchronization = .host,
                 expertIOSubmission: RuntimeExpertIOSubmission = .deferred,
                 kvCachePrecision: KVCachePrecision = .int8,
+                kvCacheKeyPrecision: KVCachePrecision? = nil,
+                kvCacheValuePrecision: KVCachePrecision? = nil,
+                gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32,
                 ropeScalingMode: RuntimeRoPEScalingMode = .none,
                 yarnContextTokens: Int = RuntimeConfiguration.defaultYaRNContextTokens,
                 tempoMode: Bool? = nil,
@@ -529,6 +633,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         guard Self.supportedYaRNContextTokens.contains(yarnContextTokens) else {
             throw RuntimeConfigurationError.invalidYaRNContextTokens(yarnContextTokens)
         }
+        let resolvedKV = try KVCachePrecisionPair(
+            key: kvCacheKeyPrecision ?? kvCachePrecision,
+            value: kvCacheValuePrecision ?? kvCachePrecision)
         self.expertCacheSlots = expertCacheSlots
         self.expertCachePolicy = expertCachePolicy
         self.rdadvisePolicy = rdadvisePolicy
@@ -539,7 +646,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         self.decodeExpertExecution = decodeExpertExecution
         self.expertIOSynchronization = expertIOSynchronization
         self.expertIOSubmission = expertIOSubmission
-        self.kvCachePrecision = kvCachePrecision
+        self.kvCacheKeyPrecision = resolvedKV.key
+        self.kvCacheValuePrecision = resolvedKV.value
+        self.gdnSnapshotPrecision = gdnSnapshotPrecision
         self.ropeScalingMode = ropeScalingMode
         self.yarnContextTokens = yarnContextTokens
 

@@ -39,6 +39,29 @@ public final class GDNStateManager {
 
     private static let fp32Size = 4
     private static let fp16Size = 2
+    /// Standard Q8_0 block geometry: 32 FP32 elements packed into a 2-byte
+    /// little-endian FP16 scale followed by 32 signed Int8 quants (34 bytes).
+    public static let q8BlockElements = 32
+    public static let q8BlockBytes = 34
+
+    /// Whether this layer's delta-rule state element count divides cleanly
+    /// into 32-element Q8_0 blocks (true for every shipped GDN geometry).
+    public var supportsQ8Snapshot: Bool {
+        (stateBytesPerLayer / Self.fp32Size) % Self.q8BlockElements == 0
+    }
+
+    /// Bytes one linear layer's delta-rule state `S` occupies inside a
+    /// snapshot at `precision`. Live buffers always stay FP32.
+    public func stateSnapshotBytesPerLayer(precision: GDNSnapshotPrecision) -> Int {
+        switch precision {
+        case .fp32:
+            return stateBytesPerLayer
+        case .q8_0:
+            let elements = stateBytesPerLayer / Self.fp32Size
+            guard elements % Self.q8BlockElements == 0 else { return 0 }
+            return (elements / Self.q8BlockElements) * Self.q8BlockBytes
+        }
+    }
 
     /// Worst-case bytes `slots` sequences' recurrent state and conv tails
     /// occupy. Unlike KV this does not grow with context: it is the same at
@@ -210,28 +233,54 @@ public final class GDNStateManager {
         }
     }
 
-    func snapshotSegmentLengths() -> [Int] {
+    func snapshotSegmentLengths(precision: GDNSnapshotPrecision = .fp32) -> [Int] {
+        let stateBytes = stateSnapshotBytesPerLayer(precision: precision)
         var lengths: [Int] = []
         lengths.reserveCapacity(config.numLayers * 2)
         for layer in 0..<config.stateLayerCount where stateBuffers[layer] != nil {
-            lengths.append(stateBytesPerLayer)
+            lengths.append(stateBytes)
             lengths.append(convTailBytesPerLayer)
         }
         return lengths
     }
 
     func appendSnapshotPayload(to payload: inout Data,
-                               segmentLengths: [Int]) throws {
-        guard segmentLengths == snapshotSegmentLengths() else {
+                               segmentLengths: [Int],
+                               precision: GDNSnapshotPrecision = .fp32) throws {
+        guard precision == .fp32 || supportsQ8Snapshot else {
             throw InferenceStateSnapshotError.invalidLayout
         }
+        guard segmentLengths == snapshotSegmentLengths(precision: precision) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var q8Scratch = precision == .q8_0
+            ? [UInt8](repeating: 0, count: stateSnapshotBytesPerLayer(precision: .q8_0))
+            : []
+        let stateElementCount = stateBytesPerLayer / Self.fp32Size
         var segment = 0
         for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer] else { continue }
             let stateLength = segmentLengths[segment]
-            payload.append(state.contents().assumingMemoryBound(to: UInt8.self),
-                           count: stateLength)
+            switch precision {
+            case .fp32:
+                payload.append(state.contents().assumingMemoryBound(to: UInt8.self),
+                               count: stateLength)
+            case .q8_0:
+                let written = try q8Scratch.withUnsafeMutableBytes { raw -> Int in
+                    guard let baseAddress = raw.baseAddress else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    return Self.packQ8_0(
+                        from: state.contents().assumingMemoryBound(to: Float.self),
+                        elementCount: stateElementCount,
+                        to: baseAddress)
+                }
+                guard written == stateLength else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                payload.append(contentsOf: q8Scratch)
+            }
             segment += 1
             let tailLength = segmentLengths[segment]
             payload.append(tail.contents().assumingMemoryBound(to: UInt8.self),
@@ -243,17 +292,33 @@ public final class GDNStateManager {
     /// `appendSnapshotPayload` into memory the caller sized from
     /// `segmentLengths`. Returns the bytes written.
     func writeSnapshotPayload(to base: UnsafeMutableRawPointer,
-                              segmentLengths: [Int]) throws -> Int {
-        guard segmentLengths == snapshotSegmentLengths() else {
+                              segmentLengths: [Int],
+                              precision: GDNSnapshotPrecision = .fp32) throws -> Int {
+        guard precision == .fp32 || supportsQ8Snapshot else {
             throw InferenceStateSnapshotError.invalidLayout
         }
+        guard segmentLengths == snapshotSegmentLengths(precision: precision) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        let stateElementCount = stateBytesPerLayer / Self.fp32Size
         var segment = 0
         var offset = 0
         for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer] else { continue }
             let stateLength = segmentLengths[segment]
-            memcpy(base + offset, state.contents(), stateLength)
+            switch precision {
+            case .fp32:
+                memcpy(base + offset, state.contents(), stateLength)
+            case .q8_0:
+                let written = Self.packQ8_0(
+                    from: state.contents().assumingMemoryBound(to: Float.self),
+                    elementCount: stateElementCount,
+                    to: base + offset)
+                guard written == stateLength else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+            }
             offset += stateLength
             segment += 1
             let tailLength = segmentLengths[segment]
@@ -323,25 +388,126 @@ public final class GDNStateManager {
 
     func restoreSnapshot(segmentLengths: [Int],
                          bytes: UnsafeRawBufferPointer,
-                         offset: inout Int) throws {
-        guard segmentLengths == snapshotSegmentLengths() else {
+                         offset: inout Int,
+                         precision: GDNSnapshotPrecision = .fp32) throws {
+        guard precision == .fp32 || supportsQ8Snapshot else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        guard segmentLengths == snapshotSegmentLengths(precision: precision) else {
             throw InferenceStateSnapshotError.invalidLayout
         }
         reset()
+        let stateElementCount = stateBytesPerLayer / Self.fp32Size
         var segment = 0
         for layer in 0..<config.stateLayerCount {
             guard let state = stateBuffers[layer],
                   let tail = convTailBuffers[layer] else { continue }
-            try copySnapshotSegment(bytes: bytes,
-                                    offset: &offset,
-                                    length: segmentLengths[segment],
-                                    destination: state)
+            let stateLength = segmentLengths[segment]
+            switch precision {
+            case .fp32:
+                try copySnapshotSegment(bytes: bytes,
+                                        offset: &offset,
+                                        length: stateLength,
+                                        destination: state)
+            case .q8_0:
+                try unpackQ8SnapshotSegment(bytes: bytes,
+                                            offset: &offset,
+                                            length: stateLength,
+                                            elementCount: stateElementCount,
+                                            destination: state)
+            }
             segment += 1
             try copySnapshotSegment(bytes: bytes,
                                     offset: &offset,
                                     length: segmentLengths[segment],
                                     destination: tail)
             segment += 1
+        }
+    }
+
+    private func unpackQ8SnapshotSegment(bytes: UnsafeRawBufferPointer,
+                                         offset: inout Int,
+                                         length: Int,
+                                         elementCount: Int,
+                                         destination: MTLBuffer) throws {
+        guard elementCount * Self.fp32Size <= destination.length,
+              offset >= 0,
+              length >= 0,
+              offset <= bytes.count - length,
+              let source = bytes.baseAddress?.advanced(by: offset) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        Self.unpackQ8_0(from: source,
+                        elementCount: elementCount,
+                        to: destination.contents().assumingMemoryBound(to: Float.self))
+        offset += length
+    }
+
+    /// Packs `elementCount` FP32 values into standard 32-element Q8_0 blocks
+    /// (2-byte little-endian FP16 scale followed by 32 signed Int8 quants).
+    static func packQ8_0(from source: UnsafePointer<Float>,
+                         elementCount: Int,
+                         to destination: UnsafeMutableRawPointer) -> Int {
+        precondition(elementCount % q8BlockElements == 0)
+        let blocks = elementCount / q8BlockElements
+        let dst = destination.assumingMemoryBound(to: UInt8.self)
+        var outOffset = 0
+        for block in 0..<blocks {
+            let base = block * q8BlockElements
+            var amax: Float = 0
+            for i in 0..<q8BlockElements {
+                let value = abs(source[base + i])
+                if value.isFinite && value > amax { amax = value }
+            }
+            let scaleHalf: Float16
+            let invScale: Float
+            if amax > 0 {
+                let rawHalf = Float16(amax / 127.0)
+                scaleHalf = rawHalf.isFinite ? rawHalf : Float16.greatestFiniteMagnitude
+                let storedScale = Float(scaleHalf)
+                invScale = storedScale > 0 ? (1.0 / storedScale) : 0
+            } else {
+                scaleHalf = 0
+                invScale = 0
+            }
+            let bits = scaleHalf.bitPattern.littleEndian
+            dst[outOffset] = UInt8(truncatingIfNeeded: bits)
+            dst[outOffset + 1] = UInt8(truncatingIfNeeded: bits >> 8)
+            outOffset += 2
+            if invScale > 0 {
+                for i in 0..<q8BlockElements {
+                    let v = source[base + i]
+                    let clamped: Float = v.isFinite
+                        ? min(127.0, max(-127.0, (v * invScale).rounded())) : 0
+                    dst[outOffset + i] = UInt8(bitPattern: Int8(clamped))
+                }
+            } else {
+                memset(dst + outOffset, 0, q8BlockElements)
+            }
+            outOffset += q8BlockElements
+        }
+        return outOffset
+    }
+
+    /// Unpacks `elementCount / 32` standard Q8_0 blocks back into `elementCount`
+    /// FP32 values.
+    static func unpackQ8_0(from source: UnsafeRawPointer,
+                           elementCount: Int,
+                           to destination: UnsafeMutablePointer<Float>) {
+        precondition(elementCount % q8BlockElements == 0)
+        let blocks = elementCount / q8BlockElements
+        let src = source.assumingMemoryBound(to: UInt8.self)
+        var inOffset = 0
+        for block in 0..<blocks {
+            let bits = UInt16(src[inOffset]) | (UInt16(src[inOffset + 1]) << 8)
+            let scale = Float(Float16(bitPattern: bits))
+            inOffset += 2
+            let base = block * q8BlockElements
+            for i in 0..<q8BlockElements {
+                let q = Int8(bitPattern: src[inOffset + i])
+                destination[base + i] = Float(q) * scale
+            }
+            inOffset += q8BlockElements
         }
     }
 

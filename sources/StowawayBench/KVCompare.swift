@@ -6,10 +6,14 @@ import Stowaway
 /// how they store the KV cache (or any other runtime setting), at the end of a
 /// long context: the question a KV-precision change has to answer.
 ///
-///   StowawayBench kvdump <model> <text> <context> <scored> <out> <kvbits>
+///   StowawayBench kvdump <model> <text> <context> <scored> <out> <kvbits> [options]
 ///     reads the first `context` tokens of `text`, prefills all but the last
 ///     `scored`, then steps through those one at a time, and writes the
 ///     log-probabilities the model gave every next token at those positions.
+///     `<kvbits>` accepts `4`, `8`, `16`, or `8/4` (`k8v4`); optional flags
+///     `--kv-k-bits <N>`, `--kv-v-bits <N>`, `--gdn-snapshot-bits <32|8>`,
+///     `--snapshot-restore`, and `--snapshot-prefix <tokens>` support
+///     asymmetric KV and GDN snapshot round-trip validation gates.
 ///   StowawayBench kvscore <reference> <test>
 ///     mean KL(reference || test), its percentiles, how often the top token
 ///     agrees, and the mean log-probability each run gave the actual token.
@@ -50,54 +54,153 @@ enum KVCompare {
         var error: Error?
     }
 
-    static func dump(arguments: [String]) async throws {
-        guard arguments.count == 6,
+    private struct DumpOptions {
+        let modelURL: URL
+        let textPath: String
+        let context: Int
+        let scored: Int
+        let outURL: URL
+        let kvPair: KVCachePrecisionPair
+        let gdnSnapshotPrecision: GDNSnapshotPrecision
+        let snapshotRestore: Bool
+        let snapshotPrefix: Int?
+    }
+
+    private static func parseDumpOptions(_ arguments: [String]) throws -> DumpOptions {
+        guard arguments.count >= 6,
               let context = Int(arguments[2]), let scored = Int(arguments[3]),
-              let bits = Int(arguments[5]), [4, 8, 16].contains(bits),
               scored > 0, context > scored + 1 else {
             throw CompareError.usage
         }
-        let modelURL = URL(fileURLWithPath: arguments[0])
-        let text = try String(contentsOfFile: arguments[1], encoding: .utf8)
-        let outURL = URL(fileURLWithPath: arguments[4])
-        // Inkling 2 stores 8-bit K/V only on the opt-in.
-        if bits != 16 { setenv("STOWAWAY_INKLING_KV8", "1", 1) }
-        let precision: KVCachePrecision = bits == 16 ? .fp16 : (bits == 8 ? .int8 : .int4)
-
-        let tokenizer = try await GFTokenizer.load(forModelDirectory: modelURL)
-        let all = tokenizer.encode(text, addBOS: false)
-        guard all.count >= context else {
-            throw CompareError.tooShort(all.count, context)
+        var keyPrecision: KVCachePrecision
+        var valuePrecision: KVCachePrecision
+        switch arguments[5].lowercased() {
+        case "4": (keyPrecision, valuePrecision) = (.int4, .int4)
+        case "8": (keyPrecision, valuePrecision) = (.int8, .int8)
+        case "16": (keyPrecision, valuePrecision) = (.fp16, .fp16)
+        case "8/4", "k8v4", "k8-v4": (keyPrecision, valuePrecision) = (.int8, .int4)
+        default: throw CompareError.usage
         }
-        let tokens = Array(all.prefix(context))
-        let (runner, vocab, logitRows, prefillConfig) = try loadRunner(modelURL: modelURL,
-                                                                       maxContext: context,
-                                                                       precision: precision)
+        var gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32
+        var snapshotRestore = false
+        var snapshotPrefix: Int?
+        var idx = 6
+        while idx < arguments.count {
+            let flag = arguments[idx]
+            switch flag {
+            case "--snapshot-restore":
+                snapshotRestore = true
+                idx += 1
+            case "--kv-k-bits":
+                guard idx + 1 < arguments.count, let bits = Int(arguments[idx + 1]),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw CompareError.usage
+                }
+                keyPrecision = parsed
+                idx += 2
+            case "--kv-v-bits":
+                guard idx + 1 < arguments.count, let bits = Int(arguments[idx + 1]),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw CompareError.usage
+                }
+                valuePrecision = parsed
+                idx += 2
+            case "--gdn-snapshot-bits":
+                guard idx + 1 < arguments.count, let bits = Int(arguments[idx + 1]),
+                      let parsed = GDNSnapshotPrecision(rawValue: bits) else {
+                    throw CompareError.usage
+                }
+                gdnSnapshotPrecision = parsed
+                idx += 2
+            case "--snapshot-prefix":
+                guard idx + 1 < arguments.count, let prefix = Int(arguments[idx + 1]),
+                      prefix > 0, prefix <= context - scored else {
+                    throw CompareError.usage
+                }
+                snapshotPrefix = prefix
+                idx += 2
+            default:
+                throw CompareError.usage
+            }
+        }
+        let kvPair = try KVCachePrecisionPair(key: keyPrecision, value: valuePrecision)
+        return DumpOptions(
+            modelURL: URL(fileURLWithPath: arguments[0]),
+            textPath: arguments[1],
+            context: context,
+            scored: scored,
+            outURL: URL(fileURLWithPath: arguments[4]),
+            kvPair: kvPair,
+            gdnSnapshotPrecision: gdnSnapshotPrecision,
+            snapshotRestore: snapshotRestore,
+            snapshotPrefix: snapshotPrefix)
+    }
+
+    static func dump(arguments: [String]) async throws {
+        let options = try parseDumpOptions(arguments)
+        let text = try String(contentsOfFile: options.textPath, encoding: .utf8)
+        // Inkling 2 stores 8-bit K/V only on the opt-in.
+        if options.kvPair.isQuantized { setenv("STOWAWAY_INKLING_KV8", "1", 1) }
+
+        let tokenizer = try await GFTokenizer.load(forModelDirectory: options.modelURL)
+        let all = tokenizer.encode(text, addBOS: false)
+        guard all.count >= options.context else {
+            throw CompareError.tooShort(all.count, options.context)
+        }
+        let tokens = Array(all.prefix(options.context))
+        let (runner, vocab, logitRows, prefillConfig) = try loadRunner(
+            modelURL: options.modelURL,
+            maxContext: options.context,
+            kvPair: options.kvPair,
+            gdnSnapshotPrecision: options.gdnSnapshotPrecision)
         let logits = try makeLogits(rows: logitRows)
-        FileManager.default.createFile(atPath: outURL.path, contents: nil)
-        let out = try FileHandle(forWritingTo: outURL)
+        FileManager.default.createFile(atPath: options.outURL.path, contents: nil)
+        let out = try FileHandle(forWritingTo: options.outURL)
         defer { try? out.close() }
         var header = Data(magic.utf8)
-        for value in [context, scored, vocab] { header.append(contentsOf: le32(value)) }
+        for value in [options.context, options.scored, vocab] { header.append(contentsOf: le32(value)) }
         for token in tokens { header.append(contentsOf: le32(Int(token))) }
         out.write(header)
 
-        let first = context - scored
+        let first = options.context - options.scored
         let started = Date()
         await runner.resetSequence(slot: 0)
-        let prefill = try await runner.prefillChunked(
-            tokens: tokens[0..<first], startPosition: 0, outputMode: .logits,
-            config: prefillConfig, into: logits) { _ in }
-        guard prefill.seed == .logitsWritten else { throw CompareError.noLogits }
+        var snapshotSummary = ""
+        if options.snapshotRestore {
+            let cut = options.snapshotPrefix ?? first
+            let head = try await runner.prefillChunked(
+                tokens: tokens[0..<cut], startPosition: 0, outputMode: .logits,
+                config: prefillConfig, into: logits) { _ in }
+            guard head.seed == .logitsWritten else { throw CompareError.noLogits }
+            let snapshot = try runner.captureInferenceState()
+            let gdnFormat = snapshot.descriptor.gdnStateFormat ?? "fp32"
+            snapshotSummary = String(
+                format: " snapshot_cut=%d snapshot_mib=%.2f gdn_format=%@",
+                cut, Double(snapshot.payload.count) / 1_048_576.0, gdnFormat)
+            await runner.resetSequence(slot: 0)
+            try runner.restoreInferenceState(snapshot)
+            if cut < first {
+                let tail = try await runner.prefillChunked(
+                    tokens: tokens[cut..<first], startPosition: cut, outputMode: .logits,
+                    config: prefillConfig, into: logits) { _ in }
+                guard tail.seed == .logitsWritten else { throw CompareError.noLogits }
+            }
+        } else {
+            let prefill = try await runner.prefillChunked(
+                tokens: tokens[0..<first], startPosition: 0, outputMode: .logits,
+                config: prefillConfig, into: logits) { _ in }
+            guard prefill.seed == .logitsWritten else { throw CompareError.noLogits }
+        }
         let prefillSeconds = Date().timeIntervalSince(started)
         out.write(logSoftmaxRow(logits, vocab: vocab))
-        for position in first..<(context - 1) {
+        for position in first..<(options.context - 1) {
             try await runner.produce(token: tokens[position], position: position, into: logits)
             out.write(logSoftmaxRow(logits, vocab: vocab))
         }
-        print(String(format: "kvdump bits=%d context=%d scored=%d vocab=%d prefill=%.1fs total=%.1fs -> %@",
-                     bits, context, scored, vocab, prefillSeconds,
-                     Date().timeIntervalSince(started), outURL.path))
+        print(String(format: "kvdump kv=%@ gdn_snap=%@ context=%d scored=%d vocab=%d prefill=%.1fs total=%.1fs%@ -> %@",
+                     options.kvPair.label, options.gdnSnapshotPrecision.label,
+                     options.context, options.scored, vocab, prefillSeconds,
+                     Date().timeIntervalSince(started), snapshotSummary, options.outURL.path))
     }
 
     static func score(arguments: [String]) throws {
@@ -183,7 +286,9 @@ enum KVCompare {
         var description: String {
             switch self {
             case .usage:
-                return "usage: kvdump <model> <text> <context> <scored> <out> <4|8|16> | "
+                return "usage: kvdump <model> <text> <context> <scored> <out> <4|8|16|8/4> "
+                    + "[--kv-k-bits <N>] [--kv-v-bits <N>] [--gdn-snapshot-bits <32|8>] "
+                    + "[--snapshot-restore] [--snapshot-prefix <tokens>] | "
                     + "kvscore <reference> <test>"
             case .noLogits: return "prefill did not write logits"
             case .mismatch: return "the two dumps are not of the same tokens and shape"
@@ -218,9 +323,19 @@ enum KVCompare {
         return row.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 
-    /// The install loaded as the CLI's KL tool loads it, logits head forced,
-    /// Tempo off, at `precision`.
+    /// Symmetric convenience overload (used by `ParityCompare`).
     static func loadRunner(modelURL: URL, maxContext: Int, precision: KVCachePrecision) throws
+        -> (RealForwardRunner, Int, Int, PrefillRuntimeConfig) {
+        try loadRunner(modelURL: modelURL, maxContext: maxContext,
+                       kvPair: KVCachePrecisionPair(symmetric: precision))
+    }
+
+    /// The install loaded as the CLI's KL tool loads it, logits head forced,
+    /// Tempo off, at `kvPair` and `gdnSnapshotPrecision`.
+    static func loadRunner(modelURL: URL,
+                           maxContext: Int,
+                           kvPair: KVCachePrecisionPair,
+                           gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32) throws
         -> (RealForwardRunner, Int, Int, PrefillRuntimeConfig) {
         let identity = try ManifestReader.peekIdentity(directoryURL: modelURL)
         let arch = try ArchConfig.resolved(forFamily: identity.family, directoryURL: modelURL)
@@ -243,7 +358,9 @@ enum KVCompare {
             prefillChunkTokens: profile.prefillChunkTokens ?? RuntimeConfiguration.qwenLongPrefillChunkTokens,
             prefillAttentionPath: loadRuntime.prefillAttentionPath,
             forceLogitsHead: true,
-            kvCachePrecision: precision)
+            kvCacheKeyPrecision: kvPair.key,
+            kvCacheValuePrecision: kvPair.value,
+            gdnSnapshotPrecision: gdnSnapshotPrecision)
         let runner = try RealForwardRunner(model: model, context: context,
                                            maxContext: max(maxContext, 4096),
                                            runtimeConfiguration: runtime)

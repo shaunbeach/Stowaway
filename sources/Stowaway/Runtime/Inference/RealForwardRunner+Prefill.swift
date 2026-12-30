@@ -749,106 +749,62 @@ extension RealForwardRunner {
                               valueSource: MTLBuffer,
                               bytesPerToken: Int,
                               intoPrefillRing: Bool = false) throws {
-        // A compact ring reads the chunk against the shared prompt-reading
-        // ring, laid out as the layer's own ring used to be.
-        func keyView(_ start: Int, _ count: Int) -> KVView {
-            intoPrefillRing
-                ? kv.prefillRingRangeViews(layer: layer, start: start, count: count, slot: slot).key
-                : kv.keyRangeView(layer: layer, start: start, count: count, slot: slot)
-        }
-        func valueView(_ start: Int, _ count: Int) -> KVView {
-            intoPrefillRing
-                ? kv.prefillRingRangeViews(layer: layer, start: start, count: count, slot: slot).value
-                : kv.valueRangeView(layer: layer, start: start, count: count, slot: slot)
-        }
-        func ranges(_ start: Int, _ count: Int)
-            -> (key: (buffer: MTLBuffer, offset: Int, stride: Int),
-                value: (buffer: MTLBuffer, offset: Int, stride: Int)) {
-            if intoPrefillRing {
-                let ring = kv.prefillRingRange(layer: layer, start: start, count: count, slot: slot)
-                let stride = kv.stride(layer: layer)
-                return ((ring.k, ring.offset, stride), (ring.v, ring.offset, stride))
-            }
-            return (kv.kRange(layer: layer, start: start, count: count, slot: slot),
-                    kv.vRange(layer: layer, start: start, count: count, slot: slot))
-        }
         let capacity = intoPrefillRing ? kv.prefillRingCapacity : kv.capacity(layer: layer)
-        if kv.precision.isQuantized {
+        let physicalStart = startPosition % capacity
+        let firstSpan = min(tokenCount, capacity - physicalStart)
+        let spans: [(start: Int, count: Int, sourceTokenOffset: Int)] = firstSpan < tokenCount
+            ? [(startPosition, firstSpan, 0),
+               (startPosition + firstSpan, tokenCount - firstSpan, firstSpan)]
+            : [(startPosition, firstSpan, 0)]
+        for span in spans {
+            let views: (key: KVView, value: KVView) = intoPrefillRing
+                ? kv.prefillRingRangeViews(layer: layer, start: span.start,
+                                           count: span.count, slot: slot)
+                : (kv.keyRangeView(layer: layer, start: span.start, count: span.count, slot: slot),
+                   kv.valueRangeView(layer: layer, start: span.start, count: span.count, slot: slot))
+            try writePrefillKVSpan(commandBuffer: commandBuffer,
+                                   source: keySource,
+                                   destination: views.key,
+                                   sourceTokenOffset: span.sourceTokenOffset,
+                                   tokenCount: span.count,
+                                   bytesPerToken: bytesPerToken)
+            try writePrefillKVSpan(commandBuffer: commandBuffer,
+                                   source: valueSource,
+                                   destination: views.value,
+                                   sourceTokenOffset: span.sourceTokenOffset,
+                                   tokenCount: span.count,
+                                   bytesPerToken: bytesPerToken)
+        }
+    }
+
+    private func writePrefillKVSpan(commandBuffer: MTLCommandBuffer,
+                                    source: MTLBuffer,
+                                    destination: KVView,
+                                    sourceTokenOffset: Int,
+                                    tokenCount: Int,
+                                    bytesPerToken: Int) throws {
+        if destination.precision.isQuantized {
             guard let kvQuantizer else {
                 throw ModelError.internalInconsistency(
                     detail: "quantized KV cache has no quantizer")
             }
             let elements = bytesPerToken / MemoryLayout<Float16>.stride
-            let physicalStart = startPosition % capacity
-            let firstSpan = min(tokenCount, capacity - physicalStart)
             try kvQuantizer.encode(
                 commandBuffer: commandBuffer,
-                source: keySource,
+                source: source,
+                sourceOffset: sourceTokenOffset * bytesPerToken,
                 sourceTokenStrideElements: elements,
-                destination: keyView(startPosition, firstSpan),
-                tokenCount: firstSpan,
+                destination: destination,
+                tokenCount: tokenCount,
                 elementCount: elements)
-            try kvQuantizer.encode(
-                commandBuffer: commandBuffer,
-                source: valueSource,
-                sourceTokenStrideElements: elements,
-                destination: valueView(startPosition, firstSpan),
-                tokenCount: firstSpan,
-                elementCount: elements)
-            guard firstSpan < tokenCount else { return }
-            let secondCount = tokenCount - firstSpan
-            let secondStart = startPosition + firstSpan
-            let sourceOffset = firstSpan * bytesPerToken
-            try kvQuantizer.encode(
-                commandBuffer: commandBuffer,
-                source: keySource,
-                sourceOffset: sourceOffset,
-                sourceTokenStrideElements: elements,
-                destination: keyView(secondStart, secondCount),
-                tokenCount: secondCount,
-                elementCount: elements)
-            try kvQuantizer.encode(
-                commandBuffer: commandBuffer,
-                source: valueSource,
-                sourceOffset: sourceOffset,
-                sourceTokenStrideElements: elements,
-                destination: valueView(secondStart, secondCount),
-                tokenCount: secondCount,
-                elementCount: elements)
-            return
+        } else {
+            try copyPrefillKV(commandBuffer: commandBuffer,
+                              source: source,
+                              destination: (destination.buffer, destination.offset, destination.stride),
+                              sourceTokenOffset: sourceTokenOffset,
+                              tokenCount: tokenCount,
+                              bytesPerToken: bytesPerToken)
         }
-        let physicalStart = startPosition % capacity
-        let firstSpan = min(tokenCount, capacity - physicalStart)
-        let (keyFirst, valueFirst) = ranges(startPosition, firstSpan)
-        try copyPrefillKV(commandBuffer: commandBuffer,
-                          source: keySource,
-                          destination: keyFirst,
-                          sourceTokenOffset: 0,
-                          tokenCount: firstSpan,
-                          bytesPerToken: bytesPerToken)
-        try copyPrefillKV(commandBuffer: commandBuffer,
-                          source: valueSource,
-                          destination: valueFirst,
-                          sourceTokenOffset: 0,
-                          tokenCount: firstSpan,
-                          bytesPerToken: bytesPerToken)
-        guard firstSpan < tokenCount else { return }
-
-        let secondCount = tokenCount - firstSpan
-        let secondStart = startPosition + firstSpan
-        let (keySecond, valueSecond) = ranges(secondStart, secondCount)
-        try copyPrefillKV(commandBuffer: commandBuffer,
-                          source: keySource,
-                          destination: keySecond,
-                          sourceTokenOffset: firstSpan,
-                          tokenCount: secondCount,
-                          bytesPerToken: bytesPerToken)
-        try copyPrefillKV(commandBuffer: commandBuffer,
-                          source: valueSource,
-                          destination: valueSecond,
-                          sourceTokenOffset: firstSpan,
-                          tokenCount: secondCount,
-                          bytesPerToken: bytesPerToken)
     }
 
     func encodeQuantizedKV(commandBuffer: MTLCommandBuffer,
@@ -863,22 +819,26 @@ extension RealForwardRunner {
             throw ModelError.internalInconsistency(
                 detail: "quantized KV cache has no quantizer")
         }
-        try kvQuantizer.encode(
-            commandBuffer: commandBuffer,
-            source: keySource,
-            sourceTokenStrideElements: elementCount,
-            destination: kv.keyRangeView(layer: layer, start: position, count: 1,
-                                         slot: slot),
-            tokenCount: 1,
-            elementCount: elementCount)
-        try kvQuantizer.encode(
-            commandBuffer: commandBuffer,
-            source: valueSource,
-            sourceTokenStrideElements: elementCount,
-            destination: kv.valueRangeView(layer: layer, start: position, count: 1,
-                                           slot: slot),
-            tokenCount: 1,
-            elementCount: elementCount)
+        if kv.keyPrecision.isQuantized {
+            try kvQuantizer.encode(
+                commandBuffer: commandBuffer,
+                source: keySource,
+                sourceTokenStrideElements: elementCount,
+                destination: kv.keyRangeView(layer: layer, start: position, count: 1,
+                                             slot: slot),
+                tokenCount: 1,
+                elementCount: elementCount)
+        }
+        if kv.valuePrecision.isQuantized {
+            try kvQuantizer.encode(
+                commandBuffer: commandBuffer,
+                source: valueSource,
+                sourceTokenStrideElements: elementCount,
+                destination: kv.valueRangeView(layer: layer, start: position, count: 1,
+                                               slot: slot),
+                tokenCount: 1,
+                elementCount: elementCount)
+        }
     }
 
 

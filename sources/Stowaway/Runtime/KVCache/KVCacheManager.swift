@@ -77,8 +77,14 @@ public final class KVCacheManager {
     public let prefillRingCapacity: Int
     private let prefillRingK: MTLBuffer?
     private let prefillRingV: MTLBuffer?
-    private let prefillRingStride: Int
-    public let precision: KVCachePrecision
+    private let prefillRingKStride: Int
+    private let prefillRingVStride: Int
+    public let keyPrecision: KVCachePrecision
+    public let valuePrecision: KVCachePrecision
+    /// Symmetric shorthand (equal to `keyPrecision`). Callers supporting
+    /// asymmetric K/V should read `keyPrecision` and `valuePrecision`.
+    public var precision: KVCachePrecision { keyPrecision }
+    public var isQuantized: Bool { keyPrecision.isQuantized || valuePrecision.isQuantized }
     /// Retained so `reserve` can allocate; init-only allocation was the previous
     /// invariant and growth deliberately relaxes it.
     private let device: MTLDevice
@@ -98,10 +104,12 @@ public final class KVCacheManager {
 
     private var kBuffers: [MTLBuffer]
     private var vBuffers: [MTLBuffer]
-    private let strides:  [Int]         // bytes per token, per layer
+    private let kStrides: [Int]         // bytes per token for K, per layer
+    private let vStrides: [Int]         // bytes per token for V, per layer
     private let kinds:    [LayerKind]
     private var capacityTokens: [Int]
-    private let valueBytes: [Int]
+    private let kValueBytes: [Int]
+    private let vValueBytes: [Int]
 
     /// How many independent sequences share these stores. Each slot owns its own
     /// contiguous region of every layer buffer and its own cursor, so a batched
@@ -135,6 +143,8 @@ public final class KVCacheManager {
                 slots: Int = 1,
                 fp16RingEnabled: Bool = false,
                 precision: KVCachePrecision = .fp16,
+                keyPrecision: KVCachePrecision? = nil,
+                valuePrecision: KVCachePrecision? = nil,
                 slidingWindow: Int? = nil,
                 maxPrefillChunkTokens: Int = 128,
                 snapshotsKeepWindowOnly: Bool = false,
@@ -143,12 +153,16 @@ public final class KVCacheManager {
         precondition(maxPrefillChunkTokens > 0, "maxPrefillChunkTokens must be positive")
         precondition(slots > 0 && slots <= Self.maximumSlots,
                      "slots must be between 1 and \(Self.maximumSlots)")
+        let pair = try KVCachePrecisionPair(
+            key: keyPrecision ?? precision,
+            value: valuePrecision ?? precision)
         self.device = device
         self.config = config
         self.maxContext = maxContext
         self.slots = slots
         self.positions = Array(repeating: 0, count: slots)
-        self.precision = precision
+        self.keyPrecision = pair.key
+        self.valuePrecision = pair.value
         let ringEnabled = fp16RingEnabled
         self.fp16RingEnabled = ringEnabled
         self.snapshotsKeepWindowOnly = snapshotsKeepWindowOnly
@@ -166,16 +180,20 @@ public final class KVCacheManager {
 
         var ks: [MTLBuffer] = []
         var vs: [MTLBuffer] = []
-        var st: [Int] = []
+        var kSt: [Int] = []
+        var vSt: [Int] = []
         var kd: [LayerKind] = []
         var caps: [Int] = []
-        var valueByteCounts: [Int] = []
+        var kValueByteCounts: [Int] = []
+        var vValueByteCounts: [Int] = []
         ks.reserveCapacity(config.kvLayersCount)
         vs.reserveCapacity(config.kvLayersCount)
-        st.reserveCapacity(config.kvLayersCount)
+        kSt.reserveCapacity(config.kvLayersCount)
+        vSt.reserveCapacity(config.kvLayersCount)
         kd.reserveCapacity(config.kvLayersCount)
         caps.reserveCapacity(config.kvLayersCount)
-        valueByteCounts.reserveCapacity(config.kvLayersCount)
+        kValueByteCounts.reserveCapacity(config.kvLayersCount)
+        vValueByteCounts.reserveCapacity(config.kvLayersCount)
 
         // Linear-attention layers keep no per-token K/V rows; they share one
         // page-sized placeholder so the parallel arrays stay non-optional.
@@ -200,17 +218,19 @@ public final class KVCacheManager {
                 }
                 ks.append(placeholder)
                 vs.append(placeholder)
-                st.append(0)
+                kSt.append(0)
+                vSt.append(0)
                 kd.append(.linear)
                 caps.append(0)
-                valueByteCounts.append(0)
+                kValueByteCounts.append(0)
+                vValueByteCounts.append(0)
                 continue
             }
             let isFull = maskValue != 0
             let fp16Stride = isFull ? fullStride : swaStride
             let elements = fp16Stride / Self.fp16Size
-            let layout = Self.rowLayout(elements: elements, precision: precision)
-            let stride = layout.stride
+            let kLayout = Self.rowLayout(elements: elements, precision: pair.key)
+            let vLayout = Self.rowLayout(elements: elements, precision: pair.value)
             // Linear layers start at `initialCapacityTokens` and grow on demand
             // rather than reserving `maxContext` up front. At 262144 tokens a
             // full reservation is 512 MiB per layer, 20 GiB across 40 -- lazily
@@ -222,42 +242,49 @@ public final class KVCacheManager {
             let capacity = ringEnabled && !isFull
                 ? (compact ? compactCapacity : swaCapacity)
                 : min(maxContext, Self.initialCapacityTokens)
-            let length = slots * capacity * stride
+            let kLength = slots * capacity * kLayout.stride
+            let vLength = slots * capacity * vLayout.stride
 
-            guard let kBuf = device.makeBuffer(length: length, options: .storageModeShared) else {
+            guard let kBuf = device.makeBuffer(length: kLength, options: .storageModeShared) else {
                 throw ModelError.residentBufferWrapFailed
             }
             kBuf.label = "kv.K.layer\(layer)"
             ks.append(kBuf)
 
-            guard let vBuf = device.makeBuffer(length: length, options: .storageModeShared) else {
+            guard let vBuf = device.makeBuffer(length: vLength, options: .storageModeShared) else {
                 throw ModelError.residentBufferWrapFailed
             }
             vBuf.label = "kv.V.layer\(layer)"
             vs.append(vBuf)
 
-            st.append(stride)
+            kSt.append(kLayout.stride)
+            vSt.append(vLayout.stride)
             kd.append(isFull ? .full : .swa)
             caps.append(capacity)
-            valueByteCounts.append(layout.valueBytes)
+            kValueByteCounts.append(kLayout.valueBytes)
+            vValueByteCounts.append(vLayout.valueBytes)
         }
 
         self.kBuffers = ks
         self.vBuffers = vs
-        self.strides  = st
+        self.kStrides = kSt
+        self.vStrides = vSt
         self.kinds    = kd
         self.capacityTokens = caps
-        self.valueBytes = valueByteCounts
+        self.kValueBytes = kValueByteCounts
+        self.vValueBytes = vValueByteCounts
 
         // One shared prompt-reading ring, sized as every ring used to be. A
         // layer copies its window in before reading a chunk and the window back
         // out after, so all ring layers share one chunk's worth of room instead
         // of each keeping its own.
-        let ringStride = zip(kd, st).filter { $0.0 == .swa }.map(\.1).max() ?? 0
-        if compact, ringStride > 0 {
-            let length = slots * swaCapacity * ringStride
-            guard let k = device.makeBuffer(length: length, options: .storageModeShared),
-                  let v = device.makeBuffer(length: length, options: .storageModeShared) else {
+        let ringKStride = zip(kd, kSt).filter { $0.0 == .swa }.map(\.1).max() ?? 0
+        let ringVStride = zip(kd, vSt).filter { $0.0 == .swa }.map(\.1).max() ?? 0
+        if compact, ringKStride > 0, ringVStride > 0 {
+            let kLength = slots * swaCapacity * ringKStride
+            let vLength = slots * swaCapacity * ringVStride
+            guard let k = device.makeBuffer(length: kLength, options: .storageModeShared),
+                  let v = device.makeBuffer(length: vLength, options: .storageModeShared) else {
                 throw ModelError.residentBufferWrapFailed
             }
             k.label = "kv.K.prefill-ring"
@@ -265,12 +292,14 @@ public final class KVCacheManager {
             self.prefillRingK = k
             self.prefillRingV = v
             self.prefillRingCapacity = swaCapacity
-            self.prefillRingStride = ringStride
+            self.prefillRingKStride = ringKStride
+            self.prefillRingVStride = ringVStride
         } else {
             self.prefillRingK = nil
             self.prefillRingV = nil
             self.prefillRingCapacity = 0
-            self.prefillRingStride = 0
+            self.prefillRingKStride = 0
+            self.prefillRingVStride = 0
         }
     }
 
@@ -312,6 +341,8 @@ public final class KVCacheManager {
     public static func worstCaseBytes(config: ArchConfig,
                                       maxContext: Int,
                                       precision: KVCachePrecision = .fp16,
+                                      keyPrecision: KVCachePrecision? = nil,
+                                      valuePrecision: KVCachePrecision? = nil,
                                       slots: Int = 1,
                                       fp16RingEnabled: Bool = false,
                                       slidingWindow: Int? = nil,
@@ -319,11 +350,14 @@ public final class KVCacheManager {
                                       compactRings: Bool = false) -> Int {
         precondition(maxContext > 0, "maxContext must be positive")
         precondition(slots > 0, "slots must be positive")
+        let resolvedK = keyPrecision ?? precision
+        let resolvedV = valuePrecision ?? precision
         let window = slidingWindow ?? config.slidingWindow
         let swaCapacity = min(maxContext, max(1, window + maxPrefillChunkTokens))
         let compactCapacity = min(maxContext, max(1, window + compactRingMarginRows))
         let compact = compactRings && fp16RingEnabled && compactCapacity < swaCapacity
-        var ringStride = 0
+        var ringKStride = 0
+        var ringVStride = 0
         var total = 0
         for layer in 0..<config.kvLayersCount {
             let maskValue = config.maskForKVLayer(layer)
@@ -332,20 +366,22 @@ public final class KVCacheManager {
             let elements = isFull
                 ? config.numFullKVHeads * config.fullHeadDim
                 : config.numKVHeads * config.headDim
-            let stride = rowLayout(elements: elements, precision: precision).stride
+            let kStride = rowLayout(elements: elements, precision: resolvedK).stride
+            let vStride = rowLayout(elements: elements, precision: resolvedV).stride
             let capacity: Int
             if fp16RingEnabled && !isFull {
                 capacity = compact ? compactCapacity : swaCapacity
-                ringStride = max(ringStride, stride)
+                ringKStride = max(ringKStride, kStride)
+                ringVStride = max(ringVStride, vStride)
             } else {
                 capacity = maxContext
             }
-            // One K buffer and one V buffer per layer.
-            total += slots * capacity * stride * 2
+            // One K buffer and one V buffer per layer, at their own precisions.
+            total += slots * capacity * (kStride + vStride)
         }
-        if compact, ringStride > 0 {
+        if compact, ringKStride > 0, ringVStride > 0 {
             // The shared prompt-reading ring, K and V.
-            total += slots * swaCapacity * ringStride * 2
+            total += slots * swaCapacity * (ringKStride + ringVStride)
         }
         return total
     }
@@ -442,10 +478,12 @@ public final class KVCacheManager {
     /// each slot's live rows across.
     private func resize(layer: Int, to target: Int) throws {
         let current = capacityTokens[layer]
-        let stride = strides[layer]
-        let length = slots * target * stride
-        guard let newK = device.makeBuffer(length: length, options: .storageModeShared),
-              let newV = device.makeBuffer(length: length, options: .storageModeShared) else {
+        let kStride = kStrides[layer]
+        let vStride = vStrides[layer]
+        let kLength = slots * target * kStride
+        let vLength = slots * target * vStride
+        guard let newK = device.makeBuffer(length: kLength, options: .storageModeShared),
+              let newV = device.makeBuffer(length: vLength, options: .storageModeShared) else {
             throw ModelError.residentBufferWrapFailed
         }
         newK.label = "kv.K.layer\(layer)"
@@ -453,12 +491,12 @@ public final class KVCacheManager {
         // Each slot's live rows move from its old region to its new one.
         // At one slot this is the original single `memcpy` from the base.
         for s in 0..<slots {
-            let usedBytes = min(current, target, positions[s]) * stride
-            guard usedBytes > 0 else { continue }
-            memcpy(newK.contents() + s * target * stride,
-                   kBuffers[layer].contents() + s * current * stride, usedBytes)
-            memcpy(newV.contents() + s * target * stride,
-                   vBuffers[layer].contents() + s * current * stride, usedBytes)
+            let rows = min(current, target, positions[s])
+            guard rows > 0 else { continue }
+            memcpy(newK.contents() + s * target * kStride,
+                   kBuffers[layer].contents() + s * current * kStride, rows * kStride)
+            memcpy(newV.contents() + s * target * vStride,
+                   vBuffers[layer].contents() + s * current * vStride, rows * vStride)
         }
         let retired = [kBuffers[layer], vBuffers[layer]]
         kBuffers[layer] = newK
@@ -492,8 +530,14 @@ public final class KVCacheManager {
 
     public func layerKind(_ layer: Int) -> LayerKind { kinds[layer] }
 
-    /// Bytes per token for `layer` (K and V share the same stride).
-    public func stride(layer: Int) -> Int { strides[layer] }
+    /// Bytes per token for `layer`'s K cache (symmetric shorthand).
+    public func stride(layer: Int) -> Int { kStrides[layer] }
+
+    /// Bytes per token for `layer`'s K cache.
+    public func keyStride(layer: Int) -> Int { kStrides[layer] }
+
+    /// Bytes per token for `layer`'s V cache.
+    public func valueStride(layer: Int) -> Int { vStrides[layer] }
 
     /// Physical token capacity for `layer`. Ring-enabled SWA layers can be
     /// smaller than `maxContext`; full layers and ring-off storage stay linear.
@@ -509,7 +553,7 @@ public final class KVCacheManager {
     /// shared prompt-reading ring.
     public var allocatedBytes: Int {
         var seen = Set<ObjectIdentifier>()
-        var total = 2 * prefillRingBufferLength
+        var total = prefillRingTotalBytes
         for buffer in kBuffers + vBuffers where seen.insert(ObjectIdentifier(buffer)).inserted {
             total += buffer.length
         }
@@ -526,20 +570,31 @@ public final class KVCacheManager {
     public func allocatedBytes(holding tokens: Int) -> Int {
         let held = Self.capacity(toHold: max(tokens, 1), maxContext: maxContext)
         var seen = Set<ObjectIdentifier>()
-        var total = 2 * prefillRingBufferLength
+        var total = prefillRingTotalBytes
         for layer in 0..<kinds.count {
             let grows = kinds[layer] != .linear && !(fp16RingEnabled && kinds[layer] == .swa)
-            for buffer in [kBuffers[layer], vBuffers[layer]]
-                where seen.insert(ObjectIdentifier(buffer)).inserted {
-                total += grows ? slots * held * strides[layer] : buffer.length
+            if seen.insert(ObjectIdentifier(kBuffers[layer])).inserted {
+                total += grows ? slots * held * kStrides[layer] : kBuffers[layer].length
+            }
+            if seen.insert(ObjectIdentifier(vBuffers[layer])).inserted {
+                total += grows ? slots * held * vStrides[layer] : vBuffers[layer].length
             }
         }
         return total
     }
 
-    /// Bytes of the shared prompt-reading ring's K buffer (V is the same);
-    /// zero without compact rings.
+    /// Bytes of the shared prompt-reading ring's K buffer; zero without
+    /// compact rings.
     public var prefillRingBufferLength: Int { prefillRingK?.length ?? 0 }
+
+    /// Bytes of the shared prompt-reading ring's V buffer; zero without
+    /// compact rings.
+    public var prefillRingVBufferLength: Int { prefillRingV?.length ?? 0 }
+
+    /// Total bytes of the shared prompt-reading ring (K + V).
+    public var prefillRingTotalBytes: Int {
+        (prefillRingK?.length ?? 0) + (prefillRingV?.length ?? 0)
+    }
 
     /// Rows a sliding-window layer can read back: the window itself.
     public var layerSlidingWindowRows: Int { slidingWindowRows }
@@ -551,33 +606,35 @@ public final class KVCacheManager {
                                  validTokenCount: Int) -> (key: KVView, value: KVView) {
         precondition(usesCompactRings && kinds[layer] == .swa,
                      "layer \(layer) has no compact ring")
-        precondition(strides[layer] <= prefillRingStride, "ring stride exceeds the shared ring's")
+        precondition(kStrides[layer] <= prefillRingKStride && vStrides[layer] <= prefillRingVStride,
+                     "ring stride exceeds the shared ring's")
         validateSlot(slot)
         validateValidTokenCount(validTokenCount)
-        let offset = slot * prefillRingCapacity * strides[layer]
+        let kOffset = slot * prefillRingCapacity * kStrides[layer]
+        let vOffset = slot * prefillRingCapacity * vStrides[layer]
         // `usesCompactRings` with a ring layer means both buffers exist.
         guard let k = prefillRingK, let v = prefillRingV else {
             preconditionFailure("compact rings without a prefill ring")
         }
-        return (makeView(buffer: k, layer: layer, offset: offset,
-                         validTokenCount: validTokenCount),
-                makeView(buffer: v, layer: layer, offset: offset,
-                         validTokenCount: validTokenCount))
+        return (makeKeyView(buffer: k, layer: layer, offset: kOffset,
+                            validTokenCount: validTokenCount),
+                makeValueView(buffer: v, layer: layer, offset: vOffset,
+                              validTokenCount: validTokenCount))
     }
 
     /// `prefillRingRange` as K and V views of `count` rows, for a writer that
-    /// needs the row layout (the 8-bit quantizer).
+    /// needs the row layout (the 8-bit/4-bit quantizer).
     public func prefillRingRangeViews(layer: Int, start: Int, count: Int,
                                       slot: Int = 0) -> (key: KVView, value: KVView) {
         let range = prefillRingRange(layer: layer, start: start, count: count, slot: slot)
-        return (makeView(buffer: range.k, layer: layer, offset: range.offset, validTokenCount: count),
-                makeView(buffer: range.v, layer: layer, offset: range.offset, validTokenCount: count))
+        return (makeKeyView(buffer: range.k, layer: layer, offset: range.kOffset, validTokenCount: count),
+                makeValueView(buffer: range.v, layer: layer, offset: range.vOffset, validTokenCount: count))
     }
 
     /// Where logical rows `start..<start+count` of `layer` land in the shared
     /// prompt-reading ring for `slot`. The range must not wrap the ring.
     public func prefillRingRange(layer: Int, start: Int, count: Int,
-                                 slot: Int = 0) -> (k: MTLBuffer, v: MTLBuffer, offset: Int) {
+                                 slot: Int = 0) -> (k: MTLBuffer, v: MTLBuffer, kOffset: Int, vOffset: Int) {
         precondition(usesCompactRings && kinds[layer] == .swa,
                      "layer \(layer) has no compact ring")
         validateSlot(slot)
@@ -589,7 +646,7 @@ public final class KVCacheManager {
             preconditionFailure("compact rings without a prefill ring")
         }
         let token = slot * prefillRingCapacity + physicalStart
-        return (k, v, token * strides[layer])
+        return (k, v, token * kStrides[layer], token * vStrides[layer])
     }
 
     /// Copies logical rows `keys` of `layer` (K and V) between its compact ring
@@ -612,7 +669,8 @@ public final class KVCacheManager {
             throw ModelError.residentBufferWrapFailed
         }
         blit.label = toPrefillRing ? "kv.ring-stage" : "kv.ring-unstage"
-        let stride = strides[layer]
+        let kStride = kStrides[layer]
+        let vStride = vStrides[layer]
         let ringBase = slot * ringCap
         let sharedBase = slot * sharedCap
         var key = keys.lowerBound
@@ -620,9 +678,10 @@ public final class KVCacheManager {
             let ringRow = key % ringCap
             let sharedRow = key % sharedCap
             let run = min(keys.upperBound - key, ringCap - ringRow, sharedCap - sharedRow)
-            let ringOffset = (ringBase + ringRow) * stride
-            let sharedOffset = (sharedBase + sharedRow) * stride
-            for (ring, shared) in [(kBuffers[layer], sharedK), (vBuffers[layer], sharedV)] {
+            for (ring, shared, stride) in [(kBuffers[layer], sharedK, kStride),
+                                           (vBuffers[layer], sharedV, vStride)] {
+                let ringOffset = (ringBase + ringRow) * stride
+                let sharedOffset = (sharedBase + sharedRow) * stride
                 if toPrefillRing {
                     blit.copy(from: ring, sourceOffset: ringOffset,
                               to: shared, destinationOffset: sharedOffset, size: run * stride)
@@ -638,7 +697,17 @@ public final class KVCacheManager {
 
     /// Total bytes of the K buffer for `layer`, across all slots.
     public func bufferLength(layer: Int) -> Int {
-        return slots * capacityTokens[layer] * strides[layer]
+        keyBufferLength(layer: layer)
+    }
+
+    /// Total bytes of the K buffer for `layer`, across all slots.
+    public func keyBufferLength(layer: Int) -> Int {
+        slots * capacityTokens[layer] * kStrides[layer]
+    }
+
+    /// Total bytes of the V buffer for `layer`, across all slots.
+    public func valueBufferLength(layer: Int) -> Int {
+        slots * capacityTokens[layer] * vStrides[layer]
     }
 
     /// First token index of slot `slot`'s region within a layer buffer.
@@ -654,7 +723,7 @@ public final class KVCacheManager {
         validateRange(start: position, count: 1)
         let token = regionBase(layer: layer, slot: slot)
             + physicalSlot(layer: layer, position: position)
-        return (kBuffers[layer], token * strides[layer])
+        return (kBuffers[layer], token * kStrides[layer])
     }
 
     /// Write target for this layer's V projection at `position` in `slot`.
@@ -666,7 +735,7 @@ public final class KVCacheManager {
         validateRange(start: position, count: 1)
         let token = regionBase(layer: layer, slot: slot)
             + physicalSlot(layer: layer, position: position)
-        return (vBuffers[layer], token * strides[layer])
+        return (vBuffers[layer], token * vStrides[layer])
     }
 
     public func kRange(layer: Int, start: Int, count: Int,
@@ -675,7 +744,7 @@ public final class KVCacheManager {
         validateContiguousPhysicalRange(layer: layer, start: start, count: count)
         let token = regionBase(layer: layer, slot: slot)
             + physicalSlot(layer: layer, position: start)
-        return (kBuffers[layer], token * strides[layer], strides[layer])
+        return (kBuffers[layer], token * kStrides[layer], kStrides[layer])
     }
 
     public func vRange(layer: Int, start: Int, count: Int,
@@ -684,7 +753,7 @@ public final class KVCacheManager {
         validateContiguousPhysicalRange(layer: layer, start: start, count: count)
         let token = regionBase(layer: layer, slot: slot)
             + physicalSlot(layer: layer, position: start)
-        return (vBuffers[layer], token * strides[layer], strides[layer])
+        return (vBuffers[layer], token * vStrides[layer], vStrides[layer])
     }
 
     public func keyView(layer: Int) -> KVView {
@@ -698,9 +767,9 @@ public final class KVCacheManager {
     public func keyView(layer: Int, slot: Int, validTokenCount: Int) -> KVView {
         validateSlot(slot)
         validateValidTokenCount(validTokenCount)
-        return makeView(buffer: kBuffers[layer], layer: layer,
-                        offset: regionBase(layer: layer, slot: slot) * strides[layer],
-                        validTokenCount: validTokenCount)
+        return makeKeyView(buffer: kBuffers[layer], layer: layer,
+                           offset: regionBase(layer: layer, slot: slot) * kStrides[layer],
+                           validTokenCount: validTokenCount)
     }
 
     public func valueView(layer: Int) -> KVView {
@@ -722,23 +791,23 @@ public final class KVCacheManager {
     public func valueView(layer: Int, slot: Int, validTokenCount: Int) -> KVView {
         validateSlot(slot)
         validateValidTokenCount(validTokenCount)
-        return makeView(buffer: vBuffers[layer], layer: layer,
-                        offset: regionBase(layer: layer, slot: slot) * strides[layer],
-                        validTokenCount: validTokenCount)
+        return makeValueView(buffer: vBuffers[layer], layer: layer,
+                             offset: regionBase(layer: layer, slot: slot) * vStrides[layer],
+                             validTokenCount: validTokenCount)
     }
 
     public func keyRangeView(layer: Int, start: Int, count: Int,
                              slot: Int = 0) -> KVView {
         let range = kRange(layer: layer, start: start, count: count, slot: slot)
-        return makeView(buffer: range.buffer, layer: layer, offset: range.offset,
-                        validTokenCount: count)
+        return makeKeyView(buffer: range.buffer, layer: layer, offset: range.offset,
+                           validTokenCount: count)
     }
 
     public func valueRangeView(layer: Int, start: Int, count: Int,
                                slot: Int = 0) -> KVView {
         let range = vRange(layer: layer, start: start, count: count, slot: slot)
-        return makeView(buffer: range.buffer, layer: layer, offset: range.offset,
-                        validTokenCount: count)
+        return makeValueView(buffer: range.buffer, layer: layer, offset: range.offset,
+                             validTokenCount: count)
     }
 
     /// Advance slot 0's cursor once the current token's K/V are written across
@@ -812,11 +881,15 @@ public final class KVCacheManager {
         // prompt cache keys on. A batched slot's payload is a later phase.
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let storedTokens = snapshotRows(layer: layer, at: snapshotPosition).count
-            let (length, overflow) = storedTokens.multipliedReportingOverflow(
-                by: strides[layer])
-            guard !overflow else { throw InferenceStateSnapshotError.integerOverflow }
-            lengths.append(length)
-            lengths.append(length)
+            let (kLength, kOverflow) = storedTokens.multipliedReportingOverflow(
+                by: kStrides[layer])
+            let (vLength, vOverflow) = storedTokens.multipliedReportingOverflow(
+                by: vStrides[layer])
+            guard !kOverflow, !vOverflow else {
+                throw InferenceStateSnapshotError.integerOverflow
+            }
+            lengths.append(kLength)
+            lengths.append(vLength)
         }
         return lengths
     }
@@ -827,15 +900,14 @@ public final class KVCacheManager {
         guard segmentLengths == expected else {
             throw InferenceStateSnapshotError.invalidLayout
         }
-        var segment = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let rows = snapshotRows(layer: layer, at: position)
-            for buffer in [kBuffers[layer], vBuffers[layer]] {
-                for span in physicalSpans(layer: layer, rows: rows) {
+            for (buffer, stride) in [(kBuffers[layer], kStrides[layer]),
+                                     (vBuffers[layer], vStrides[layer])] {
+                for span in physicalSpans(layer: layer, rows: rows, stride: stride) {
                     payload.append(buffer.contents().advanced(by: span.offset)
                         .assumingMemoryBound(to: UInt8.self), count: span.length)
                 }
-                segment += 1
             }
         }
     }
@@ -850,8 +922,9 @@ public final class KVCacheManager {
         var offset = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let rows = snapshotRows(layer: layer, at: position)
-            for buffer in [kBuffers[layer], vBuffers[layer]] {
-                for span in physicalSpans(layer: layer, rows: rows) {
+            for (buffer, stride) in [(kBuffers[layer], kStrides[layer]),
+                                     (vBuffers[layer], vStrides[layer])] {
+                for span in physicalSpans(layer: layer, rows: rows, stride: stride) {
                     memcpy(base + offset, buffer.contents() + span.offset, span.length)
                     offset += span.length
                 }
@@ -875,8 +948,8 @@ public final class KVCacheManager {
 
     /// Where `rows` lie in slot 0's region, in row order: two spans when a ring
     /// wraps between them. A whole prefix is copied as stored.
-    private func physicalSpans(layer: Int, rows: Range<Int>) -> [(offset: Int, length: Int)] {
-        let stride = strides[layer]
+    private func physicalSpans(layer: Int, rows: Range<Int>,
+                               stride: Int) -> [(offset: Int, length: Int)] {
         let capacity = capacityTokens[layer]
         let start = rows.lowerBound % capacity
         let first = min(rows.count, capacity - start)
@@ -906,18 +979,17 @@ public final class KVCacheManager {
         // Cursors only: `reset()` would shrink the stores this restore just
         // grew to hold the snapshot.
         for slot in 0..<slots { positions[slot] = 0 }
-        var segment = 0
         for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
             let rows = snapshotRows(layer: layer, at: snapshotPosition)
-            for buffer in [kBuffers[layer], vBuffers[layer]] {
-                for span in physicalSpans(layer: layer, rows: rows) {
+            for (buffer, stride) in [(kBuffers[layer], kStrides[layer]),
+                                     (vBuffers[layer], vStrides[layer])] {
+                for span in physicalSpans(layer: layer, rows: rows, stride: stride) {
                     try copySnapshotSegment(bytes: bytes,
                                             offset: &offset,
                                             length: span.length,
                                             destination: buffer,
                                             destinationOffset: span.offset)
                 }
-                segment += 1
             }
         }
         positions[0] = snapshotPosition
@@ -947,8 +1019,27 @@ public final class KVCacheManager {
                      "range \(start)..<\(start + count) exceeds maxContext \(maxContext)")
     }
 
+    private func makeKeyView(buffer: MTLBuffer, layer: Int, offset: Int,
+                             validTokenCount: Int) -> KVView {
+        makeView(buffer: buffer, layer: layer, offset: offset,
+                 validTokenCount: validTokenCount,
+                 precision: keyPrecision, stride: kStrides[layer],
+                 valueBytes: kValueBytes[layer])
+    }
+
+    private func makeValueView(buffer: MTLBuffer, layer: Int, offset: Int,
+                               validTokenCount: Int) -> KVView {
+        makeView(buffer: buffer, layer: layer, offset: offset,
+                 validTokenCount: validTokenCount,
+                 precision: valuePrecision, stride: vStrides[layer],
+                 valueBytes: vValueBytes[layer])
+    }
+
     private func makeView(buffer: MTLBuffer, layer: Int, offset: Int,
-                          validTokenCount: Int) -> KVView {
+                          validTokenCount: Int,
+                          precision: KVCachePrecision,
+                          stride: Int,
+                          valueBytes: Int) -> KVView {
         // A linear store holds `capacityTokens` rows until `reserve` grows it;
         // a view past that lets a kernel read or write beyond the buffer, and
         // what it then finds depends on whatever was allocated next. (A ring
@@ -957,9 +1048,9 @@ public final class KVCacheManager {
                    || validTokenCount <= capacityTokens[layer],
                "view of \(validTokenCount) tokens on layer \(layer), which holds "
                    + "\(capacityTokens[layer]); call reserve(tokens:) first")
-        return KVView(buffer: buffer, offset: offset, stride: strides[layer],
-               validTokenCount: validTokenCount, precision: precision,
-               valueBytes: valueBytes[layer], groupSize: Self.quantizationGroupSize)
+        return KVView(buffer: buffer, offset: offset, stride: stride,
+                      validTokenCount: validTokenCount, precision: precision,
+                      valueBytes: valueBytes, groupSize: Self.quantizationGroupSize)
     }
 
     private static func rowLayout(elements: Int,

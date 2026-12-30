@@ -95,4 +95,70 @@ import Stowaway
         #expect(BatchedMemoryBudget.effectiveSlots(
             requested: 4, perSlotBytes: perSlot, budgetBytes: budget) >= 1)
     }
+
+    /// Memory accounting for asymmetric K8/V4 matches allocated buffers
+    /// (including compact rings) and reflects the exact 23.5% KV savings vs
+    /// K8/V8 on Qwen4 geometry.
+    @Test func asymmetricK8V4MemoryAccountingMatchesAllocationAndSavesKV() throws {
+        let ctx = try MetalContext()
+        let maxContext = 128
+        let slots = 2
+        let kv = try KVCacheManager(device: ctx.device, config: config,
+                                    maxContext: maxContext, slots: slots,
+                                    fp16RingEnabled: false,
+                                    keyPrecision: .int8, valuePrecision: .int4,
+                                    slidingWindow: config.slidingWindow,
+                                    maxPrefillChunkTokens: 128)
+        var allocated = 0
+        for layer in 0..<config.numLayers where kv.layerKind(layer) != .linear {
+            allocated += kv.keyBufferLength(layer: layer) + kv.valueBufferLength(layer: layer)
+        }
+        let predicted = KVCacheManager.worstCaseBytes(
+            config: config, maxContext: maxContext,
+            keyPrecision: .int8, valuePrecision: .int4,
+            slots: slots, fp16RingEnabled: false,
+            slidingWindow: config.slidingWindow, maxPrefillChunkTokens: 128)
+        #expect(predicted == allocated)
+
+        // Compare K4/V4 < K8/V4 < K8/V8 at 32k context on Qwen4 (10 full layers).
+        let ctx32k = 32_768
+        let k4v4 = BatchedMemoryBudget.perSlotBytes(
+            config: config, maxContext: ctx32k,
+            keyPrecision: .int4, valuePrecision: .int4,
+            fp16RingEnabled: true, slidingWindow: config.slidingWindow,
+            maxPrefillChunkTokens: 4_096, vocab: config.vocabSize)
+        let k8v4 = BatchedMemoryBudget.perSlotBytes(
+            config: config, maxContext: ctx32k,
+            keyPrecision: .int8, valuePrecision: .int4,
+            fp16RingEnabled: true, slidingWindow: config.slidingWindow,
+            maxPrefillChunkTokens: 4_096, vocab: config.vocabSize)
+        let k8v8 = BatchedMemoryBudget.perSlotBytes(
+            config: config, maxContext: ctx32k,
+            keyPrecision: .int8, valuePrecision: .int8,
+            fp16RingEnabled: true, slidingWindow: config.slidingWindow,
+            maxPrefillChunkTokens: 4_096, vocab: config.vocabSize)
+        #expect(k4v4 < k8v4 && k8v4 < k8v8)
+        // Exact saving: 10 full layers * 32768 tokens * (544 - 288) bytes = 80 MiB.
+        #expect(k8v8 - k8v4 == 10 * ctx32k * (544 - 288))
+        #expect(k8v4 - k4v4 == 10 * ctx32k * (544 - 288))
+
+        // Compact-ring Gemma 4 K8/V4 worstCaseBytes also matches allocation.
+        let gemma = ArchConfig.gemma4_26B_A4B
+        let gemmaKV = try KVCacheManager(device: ctx.device, config: gemma,
+                                         maxContext: 8_192, slots: 1,
+                                         fp16RingEnabled: true,
+                                         keyPrecision: .int8, valuePrecision: .int4,
+                                         slidingWindow: gemma.slidingWindow,
+                                         maxPrefillChunkTokens: 4_096,
+                                         compactRings: true)
+        try gemmaKV.reserve(tokens: 8_192)
+        let gemmaPredicted = KVCacheManager.worstCaseBytes(
+            config: gemma, maxContext: 8_192,
+            keyPrecision: .int8, valuePrecision: .int4,
+            slots: 1, fp16RingEnabled: true,
+            slidingWindow: gemma.slidingWindow,
+            maxPrefillChunkTokens: 4_096,
+            compactRings: true)
+        #expect(gemmaPredicted == gemmaKV.allocatedBytes)
+    }
 }

@@ -194,7 +194,8 @@ import Stowaway
             "--presence-penalty",
             "--seed", "--stop", "--quiet", "--help",
             "--rdadvise", "--expert-cache-slots", "--prefill-chunk", "--concise",
-            "--kv-bits", "--rope-scaling", "--thinking", "--reasoning-effort",
+            "--kv-bits", "--kv-k-bits", "--kv-v-bits", "--gdn-snapshot-bits",
+            "--rope-scaling", "--thinking", "--reasoning-effort",
             "--kld-base", "--kld-chunks",
         ]
         let words = Args.usage.split { $0.isWhitespace || $0 == "(" || $0 == ")" }
@@ -249,5 +250,52 @@ import Stowaway
         #expect(tempo.tempo)
         #expect(tempo.tempoMinRank == 2)
         #expect(tempo.tempoBudget == 1.5)
+    }
+
+    @Test func asymmetricKVAndGDNSnapshotFlagsParseWithPrecedenceAndValidation() throws {
+        let defaults = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"])
+        #expect(defaults.kvCacheKeyPrecision == .int8)
+        #expect(defaults.kvCacheValuePrecision == .int8)
+        #expect(defaults.gdnSnapshotPrecision == .fp32)
+
+        // Explicit K8/V4 pair and order-independent override over --kv-bits.
+        for extra in [
+            ["--kv-k-bits", "8", "--kv-v-bits", "4"],
+            ["--kv-v-bits", "4"],
+            ["--kv-bits", "8", "--kv-v-bits", "4"],
+            ["--kv-v-bits", "4", "--kv-bits", "8"],
+            ["--kv-bits", "4", "--kv-k-bits", "8"],
+            ["--kv-k-bits", "8", "--kv-bits", "4"],
+        ] {
+            let parsed = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"] + extra)
+            #expect(parsed.kvCacheKeyPrecision == .int8, "flags=\(extra)")
+            #expect(parsed.kvCacheValuePrecision == .int4, "flags=\(extra)")
+        }
+
+        let gdn8 = try Args.parse([
+            "--model", "m.gturbo", "--prompt", "hi", "--gdn-snapshot-bits", "8",
+        ])
+        #expect(gdn8.gdnSnapshotPrecision == .q8_0)
+        let gdn32 = try Args.parse([
+            "--model", "m.gturbo", "--prompt", "hi", "--gdn-snapshot-bits", "32",
+        ])
+        #expect(gdn32.gdnSnapshotPrecision == .fp32)
+
+        // Unsupported K/V pairs and bad widths fail fast.
+        for bad in [
+            ["--kv-k-bits", "4", "--kv-v-bits", "8"],
+            ["--kv-k-bits", "4"],
+            ["--kv-k-bits", "16", "--kv-v-bits", "4"],
+            ["--kv-k-bits", "16", "--kv-v-bits", "8"],
+            ["--kv-bits", "16", "--kv-v-bits", "4"],
+            ["--kv-k-bits", "6"],
+            ["--kv-v-bits", "2"],
+            ["--gdn-snapshot-bits", "16"],
+            ["--gdn-snapshot-bits", "4"],
+        ] {
+            #expect(throws: ArgsError.self, "expected failure for \(bad)") {
+                _ = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"] + bad)
+            }
+        }
     }
 }

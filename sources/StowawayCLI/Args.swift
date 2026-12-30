@@ -38,7 +38,16 @@ public struct Args: Equatable, Sendable {
     public var expertCacheSlots: Int?
     public var rdadvise: String
     public var prefillChunk: PrefillChunkChoice?
-    public var kvCachePrecision: KVCachePrecision
+    public var kvCacheKeyPrecision: KVCachePrecision
+    public var kvCacheValuePrecision: KVCachePrecision
+    public var kvCachePrecision: KVCachePrecision {
+        get { kvCacheKeyPrecision }
+        set {
+            kvCacheKeyPrecision = newValue
+            kvCacheValuePrecision = newValue
+        }
+    }
+    public var gdnSnapshotPrecision: GDNSnapshotPrecision
     public var ropeScalingMode: RuntimeRoPEScalingMode
     public var tempo: Bool
     public var tempoMinRank: Int?
@@ -75,6 +84,9 @@ public struct Args: Equatable, Sendable {
                 rdadvise: String = "default",
                 prefillChunk: PrefillChunkChoice? = nil,
                 kvCachePrecision: KVCachePrecision = .int8,
+                kvCacheKeyPrecision: KVCachePrecision? = nil,
+                kvCacheValuePrecision: KVCachePrecision? = nil,
+                gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32,
                 ropeScalingMode: RuntimeRoPEScalingMode = .none,
                 tempo: Bool = false,
                 tempoMinRank: Int? = nil,
@@ -99,7 +111,9 @@ public struct Args: Equatable, Sendable {
         self.expertCacheSlots = expertCacheSlots
         self.rdadvise = rdadvise
         self.prefillChunk = prefillChunk
-        self.kvCachePrecision = kvCachePrecision
+        self.kvCacheKeyPrecision = kvCacheKeyPrecision ?? kvCachePrecision
+        self.kvCacheValuePrecision = kvCacheValuePrecision ?? kvCachePrecision
+        self.gdnSnapshotPrecision = gdnSnapshotPrecision
         self.ropeScalingMode = ropeScalingMode
         self.kldBase = kldBase
         self.kldChunks = kldChunks
@@ -192,7 +206,16 @@ extension Args {
                                 scratch. Allowed: 32, 64, 128, 256, 512,
                                 1024, 2048, 4096; auto covers the prompt with
                                 the smallest allowed chunk.
-      --kv-bits <4|8|16>        KV-cache storage precision (default 8).
+      --kv-bits <4|8|16>        KV-cache storage precision for both K and V
+                                (default 8).
+      --kv-k-bits <4|8|16>      Override K-cache precision (supported pairs:
+                                K16/V16, K8/V8, K4/V4, K8/V4).
+      --kv-v-bits <4|8|16>      Override V-cache precision (e.g. --kv-k-bits 8
+                                --kv-v-bits 4).
+      --gdn-snapshot-bits <32|8>
+                                GDN recurrent-state precision inside snapshots
+                                (default 32; 8 packs Q8_0 on snapshot only;
+                                live state stays FP32).
       --concise                 Inject the per-quantization concise-mode
                                 system prompt (answers without preamble,
                                 filler, or closing codas).
@@ -244,7 +267,10 @@ extension Args {
         var expertCacheSlots: Int?
         var rdadvise = "default"
         var prefillChunk: PrefillChunkChoice?
-        var kvCachePrecision: KVCachePrecision = .int8
+        var sharedKVPrecision: KVCachePrecision?
+        var keyKVPrecision: KVCachePrecision?
+        var valueKVPrecision: KVCachePrecision?
+        var gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32
         var ropeScalingMode: RuntimeRoPEScalingMode = .none
         var tempo = false
         var tempoMinRank: Int?
@@ -405,7 +431,28 @@ extension Args {
                       let parsed = KVCachePrecision(rawValue: bits) else {
                     throw ArgsError.invalidValue(flag: flag, value: value)
                 }
-                kvCachePrecision = parsed
+                sharedKVPrecision = parsed
+            case "--kv-k-bits":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let bits = Int(value),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                keyKVPrecision = parsed
+            case "--kv-v-bits":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let bits = Int(value),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                valueKVPrecision = parsed
+            case "--gdn-snapshot-bits":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let bits = Int(value),
+                      let parsed = GDNSnapshotPrecision(rawValue: bits) else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                gdnSnapshotPrecision = parsed
             case "--stop":
                 stops.append(try takeValue(argv, &index, flag: flag))
             case "--kld-base":
@@ -448,6 +495,14 @@ extension Args {
                 flag: "--reasoning-effort",
                 value: "\(effort.rawValue) requires --thinking on")
         }
+        let kvPair: KVCachePrecisionPair
+        do {
+            kvPair = try KVCachePrecisionPair(
+                key: keyKVPrecision ?? sharedKVPrecision ?? .int8,
+                value: valueKVPrecision ?? sharedKVPrecision ?? .int8)
+        } catch {
+            throw ArgsError.invalidValue(flag: "--kv-k-bits/--kv-v-bits", value: "\(error)")
+        }
         return Args(model: model,
                     prompt: prompt,
                     messagesFile: messagesFile,
@@ -471,7 +526,9 @@ extension Args {
                     expertCacheSlots: expertCacheSlots,
                     rdadvise: rdadvise,
                     prefillChunk: prefillChunk,
-                    kvCachePrecision: kvCachePrecision,
+                    kvCacheKeyPrecision: kvPair.key,
+                    kvCacheValuePrecision: kvPair.value,
+                    gdnSnapshotPrecision: gdnSnapshotPrecision,
                     ropeScalingMode: ropeScalingMode,
                     tempo: tempo,
                     tempoMinRank: tempoMinRank,

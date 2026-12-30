@@ -241,9 +241,10 @@ extension RealForwardRunner {
         let kvDim = UInt32(numKV * headDim)
         let kSlot = kv.kSlot(layer: S, position: position, slot: slot)
         let vSlot = kv.vSlot(layer: S, position: position, slot: slot)
-        let quantizedKV = kv.precision.isQuantized
-        let kWrite = quantizedKV ? (buffer: kStage, offset: 0) : kSlot
-        let vWrite = quantizedKV ? (buffer: vStage, offset: 0) : vSlot
+        let kQuantized = kv.keyPrecision.isQuantized
+        let vQuantized = kv.valuePrecision.isQuantized
+        let kWrite = kQuantized ? (buffer: kStage, offset: 0) : kSlot
+        let vWrite = vQuantized ? (buffer: vStage, offset: 0) : vSlot
         let o = try model.oProj(layer: L)
         let qNormW = try model.qNorm(layer: L)
         let kNormW = try model.kNorm(layer: L)
@@ -294,7 +295,7 @@ extension RealForwardRunner {
                               numHeads: UInt32(numKV),
                               rotaryDim: rotaryDim,
                               theta: Float(cfg.fullRopeTheta))
-        if quantizedKV {
+        if kv.isQuantized {
             try encodeQuantizedKV(commandBuffer: cb, kv: kv, layer: S,
                                   position: position, slot: slot, keySource: kStage,
                                   valueSource: vStage, elementCount: Int(kvDim))
@@ -312,6 +313,7 @@ extension RealForwardRunner {
                              seqLen: seqLen,
                              scale: Float(cfg.attentionScale),
                              kvFormat: keyView,
+                             vFormat: valueView,
                              keepMask: keepMask,
                              softmaxOffset: layerSoftmaxOffsets[L])
         try rotate(&cb, role: "qsa.attention")

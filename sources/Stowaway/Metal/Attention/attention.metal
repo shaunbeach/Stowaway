@@ -221,6 +221,9 @@ void attention_decode_partial(
     // dropped key, not just its softmax term.
     device const uchar* keep          [[buffer(18)]],
     constant     uint&  use_keep      [[buffer(19)]],
+    constant     uint&  v_bits        [[buffer(20)]],
+    constant     uint&  v_stride      [[buffer(21)]],
+    constant     uint&  v_value_bytes [[buffer(22)]],
     uint tg_id           [[threadgroup_position_in_grid]],
     uint lid             [[thread_position_in_threadgroup]],
     uint lsize           [[threads_per_threadgroup]],
@@ -285,7 +288,7 @@ void attention_decode_partial(
         for (uint i = lid; i < HD; i += lsize) {
             const uint flat = kv_head * HD + i;
             const float vval = attn_load_kv(V, phys_p, flat, NKV * HD,
-                                             kv_bits, kv_stride, kv_value_bytes,
+                                             v_bits, v_stride, v_value_bytes,
                                              kv_group_size);
             o_local[slot] = o_local[slot] * alpha + p_exp * vval;
             slot += 1;
@@ -323,6 +326,9 @@ void attention_decode_gqa_swa_partial(
     constant     uint&  kv_stride     [[buffer(15)]],
     constant     uint&  kv_value_bytes [[buffer(16)]],
     constant     uint&  kv_group_size [[buffer(17)]],
+    constant     uint&  v_bits        [[buffer(20)]],
+    constant     uint&  v_stride      [[buffer(21)]],
+    constant     uint&  v_value_bytes [[buffer(22)]],
     uint tg_id           [[threadgroup_position_in_grid]],
     uint lid             [[thread_position_in_threadgroup]],
     uint lsize           [[threads_per_threadgroup]],
@@ -399,8 +405,10 @@ void attention_decode_gqa_swa_partial(
         const float q0 = q_smem[active_q * kAttnMaxHeadDim + local_lid];
         const float q1 = q_smem[active_q * kAttnMaxHeadDim + local_lid + threads_per_q];
         float o0 = 0.0f, o1 = 0.0f;
-        #define SWA_LD(BUF, P, F, G) attn_load_kv_grouped(BUF, P, F, G, kv_groups, row_elems, \
-                                                          kv_bits, kv_stride, kv_value_bytes)
+        #define SWA_LD_K(P, F, G) attn_load_kv_grouped(K, P, F, G, kv_groups, row_elems, \
+                                                       kv_bits, kv_stride, kv_value_bytes)
+        #define SWA_LD_V(P, F, G) attn_load_kv_grouped(V, P, F, G, kv_groups, row_elems, \
+                                                       v_bits, v_stride, v_value_bytes)
         #define SWA_SCORE_AT(R) block_scores[((R) * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups + local_group]
         #define SWA_READ_AT(R) ((simd_lane_id < groups_per_q) \
             ? block_scores[((R) * kAttnMaxQPerKV + active_q) * kAttnMaxSimdGroups + simd_lane_id] : 0.0f)
@@ -410,10 +418,10 @@ void attention_decode_gqa_swa_partial(
             for (; r + 4u <= keys; r += 4u) {
                 const uint pa = attn_ring_slot(block + r), pb = attn_ring_slot(block + r + 1u);
                 const uint pc = attn_ring_slot(block + r + 2u), pd = attn_ring_slot(block + r + 3u);
-                const float ka0 = SWA_LD(K, pa, f0, g0), ka1 = SWA_LD(K, pa, f1, g1);
-                const float kb0 = SWA_LD(K, pb, f0, g0), kb1 = SWA_LD(K, pb, f1, g1);
-                const float kc0 = SWA_LD(K, pc, f0, g0), kc1 = SWA_LD(K, pc, f1, g1);
-                const float kd0 = SWA_LD(K, pd, f0, g0), kd1 = SWA_LD(K, pd, f1, g1);
+                const float ka0 = SWA_LD_K(pa, f0, g0), ka1 = SWA_LD_K(pa, f1, g1);
+                const float kb0 = SWA_LD_K(pb, f0, g0), kb1 = SWA_LD_K(pb, f1, g1);
+                const float kc0 = SWA_LD_K(pc, f0, g0), kc1 = SWA_LD_K(pc, f1, g1);
+                const float kd0 = SWA_LD_K(pd, f0, g0), kd1 = SWA_LD_K(pd, f1, g1);
                 const float sa = simd_sum(fma(q1, ka1, fma(q0, ka0, 0.0f)));
                 const float sb = simd_sum(fma(q1, kb1, fma(q0, kb0, 0.0f)));
                 const float sc_ = simd_sum(fma(q1, kc1, fma(q0, kc0, 0.0f)));
@@ -425,7 +433,7 @@ void attention_decode_gqa_swa_partial(
             }
             for (; r < keys; ++r) {
                 const uint pa = attn_ring_slot(block + r);
-                const float ka0 = SWA_LD(K, pa, f0, g0), ka1 = SWA_LD(K, pa, f1, g1);
+                const float ka0 = SWA_LD_K(pa, f0, g0), ka1 = SWA_LD_K(pa, f1, g1);
                 const float sa = simd_sum(fma(q1, ka1, fma(q0, ka0, 0.0f)));
                 if (simd_lane_id == 0) { SWA_SCORE_AT(r) = sa; }
             }
@@ -437,10 +445,10 @@ void attention_decode_gqa_swa_partial(
                 const uint pb = attn_ring_slot(block + r + min(1u, n - 1u));
                 const uint pc = attn_ring_slot(block + r + min(2u, n - 1u));
                 const uint pd = attn_ring_slot(block + r + min(3u, n - 1u));
-                const float va0 = SWA_LD(V, pa, f0, g0), va1 = SWA_LD(V, pa, f1, g1);
-                const float vb0 = SWA_LD(V, pb, f0, g0), vb1 = SWA_LD(V, pb, f1, g1);
-                const float vc0 = SWA_LD(V, pc, f0, g0), vc1 = SWA_LD(V, pc, f1, g1);
-                const float vd0 = SWA_LD(V, pd, f0, g0), vd1 = SWA_LD(V, pd, f1, g1);
+                const float va0 = SWA_LD_V(pa, f0, g0), va1 = SWA_LD_V(pa, f1, g1);
+                const float vb0 = SWA_LD_V(pb, f0, g0), vb1 = SWA_LD_V(pb, f1, g1);
+                const float vc0 = SWA_LD_V(pc, f0, g0), vc1 = SWA_LD_V(pc, f1, g1);
+                const float vd0 = SWA_LD_V(pd, f0, g0), vd1 = SWA_LD_V(pd, f1, g1);
                 const float v0s[4] = {va0, vb0, vc0, vd0};
                 const float v1s[4] = {va1, vb1, vc1, vd1};
                 for (uint u = 0; u < 4u; ++u) {
@@ -460,7 +468,8 @@ void attention_decode_gqa_swa_partial(
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
-        #undef SWA_LD
+        #undef SWA_LD_K
+        #undef SWA_LD_V
         #undef SWA_SCORE_AT
         #undef SWA_READ_AT
         o_local[0] = o0;
@@ -505,7 +514,7 @@ void attention_decode_gqa_swa_partial(
                 for (uint i = local_lid; i < HD; i += threads_per_q) {
                     const uint flat = kv_head * HD + i;
                     const float v_val = attn_load_kv(V, phys_p, flat, NKV * HD,
-                                                      kv_bits, kv_stride, kv_value_bytes,
+                                                      v_bits, v_stride, v_value_bytes,
                                                       kv_group_size);
                     o_local[slot] += p_exp * v_val;
                     slot += 1;
@@ -629,6 +638,9 @@ void attention_decode_partial_simd(
     constant     uint&  kv_group_size [[buffer(17)]],
     device const uchar* keep          [[buffer(18)]],
     constant     uint&  use_keep      [[buffer(19)]],
+    constant     uint&  v_bits        [[buffer(20)]],
+    constant     uint&  v_stride      [[buffer(21)]],
+    constant     uint&  v_value_bytes [[buffer(22)]],
     uint tg_id           [[threadgroup_position_in_grid]],
     uint lid             [[thread_position_in_threadgroup]],
     uint lsize           [[threads_per_threadgroup]],
@@ -663,17 +675,19 @@ void attention_decode_partial_simd(
     const float sc = attn_fc_scale(scale);
     float m_run = -INFINITY;
     float d_run = 0.0f;
-    // int8 rows with this lane's dims inside one quant group: one scale and
-    // one bias per lane per key, plain byte loads, no per-element division.
-    // Anything else takes the generic per-element helper.
-    const bool fast8 = (kv_bits == 8u) && (kv_group_size % dpl == 0u);
+    // int8/int4 rows with this lane's dims inside one quant group: one scale
+    // and one bias per lane per key, no per-element division. Anything else
+    // takes the generic per-element helper.
+    const bool k_fast8 = (kv_bits == 8u) && (kv_group_size % dpl == 0u);
+    const bool v_fast8 = (v_bits == 8u) && (kv_group_size % dpl == 0u);
+    const bool v_fast4 = (v_bits == 4u) && ((dpl & 1u) == 0u) && (kv_group_size % dpl == 0u);
     const uint groups = (row_elems + kv_group_size - 1u) / kv_group_size;
     const uint grp = flat0 / kv_group_size;
     for (uint p = p_start + sg; p < p_end; p += simdgroups) {
         if (use_keep != 0u && keep[p] == 0u) { continue; }
         const uint phys_p = attn_ring_slot(p);
         float partial = 0.0f;
-        if (fast8) {
+        if (k_fast8) {
             device const uchar* krow = K + phys_p * kv_stride;
             device const half* ks = reinterpret_cast<device const half*>(krow + kv_value_bytes);
             const float kscale = float(ks[grp]);
@@ -699,9 +713,9 @@ void attention_decode_partial_simd(
         const float alpha = attn_softmax_exp(m_run - m_new);
         const float p_exp = attn_softmax_exp(s - m_new);
         d_run = d_run * alpha + p_exp;
-        if (fast8) {
-            device const uchar* vrow = V + phys_p * kv_stride;
-            device const half* vs = reinterpret_cast<device const half*>(vrow + kv_value_bytes);
+        if (v_fast8) {
+            device const uchar* vrow = V + phys_p * v_stride;
+            device const half* vs = reinterpret_cast<device const half*>(vrow + v_value_bytes);
             const float vscale = float(vs[grp]);
             const float vbias = float(vs[groups + grp]);
             for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
@@ -710,11 +724,27 @@ void attention_decode_partial_simd(
                     o_reg[j] = o_reg[j] * alpha + p_exp * vval;
                 }
             }
+        } else if (v_fast4) {
+            device const uchar* vrow = V + phys_p * v_stride;
+            device const half* vs = reinterpret_cast<device const half*>(vrow + v_value_bytes);
+            const float vscale = float(vs[grp]);
+            const float vbias = float(vs[groups + grp]);
+            const uint half_dpl = dpl >> 1;
+            device const uchar* vpacked = vrow + (flat0 >> 1);
+            for (uint j = 0; j < kAttnSimdMaxDimsPerLane / 2u; ++j) {
+                if (j < half_dpl) {
+                    const uchar byte = vpacked[j];
+                    const float v_lo = float(byte & 0x0fu) * vscale + vbias;
+                    const float v_hi = float(byte >> 4u) * vscale + vbias;
+                    o_reg[2u * j] = o_reg[2u * j] * alpha + p_exp * v_lo;
+                    o_reg[2u * j + 1u] = o_reg[2u * j + 1u] * alpha + p_exp * v_hi;
+                }
+            }
         } else {
             for (uint j = 0; j < kAttnSimdMaxDimsPerLane; ++j) {
                 if (j < dpl) {
                     const float vval = attn_load_kv(V, phys_p, flat0 + j, row_elems,
-                                                    kv_bits, kv_stride, kv_value_bytes,
+                                                    v_bits, v_stride, v_value_bytes,
                                                     kv_group_size);
                     o_reg[j] = o_reg[j] * alpha + p_exp * vval;
                 }
@@ -878,6 +908,114 @@ void attention_decode_partial_shared(
     }
 }
 
+// Asymmetric K8/V4 counterpart to `attention_decode_partial_shared`: leaves the
+// symmetric K8/V8 kernel untouched so default sparse decode stays bit-identical,
+// while sharing K8 and packed V4 loads across 4 query heads per threadgroup.
+[[kernel, max_total_threads_per_threadgroup(kAttnThreads)]]
+void attention_decode_partial_shared_k8v4(
+    device const half*  Q             [[buffer(0)]],
+    device const uchar* K             [[buffer(1)]],
+    device const uchar* V             [[buffer(2)]],
+    device       float* m_out         [[buffer(3)]],
+    device       float* d_out         [[buffer(4)]],
+    device       float* o_out         [[buffer(5)]],
+    constant     uint&  num_q_heads   [[buffer(7)]],
+    constant     uint&  num_kv_heads  [[buffer(8)]],
+    constant     uint&  seq_len       [[buffer(9)]],
+    constant     uint&  kv_start      [[buffer(10)]],
+    constant     uint&  chunk_len     [[buffer(11)]],
+    constant     uint&  num_chunks    [[buffer(12)]],
+    constant     float& scale         [[buffer(13)]],
+    constant     uint&  kv_stride     [[buffer(15)]],
+    constant     uint&  kv_value_bytes [[buffer(16)]],
+    constant     uint&  kv_group_size [[buffer(17)]],
+    device const uchar* keep          [[buffer(18)]],
+    constant     uint&  v_stride      [[buffer(21)]],
+    constant     uint&  v_value_bytes [[buffer(22)]],
+    uint tg_id      [[threadgroup_position_in_grid]],
+    uint lid        [[thread_position_in_threadgroup]],
+    uint lane       [[thread_index_in_simdgroup]],
+    uint sg         [[simdgroup_index_in_threadgroup]],
+    uint simdgroups [[simdgroups_per_threadgroup]]
+) {
+    constexpr uint HD = kAttnSimdMaxHeadDim, DPL = kAttnSimdMaxDimsPerLane, HEADS = 4u;
+    threadgroup float4 m_sg[kAttnMaxSimdGroups];
+    threadgroup float4 d_sg[kAttnMaxSimdGroups];
+    threadgroup float o_sg[kAttnMaxSimdGroups * kAttnSimdMaxHeadDim];
+    const uint first_head = (tg_id / num_chunks) * HEADS;
+    const uint chunk = tg_id % num_chunks;
+    const uint p_start = kv_start + chunk * chunk_len;
+    const uint p_end = min(p_start + chunk_len, seq_len);
+    const uint kv_head = first_head / (num_q_heads / num_kv_heads);
+    const uint d0 = lane * DPL;
+    const float sc = attn_fc_scale(scale);
+
+    half4 q_reg[DPL];
+    float4 o_reg[DPL];
+    device const half* q_row = Q + first_head * HD + d0;
+    for (uint j = 0; j < DPL; ++j) {
+        q_reg[j] = half4(q_row[j], q_row[HD + j], q_row[2u * HD + j], q_row[3u * HD + j]);
+        o_reg[j] = 0.0f;
+    }
+    float4 m_run = -INFINITY;
+    float4 d_run = 0.0f;
+
+    const uint flat0 = kv_head * HD + d0;
+    const uint groups = (num_kv_heads * HD + kv_group_size - 1u) / kv_group_size;
+    const uint grp = flat0 / kv_group_size;
+    for (uint p = p_start + sg; p < p_end; p += simdgroups) {
+        if (keep[p] == 0u) { continue; }
+        device const uchar* krow = K + p * kv_stride;
+        device const half* ks = reinterpret_cast<device const half*>(krow + kv_value_bytes);
+        const float kscale = float(ks[grp]);
+        const float kbias = float(ks[groups + grp]);
+        float4 partial = 0.0f;
+        for (uint j = 0; j < DPL; ++j) {
+            const float kval = float(krow[flat0 + j]) * kscale + kbias;
+            partial = fma(float4(q_reg[j]), float4(kval), partial);
+        }
+        const float4 s = simd_sum(partial) * sc;
+        const float4 m_new = max(m_run, s);
+        const float4 alpha = fast::exp(m_run - m_new);
+        const float4 p_exp = fast::exp(s - m_new);
+        d_run = fma(d_run, alpha, p_exp);
+        m_run = m_new;
+        device const uchar* vrow = V + p * v_stride;
+        device const half* vs = reinterpret_cast<device const half*>(vrow + v_value_bytes);
+        const float vscale = float(vs[grp]);
+        const float vbias = float(vs[groups + grp]);
+        device const uchar* vpacked = vrow + (flat0 >> 1);
+        for (uint j = 0; j < DPL / 2u; ++j) {
+            const uchar byte = vpacked[j];
+            const float v_lo = float(byte & 0x0fu) * vscale + vbias;
+            const float v_hi = float(byte >> 4u) * vscale + vbias;
+            o_reg[2u * j] = fma(p_exp, float4(v_lo), o_reg[2u * j] * alpha);
+            o_reg[2u * j + 1u] = fma(p_exp, float4(v_hi), o_reg[2u * j + 1u] * alpha);
+        }
+    }
+    if (lane == 0u) { m_sg[sg] = m_run; d_sg[sg] = d_run; }
+
+    for (uint h = 0; h < HEADS; ++h) {
+        for (uint j = 0; j < DPL; ++j) { o_sg[sg * HD + d0 + j] = o_reg[j][h]; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float m_g = -INFINITY;
+        for (uint c = 0; c < simdgroups; ++c) { m_g = max(m_g, m_sg[c][h]); }
+        float d_g = 0.0f;
+        float acc = 0.0f;
+        if (m_g != -INFINITY) {
+            for (uint c = 0; c < simdgroups; ++c) {
+                const float w = m_sg[c][h] != -INFINITY ? attn_softmax_exp(m_sg[c][h] - m_g) : 0.0f;
+                d_g = attn_rounded_product(d_sg[c][h], w) + d_g;
+                acc += o_sg[c * HD + lid] * w;
+            }
+        }
+        const uint base = (first_head + h) * num_chunks + chunk;
+        o_out[base * HD + lid] = acc;
+        if (lid == 0u) { m_out[base] = m_g; d_out[base] = d_g; }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
 // ============================================================================
 // Split-KV pass 1, one threadgroup per (KV head, chunk) (attention_decode_partial_gqa).
 //
@@ -919,6 +1057,9 @@ static inline void attention_decode_partial_gqa_impl(
     constant     uint&  kv_stride,
     constant     uint&  kv_value_bytes,
     constant     uint&  kv_group_size,
+    constant     uint&  v_bits,
+    constant     uint&  v_stride,
+    constant     uint&  v_value_bytes,
     uint tg_id, uint lid, uint lsize, uint lane, uint sg,
     threadgroup half* k_tile,
     threadgroup half* v_tile
@@ -969,15 +1110,15 @@ static inline void attention_decode_partial_gqa_impl(
             const uint flat = kv_head * HD + d;
             threadgroup half* kd = k_tile + r * HD + d;
             threadgroup half* vd = v_tile + r * HD + d;
-            if (kv_bits == 16u) {
+            if (kv_bits == 16u && v_bits == 16u) {
                 device const half* ks = reinterpret_cast<device const half*>(K) + phys * row_elems + flat;
                 device const half* vs = reinterpret_cast<device const half*>(V) + phys * row_elems + flat;
                 for (uint i = 0; i < 4u; ++i) { kd[i] = ks[i]; vd[i] = vs[i]; }
-            } else if (fast8) {
+            } else if (fast8 && v_bits == 8u) {
                 device const uchar* krow = K + phys * kv_stride;
-                device const uchar* vrow = V + phys * kv_stride;
+                device const uchar* vrow = V + phys * v_stride;
                 device const half* kmeta = reinterpret_cast<device const half*>(krow + kv_value_bytes);
-                device const half* vmeta = reinterpret_cast<device const half*>(vrow + kv_value_bytes);
+                device const half* vmeta = reinterpret_cast<device const half*>(vrow + v_value_bytes);
                 const uint g = flat / kv_group_size;
                 const float kscale = float(kmeta[g]), kbias = float(kmeta[groups + g]);
                 const float vscale = float(vmeta[g]), vbias = float(vmeta[groups + g]);
@@ -985,12 +1126,29 @@ static inline void attention_decode_partial_gqa_impl(
                     kd[i] = half(float(krow[flat + i]) * kscale + kbias);
                     vd[i] = half(float(vrow[flat + i]) * vscale + vbias);
                 }
+            } else if (fast8 && v_bits == 4u) {
+                device const uchar* krow = K + phys * kv_stride;
+                device const uchar* vrow = V + phys * v_stride;
+                device const half* kmeta = reinterpret_cast<device const half*>(krow + kv_value_bytes);
+                device const half* vmeta = reinterpret_cast<device const half*>(vrow + v_value_bytes);
+                const uint g = flat / kv_group_size;
+                const float kscale = float(kmeta[g]), kbias = float(kmeta[groups + g]);
+                const float vscale = float(vmeta[g]), vbias = float(vmeta[groups + g]);
+                for (uint i = 0; i < 4u; ++i) {
+                    kd[i] = half(float(krow[flat + i]) * kscale + kbias);
+                }
+                const uchar b0 = vrow[flat >> 1];
+                const uchar b1 = vrow[(flat >> 1) + 1u];
+                vd[0] = half(float(b0 & 0x0fu) * vscale + vbias);
+                vd[1] = half(float(b0 >> 4u) * vscale + vbias);
+                vd[2] = half(float(b1 & 0x0fu) * vscale + vbias);
+                vd[3] = half(float(b1 >> 4u) * vscale + vbias);
             } else {
                 for (uint i = 0; i < 4u; ++i) {
                     kd[i] = half(attn_load_kv(K, phys, flat + i, row_elems, kv_bits,
                                               kv_stride, kv_value_bytes, kv_group_size));
-                    vd[i] = half(attn_load_kv(V, phys, flat + i, row_elems, kv_bits,
-                                              kv_stride, kv_value_bytes, kv_group_size));
+                    vd[i] = half(attn_load_kv(V, phys, flat + i, row_elems, v_bits,
+                                              v_stride, v_value_bytes, kv_group_size));
                 }
             }
         }
@@ -1042,6 +1200,9 @@ static inline void attention_decode_partial_gqa_impl(
     constant     uint&  kv_stride     [[buffer(15)]], \
     constant     uint&  kv_value_bytes [[buffer(16)]], \
     constant     uint&  kv_group_size [[buffer(17)]], \
+    constant     uint&  v_bits        [[buffer(20)]], \
+    constant     uint&  v_stride      [[buffer(21)]], \
+    constant     uint&  v_value_bytes [[buffer(22)]], \
     uint tg_id           [[threadgroup_position_in_grid]], \
     uint lid             [[thread_position_in_threadgroup]], \
     uint lsize           [[threads_per_threadgroup]], \
@@ -1054,6 +1215,7 @@ static inline void attention_decode_partial_gqa_impl(
     attention_decode_partial_gqa_impl<MAXDPL>(Q, K, V, m_out, d_out, o_out, \
         head_dim, num_q_heads, num_kv_heads, seq_len, kv_start, chunk_len, \
         num_chunks, scale, kv_bits, kv_stride, kv_value_bytes, kv_group_size, \
+        v_bits, v_stride, v_value_bytes, \
         tg_id, lid, lsize, lane, sg, k_tile, v_tile)
 
 [[kernel, max_total_threads_per_threadgroup(512)]]

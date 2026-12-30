@@ -51,6 +51,8 @@ public struct StreamingMTPMemoryPlan: Sendable, Equatable {
                 expertStrideBytes: Int,
                 draftKVTokens: Int = defaultDraftKVTokens,
                 kvCachePrecision: KVCachePrecision = .fp16,
+                kvCacheKeyPrecision: KVCachePrecision? = nil,
+                kvCacheValuePrecision: KVCachePrecision? = nil,
                 targetRollbackBytes: Int,
                 scratchBytes: Int) throws {
         guard Self.allowedBudgetMiB.contains(budgetMiB) else {
@@ -65,14 +67,20 @@ public struct StreamingMTPMemoryPlan: Sendable, Equatable {
         let streamedExpertCacheBytes = expertStrideBytes * Self.expertSlots
         // One MTP attention layer, two KV tensors, 2 heads x 256 dimensions.
         let elementsPerRow = 2 * 256
-        let valueBytes = (elementsPerRow * kvCachePrecision.rawValue + 7) / 8
-        let alignedValueBytes = (valueBytes + 1) & ~1
-        let groupCount = (elementsPerRow + KVCacheManager.quantizationGroupSize - 1)
-            / KVCacheManager.quantizationGroupSize
-        let rowBytes = kvCachePrecision == .fp16
-            ? elementsPerRow * MemoryLayout<Float16>.stride
-            : alignedValueBytes + groupCount * 2 * MemoryLayout<Float16>.stride
-        let draftKVBytes = draftKVTokens * 2 * rowBytes
+        func rowBytes(for precision: KVCachePrecision) -> Int {
+            if precision == .fp16 {
+                return elementsPerRow * MemoryLayout<Float16>.stride
+            }
+            let valueBytes = (elementsPerRow * precision.rawValue + 7) / 8
+            let alignedValueBytes = (valueBytes + 1) & ~1
+            let groupCount = (elementsPerRow + KVCacheManager.quantizationGroupSize - 1)
+                / KVCacheManager.quantizationGroupSize
+            return alignedValueBytes + groupCount * 2 * MemoryLayout<Float16>.stride
+        }
+        let kPrecision = kvCacheKeyPrecision ?? kvCachePrecision
+        let vPrecision = kvCacheValuePrecision ?? kvCachePrecision
+        let draftKVBytes = draftKVTokens
+            * (rowBytes(for: kPrecision) + rowBytes(for: vPrecision))
         let required = residentTensorBytes + streamedExpertCacheBytes
             + draftKVBytes + targetRollbackBytes + scratchBytes
         guard required <= budgetBytes else {
@@ -308,7 +316,9 @@ public final class StreamingMTPDecoder: LogitProducer, ContextWindowReporting,
             prefillChunkTokens: 32,
             prefillAttentionPath: runtimeConfiguration.prefillAttentionPath,
             forceLogitsHead: boundDraft.lmHeadWeightBits != 4,
-            kvCachePrecision: runtimeConfiguration.kvCachePrecision)
+            kvCacheKeyPrecision: runtimeConfiguration.kvCacheKeyPrecision,
+            kvCacheValuePrecision: runtimeConfiguration.kvCacheValuePrecision,
+            gdnSnapshotPrecision: runtimeConfiguration.gdnSnapshotPrecision)
         let draftRunner = try RealForwardRunner(model: boundDraft,
                                                 context: context,
                                                 maxContext: draftContext,
@@ -324,7 +334,8 @@ public final class StreamingMTPDecoder: LogitProducer, ContextWindowReporting,
             residentTensorBytes: mtpSidecar.mtpResidentTensorBytes,
             expertStrideBytes: mtpSidecar.mtpExpertStrideBytes,
             draftKVTokens: draftContext,
-            kvCachePrecision: runtimeConfiguration.kvCachePrecision,
+            kvCacheKeyPrecision: runtimeConfiguration.kvCacheKeyPrecision,
+            kvCacheValuePrecision: runtimeConfiguration.kvCacheValuePrecision,
             targetRollbackBytes: targetRunner.speculativeRollbackBytes,
             scratchBytes: scratch)
         self.target = targetRunner

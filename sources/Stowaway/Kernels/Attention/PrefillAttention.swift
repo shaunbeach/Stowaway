@@ -21,6 +21,12 @@ struct PrefillAttentionParams: Sendable, Equatable {
     /// every key of the block (Gemma 4's sliding layers). Empty when equal.
     var bidirectionalBlockStart: UInt32
     var bidirectionalBlockEnd: UInt32
+    /// Value-cache bit width (4, 8, or 16), or 0 to inherit `kvBits`.
+    var vBits: UInt32
+    /// Value-cache row stride in bytes, or 0 to inherit `kvTokenStrideBytes`.
+    var vTokenStrideBytes: UInt32
+    /// Value-cache packed value bytes per row, or 0 to inherit `kvValueBytes`.
+    var vValueBytes: UInt32
 
     init(startPosition: UInt32,
                 queryCount: UInt32,
@@ -37,7 +43,10 @@ struct PrefillAttentionParams: Sendable, Equatable {
                 kvTokenStrideBytes: UInt32 = 0,
                 kvValueBytes: UInt32 = 0,
                 kvGroupSize: UInt32 = UInt32(KVCacheManager.quantizationGroupSize),
-                bidirectionalBlock: Range<UInt32>? = nil) {
+                bidirectionalBlock: Range<UInt32>? = nil,
+                vBits: UInt32 = 0,
+                vTokenStrideBytes: UInt32 = 0,
+                vValueBytes: UInt32 = 0) {
         self.startPosition = startPosition
         self.queryCount = queryCount
         self.headDim = headDim
@@ -55,6 +64,18 @@ struct PrefillAttentionParams: Sendable, Equatable {
         self.kvGroupSize = kvGroupSize
         self.bidirectionalBlockStart = bidirectionalBlock?.lowerBound ?? 0
         self.bidirectionalBlockEnd = bidirectionalBlock?.upperBound ?? 0
+        self.vBits = vBits
+        self.vTokenStrideBytes = vTokenStrideBytes
+        self.vValueBytes = vValueBytes
+    }
+
+    func resolvingValueFormat() -> PrefillAttentionParams {
+        guard vBits == 0 else { return self }
+        var copy = self
+        copy.vBits = kvBits
+        copy.vTokenStrideBytes = kvTokenStrideBytes
+        copy.vValueBytes = kvValueBytes
+        return copy
     }
 }
 
@@ -82,6 +103,7 @@ final class PrefillAttention {
     /// query heads that share it; bit-identical. `STOWAWAY_QSA_SHARED_KV=0`
     /// falls back for A/B on one build. Tests set it directly.
     private let psoQSASharedKV: MTLComputePipelineState?
+    private let psoQSASharedKVK8V4: MTLComputePipelineState?
     var qsaSharedKVEnabled = ProcessInfo.processInfo.environment["STOWAWAY_QSA_SHARED_KV"] != "0"
     /// Dispatches that took it; tests use it to prove the path ran.
     private(set) var qsaSharedKVDispatchCount = 0
@@ -108,6 +130,7 @@ final class PrefillAttention {
         self.psoCausalQSATiled = (try? context.pipeline(
             "attention_prefill_causal_qsa_tiled"))
         self.psoQSASharedKV = try? context.pipeline("attention_prefill_causal_qsa_shared_kv")
+        self.psoQSASharedKVK8V4 = try? context.pipeline("attention_prefill_causal_qsa_shared_kv_k8v4")
         // Four bytes, not one: the kernels declare `keepIdx`/`keepIndices` as
         // `device const uint*`, and Metal's own validation aborts a binding
         // whose length is shorter than the argument it is bound to ("space for
@@ -157,7 +180,8 @@ final class PrefillAttention {
                              keepCounts: MTLBuffer? = nil,
                              path: RuntimePrefillAttentionPath = .causalTiled,
                              softmaxOffset: MTLBuffer? = nil) throws {
-        validate(params)
+        let resolved = params.resolvingValueFormat()
+        validate(resolved)
         let hasSelection = keepMask != nil || keepIndices != nil  // GPU selection: indices only
 
         let requestsTensorOps = (path == .fullTensorOps2DPreferred
@@ -166,13 +190,14 @@ final class PrefillAttention {
         // sliding-window layers use 256/16/8. A future model that reuses this
         // shape for sliding attention must add a full-visibility check here.
         let tensorOpsShape = requestsTensorOps
-            && params.kvBits == 16
+            && resolved.kvBits == 16
+            && resolved.vBits == 16
             && kvRingCapacity == 0
-            && params.headDim == 512
-            && params.numQHeads == 16
-            && params.numKVHeads == 2
-            && params.scale == 1.0
-            && params.bidirectionalBlockStart == params.bidirectionalBlockEnd
+            && resolved.headDim == 512
+            && resolved.numQHeads == 16
+            && resolved.numKVHeads == 2
+            && resolved.scale == 1.0
+            && resolved.bidirectionalBlockStart == resolved.bidirectionalBlockEnd
         let tensorOpsPipeline = tensorOpsShape ? psoFullTensorOps2DValidityV2 : nil
         let useTensorOps = tensorOpsPipeline != nil
         let pipeline: MTLComputePipelineState
@@ -191,21 +216,21 @@ final class PrefillAttention {
             // Explicit mode also falls back for incompatible shapes. Benchmark
             // fixtures must use 512/16/2 to prove that TensorOps ran.
             if hasSelection, kvRingCapacity == 0,
-               let qsa = qsaPipeline(params: params, hasIndices: keepIndices != nil && keepCounts != nil) {
+               let qsa = qsaPipeline(params: resolved, hasIndices: keepIndices != nil && keepCounts != nil) {
                 (pipeline, sharesKV) = qsa
             } else if !hasSelection,
-                      let flash = flashPipeline(params: params, kvRingCapacity: kvRingCapacity) {
+                      let flash = flashPipeline(params: resolved, kvRingCapacity: kvRingCapacity) {
                 try encodeFlash(commandBuffer: commandBuffer, pipeline: flash,
                                 q: q, qOffset: qOffset, k: k, kOffset: kOffset,
                                 v: v, vOffset: vOffset, out: out, outOffset: outOffset,
-                                params: params,
+                                params: resolved,
                                 softmaxOffset: softmaxOffset)
                 return
             } else {
                 pipeline = causalTiledPipeline(kvRingCapacity: kvRingCapacity)
             }
         }
-        let headDim = Int(params.headDim)
+        let headDim = Int(resolved.headDim)
         let threadWidth = max(1, pipeline.threadExecutionWidth)
         let threadCount = useTensorOps
             ? 128
@@ -221,7 +246,7 @@ final class PrefillAttention {
         enc.setBuffer(k, offset: kOffset, index: 1)
         enc.setBuffer(v, offset: vOffset, index: 2)
         enc.setBuffer(out, offset: outOffset, index: 3)
-        var p = params
+        var p = resolved
         enc.setBytes(&p, length: MemoryLayout<PrefillAttentionParams>.stride, index: 4)
         // Only the tiled kernel reads the selection; the TensorOps path would
         // ignore it, which is the wrong kind of quiet for a mask.
@@ -279,8 +304,14 @@ final class PrefillAttention {
     private func qsaSharedKVPipeline(params: PrefillAttentionParams) -> MTLComputePipelineState? {
         guard qsaSharedKVEnabled, params.kvBits == 8, params.kvGroupSize == 64,
               params.headDim == 256, params.numQHeads == params.numKVHeads * 8,
-              params.kvTokenStrideBytes % 4 == 0,
-              let pso = psoQSASharedKV, pso.threadExecutionWidth == 32,
+              params.kvTokenStrideBytes % 4 == 0 else { return nil }
+        let candidate: MTLComputePipelineState?
+        switch params.vBits {
+        case 8: candidate = psoQSASharedKV
+        case 4: candidate = psoQSASharedKVK8V4
+        default: candidate = nil
+        }
+        guard let pso = candidate, pso.threadExecutionWidth == 32,
               pso.maxTotalThreadsPerThreadgroup >= 256 else { return nil }
         return pso
     }
@@ -301,9 +332,18 @@ final class PrefillAttention {
                          "KV token stride is too small")
         } else {
             precondition(params.kvBits == 4 || params.kvBits == 8,
-                         "KV bits must be 4, 8, or 16")
+                         "K bits must be 4, 8, or 16")
             precondition(params.kvTokenStrideBytes > 0,
-                         "quantized KV token stride must be positive")
+                         "quantized K token stride must be positive")
+        }
+        if params.vBits == 16 {
+            precondition(params.kvTokenStrideElements >= params.numKVHeads * params.headDim,
+                         "KV token stride is too small")
+        } else {
+            precondition(params.vBits == 4 || params.vBits == 8,
+                         "V bits must be 4, 8, or 16")
+            precondition(params.vTokenStrideBytes > 0,
+                         "quantized V token stride must be positive")
         }
         precondition(params.startPosition + params.queryCount <= params.kvValidCount,
                      "kvValidCount must include all in-flight query rows")

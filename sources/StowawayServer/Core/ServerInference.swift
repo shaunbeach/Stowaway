@@ -539,6 +539,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             promptCacheDiskLimitBytes: Int = 8_192 * 1_048_576,
                             prefillChunkTokens requestedPrefillChunkTokens: Int? = nil,
                             kvCachePrecision: KVCachePrecision = .int8,
+                            kvCacheKeyPrecision: KVCachePrecision? = nil,
+                            kvCacheValuePrecision: KVCachePrecision? = nil,
+                            gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32,
                             ropeScalingMode: RuntimeRoPEScalingMode = .none,
                             thinkingMode: ModelThinkingMode = .off,
                             reasoningEffort: ModelReasoningEffort? = nil,
@@ -588,6 +591,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // unload/reload cycles (MetalContext.deinit documents that queue
         // teardown is not deinit-safe). Nil for every ordinary caller.
         let context = try reusingContext ?? MetalContext()
+        let requestedKVPrecision = try KVCachePrecisionPair(
+            key: kvCacheKeyPrecision ?? kvCachePrecision,
+            value: kvCacheValuePrecision ?? kvCachePrecision)
         let loadRuntime = try RuntimeConfiguration(
             forceLogitsHead: true,
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
@@ -686,8 +692,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 ?? identity.flatMap { ModelProfile.resolve(identity: $0).prefillChunkTokens }
                 ?? defaultPrefillChunkTokens(family: expectedArch.family,
                                              fallback: loadRuntime.prefillChunkTokens)
-            let precision = KVCachePrecision.effective(requested: kvCachePrecision,
-                                                       family: expectedArch.family)
+            let precision = KVCachePrecisionPair.effective(
+                requested: requestedKVPrecision, family: expectedArch.family)
             let plan = try Self.planRAMTarget(RAMTargetPlan.Inputs(
                 targetBytes: explicitTarget,
                 residentFloorBytes: residentFloor,
@@ -709,7 +715,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 // key caches (one set, for slot 0) for the same tokens.
                 kvBytes: { tokens, chunk in
                     requestedSlots * BatchedMemoryBudget.perSlotBytes(
-                        config: expectedArch, maxContext: tokens, precision: precision,
+                        config: expectedArch, maxContext: tokens,
+                        keyPrecision: precision.key, valuePrecision: precision.value,
                         fp16RingEnabled: true, slidingWindow: expectedArch.slidingWindow,
                         maxPrefillChunkTokens: chunk, vocab: expectedArch.vocabSize)
                         + QSAIndexer.plannedBytes(config: expectedArch, tokens: tokens,
@@ -764,11 +771,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             expertCachePolicy: loadRuntime.modelExpertCachePolicy,
             integrityPolicy: .resolved(directoryURL: modelDirectory),
             slotLayoutOverride: slotLayout)
-        let effectiveKVPrecision = KVCachePrecision.effective(
-            requested: kvCachePrecision, family: model.config.family)
-        if effectiveKVPrecision != kvCachePrecision {
+        let effectiveKVPrecision = KVCachePrecisionPair.effective(
+            requested: requestedKVPrecision, family: model.config.family)
+        if effectiveKVPrecision != requestedKVPrecision {
             print("Stowaway kv: \(model.config.family.rawValue) stores its KV cache at "
-                  + "\(effectiveKVPrecision.label); --kv-bits \(kvCachePrecision.rawValue) "
+                  + "\(effectiveKVPrecision.label); requested \(requestedKVPrecision.label) "
                   + "does not apply to it.")
         }
         let runtime = try RuntimeConfiguration(
@@ -790,7 +797,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             // The precision the runner will actually allocate, so the memory
             // budget, the runtime digest and the prompt-cache domain below all
             // describe the cache that exists.
-            kvCachePrecision: effectiveKVPrecision,
+            kvCacheKeyPrecision: effectiveKVPrecision.key,
+            kvCacheValuePrecision: effectiveKVPrecision.value,
+            gdnSnapshotPrecision: gdnSnapshotPrecision,
             ropeScalingMode: ropeScalingMode,
             yarnContextTokens: ropeScalingMode == .yarn
                 ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
@@ -805,7 +814,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let perSlotBytes = BatchedMemoryBudget.perSlotBytes(
             config: model.config,
             maxContext: maxContext,
-            precision: runtime.kvCachePrecision,
+            keyPrecision: runtime.kvCacheKeyPrecision,
+            valuePrecision: runtime.kvCacheValuePrecision,
             fp16RingEnabled: runtime.fp16RingEnabled,
             slidingWindow: model.config.slidingWindow,
             maxPrefillChunkTokens: runtime.prefillChunkTokens,
@@ -893,7 +903,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             runtime.prefillPolicy.rawValue,
             String(runtime.prefillChunkTokens),
             runtime.headPath.rawValue,
-            String(runtime.kvCachePrecision.rawValue),
+            runtime.kvCachePrecisionPair.digestToken,
             runtime.ropeScalingMode.rawValue,
             String(runtime.yarnContextTokens),
         ].joined(separator: ":")
@@ -905,7 +915,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             sourceSnapshotHash: model.sourceSnapshotHash,
             runtimeProfileHash: runtimeDigest,
             maximumContext: maxContext,
-            kvStorage: runtime.kvCachePrecision.label,
+            kvStorage: runtime.kvCachePrecisionPair.label,
             fp16RingEnabled: runtime.fp16RingEnabled,
             templateSHA256: templateDigest)
         // Decided before the plan, from the width asked for: a width the

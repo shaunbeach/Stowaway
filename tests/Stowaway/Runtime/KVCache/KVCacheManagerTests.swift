@@ -338,4 +338,91 @@ import Metal
         #expect(r1.buffer.contents().load(fromByteOffset: r1.offset, as: UInt8.self) == 0xB0)
     }
 
+    /// Asymmetric K8/V4 uses distinct per-layer K and V strides, preserves
+    /// both buffers across growth, round-trips snapshots accurately, and
+    /// rejects mismatched K8/V8 snapshot layouts.
+    @Test func asymmetricK8V4LayoutGrowthAndSnapshotRoundTrip() throws {
+        let ctx = try MetalContext()
+        let saver = try KVCacheManager(device: ctx.device, config: config,
+                                       maxContext: 9_000, slots: 1,
+                                       fp16RingEnabled: false,
+                                       keyPrecision: .int8, valuePrecision: .int4)
+        #expect(saver.keyPrecision == .int8)
+        #expect(saver.valuePrecision == .int4)
+        #expect(saver.keyStride(layer: 3) == 544)
+        #expect(saver.valueStride(layer: 3) == 288)
+        #expect(saver.keyView(layer: 3, validTokenCount: 0).precision == .int8)
+        #expect(saver.valueView(layer: 3, validTokenCount: 0).precision == .int4)
+        #expect(saver.keyView(layer: 3, validTokenCount: 0).stride == 544)
+        #expect(saver.valueView(layer: 3, validTokenCount: 0).stride == 288)
+
+        // Write distinct bytes across K and V, then grow past initialCapacityTokens.
+        let rows = 64
+        for pos in 0..<rows {
+            let ks = saver.kSlot(layer: 3, position: pos)
+            let vs = saver.vSlot(layer: 3, position: pos)
+            memset(ks.buffer.contents() + ks.offset, Int32(UInt8((pos &* 13 &+ 5) & 0xFF)), 544)
+            memset(vs.buffer.contents() + vs.offset, Int32(UInt8((pos &* 29 &+ 9) & 0xFF)), 288)
+        }
+        saver.advance(by: rows)
+        try saver.reserve(tokens: 8_500)
+        #expect(saver.capacity(layer: 3) >= 8_500)
+        #expect(saver.allocatedBytes == saver.allocatedBytes(holding: 8_500))
+
+        // Snapshot segment lengths alternate [rows * 544, rows * 288] per full layer.
+        let lengths = try saver.snapshotSegmentLengths(at: rows)
+        let fullLayers = (0..<config.numLayers).filter { saver.layerKind($0) != .linear }.count
+        #expect(lengths.count == fullLayers * 2)
+        for i in 0..<fullLayers {
+            #expect(lengths[2 * i] == rows * 544)
+            #expect(lengths[2 * i + 1] == rows * 288)
+        }
+
+        var appended = Data()
+        try saver.appendSnapshotPayload(to: &appended, segmentLengths: lengths)
+        var written = Data(count: lengths.reduce(0, +))
+        let count = try written.withUnsafeMutableBytes {
+            try saver.writeSnapshotPayload(to: $0.baseAddress!, segmentLengths: lengths)
+        }
+        #expect(count == appended.count)
+        #expect(written == appended)
+
+        // Restore into a fresh K8/V4 manager and verify K and V contents bit-for-bit.
+        let receiver = try KVCacheManager(device: ctx.device, config: config,
+                                          maxContext: 9_000, slots: 1,
+                                          fp16RingEnabled: false,
+                                          keyPrecision: .int8, valuePrecision: .int4)
+        var offset = 0
+        try written.withUnsafeBytes { bytes in
+            try receiver.restoreSnapshot(position: rows, segmentLengths: lengths,
+                                         bytes: bytes, offset: &offset)
+        }
+        #expect(offset == written.count)
+        #expect(receiver.position == rows)
+        for pos in 0..<rows {
+            let ks = receiver.kSlot(layer: 3, position: pos)
+            let vs = receiver.vSlot(layer: 3, position: pos)
+            #expect(ks.buffer.contents().load(fromByteOffset: ks.offset, as: UInt8.self)
+                    == UInt8((pos &* 13 &+ 5) & 0xFF))
+            #expect(ks.buffer.contents().load(fromByteOffset: ks.offset + 543, as: UInt8.self)
+                    == UInt8((pos &* 13 &+ 5) & 0xFF))
+            #expect(vs.buffer.contents().load(fromByteOffset: vs.offset, as: UInt8.self)
+                    == UInt8((pos &* 29 &+ 9) & 0xFF))
+            #expect(vs.buffer.contents().load(fromByteOffset: vs.offset + 287, as: UInt8.self)
+                    == UInt8((pos &* 29 &+ 9) & 0xFF))
+        }
+
+        // Restoring a K8/V4 snapshot into a K8/V8 manager must fail closed.
+        let symmetric = try KVCacheManager(device: ctx.device, config: config,
+                                           maxContext: 9_000, slots: 1,
+                                           fp16RingEnabled: false, precision: .int8)
+        var badOffset = 0
+        #expect(throws: InferenceStateSnapshotError.invalidLayout) {
+            try written.withUnsafeBytes { bytes in
+                try symmetric.restoreSnapshot(position: rows, segmentLengths: lengths,
+                                              bytes: bytes, offset: &badOffset)
+            }
+        }
+    }
+
 }

@@ -340,7 +340,9 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
             ?? RuntimeConfiguration.qwenLongPrefillChunkTokens,
         prefillAttentionPath: loadRuntime.prefillAttentionPath,
         forceLogitsHead: true,
-        kvCachePrecision: args.kvCachePrecision,
+        kvCacheKeyPrecision: args.kvCacheKeyPrecision,
+        kvCacheValuePrecision: args.kvCacheValuePrecision,
+        gdnSnapshotPrecision: args.gdnSnapshotPrecision,
         // --tempo and its knobs were dropped here, so a scored run with the
         // flag silently measured Tempo off (only STOWAWAY_TEMPO=1 worked).
         tempoMode: args.tempo ? true : nil,

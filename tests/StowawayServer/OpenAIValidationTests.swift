@@ -447,6 +447,47 @@ struct ServerArgumentTests {
         }
     }
 
+    @Test func parsesAsymmetricKVAndGDNSnapshotFlagsWithValidation() throws {
+        let base = try ServerArguments.parse(["--model", "model.gturbo"])
+        #expect(base.kvCacheKeyPrecision == .int8)
+        #expect(base.kvCacheValuePrecision == .int8)
+        #expect(base.gdnSnapshotPrecision == .fp32)
+
+        for extra in [
+            ["--kv-k-bits", "8", "--kv-v-bits", "4"],
+            ["--kv-v-bits", "4"],
+            ["--kv-bits", "8", "--kv-v-bits", "4"],
+            ["--kv-v-bits", "4", "--kv-bits", "8"],
+            ["--kv-bits", "4", "--kv-k-bits", "8"],
+            ["--kv-k-bits", "8", "--kv-bits", "4"],
+        ] {
+            let parsed = try ServerArguments.parse(["--model", "model.gturbo"] + extra)
+            #expect(parsed.kvCacheKeyPrecision == .int8, "flags=\(extra)")
+            #expect(parsed.kvCacheValuePrecision == .int4, "flags=\(extra)")
+            #expect(parsed.kvCachePrecisionPair.label == "k8-v4")
+        }
+
+        let gdn8 = try ServerArguments.parse([
+            "--model", "model.gturbo", "--gdn-snapshot-bits", "8",
+        ])
+        #expect(gdn8.gdnSnapshotPrecision == .q8_0)
+
+        for bad in [
+            ["--kv-k-bits", "4", "--kv-v-bits", "8"],
+            ["--kv-k-bits", "4"],
+            ["--kv-k-bits", "16", "--kv-v-bits", "4"],
+            ["--kv-bits", "16", "--kv-v-bits", "8"],
+            ["--kv-k-bits", "3"],
+            ["--kv-v-bits", "5"],
+            ["--gdn-snapshot-bits", "16"],
+            ["--gdn-snapshot-bits", "4"],
+        ] {
+            #expect(throws: ServerArgumentError.self, "expected failure for \(bad)") {
+                _ = try ServerArguments.parse(["--model", "model.gturbo"] + bad)
+            }
+        }
+    }
+
     @Test func acceptsPublicPrefillChunksAndRejectsUnsupportedValues() throws {
         let arguments = try ServerArguments.parse([
             "--model", "model.gturbo",

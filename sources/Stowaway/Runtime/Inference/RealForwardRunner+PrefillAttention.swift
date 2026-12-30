@@ -309,28 +309,6 @@ extension RealForwardRunner {
                                      bytesPerToken: bytes / t,
                                      intoPrefillRing: compactRing)
         }
-        let kvView = kv?.keyView(layer: S, slot: slot,
-                                 validTokenCount: startPosition + t)
-        let params = PrefillAttentionParams(
-                startPosition: UInt32(startPosition),
-                queryCount: UInt32(t),
-                headDim: UInt32(headDim),
-                numQHeads: UInt32(cfg.numHeads),
-                numKVHeads: UInt32(numKVHeads),
-                kvValidCount: UInt32(startPosition + t),
-                slidingWindow: isFull ? UInt32(startPosition + t) : UInt32(cfg.slidingWindow),
-                kvTokenStrideElements: UInt32(kvDim),
-                qTokenStrideElements: UInt32(qDim),
-                oTokenStrideElements: UInt32(qDim),
-                scale: Float(cfg.attentionScale),
-                kvBits: UInt32(kvView?.precision.rawValue ?? 16),
-                kvTokenStrideBytes: UInt32(kvView?.stride ?? (kvDim * 2)),
-                kvValueBytes: UInt32(kvView?.valueBytes ?? (kvDim * 2)),
-                kvGroupSize: UInt32(kvView?.groupSize
-                    ?? KVCacheManager.quantizationGroupSize),
-                bidirectionalBlock: isFull ? nil : prefillBidirectionalBlock.map {
-                    UInt32($0.lowerBound)..<UInt32($0.upperBound)
-                })
         if let kv {
                 let keyView: KVView
                 let valueView: KVView
@@ -342,6 +320,28 @@ extension RealForwardRunner {
                     valueView = kv.valueView(layer: S, slot: slot,
                                              validTokenCount: startPosition + t)
                 }
+                let params = PrefillAttentionParams(
+                    startPosition: UInt32(startPosition),
+                    queryCount: UInt32(t),
+                    headDim: UInt32(headDim),
+                    numQHeads: UInt32(cfg.numHeads),
+                    numKVHeads: UInt32(numKVHeads),
+                    kvValidCount: UInt32(startPosition + t),
+                    slidingWindow: isFull ? UInt32(startPosition + t) : UInt32(cfg.slidingWindow),
+                    kvTokenStrideElements: UInt32(kvDim),
+                    qTokenStrideElements: UInt32(qDim),
+                    oTokenStrideElements: UInt32(qDim),
+                    scale: Float(cfg.attentionScale),
+                    kvBits: UInt32(keyView.precision.rawValue),
+                    kvTokenStrideBytes: UInt32(keyView.stride),
+                    kvValueBytes: UInt32(keyView.valueBytes),
+                    kvGroupSize: UInt32(keyView.groupSize),
+                    bidirectionalBlock: isFull ? nil : prefillBidirectionalBlock.map {
+                        UInt32($0.lowerBound)..<UInt32($0.upperBound)
+                    },
+                    vBits: UInt32(valueView.precision.rawValue),
+                    vTokenStrideBytes: UInt32(valueView.stride),
+                    vValueBytes: UInt32(valueView.valueBytes))
                 let ringCapacity = compactRing ? kv.prefillRingCapacity : kv.ringCapacity(layer: S)
                 let activeRingCapacity = ringCapacity > 0 && startPosition + t > ringCapacity
                     ? UInt32(ringCapacity)

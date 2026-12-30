@@ -25,6 +25,11 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
     /// The n-gram block's convolution window, then its token context (Int32,
     /// nearest first). Nil for a model without the block.
     public let pleSegmentLengths: [Int]?
+    /// Storage format of the Gated-DeltaNet recurrent state `S` inside
+    /// `gdnSegmentLengths`. Nil means FP32 (default, matching every snapshot
+    /// written before Q8_0 snapshot compression existed); `"q8_0"` means
+    /// 32-element Q8_0 blocks unpacked back to FP32 on restore.
+    public let gdnStateFormat: String?
 
     public init(version: Int = currentVersion,
                 position: Int,
@@ -35,7 +40,8 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
                 holdsImages: Bool? = nil,
                 indexerLayers: [Int]? = nil,
                 indexerSegmentLengths: [Int]? = nil,
-                pleSegmentLengths: [Int]? = nil) {
+                pleSegmentLengths: [Int]? = nil,
+                gdnStateFormat: String? = nil) {
         self.version = version
         self.position = position
         self.kvSegmentLengths = kvSegmentLengths
@@ -47,6 +53,20 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
         self.indexerSegmentLengths = indexerSegmentLengths?.isEmpty == false
             ? indexerSegmentLengths : nil
         self.pleSegmentLengths = pleSegmentLengths?.isEmpty == false ? pleSegmentLengths : nil
+        self.gdnStateFormat = (gdnStateFormat == nil
+            || gdnStateFormat == GDNSnapshotPrecision.fp32.label)
+            ? nil : gdnStateFormat
+    }
+
+    /// Resolved GDN state snapshot format, or nil if `gdnStateFormat` names an
+    /// unrecognized encoding (so restore fails closed with `invalidLayout`).
+    public var resolvedGDNSnapshotPrecision: GDNSnapshotPrecision? {
+        guard let gdnStateFormat else { return .fp32 }
+        switch gdnStateFormat {
+        case GDNSnapshotPrecision.fp32.label: return .fp32
+        case GDNSnapshotPrecision.q8_0.label: return .q8_0
+        default: return nil
+        }
     }
 
     /// Every segment, in payload order: K/V, recurrent state, indexer, n-gram.
@@ -103,6 +123,9 @@ public enum InferenceStateSnapshotError: Error, Equatable, CustomStringConvertib
 
 extension InferenceStateSnapshotDescriptor {
     public func validatedPayloadBytes() throws -> Int {
+        guard resolvedGDNSnapshotPrecision != nil else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
         // Two lengths, raw and pooled, per indexer layer; both or neither.
         guard (indexerLayers?.count ?? 0) * 2 == (indexerSegmentLengths?.count ?? 0) else {
             throw InferenceStateSnapshotError.invalidLayout

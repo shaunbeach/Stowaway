@@ -93,7 +93,10 @@ public struct ModelSessionPlan: Sendable {
     public let promptCacheDiskDirectory: URL?
     public let promptCacheDiskLimitBytes: Int
     public let prefillChunkTokens: Int?
-    public let kvCachePrecision: KVCachePrecision
+    public let kvCacheKeyPrecision: KVCachePrecision
+    public let kvCacheValuePrecision: KVCachePrecision
+    public var kvCachePrecision: KVCachePrecision { kvCacheKeyPrecision }
+    public let gdnSnapshotPrecision: GDNSnapshotPrecision
     public let ropeScalingMode: RuntimeRoPEScalingMode
     public let thinkingMode: ModelThinkingMode
     /// Reasoning-effort override for effort-aware families; nil keeps the
@@ -134,6 +137,9 @@ public struct ModelSessionPlan: Sendable {
                 promptCacheDiskLimitBytes: Int,
                 prefillChunkTokens: Int?,
                 kvCachePrecision: KVCachePrecision = .int8,
+                kvCacheKeyPrecision: KVCachePrecision? = nil,
+                kvCacheValuePrecision: KVCachePrecision? = nil,
+                gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32,
                 ropeScalingMode: RuntimeRoPEScalingMode = .none,
                 thinkingMode: ModelThinkingMode = .off,
                 reasoningEffort: ModelReasoningEffort? = nil,
@@ -160,7 +166,9 @@ public struct ModelSessionPlan: Sendable {
         self.promptCacheDiskDirectory = promptCacheDiskDirectory
         self.promptCacheDiskLimitBytes = promptCacheDiskLimitBytes
         self.prefillChunkTokens = prefillChunkTokens
-        self.kvCachePrecision = kvCachePrecision
+        self.kvCacheKeyPrecision = kvCacheKeyPrecision ?? kvCachePrecision
+        self.kvCacheValuePrecision = kvCacheValuePrecision ?? kvCachePrecision
+        self.gdnSnapshotPrecision = gdnSnapshotPrecision
         self.ropeScalingMode = ropeScalingMode
         self.thinkingMode = thinkingMode
         self.reasoningEffort = reasoningEffort
@@ -207,7 +215,9 @@ public struct ModelSessionPlan: Sendable {
             },
             promptCacheDiskLimitBytes: arguments.promptCacheDiskMiB * 1_048_576,
             prefillChunkTokens: arguments.prefillChunkTokens,
-            kvCachePrecision: arguments.kvCachePrecision,
+            kvCacheKeyPrecision: arguments.kvCacheKeyPrecision,
+            kvCacheValuePrecision: arguments.kvCacheValuePrecision,
+            gdnSnapshotPrecision: arguments.gdnSnapshotPrecision,
             ropeScalingMode: arguments.ropeScalingMode,
             thinkingMode: thinking,
             reasoningEffort: reasoningEffort,
@@ -245,7 +255,9 @@ public struct ModelSessionPlan: Sendable {
             promptCacheDiskDirectory: promptCacheDiskDirectory,
             promptCacheDiskLimitBytes: promptCacheDiskLimitBytes,
             prefillChunkTokens: prefillChunkTokens,
-            kvCachePrecision: kvCachePrecision,
+            kvCacheKeyPrecision: kvCacheKeyPrecision,
+            kvCacheValuePrecision: kvCacheValuePrecision,
+            gdnSnapshotPrecision: gdnSnapshotPrecision,
             ropeScalingMode: ropeScalingMode,
             thinkingMode: thinkingMode,
             reasoningEffort: reasoningEffort,

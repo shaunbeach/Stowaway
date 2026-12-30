@@ -51,13 +51,16 @@ enum BatchedMemoryBudget {
     /// buffers plus a token slot).
     static func perSlotBytes(config: ArchConfig,
                              maxContext: Int,
-                             precision: KVCachePrecision,
+                             precision: KVCachePrecision = .int8,
+                             keyPrecision: KVCachePrecision? = nil,
+                             valuePrecision: KVCachePrecision? = nil,
                              fp16RingEnabled: Bool,
                              slidingWindow: Int,
                              maxPrefillChunkTokens: Int,
                              vocab: Int) -> Int {
         let kv = KVCacheManager.worstCaseBytes(
             config: config, maxContext: maxContext, precision: precision,
+            keyPrecision: keyPrecision, valuePrecision: valuePrecision,
             slots: 1, fp16RingEnabled: fp16RingEnabled,
             slidingWindow: slidingWindow,
             maxPrefillChunkTokens: maxPrefillChunkTokens,

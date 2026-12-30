@@ -1086,9 +1086,10 @@ extension RealForwardRunner {
                 ?? (buffer: kStage, offset: 0)
             let vSlot = kv?.vSlot(layer: kLayer, position: position, slot: slot)
                 ?? (buffer: vStage, offset: 0)
-            let quantizedKV = kv?.precision.isQuantized == true
-            let kWrite = quantizedKV ? (buffer: kStage, offset: 0) : kSlot
-            let vWrite = quantizedKV ? (buffer: vStage, offset: 0) : vSlot
+            let kQuantized = kv?.keyPrecision.isQuantized == true
+            let vQuantized = kv?.valuePrecision.isQuantized == true
+            let kWrite = kQuantized ? (buffer: kStage, offset: 0) : kSlot
+            let vWrite = vQuantized ? (buffer: vStage, offset: 0) : vSlot
             let q     = try model.qProj(layer: L)
             let k     = try model.kProj(layer: L)
             // Under the K=V quirk full layers reuse k_proj; otherwise
@@ -1171,7 +1172,7 @@ extension RealForwardRunner {
                 throw ModelError.internalInconsistency(
                     detail: "attention requires a KV cache")
             }
-            if quantizedKV {
+            if kv.isQuantized {
                 try encodeQuantizedKV(commandBuffer: attnCB, kv: kv, layer: kLayer,
                                       position: position, slot: slot, keySource: kStage,
                                       valueSource: vStage, elementCount: Int(kvDim))
@@ -1194,6 +1195,7 @@ extension RealForwardRunner {
                                      seqLen: seqLen,
                                      scale: Float(cfg.attentionScale),
                                      kvFormat: keyView,
+                                     vFormat: valueView,
                                      softmaxOffset: layerSoftmaxOffsets[L])
             } else {
                 let ringCapacity = kv.ringCapacity(layer: kLayer)
@@ -1213,6 +1215,7 @@ extension RealForwardRunner {
                                     scale: Float(cfg.attentionScale),
                                     ringCapacity: activeRingCapacity,
                                     kvFormat: keyView,
+                                    vFormat: valueView,
                                     softmaxOffset: layerSoftmaxOffsets[L])
             }
             if cfg.family == .inkling2, let attnGateScratch, let elementwise {

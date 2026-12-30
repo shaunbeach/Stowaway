@@ -235,6 +235,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var pleContext: [Int32] = []
     let gdn: GDN?
     let gdnState: GDNStateManager?
+    let gdnSnapshotPrecision: GDNSnapshotPrecision
     /// LFM2's short-convolution kernel and per-sequence state, with the
     /// `[3 * D]` in_proj output and the gated `[D]` result as scratch. Nil
     /// for families without mask-3 layers.
@@ -811,14 +812,17 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 byteCap: Self.rdadviseAdaptiveByteCap,
                 slowCallNanos: Self.rdadviseAdaptiveSlowCallNanos))
         self.rdadviseEnabled = runtimeConfiguration.rdadviseEnabled
+        self.gdnSnapshotPrecision = runtimeConfiguration.gdnSnapshotPrecision
+        let effectiveKVPrecision = KVCachePrecisionPair.effective(
+            requested: runtimeConfiguration.kvCachePrecisionPair,
+            family: cfg.family)
         self.kv = try KVCacheManager(device: context.device,
                                      config: cfg,
                                      maxContext: maxContext,
                                      slots: slots,
                                      fp16RingEnabled: useFP16Ring,
-                                     precision: KVCachePrecision.effective(
-                                         requested: runtimeConfiguration.kvCachePrecision,
-                                         family: cfg.family),
+                                     keyPrecision: effectiveKVPrecision.key,
+                                     valuePrecision: effectiveKVPrecision.value,
                                      slidingWindow: cfg.slidingWindow,
                                      maxPrefillChunkTokens: runtimeConfiguration.prefillChunkTokens,
                                      // 40 of Inkling's 48 layer visits are rings.
@@ -871,9 +875,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                   weightBits: model.lmHeadWeightBits)
         self.attention = try Attention(context: context)
         self.attention.simdPartialOverride = profile.attentionSimdPartial
-        self.kvQuantizer = KVCachePrecision.effective(
-            requested: runtimeConfiguration.kvCachePrecision,
-            family: cfg.family).isQuantized
+        self.kvQuantizer = effectiveKVPrecision.isQuantized
             ? try KVCacheQuantizer(context: context) : nil
         self.shared    = try SharedExpertRuntime(context: context,
                                                   weightBits: model.ffnWeightBits,
@@ -1265,7 +1267,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             }
             self.inklingMsgQueries = msgQueries
             self.inklingAttn = try Inkling2AttentionDecode(
-                context: ctx, kvBits: kv?.precision == .int8 ? 8 : 16)
+                context: ctx, kvBits: kv?.keyPrecision == .int8 ? 8 : 16)
             self.inklingSConv = try Inkling2SConv(context: ctx)
             self.inklingR = try buf(384, label: "inkling.r")
             self.inklingSinks = try buf(24, label: "inkling.sinks")
@@ -1674,7 +1676,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     public func inferenceStateBytes() -> Int {
         guard let kv, kv.position > 0 else { return 0 }
         let kvBytes = (try? kv.snapshotSegmentLengths(at: kv.position).reduce(0, +)) ?? 0
-        let stateBytes = gdnState?.snapshotSegmentLengths().reduce(0, +)
+        let stateBytes = gdnState?.snapshotSegmentLengths(precision: gdnSnapshotPrecision).reduce(0, +)
             ?? shortConvState?.snapshotSegmentLengths().reduce(0, +)
             ?? inklingSConvState?.length ?? 0
         let sparseBytes = (try? sparseSnapshotLayout(position: kv.position).allLengths
@@ -1713,7 +1715,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // three inputs of every layer pass) in one buffer of its own; it rides
         // in the same segments as a single entry. Without it a restored
         // prefix resumes convolving over the previous conversation's tail.
-        let gdnLengths = gdnState?.snapshotSegmentLengths()
+        let gdnPrecision = gdnState != nil ? gdnSnapshotPrecision : .fp32
+        let gdnLengths = gdnState?.snapshotSegmentLengths(precision: gdnPrecision)
             ?? shortConvState?.snapshotSegmentLengths()
             ?? inklingSConvState.map { [$0.length] } ?? []
         if let inklingSConvState {
@@ -1746,7 +1749,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             var used = try kv.writeSnapshotPayload(to: base, segmentLengths: kvLengths)
             if let gdnState {
                 used += try gdnState.writeSnapshotPayload(to: base + used,
-                                                          segmentLengths: gdnLengths)
+                                                          segmentLengths: gdnLengths,
+                                                          precision: gdnPrecision)
             } else if let shortConvState {
                 used += try shortConvState.writeSnapshotPayload(to: base + used,
                                                                 segmentLengths: gdnLengths)
@@ -1776,7 +1780,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 holdsImages: visionKVSlots.contains(0),
                 indexerLayers: sparse.indexerLayers,
                 indexerSegmentLengths: sparse.indexerLengths,
-                pleSegmentLengths: sparse.pleLengths),
+                pleSegmentLengths: sparse.pleLengths,
+                gdnStateFormat: gdnState != nil ? gdnPrecision.label : nil),
             payload: payload)
     }
 
@@ -1822,6 +1827,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             guard canRestoreInferenceState else {
                 throw InferenceStateSnapshotError.stateNotInSnapshot("DFlash drafter")
             }
+            guard let gdnPrecision = descriptor.resolvedGDNSnapshotPrecision else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
             try snapshot.payload.withUnsafeBytes { bytes in
                 var offset = 0
                 prepareElasticExpertSlots(forTokens: descriptor.position, slot: 0)
@@ -1834,7 +1842,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     try gdnState.restoreSnapshot(
                         segmentLengths: descriptor.gdnSegmentLengths,
                         bytes: bytes,
-                        offset: &offset)
+                        offset: &offset,
+                        precision: gdnPrecision)
+                } else if descriptor.gdnStateFormat != nil {
+                    throw InferenceStateSnapshotError.invalidLayout
                 } else if let shortConvState {
                     try shortConvState.restoreSnapshot(
                         segmentLengths: descriptor.gdnSegmentLengths,

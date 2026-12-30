@@ -182,13 +182,24 @@ final class Attention {
         ProcessInfo.processInfo.environment["STOWAWAY_DECODE_SHARED_KV"] != "0"
     private(set) var sharedKVDispatchCount = 0
     private lazy var sharedKVPSO = try? ctx.pipeline("attention_decode_partial_shared")
+    private lazy var sharedKVK8V4PSO = try? ctx.pipeline("attention_decode_partial_shared_k8v4")
     private static let sharedKVHeads = 4
     /// The shared pass 1, or nil where it does not cover the shape.
     private func sharedKVPipeline(headDim: UInt32, qPerKV: Int,
-                                  kvFormat: KVView?) -> MTLComputePipelineState? {
+                                  kFormat: KVView?, vFormat: KVView?) -> MTLComputePipelineState? {
+        let effectiveV = vFormat ?? kFormat
         guard sharedKVDecode, simdPartialEnabled, headDim == 256, qPerKV % Self.sharedKVHeads == 0,
-              let kvFormat, kvFormat.precision == .int8, kvFormat.groupSize % 8 == 0,
-              let pso = sharedKVPSO, pso.threadExecutionWidth == 32,
+              let kFormat, let effectiveV, kFormat.precision == .int8,
+              kFormat.groupSize % 8 == 0, effectiveV.groupSize == kFormat.groupSize else {
+            return nil
+        }
+        let candidate: MTLComputePipelineState?
+        switch effectiveV.precision {
+        case .int8: candidate = sharedKVPSO
+        case .int4: candidate = sharedKVK8V4PSO
+        case .fp16: candidate = nil
+        }
+        guard let pso = candidate, pso.threadExecutionWidth == 32,
               pso.maxTotalThreadsPerThreadgroup >= Self.threadsPerGroup else { return nil }
         return pso
     }
@@ -280,6 +291,7 @@ final class Attention {
                           scale: Float? = nil,
                           ringCapacity: UInt32 = 0,
                           kvFormat: KVView? = nil,
+                          vFormat: KVView? = nil,
                           softmaxOffset: MTLBuffer? = nil) throws {
         precondition(numQHeads % numKVHeads == 0,
                      "numQHeads must be a multiple of numKVHeads for GQA")
@@ -296,6 +308,7 @@ final class Attention {
                     preferGQASWA: true,
                     ringCapacity: ringCapacity,
                     kvFormat: kvFormat,
+                    vFormat: vFormat,
                     softmaxOffset: softmaxOffset)
     }
 
@@ -312,6 +325,7 @@ final class Attention {
                            seqLen: UInt32,
                            scale: Float? = nil,
                            kvFormat: KVView? = nil,
+                           vFormat: KVView? = nil,
                            keepMask: MTLBuffer? = nil,
                            softmaxOffset: MTLBuffer? = nil) throws {
         precondition(numQHeads % numKVHeads == 0,
@@ -329,6 +343,7 @@ final class Attention {
                     seqLen: seqLen, kvStart: 0, scale: sc,
                     preferGQASWA: false,
                     kvFormat: kvFormat,
+                    vFormat: vFormat,
                     keepMask: keepMask,
                     softmaxOffset: softmaxOffset)
     }
@@ -353,6 +368,7 @@ final class Attention {
                              preferGQASWA: Bool,
                              ringCapacity: UInt32 = 0,
                              kvFormat: KVView? = nil,
+                             vFormat: KVView? = nil,
                              keepMask: MTLBuffer? = nil,
                              softmaxOffset: MTLBuffer? = nil) throws {
         precondition(Int(numQHeads) <= Self.maxQHeads,
@@ -419,7 +435,8 @@ final class Attention {
             tgWidth = qPerKV * 32
             gqaDispatchCount += 1
         } else if keepMask != nil, ringCapacity == 0,
-                  let shared = sharedKVPipeline(headDim: headDim, qPerKV: qPerKV, kvFormat: kvFormat) {
+                  let shared = sharedKVPipeline(headDim: headDim, qPerKV: qPerKV,
+                                                kFormat: kvFormat, vFormat: vFormat) {
             partialPSO = shared
             tgWidth = Self.threadsPerGroup
             partialGroups = Int(numQHeads) / Self.sharedKVHeads * nChunks
@@ -446,10 +463,14 @@ final class Attention {
         p1.setBytes(&cl,  length: MemoryLayout<UInt32>.size, index: 11)
         p1.setBytes(&nc,  length: MemoryLayout<UInt32>.size, index: 12)
         p1.setBytes(&sc,  length: MemoryLayout<Float>.size,  index: 13)
+        let effectiveV = vFormat ?? kvFormat
         var kvBits = UInt32(kvFormat?.precision.rawValue ?? 16)
         var kvStride = UInt32(kvFormat?.stride ?? 0)
         var kvValueBytes = UInt32(kvFormat?.valueBytes ?? 0)
         var kvGroupSize = UInt32(kvFormat?.groupSize ?? KVCacheManager.quantizationGroupSize)
+        var vBits = UInt32(effectiveV?.precision.rawValue ?? 16)
+        var vStride = UInt32(effectiveV?.stride ?? 0)
+        var vValueBytes = UInt32(effectiveV?.valueBytes ?? 0)
         p1.setBytes(&kvBits, length: MemoryLayout<UInt32>.size, index: 14)
         p1.setBytes(&kvStride, length: MemoryLayout<UInt32>.size, index: 15)
         p1.setBytes(&kvValueBytes, length: MemoryLayout<UInt32>.size, index: 16)
@@ -457,6 +478,9 @@ final class Attention {
         var useKeep = UInt32(keepMask == nil ? 0 : 1)
         p1.setBuffer(keepMask ?? emptyKeepMask, offset: 0, index: 18)
         p1.setBytes(&useKeep, length: MemoryLayout<UInt32>.size, index: 19)
+        p1.setBytes(&vBits, length: MemoryLayout<UInt32>.size, index: 20)
+        p1.setBytes(&vStride, length: MemoryLayout<UInt32>.size, index: 21)
+        p1.setBytes(&vValueBytes, length: MemoryLayout<UInt32>.size, index: 22)
         p1.dispatchThreadgroups(MTLSize(width: partialGroups, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: tgWidth, height: 1, depth: 1))
         p1.endEncoding()

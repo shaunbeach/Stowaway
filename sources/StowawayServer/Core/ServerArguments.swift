@@ -51,7 +51,12 @@ public struct ServerArguments: Equatable, Sendable {
     public let promptCacheDiskDirectory: String?
     public let promptCacheDiskMiB: Int
     public let prefillChunkTokens: Int?
-    public let kvCachePrecision: KVCachePrecision
+    public let kvCachePrecisionPair: KVCachePrecisionPair
+    /// Symmetric shorthand (equal to `kvCacheKeyPrecision`).
+    public var kvCachePrecision: KVCachePrecision { kvCachePrecisionPair.key }
+    public var kvCacheKeyPrecision: KVCachePrecision { kvCachePrecisionPair.key }
+    public var kvCacheValuePrecision: KVCachePrecision { kvCachePrecisionPair.value }
+    public let gdnSnapshotPrecision: GDNSnapshotPrecision
     public let ropeScalingMode: RuntimeRoPEScalingMode
     public let thinkingMode: ModelThinkingMode
     /// Reasoning-effort override for effort-aware model families; nil keeps
@@ -225,7 +230,17 @@ public struct ServerArguments: Equatable, Sendable {
                              Prefill chunk size: 32, 64, 128, 256, 512,
                              1024, 2048, or 4096 (default 4096 for supported
                              35B-A3B text models).
-      --kv-bits <4|8|16>     KV-cache storage precision (default 8).
+      --kv-bits <4|8|16>     KV-cache storage precision for both K and V
+                             (default 8).
+      --kv-k-bits <4|8|16>   Override K-cache precision (supported pairs:
+                             K16/V16, K8/V8, K4/V4, K8/V4).
+      --kv-v-bits <4|8|16>   Override V-cache precision (e.g. --kv-k-bits 8
+                             --kv-v-bits 4).
+      --gdn-snapshot-bits <32|8>
+                             GDN recurrent-state precision inside prompt-cache
+                             snapshots only (default 32; 8 stores Q8_0 blocks
+                             and unpacks to FP32 on restore; live state stays
+                             FP32).
       --thinking <off|on>    Ornith/Qwen reasoning mode (default off, or
                              STOWAWAY_THINKING_MODE). The model does not expose
                              low/medium/high effort levels.
@@ -366,7 +381,10 @@ public struct ServerArguments: Equatable, Sendable {
         var promptCacheDiskDirectory: String? = Self.defaultPromptCacheDiskDirectory
         var promptCacheDiskMiB = 8_192
         var prefillChunkTokens: Int?
-        var kvCachePrecision: KVCachePrecision = .int8
+        var sharedKVPrecision: KVCachePrecision?
+        var keyKVPrecision: KVCachePrecision?
+        var valueKVPrecision: KVCachePrecision?
+        var gdnSnapshotPrecision: GDNSnapshotPrecision = .fp32
         var ropeScalingMode: RuntimeRoPEScalingMode = .none
         var thinkingMode = ModelThinkingMode.resolved(environment: environment)
         var reasoningEffort = ModelReasoningEffort.resolved(environment: environment)
@@ -572,7 +590,25 @@ public struct ServerArguments: Equatable, Sendable {
                       let parsed = KVCachePrecision(rawValue: bits) else {
                     throw ServerArgumentError.invalid("--kv-bits must be 4, 8, or 16")
                 }
-                kvCachePrecision = parsed
+                sharedKVPrecision = parsed
+            case "--kv-k-bits":
+                guard let bits = Int(value),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw ServerArgumentError.invalid("--kv-k-bits must be 4, 8, or 16")
+                }
+                keyKVPrecision = parsed
+            case "--kv-v-bits":
+                guard let bits = Int(value),
+                      let parsed = KVCachePrecision(rawValue: bits) else {
+                    throw ServerArgumentError.invalid("--kv-v-bits must be 4, 8, or 16")
+                }
+                valueKVPrecision = parsed
+            case "--gdn-snapshot-bits":
+                guard let bits = Int(value),
+                      let parsed = GDNSnapshotPrecision(rawValue: bits) else {
+                    throw ServerArgumentError.invalid("--gdn-snapshot-bits must be 32 or 8")
+                }
+                gdnSnapshotPrecision = parsed
             case "--thinking":
                 guard let parsed = ModelThinkingMode(rawValue: value) else {
                     throw ServerArgumentError.invalid("--thinking must be off or on")
@@ -722,6 +758,14 @@ public struct ServerArguments: Equatable, Sendable {
                 "--reasoning-effort \(effort.rawValue) requires --thinking on; "
                 + "the chat template ignores effort while thinking is off")
         }
+        let kvCachePrecisionPair: KVCachePrecisionPair
+        do {
+            kvCachePrecisionPair = try KVCachePrecisionPair(
+                key: keyKVPrecision ?? sharedKVPrecision ?? .int8,
+                value: valueKVPrecision ?? sharedKVPrecision ?? .int8)
+        } catch {
+            throw ServerArgumentError.invalid("\(error)")
+        }
         if expertCacheBudgetBytes != nil, !promptCacheMemoryWasSet {
             promptCacheMemoryMiB = Self.ramTargetPromptCacheMemoryMiB
         }
@@ -748,7 +792,8 @@ public struct ServerArguments: Equatable, Sendable {
                                promptCacheDiskDirectory: promptCacheDiskDirectory,
                                promptCacheDiskMiB: promptCacheDiskMiB,
                                prefillChunkTokens: prefillChunkTokens,
-                               kvCachePrecision: kvCachePrecision,
+                               kvCachePrecisionPair: kvCachePrecisionPair,
+                               gdnSnapshotPrecision: gdnSnapshotPrecision,
                                ropeScalingMode: ropeScalingMode,
                                thinkingMode: thinkingMode,
                                reasoningEffort: reasoningEffort,
