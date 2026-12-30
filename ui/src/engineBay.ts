@@ -349,7 +349,7 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         title: '1 · Prompt & KV Cache',
         subtitle: 'Context Path · Step 1 of 4 · Flywheel & Reservoir',
         whatItIs:
-          'Every turn starts at the unified-memory reservoir. Stowaway checks the live prefix cache, RAM snapshots, and disk spill (`~/.tinytitan/prompt-cache`) so previously read tokens do not need to be prefilled again.',
+          'Every turn starts at the unified-memory reservoir. Stowaway checks the live prefix cache, RAM snapshots, and disk spill (`~/.stowaway/prompt-cache`) so previously read tokens do not need to be prefilled again.',
         healthy: 'High cached-token hit rate and fluid safely below the crimson `--ram` ceiling ring.',
         bottleneck: 'Evicted prompt snapshots force full cold prefill, multiplying TTFT on long conversations.',
         tuning: [
@@ -396,7 +396,7 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         healthy: 'Async pre-gather hides n-gram I/O wait down to ~0.01 ms per token.',
         bottleneck: 'Disabling async gather stalls Layer 2 waiting for host-side table rows.',
         tuning: [
-          { flag: 'TINYTITAN_PLE_GATHER', effect: 'Kept async by default; only set `inline` for A/B diagnostics.' },
+          { flag: 'STOWAWAY_PLE_GATHER', effect: 'Kept async by default; only set `inline` for A/B diagnostics.' },
         ],
       },
     },
@@ -543,12 +543,12 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         title: '2 · Rank & Budget Gate',
         subtitle: 'Tempo Path · Step 2 of 4 · `weight × gap ≤ budget`',
         whatItIs:
-          'Rank 0 is kept exact by default (`--hotrod-min-rank 1`). For missing ranks 1–7, Tempo finds the highest-scoring resident stand-in and tests whether `routing_weight × logit_gap` fits within `--hotrod-budget`.',
+          'Rank 0 is kept exact by default (`--tempo-min-rank 1`). For missing ranks 1–7, Tempo finds the highest-scoring resident stand-in and tests whether `routing_weight × logit_gap` fits within `--tempo-budget`.',
         healthy: 'Cheap tail-rank misses pass the gate cleanly while high-impact misses still read from SSD.',
-        bottleneck: 'Too-loose budgets or `--hotrod-min-rank 0` approve costly substitutions that increase drift.',
+        bottleneck: 'Too-loose budgets or `--tempo-min-rank 0` approve costly substitutions that increase drift.',
         tuning: [
-          { flag: '--hotrod-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding & tool use.' },
-          { flag: '--hotrod-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
+          { flag: '--tempo-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding & tool use.' },
+          { flag: '--tempo-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
         ],
       },
     },
@@ -568,7 +568,7 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         healthy: 'Warm amber wastegate glow with 2× faster decode and zero avoidable SSD wakeups.',
         bottleneck: 'Constant crimson glow means a layer is chronically relying on stand-ins instead of resident hits.',
         tuning: [
-          { flag: 'Omit --hotrod', effect: 'Closes the bypass completely for 100% exact reproducible output.' },
+          { flag: 'Omit --tempo', effect: 'Closes the bypass completely for 100% exact reproducible output.' },
           { flag: '--slot-layout <name>', effect: 'Gives high-stand-in cylinders more slots so exact hits replace bypasses.' },
         ],
       },
@@ -589,8 +589,8 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
         healthy: 'Added KL divergence stays tiny (~0.010 on code at budget 0.02, ~0.011 at 0.03).',
         bottleneck: 'High stand-in rates on sensitive early layers (L0, L2, L14, L18) raise KLD fastest.',
         tuning: [
-          { flag: '--hotrod-budget 0.02', effect: 'Cuts added KLD ~55% on WikiText and ~46% on code vs. pre-overhaul.' },
-          { flag: '--hotrod-min-rank 1', effect: 'Keeps rank-0 experts exact to prevent repetition loops.' },
+          { flag: '--tempo-budget 0.02', effect: 'Cuts added KLD ~55% on WikiText and ~46% on code vs. pre-overhaul.' },
+          { flag: '--tempo-min-rank 1', effect: 'Keeps rank-0 experts exact to prevent repetition loops.' },
         ],
       },
     },
@@ -723,7 +723,7 @@ function buildFromLive(
   const overallHit = sumLookups > 0 ? sumHits / sumLookups : null
   const overallMiss = sumLookups > 0 ? sumMisses / sumLookups : null
   const overallStandin = sumLookups > 0 ? sumStandins / sumLookups : null
-  const tempoBudget = init.config.hotrod_budget
+  const tempoBudget = init.config.tempo_budget
   const tempoActive = tempoBudget !== null || (overallStandin !== null && overallStandin > 0)
   const ramTargetGb = init.config.ram_cap_bytes ? Number((init.config.ram_cap_bytes / 1_073_741_824).toFixed(1)) : null
   const ramUsedGb = lastTick ? Number((lastTick.memory.footprint_bytes / 1_073_741_824).toFixed(2)) : null
@@ -844,8 +844,8 @@ export function buildEngineBayState(input: EngineBayInput): EngineBayState {
       const avgStandin = standinCount > 0 ? standinSum / standinCount : null
       const avgHit = hitCount > 0 ? hitSum / hitCount : null
       const launch = tel.run?.launch
-      const tempoBudget = launch?.hotrod_budget ?? tel.run?.hotrod_budget ?? null
-      const tempoActive = launch?.hotrod === 1 || tel.run?.hotrod === 1 || (avgStandin !== null && avgStandin > 0.005)
+      const tempoBudget = launch?.tempo_budget ?? tel.run?.tempo_budget ?? null
+      const tempoActive = launch?.tempo === 1 || tel.run?.tempo === 1 || (avgStandin !== null && avgStandin > 0.005)
       const ramTargetGb = launch?.ram_gb ?? null
       const ramUsedGb = ramTargetGb !== null ? Number((ramTargetGb * 0.91).toFixed(1)) : null
       const demandCV = shownScope.demand_cv
@@ -1013,7 +1013,7 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     tuning: [
       { flag: '--ram <GB>', effect: 'Gives the engine more RAM slots so fewer experts have to be pulled from the tank.' },
       { flag: '--no-mmproj', effect: 'Skips loading the ~0.84 GB vision tower and hands that RAM straight to the expert cache.' },
-      { flag: 'Internal SSD', effect: 'Keep active daily models in ~/.tinytitan/models rather than slower external storage.' },
+      { flag: 'Internal SSD', effect: 'Keep active daily models in ~/.stowaway/models rather than slower external storage.' },
     ],
   },
   fuel_lines: {
@@ -1028,7 +1028,7 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     tuning: [
       { flag: '--slot-layout <name>', effect: 'Moves RAM slots to the layers with the highest miss-per-MB slope to quiet the fuel lines.' },
       { flag: 'stowaway-layouts fit', effect: 'Fits a custom per-layer slot map from your real telemetry or route traces.' },
-      { flag: '--hotrod-budget <x>', effect: 'Lets Tempo answer secondary-rank misses from RAM instead of opening the injectors.' },
+      { flag: '--tempo-budget <x>', effect: 'Lets Tempo answer secondary-rank misses from RAM instead of opening the injectors.' },
     ],
   },
   engine_block: {
@@ -1041,9 +1041,9 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     bottleneck:
       'Isolated glowing crimson collars indicate tight layers where the router’s effective working set (2^entropy) exceeds its slots while other cylinders sit with spare headroom.',
     tuning: [
-      { flag: '--slot-layout <name>', effect: 'Selects `uniform`, `qwen4-sensitivity`, or a custom profile from ~/.tinytitan/slot-layouts/.' },
+      { flag: '--slot-layout <name>', effect: 'Selects `uniform`, `qwen4-sensitivity`, or a custom profile from ~/.stowaway/slot-layouts/.' },
       { flag: 'Fit Layout (Explore)', effect: 'Rebalances tight and spare cylinders directly from your recorded telemetry.' },
-      { flag: 'TINYTITAN_LAYER_SLOTS', effect: 'Explicit comma-separated slot counts per layer for controlled A/B tests.' },
+      { flag: 'STOWAWAY_LAYER_SLOTS', effect: 'Explicit comma-separated slot counts per layer for controlled A/B tests.' },
     ],
   },
   tempo_turbo: {
@@ -1054,12 +1054,12 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     healthy:
       'Thin warm amber wastegate glow when active: cuts SSD waits 2–2.5× while keeping stand-in rate modest (7–12%) and KL divergence tight against exact 8-bit reference output.',
     bottleneck:
-      'Over-aggressive budgets (or `--hotrod-min-rank 0`) light the manifold crimson and raise KLD, which can cause code drift or repetition loops. Turning Tempo off eliminates stand-ins completely at the cost of lower tok/s.',
+      'Over-aggressive budgets (or `--tempo-min-rank 0`) light the manifold crimson and raise KLD, which can cause code drift or repetition loops. Turning Tempo off eliminates stand-ins completely at the cost of lower tok/s.',
     tuning: [
-      { flag: '--hotrod-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding and multi-step tool use.' },
-      { flag: '--hotrod-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
-      { flag: 'Omit --hotrod', effect: 'Precise mode: 100% exact bit-reproducible output with zero stand-ins.' },
-      { flag: '--hotrod-min-rank <n>', effect: 'Default 1 keeps the #1 (rank-0) expert always exact.' },
+      { flag: '--tempo-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding and multi-step tool use.' },
+      { flag: '--tempo-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },
+      { flag: 'Omit --tempo', effect: 'Precise mode: 100% exact bit-reproducible output with zero stand-ins.' },
+      { flag: '--tempo-min-rank <n>', effect: 'Default 1 keeps the #1 (rank-0) expert always exact.' },
     ],
   },
   flywheel_cooling: {
@@ -1073,7 +1073,7 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
       'Pushing the reservoir past the ceiling triggers macOS memory pressure, swapping, or thermal throttling — cutting throughput in half on a fanless MacBook Air.',
     tuning: [
       { flag: '--ram <GB>', effect: 'Sets the total unified-memory target (e.g. 11.2 or 11.3 on a 16 GB Mac).' },
-      { flag: '--prompt-cache-ram 0', effect: 'Spills idle snapshots to ~/.tinytitan/prompt-cache on disk and gives ~512 MiB back to expert slots.' },
+      { flag: '--prompt-cache-ram 0', effect: 'Spills idle snapshots to ~/.stowaway/prompt-cache on disk and gives ~512 MiB back to expert slots.' },
       { flag: '--kv <4|8|16>', effect: 'Lower KV precision (default 8-bit) shrinks context memory at long prompt lengths.' },
     ],
   },

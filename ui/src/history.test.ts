@@ -78,7 +78,7 @@ test('dateRange and requestQueryParams serialize analyst filters', () => {
   }, 'offset~100', now)
   assert.equal(params.model, 'qwen4')
   assert.equal(params.run_id, 'run-1')
-  assert.equal(params.hotrod_budget, '0.02')
+  assert.equal(params.tempo_budget, '0.02')
   assert.equal(params.cache_tier, 'ram')
   assert.equal(params.workspace, 'stowaway')
   assert.equal(params.q, 'err_foo')
@@ -89,9 +89,9 @@ test('dateRange and requestQueryParams serialize analyst filters', () => {
 
 test('byRun groups rows by run_id with readable labels', () => {
   const rows = [
-    { request_id: '1', run_id: 'run-aaaa1111', ts_ms: 3, model_id: 'qwen4_4-Bit', hotrod: 1, hotrod_budget: 0.02, git_sha: 'abcdef1234' } as RequestRow,
-    { request_id: '2', run_id: 'run-bbbb2222', ts_ms: 2, model_id: 'qwen4_4-Bit', hotrod: 0, hotrod_budget: null, git_sha: null } as RequestRow,
-    { request_id: '3', run_id: 'run-aaaa1111', ts_ms: 1, model_id: 'qwen4_4-Bit', hotrod: 1, hotrod_budget: 0.02, git_sha: 'abcdef1234' } as RequestRow,
+    { request_id: '1', run_id: 'run-aaaa1111', ts_ms: 3, model_id: 'qwen4_4-Bit', tempo: 1, tempo_budget: 0.02, git_sha: 'abcdef1234' } as RequestRow,
+    { request_id: '2', run_id: 'run-bbbb2222', ts_ms: 2, model_id: 'qwen4_4-Bit', tempo: 0, tempo_budget: null, git_sha: null } as RequestRow,
+    { request_id: '3', run_id: 'run-aaaa1111', ts_ms: 1, model_id: 'qwen4_4-Bit', tempo: 1, tempo_budget: 0.02, git_sha: 'abcdef1234' } as RequestRow,
   ]
   const grouped = byRun(rows)
   assert.equal(grouped.length, 2)

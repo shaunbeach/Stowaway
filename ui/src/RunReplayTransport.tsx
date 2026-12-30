@@ -111,7 +111,7 @@ export function RunReplayTransport({
             onChange={handleFile}
           />
           <button type="button" onClick={() => fileRef.current?.click()}
-            title="Load a TINYTITAN_ROUTE_TRACE file for slow-motion token-by-token replay">
+            title="Load a STOWAWAY_ROUTE_TRACE file for slow-motion token-by-token replay">
             Load Trace…
           </button>
           {traceName && (

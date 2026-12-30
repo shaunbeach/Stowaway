@@ -11,8 +11,8 @@ type Measured = number | null
 export interface SetupPoint {
   id: string
   model_id: string
-  hotrod: Measured
-  hotrod_budget: Measured
+  tempo: Measured
+  tempo_budget: Measured
   expert_slots: Measured
   replies: number
   decode_tok_s: number
@@ -31,7 +31,7 @@ export interface HeatLevel {
   decode_tok_s: Measured
 }
 
-export interface TempoSetting { hotrod: Measured; hotrod_budget: Measured }
+export interface TempoSetting { tempo: Measured; tempo_budget: Measured }
 
 /** Hottest against coolest, as a share, and the range chance leaves it in. */
 export interface Difference { change: number; low: number; high: number; replies: number }
@@ -95,9 +95,9 @@ export interface LayoutFitDay { day: string; replies: number; runs: number }
 export interface RunLaunchConfig {
   ram_gb: Measured
   prompt_cache_ram_mib: Measured
-  hotrod: Measured
-  hotrod_budget: Measured
-  hotrod_min_rank: Measured
+  tempo: Measured
+  tempo_budget: Measured
+  tempo_min_rank: Measured
   reasoning_budget: Measured
   reasoning_budget_message: string | null
   no_mmproj: boolean
@@ -115,8 +115,8 @@ export interface LayoutFitRun {
   last_ms: Measured
   replies: number
   layout: string
-  hotrod: Measured
-  hotrod_budget: Measured
+  tempo: Measured
+  tempo_budget: Measured
   launch?: RunLaunchConfig
 }
 
@@ -145,8 +145,8 @@ export const askLayoutFit = (
 
 // Tempo's settings
 
-export const settingLabel = ({ hotrod, hotrod_budget: budget }: TempoSetting): string =>
-  hotrod === 0 ? 'Off' : budget !== null ? String(budget) : hotrod ? 'On' : 'Not recorded'
+export const settingLabel = ({ tempo, tempo_budget: budget }: TempoSetting): string =>
+  tempo === 0 ? 'Off' : budget !== null ? String(budget) : tempo ? 'On' : 'Not recorded'
 
 const inWords = (setting: TempoSetting) => `Tempo ${settingLabel(setting).replace(/^O/, 'o')}`
 
@@ -155,12 +155,12 @@ const inWords = (setting: TempoSetting) => `Tempo ${settingLabel(setting).replac
  * the budget. Taken from every setup of the model, so that choosing a prompt
  * size repaints nothing.
  */
-export function settingTones(setups: Pick<Setup, 'hotrod' | 'hotrod_budget'>[]): (setting: TempoSetting) => string {
-  const budgets = [...new Set(setups.filter(({ hotrod }) => hotrod !== 0).map(({ hotrod_budget: budget }) => budget ?? null))]
+export function settingTones(setups: Pick<Setup, 'tempo' | 'tempo_budget'>[]): (setting: TempoSetting) => string {
+  const budgets = [...new Set(setups.filter(({ tempo }) => tempo !== 0).map(({ tempo_budget: budget }) => budget ?? null))]
     .sort((a, b) => (a ?? 0) - (b ?? 0))
   const first = budgets.length === 1 ? 4 : 3
-  return ({ hotrod, hotrod_budget }) =>
-    hotrod === 0 ? 'rest' : `step-${Math.min(6, first + Math.max(0, budgets.indexOf(hotrod_budget)))}`
+  return ({ tempo, tempo_budget }) =>
+    tempo === 0 ? 'rest' : `step-${Math.min(6, first + Math.max(0, budgets.indexOf(tempo_budget)))}`
 }
 
 /** Mostly run on other days than Tempo off, so not measured beside it. */
@@ -183,8 +183,8 @@ export function frontier(setups: Placed[]): Placed[] {
 
 /** The fastest Tempo setup against Tempo off, where both ran on the same days. */
 export function tradeHeadline(setups: SetupPoint[]): string | null {
-  const off = setups.filter(({ hotrod }) => hotrod === 0).sort((a, b) => b.replies - a.replies)[0]
-  const beside = setups.filter((setup) => setup.hotrod && !elsewhere(setup))
+  const off = setups.filter(({ tempo }) => tempo === 0).sort((a, b) => b.replies - a.replies)[0]
+  const beside = setups.filter((setup) => setup.tempo && !elsewhere(setup))
   const alike = beside.filter(({ expert_slots }) => expert_slots === off?.expert_slots)
   const best = (alike.length > 0 ? alike : beside).sort((a, b) => b.decode_tok_s - a.decode_tok_s)[0]
   if (!off) return 'Tempo off was not used here, so what Tempo buys cannot be told.'

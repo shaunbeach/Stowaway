@@ -139,7 +139,7 @@ export function readingsCSV(recording: Recording): string {
       swap_used_bytes: tick.memory.swap_used_bytes,
       pressure: tick.memory.pressure,
       exact_hits: sum(tick.layers.exact_hits),
-      hotrod_standins: sum(tick.layers.hotrod_standins),
+      tempo_standins: sum(tick.layers.tempo_standins),
       misses: sum(tick.layers.misses),
       active_slots: sum(tick.layers.active_slots),
       cpu_temp_c: heat?.cpu_temp_c,
@@ -149,7 +149,7 @@ export function readingsCSV(recording: Recording): string {
       thermal_level: heat?.thermal_level,
       model: model.name,
       architecture: model.architecture,
-      hotrod_budget: config.hotrod_budget ?? 'off',
+      tempo_budget: config.tempo_budget ?? 'off',
       elastic_slots: config.elastic_slots,
       ram_cap_bytes: config.ram_cap_bytes,
       max_context: config.max_context,
@@ -169,12 +169,12 @@ export function layersCSV(recording: Recording): string {
       layer,
       layer_type: model.layer_types[layer],
       exact_hits: tick.layers.exact_hits[layer],
-      hotrod_standins: tick.layers.hotrod_standins[layer],
+      tempo_standins: tick.layers.tempo_standins[layer],
       misses: tick.layers.misses[layer],
       active_slots: tick.layers.active_slots[layer],
       slots_at_start: config.slots_per_layer[layer],
       model: model.name,
-      hotrod_budget: config.hotrod_budget ?? 'off',
+      tempo_budget: config.tempo_budget ?? 'off',
     }))
   }))
 }
@@ -190,13 +190,13 @@ export function totalsCSV(recording: Recording): string {
     layer_type: model.layer_types[layer],
     exact_hit_rate: exactHitRate(total)?.toFixed(6),
     exact_hits: total.exactHits,
-    hotrod_standins: total.standIns,
+    tempo_standins: total.standIns,
     misses: total.misses,
     fewest_active_slots: total.fewestSlots,
     slots_at_start: config.slots_per_layer[layer],
     seconds: seconds(recording),
     model: model.name,
-    hotrod_budget: config.hotrod_budget ?? 'off',
+    tempo_budget: config.tempo_budget ?? 'off',
   })))
 }
 

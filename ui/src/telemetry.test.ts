@@ -12,7 +12,7 @@ const init = (name: string, layers: number): TelemetryInit => ({
     layer_types: Array.from({ length: layers }, () => 'looped'),
   },
   config: {
-    hotrod_budget: null, elastic_slots: true, ram_cap_bytes: null, max_context: 4096,
+    tempo_budget: null, elastic_slots: true, ram_cap_bytes: null, max_context: 4096,
     slots_per_layer: Array.from({ length: layers }, () => 96),
   },
   hardware: { total_ram_bytes: 17_179_869_184, wired_limit_bytes: 12_713_103_196 },
@@ -22,7 +22,7 @@ const tick = (swap: number, layers: Partial<TelemetryTick['layers']> = {}): Tele
   ts_ms: 0, state: 'idle',
   perf: { tok_per_sec: 0, prompt_tok_per_sec: 0, context_used: 0, ssd_demand_bytes_per_sec: 0, ssd_prefetch_bytes_per_sec: 0, ssd_demand_bytes_total: 0, ssd_prefetch_bytes_total: 0 },
   memory: { footprint_bytes: 0, pinned_non_experts_bytes: 0, expert_cache_bytes: 0, kv_cache_bytes: 0, swap_used_bytes: swap, pressure: 'green' },
-  layers: { active_slots: [], exact_hits: [], hotrod_standins: [], misses: [], ...layers },
+  layers: { active_slots: [], exact_hits: [], tempo_standins: [], misses: [], ...layers },
 })
 
 test('a typed server address becomes the stream address', () => {
@@ -61,7 +61,7 @@ const reply = (running: boolean, totals: [number, number][], standIns = 3): Repl
 
 test('the map is live during a reply and shows all of it afterwards', () => {
   // Layer 0 was not asked yet. Stand-ins are no exact hits.
-  const now = tick(0, { exact_hits: [0, 6, 0], hotrod_standins: [0, 0, 0], misses: [0, 2, 7], active_slots: [96, 90, 96] })
+  const now = tick(0, { exact_hits: [0, 6, 0], tempo_standins: [0, 0, 0], misses: [0, 2, 7], active_slots: [96, 90, 96] })
   const live = layersOf(init('a', 3), now, reply(true, [[0, 0], [90, 4], [0, 7]], 0))
   assert.deepEqual(live.map((l) => l.exactHitRate), [null, 0.75, 0])
   assert.deepEqual(live.map((l) => [l.misses, l.slots]), [[0, 96], [2, 90], [7, 96]])
@@ -92,10 +92,10 @@ test('the scale of the counts follows what the map shows', () => {
 })
 
 test('counts use the whole scale, and the legend matches the colours', () => {
-  const [layer] = layersOf(init('a', 1), tick(0, { misses: [12], hotrod_standins: [0] }), reply(true, [[12, 12]]))
+  const [layer] = layersOf(init('a', 1), tick(0, { misses: [12], tempo_standins: [0] }), reply(true, [[12, 12]]))
   assert.equal(level(layer!, 'misses', 12), 6)
   assert.equal(level(layer!, 'misses', 72), 1)
-  assert.equal(level(layer!, 'hotrod_standins', 12), 0)
+  assert.equal(level(layer!, 'tempo_standins', 12), 0)
   assert.deepEqual(scaleOf('misses', 12).map((s) => s.label),
     ['0', '1–2', '3–4', '5–6', '7–8', '9–10', '11–12'])
   assert.deepEqual(scaleOf('misses', 0), [{ level: 0, label: '0' }])

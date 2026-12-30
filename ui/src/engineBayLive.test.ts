@@ -22,7 +22,7 @@ function sampleInit(numLayers = 4): TelemetryInit {
       layer_types: ['deltanet', 'deltanet', 'deltanet', 'qsa'].slice(0, numLayers),
     },
     config: {
-      hotrod_budget: 0.02,
+      tempo_budget: 0.02,
       elastic_slots: false,
       ram_cap_bytes: Math.round(11.2 * 1_073_741_824),
       max_context: 262144,
@@ -59,7 +59,7 @@ function makeTick(overrides: Partial<TelemetryTick> & { ts_ms: number }): Teleme
     layers: overrides.layers ?? {
       active_slots: [144, 112, 128, 96],
       exact_hits: [56, 48, 36, 20],
-      hotrod_standins: [4, 8, 12, 16],
+      tempo_standins: [4, 8, 12, 16],
       misses: [4, 8, 16, 28],
     },
   }
@@ -148,7 +148,7 @@ describe('Engine Bay Live zero-growth telemetry adapter', () => {
       layers: {
         active_slots: [144, 112, 128, 96],
         exact_hits: [0, 0, 0, 0],
-        hotrod_standins: [0, 0, 0, 0],
+        tempo_standins: [0, 0, 0, 0],
         misses: [0, 0, 0, 0],
       },
     })

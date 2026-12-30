@@ -21,7 +21,7 @@ export function addReading(totals: LayerTotal[], { layers }: TelemetryTick): Lay
     const slots = layers.active_slots[i]
     return {
       exactHits: total.exactHits + (layers.exact_hits[i] ?? 0),
-      standIns: total.standIns + (layers.hotrod_standins[i] ?? 0),
+      standIns: total.standIns + (layers.tempo_standins[i] ?? 0),
       misses: total.misses + (layers.misses[i] ?? 0),
       fewestSlots: slots === undefined ? total.fewestSlots : Math.min(slots, total.fewestSlots ?? slots),
     }

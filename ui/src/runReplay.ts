@@ -1,4 +1,4 @@
-// Pure data adapter and client-side TINYTITAN_ROUTE_TRACE simulator for the
+// Pure data adapter and client-side STOWAWAY_ROUTE_TRACE simulator for the
 // Engine Bay Run Replay transport and Synced Layer Map.
 // Kept free of DOM/WebGL imports for direct `node --test` coverage.
 
@@ -57,8 +57,8 @@ export interface RunReplayMeta {
   slot_layout: string
   base_expert_slots: number | null
   slots_per_layer: number[] | null
-  hotrod: number | null
-  hotrod_budget: number | null
+  tempo: number | null
+  tempo_budget: number | null
   ram_target_bytes: number | null
   launch?: RunLaunchConfig
 }
@@ -293,9 +293,9 @@ export function replayFrameToEngineBayState(
     fillRatio = clamp(0.55 + (safeIndex / (totalFrames - 1)) * 0.25, 0.2, 0.9)
   }
 
-  const tempoBudget = run.hotrod_budget ?? run.launch?.hotrod_budget ?? null
+  const tempoBudget = run.tempo_budget ?? run.launch?.tempo_budget ?? null
   const frameHasStandins = (overallBypass ?? 0) > 0.0005
-  const tempoEnabled = run.hotrod === 1 || run.launch?.hotrod === 1 || tempoBudget !== null || frameHasStandins
+  const tempoEnabled = run.tempo === 1 || run.launch?.tempo === 1 || tempoBudget !== null || frameHasStandins
   // Light up the bypass ring whenever Tempo is actively skipping misses on this frame.
   const tempoGlow = frameHasStandins
     ? clamp(0.32 + (overallBypass ?? 0) * 4.8, 0.32, 1)
@@ -381,7 +381,7 @@ const DECAY_PERIOD = 256
 const BYTES_PER_EXPERT = 1_900_000
 
 /**
- * Parse a `TINYTITAN_ROUTE_TRACE` text file (`<pos> <layer> <e0> <e1> ...`) and
+ * Parse a `STOWAWAY_ROUTE_TRACE` text file (`<pos> <layer> <e0> <e1> ...`) and
  * replay it token-by-token through a rank-weighted Ghost-LFU simulator so users
  * can scrub layer-by-layer token execution in Engine Bay without subprocesses.
  */
@@ -552,8 +552,8 @@ export function parseRouteTraceToReplay(
       slot_layout: options.layoutName,
       base_expert_slots: uniformBase,
       slots_per_layer: slotsPerLayer,
-      hotrod: useTempo ? 1 : 0,
-      hotrod_budget: options.tempoBudget ?? null,
+      tempo: useTempo ? 1 : 0,
+      tempo_budget: options.tempoBudget ?? null,
       ram_target_bytes: ramTargetBytes,
     },
     frames,

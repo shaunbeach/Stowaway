@@ -91,9 +91,9 @@ test('telemetry mode drives cylinder heat, fuel-line flow, Tempo glow, RAM gauge
   }
   const run: LayoutFitRun = {
     run_id: 'run-abc12345', day: '2026-12-27', first_ms: 1, last_ms: 2, replies: 40,
-    layout: 'qwen4-sensitivity', hotrod: 1, hotrod_budget: 0.02,
+    layout: 'qwen4-sensitivity', tempo: 1, tempo_budget: 0.02,
     launch: {
-      ram_gb: 11.3, prompt_cache_ram_mib: 0, hotrod: 1, hotrod_budget: 0.02, hotrod_min_rank: 1,
+      ram_gb: 11.3, prompt_cache_ram_mib: 0, tempo: 1, tempo_budget: 0.02, tempo_min_rank: 1,
       reasoning_budget: 16384, reasoning_budget_message: null, no_mmproj: true,
       thinking: 'high', concurrency: 1, port: 8081, max_context: 262144, kv_bits: 8,
     },

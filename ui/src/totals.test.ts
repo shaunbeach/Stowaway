@@ -8,7 +8,7 @@ import { addReading, allLayers, exactHitRate, lookupsOf, noTotals, summarize, wr
 const init: TelemetryInit = {
   schema_version: 2,
   model: { name: 'm', architecture: 'qwen4_moe', num_layers: 2, num_experts: 256, active_experts: 8, layer_types: ['deltanet', 'qsa'] },
-  config: { hotrod_budget: 0.04, elastic_slots: true, ram_cap_bytes: 12_133_282_611, max_context: 4096, slots_per_layer: [96, 96] },
+  config: { tempo_budget: 0.04, elastic_slots: true, ram_cap_bytes: 12_133_282_611, max_context: 4096, slots_per_layer: [96, 96] },
   hardware: { total_ram_bytes: 17_179_869_184, wired_limit_bytes: 12_713_103_196 },
 }
 let clock = 0
@@ -17,7 +17,7 @@ const tick = (state: EngineState, lookups: number[], misses: number[], more: Par
   ts_ms: (clock += 400), state,
   perf: { tok_per_sec: 0, prompt_tok_per_sec: 0, context_used: 0, ssd_demand_bytes_per_sec: 0, ssd_prefetch_bytes_per_sec: 0, ssd_demand_bytes_total: 0, ssd_prefetch_bytes_total: 0, ...more },
   memory: { footprint_bytes: 10, pinned_non_experts_bytes: 0, expert_cache_bytes: 0, kv_cache_bytes: 0, swap_used_bytes: swap, pressure: 'green' },
-  layers: { active_slots: lookups.map(() => 96), exact_hits: lookups.map((asked, i) => asked - (misses[i] ?? 0)), hotrod_standins: lookups.map(() => 0), misses },
+  layers: { active_slots: lookups.map(() => 96), exact_hits: lookups.map((asked, i) => asked - (misses[i] ?? 0)), tempo_standins: lookups.map(() => 0), misses },
 })
 
 test('a hit rate over several readings weighs each by its lookups', () => {
@@ -31,7 +31,7 @@ test('a hit rate over several readings weighs each by its lookups', () => {
 
 test('a stand-in is a lookup, and no exact hit', () => {
   const reading = tick('decoding', [8, 0], [1, 0])
-  reading.layers.hotrod_standins = [1, 0]
+  reading.layers.tempo_standins = [1, 0]
   const [first] = addReading(noTotals(2), reading)
   assert.equal(lookupsOf(first!), 9)
   assert.equal(exactHitRate(first!), 7 / 9)
@@ -46,7 +46,7 @@ test('a reply is counted to its end, kept while idle or unloaded, and replaced b
   assert.equal(feed.reply!.running, false)
   assert.equal(feed.reply!.partial, false)
   // Unloaded: the arrays are empty. Loaded again: init comes once more.
-  feed = withTick(feed, { ...tick('idle', [], []), layers: { active_slots: [], exact_hits: [], hotrod_standins: [], misses: [] } })
+  feed = withTick(feed, { ...tick('idle', [], []), layers: { active_slots: [], exact_hits: [], tempo_standins: [], misses: [] } })
   feed = withInit(feed, init)
   assert.equal(lookupsOf(feed.reply!.layers[0]!), 14)
   assert.equal(feed.reply!.layers[0]!.fewestSlots, 96)

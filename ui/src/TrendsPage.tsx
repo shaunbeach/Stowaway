@@ -75,7 +75,7 @@ function Charts({ trends: { days, slower, compared } }: { trends: Trends }) {
         <LineChart label={title} height={150} fromZero={fromZero} dots axis={axis} series={series} leastSpan={fromZero ? 0 : 10}
           points={days.map((day) => ({
             at: noon(day.day).getTime(), values: values(day), short: dayLabel(day.day),
-            label: `${dayLabel(day.day)}, ${whole(day.replies)} replies${day.hotrod ? `, Tempo ${day.hotrod.replaceAll(',', ' and ')}` : ''}`,
+            label: `${dayLabel(day.day)}, ${whole(day.replies)} replies${day.tempo ? `, Tempo ${day.tempo.replaceAll(',', ' and ')}` : ''}`,
           }))} />
       </Card>
     )

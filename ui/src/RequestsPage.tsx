@@ -214,13 +214,13 @@ export function RequestsPage({ news, shown, of }: {
             <option value="">All runs</option>
             {list?.facets?.runs.map((run) => (
               <option key={run.run_id} value={run.run_id}>
-                {shortModel(run.model_id)} · {run.hotrod === 0 ? 'off' : run.hotrod_budget ?? 'unb'} · {run.run_id.slice(0, 7)} ({whole(run.requests)})
+                {shortModel(run.model_id)} · {run.tempo === 0 ? 'off' : run.tempo_budget ?? 'unb'} · {run.run_id.slice(0, 7)} ({whole(run.requests)})
               </option>
             ))}
           </select>
           <select value={filter.tempoBudget} onChange={(event) => choose({ tempoBudget: event.target.value })} aria-label="Tempo budget">
             <option value="">All Tempo</option>
-            {list?.facets?.hotrod_budgets.map(({ budget, requests }) => (
+            {list?.facets?.tempo_budgets.map(({ budget, requests }) => (
               <option key={budget} value={budget}>Tempo {budget} ({whole(requests)})</option>
             ))}
           </select>

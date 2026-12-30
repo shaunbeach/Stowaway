@@ -10,20 +10,20 @@ import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 const init: TelemetryInit = {
   schema_version: 2,
   model: { name: 'a, "b"/c', architecture: 'qwen4_moe', num_layers: 2, num_experts: 256, active_experts: 8, layer_types: ['deltanet', 'qsa'] },
-  config: { hotrod_budget: null, elastic_slots: true, ram_cap_bytes: null, max_context: 4096, slots_per_layer: [96, 96] },
+  config: { tempo_budget: null, elastic_slots: true, ram_cap_bytes: null, max_context: 4096, slots_per_layer: [96, 96] },
   hardware: { total_ram_bytes: 1600, wired_limit_bytes: 1184 },
 }
 const tick = (ts_ms: number): TelemetryTick => ({
   ts_ms, state: 'decoding',
   perf: { tok_per_sec: 16.5, prompt_tok_per_sec: 200, context_used: 10, ssd_demand_bytes_per_sec: 800, ssd_prefetch_bytes_per_sec: 50, ssd_demand_bytes_total: 900, ssd_prefetch_bytes_total: 60 },
   memory: { footprint_bytes: 1090, pinned_non_experts_bytes: 230, expert_cache_bytes: 700, kv_cache_bytes: 10, swap_used_bytes: 5, pressure: 'green' },
-  layers: { active_slots: [96, 90], exact_hits: [18, 1], hotrod_standins: [2, 3], misses: [0, 4] },
+  layers: { active_slots: [96, 90], exact_hits: [18, 1], tempo_standins: [2, 3], misses: [0, 4] },
 })
 const two = [tick(1_797_776_000_000), tick(1_797_776_000_400)].reduce(recordTick, startRecording(init))
 
 test('a reconnect goes on recording; other settings or a stop end it', () => {
   assert.equal(recordInit(two, structuredClone(init)), two)
-  const changed = recordInit(two, { ...init, config: { ...init.config, hotrod_budget: 0.04 } })
+  const changed = recordInit(two, { ...init, config: { ...init.config, tempo_budget: 0.04 } })
   assert.equal(changed.running, false)
   assert.equal(changed.ended, 'the model or its settings changed')
   assert.equal(recordTick(changed, tick(1)).ticks.length, 2)
@@ -45,8 +45,8 @@ test('the readings file has a row a reading, with the settings', () => {
   assert.equal(head, 'time,elapsed_s,state,tok_per_sec,prompt_tok_per_sec,context_used,ssd_demand_bytes_per_sec,'
     + 'ssd_prefetch_bytes_per_sec,ssd_demand_bytes_total,ssd_prefetch_bytes_total,footprint_bytes,'
     + 'pinned_non_experts_bytes,expert_cache_bytes,kv_cache_bytes,swap_used_bytes,pressure,'
-    + 'exact_hits,hotrod_standins,misses,active_slots,cpu_temp_c,gpu_temp_c,cpu_power_w,gpu_power_w,thermal_level,'
-    + 'model,architecture,hotrod_budget,elastic_slots,ram_cap_bytes,max_context,wired_limit_bytes,total_ram_bytes')
+    + 'exact_hits,tempo_standins,misses,active_slots,cpu_temp_c,gpu_temp_c,cpu_power_w,gpu_power_w,thermal_level,'
+    + 'model,architecture,tempo_budget,elastic_slots,ram_cap_bytes,max_context,wired_limit_bytes,total_ram_bytes')
   assert.equal(first, `${new Date(1_797_776_000_000).toISOString()},0,decoding,16.5,200,10,800,50,900,60,1090,230,700,10,5,green,`
     + '19,5,4,186,,,,,,"a, ""b""/c",qwen4_moe,off,true,,4096,1184,1600')
   assert.ok(second!.includes(',0.4,decoding,'))
@@ -82,7 +82,7 @@ test('the layers file has a row a layer for every reading', () => {
 test('the totals file adds up the whole recording for each layer', () => {
   const lines = totalsCSV(two).trimEnd().split('\r\n')
   assert.deepEqual(lines, [
-    'layer,layer_type,exact_hit_rate,exact_hits,hotrod_standins,misses,fewest_active_slots,slots_at_start,seconds,model,hotrod_budget',
+    'layer,layer_type,exact_hit_rate,exact_hits,tempo_standins,misses,fewest_active_slots,slots_at_start,seconds,model,tempo_budget',
     '0,deltanet,0.900000,36,4,0,96,96,0.4,"a, ""b""/c",off',
     '1,qsa,0.125000,2,6,8,90,96,0.4,"a, ""b""/c",off',
   ])

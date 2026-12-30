@@ -10,9 +10,9 @@ const speed = (a: number | null, b: number | null, clear: boolean | null = true)
 const side = { replies: 50, first_ms: 0, last_ms: 0, speeds: null }
 
 test('a setup is named by what sets it apart', () => {
-  assert.equal(setupName(setup({ hotrod: 1, hotrod_budget: 0.04, expert_slots: 88 })), 'Tempo 0.04, 88 slots')
-  assert.equal(setupName(setup({ hotrod: 0, hotrod_budget: null, expert_slots: 88 })), 'Tempo off, 88 slots')
-  assert.equal(setupName(setup({ hotrod: null, hotrod_budget: null, expert_slots: null })), 'Settings not recorded')
+  assert.equal(setupName(setup({ tempo: 1, tempo_budget: 0.04, expert_slots: 88 })), 'Tempo 0.04, 88 slots')
+  assert.equal(setupName(setup({ tempo: 0, tempo_budget: null, expert_slots: 88 })), 'Tempo off, 88 slots')
+  assert.equal(setupName(setup({ tempo: null, tempo_budget: null, expert_slots: null })), 'Settings not recorded')
   assert.equal(setupName(setup({ kind: 'build', git_sha: '1a2b3c4d5e6f' })), 'Build 1a2b3c4d')
 })
 
@@ -58,8 +58,8 @@ test('prompts of other sizes are pointed out', () => {
 })
 
 test('settings and findings in words', () => {
-  assert.equal(settingText('hotrod', '0'), 'off')
+  assert.equal(settingText('tempo', '0'), 'off')
   assert.equal(settingText('ram_target_bytes', '10737418240, -'), '10.00 GB, not recorded')
-  assert.deepEqual(slowerText({ hotrod: 0.04, slots: 88, prompt: '>32k', measure: 'decode_tok_s', before: 15, after: 13, change: '-13.3%' }),
+  assert.deepEqual(slowerText({ tempo: 0.04, slots: 88, prompt: '>32k', measure: 'decode_tok_s', before: 15, after: 13, change: '-13.3%' }),
     { what: 'Writing speed', change: '−13.3%', detail: '15.0 tok/s before, 13.0 tok/s now · prompts over 32k · Tempo 0.04 · 88 slots' })
 })

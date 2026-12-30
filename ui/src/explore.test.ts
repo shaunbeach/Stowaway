@@ -7,7 +7,7 @@ import {
 } from './explore.ts'
 
 const point = (budget: number | null, decode_tok_s: number, standin_rate: number | null, fields: Partial<SetupPoint> = {}): SetupPoint => ({
-  id: `${budget}-${decode_tok_s}`, model_id: 'qwen4', hotrod: budget === null ? 0 : 1, hotrod_budget: budget, expert_slots: 88, replies: 100,
+  id: `${budget}-${decode_tok_s}`, model_id: 'qwen4', tempo: budget === null ? 0 : 1, tempo_budget: budget, expert_slots: 88, replies: 100,
   decode_tok_s, quarters: [decode_tok_s - 1, decode_tok_s + 1], standin_rate, read_bytes_per_token: null, beside_off: 1, ...fields,
 })
 const off = point(null, 7, 0)
@@ -46,9 +46,9 @@ const level = (name: string, replies: number, decode_tok_s: number | null) => ({
 const heat: HeatAnswer = {
   levels: [{ ...level('nominal', 600, 8.9), off: 0.55 }, { ...level('heavy', 500, 13.6), off: 0.02 }],
   settings: [
-    { hotrod: 0, hotrod_budget: null, levels: [level('nominal', 330, 6.5), level('heavy', 18, null)] },
-    { hotrod: 1, hotrod_budget: 0.05, levels: [level('nominal', 270, 14.2), level('heavy', 482, 14.4)] },
-    { hotrod: null, hotrod_budget: null, levels: [level('nominal', 2, null), level('heavy', 0, null)] },
+    { tempo: 0, tempo_budget: null, levels: [level('nominal', 330, 6.5), level('heavy', 18, null)] },
+    { tempo: 1, tempo_budget: 0.05, levels: [level('nominal', 270, 14.2), level('heavy', 482, 14.4)] },
+    { tempo: null, tempo_budget: null, levels: [level('nominal', 2, null), level('heavy', 0, null)] },
   ],
   together: { change: 0.53, low: 0.11, high: 0.9, replies: 1100 },
   held: { change: -0.018, low: -0.08, high: 0.02, replies: 752 },

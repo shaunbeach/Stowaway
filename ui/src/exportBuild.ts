@@ -102,9 +102,9 @@ export function configFromRun(
     trimTarget: 0.3,
     ramGb: launch.ram_gb ?? 11.2,
     promptCacheRamMiB: launch.prompt_cache_ram_mib ?? 0,
-    tempo: launch.hotrod === 1 || (launch.hotrod === undefined && run?.hotrod === 1),
-    tempoBudget: launch.hotrod_budget ?? run?.hotrod_budget ?? null,
-    tempoMinRank: launch.hotrod_min_rank ?? null,
+    tempo: launch.tempo === 1 || (launch.tempo === undefined && run?.tempo === 1),
+    tempoBudget: launch.tempo_budget ?? run?.tempo_budget ?? null,
+    tempoMinRank: launch.tempo_min_rank ?? null,
     reasoningBudget: launch.reasoning_budget ?? 16384,
     reasoningBudgetMessage: launch.reasoning_budget_message || DEFAULT_REASONING_BUDGET_MESSAGE,
     noMmproj: launch.no_mmproj ?? true,
@@ -134,9 +134,9 @@ export function applyPreset(
   const launch = run?.launch
   return {
     ...config,
-    tempo: launch ? launch.hotrod === 1 : run?.hotrod === 1,
-    tempoBudget: launch?.hotrod_budget ?? run?.hotrod_budget ?? null,
-    tempoMinRank: launch?.hotrod_min_rank ?? null,
+    tempo: launch ? launch.tempo === 1 : run?.tempo === 1,
+    tempoBudget: launch?.tempo_budget ?? run?.tempo_budget ?? null,
+    tempoMinRank: launch?.tempo_min_rank ?? null,
   }
 }
 
@@ -146,7 +146,7 @@ const formatRam = (gb: number) => (Number.isInteger(gb) ? String(gb) : String(Nu
 
 /**
  * Single-line `stowaway ...` launch command.
- * Never emits `TINYTITAN_ELASTIC_SLOTS=1` when `--slot-layout` is set.
+ * Never emits `STOWAWAY_ELASTIC_SLOTS=1` when `--slot-layout` is set.
  */
 export function buildCliCommand(config: ExportBuildConfig): string {
   const parts: string[] = ['stowaway']
@@ -158,12 +158,12 @@ export function buildCliCommand(config: ExportBuildConfig): string {
   }
   if (config.tempo) {
     if (config.tempoBudget !== null && Number.isFinite(config.tempoBudget)) {
-      parts.push('--hotrod-budget', String(config.tempoBudget))
+      parts.push('--tempo-budget', String(config.tempoBudget))
     } else {
-      parts.push('--hotrod')
+      parts.push('--tempo')
     }
     if (config.tempoMinRank !== null && Number.isFinite(config.tempoMinRank) && config.tempoMinRank !== 1) {
-      parts.push('--hotrod-min-rank', String(Math.round(config.tempoMinRank)))
+      parts.push('--tempo-min-rank', String(Math.round(config.tempoMinRank)))
     }
   }
   if (config.layoutName.trim()) {

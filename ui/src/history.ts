@@ -38,8 +38,8 @@ export interface RequestRow {
   client?: string | null
   thermal_worst: string | null
   server_id?: string | null
-  hotrod?: Measured
-  hotrod_budget?: Measured
+  tempo?: Measured
+  tempo_budget?: Measured
   git_sha?: string | null
 }
 
@@ -64,8 +64,8 @@ export interface RunFacet {
   run_id: string
   server_id: string | null
   model_id: string | null
-  hotrod: Measured
-  hotrod_budget: Measured
+  tempo: Measured
+  tempo_budget: Measured
   git_sha: string | null
   first_ms: Measured
   last_ms: Measured
@@ -74,7 +74,7 @@ export interface RunFacet {
 
 export interface RequestFacets {
   runs: RunFacet[]
-  hotrod_budgets: { budget: string; requests: number }[]
+  tempo_budgets: { budget: string; requests: number }[]
   cache_tiers: string[]
   workspaces: string[]
 }
@@ -147,15 +147,15 @@ export interface RunFacts {
   base_expert_slots?: Measured
   slot_layout?: string | null
   slots_per_layer?: number[] | null
-  hotrod: Measured
-  hotrod_budget: Measured
-  hotrod_min_rank?: Measured
-  hotrod_knapsack?: Measured
-  hotrod_regret_promote?: Measured
-  hotrod_ghost_lfu?: Measured
-  hotrod_prefill_seed?: Measured
-  hotrod_prefetch_gate_threshold?: Measured
-  hotrod_byte_scale?: Measured
+  tempo: Measured
+  tempo_budget: Measured
+  tempo_min_rank?: Measured
+  tempo_knapsack?: Measured
+  tempo_regret_promote?: Measured
+  tempo_ghost_lfu?: Measured
+  tempo_prefill_seed?: Measured
+  tempo_prefetch_gate_threshold?: Measured
+  tempo_byte_scale?: Measured
   elastic_slots: Measured
   ram_target_bytes: Measured
   max_context: Measured
@@ -167,7 +167,7 @@ export interface RunFacts {
 export interface LayerRow {
   layer: number
   exact_hits: Measured
-  hotrod_standins: Measured
+  tempo_standins: Measured
   misses: Measured
   demand_read_bytes?: Measured
   prefetch_read_bytes?: Measured
@@ -259,7 +259,7 @@ export function requestQueryParams(filter: Filter, before: string | null, now = 
     ...(range.from_ts && { from_ts: range.from_ts }),
     ...(range.to_ts && { to_ts: range.to_ts }),
     ...(filter.runId && { run_id: filter.runId }),
-    ...(filter.tempoBudget && { hotrod_budget: filter.tempoBudget }),
+    ...(filter.tempoBudget && { tempo_budget: filter.tempoBudget }),
     ...(filter.cacheTier && { cache_tier: filter.cacheTier }),
     ...(filter.workspace && { workspace: filter.workspace }),
     ...(q && { q }),
@@ -301,9 +301,9 @@ export function byRun(rows: RequestRow[]): { key: string; label: string; rows: R
     const key = row.run_id ?? 'unknown'
     let group = byKey.get(key)
     if (!group) {
-      const budget = row.hotrod === 0 ? 'Tempo off'
-        : row.hotrod_budget !== undefined && row.hotrod_budget !== null ? `Tempo ${row.hotrod_budget}`
-        : row.hotrod === 1 ? 'Tempo unbounded' : ''
+      const budget = row.tempo === 0 ? 'Tempo off'
+        : row.tempo_budget !== undefined && row.tempo_budget !== null ? `Tempo ${row.tempo_budget}`
+        : row.tempo === 1 ? 'Tempo unbounded' : ''
       const sha = row.git_sha ? row.git_sha.slice(0, 7) : ''
       const label = [shortModel(row.model_id), budget, sha, key.slice(0, 8)].filter(Boolean).join(' · ')
       group = { key, label, rows: [] }

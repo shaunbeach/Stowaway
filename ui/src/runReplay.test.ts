@@ -18,8 +18,8 @@ function sampleReplay(): RunReplayResponse {
       slot_layout: 'qwen4-sensitivity',
       base_expert_slots: 96,
       slots_per_layer: [144, 104, 120, 64],
-      hotrod: 1,
-      hotrod_budget: 0.03,
+      tempo: 1,
+      tempo_budget: 0.03,
       ram_target_bytes: Math.round(11.2 * 1_073_741_824),
     },
     frames: [
@@ -168,7 +168,7 @@ describe('replayFrameToEngineBayState', () => {
 describe('parseRouteTraceToReplay', () => {
   it('simulates token-by-token Ghost-LFU hits, Tempo bypasses, and KV growth', () => {
     const trace = [
-      '# TINYTITAN_ROUTE_TRACE sample',
+      '# STOWAWAY_ROUTE_TRACE sample',
       '0 0 1 2 3 4',
       '0 1 10 11 12 13',
       '1 0 1 2 3 5',

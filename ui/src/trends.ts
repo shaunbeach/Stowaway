@@ -11,8 +11,8 @@ export interface Setup {
   id: string
   kind: 'set' | 'build'
   model_id: string
-  hotrod?: Measured
-  hotrod_budget?: Measured
+  tempo?: Measured
+  tempo_budget?: Measured
   expert_slots?: Measured
   git_sha?: string
   replies: number
@@ -34,12 +34,12 @@ export interface TrendDay {
   miss_rate: Measured
   completion_tokens: Measured
   /** The Tempo budgets of that day, with commas between; null if unknown. */
-  hotrod: string | null
+  tempo: string | null
   gpu_temp_c: Measured
 }
 
 export interface Slower {
-  hotrod: Measured
+  tempo: Measured
   slots: Measured
   prompt: string
   measure: string
@@ -88,14 +88,14 @@ export const askComparison = (a: string, b: string, prompt: PromptSize, signal: 
   ask<Comparison>('compare', { a, b, ...(prompt && { prompt }) }, signal)
 
 /** What a setup's name is made of. */
-export type SetupFacts = Pick<Setup, 'id' | 'model_id' | 'hotrod' | 'hotrod_budget' | 'expert_slots' | 'git_sha'> & { kind?: Setup['kind'] }
+export type SetupFacts = Pick<Setup, 'id' | 'model_id' | 'tempo' | 'tempo_budget' | 'expert_slots' | 'git_sha'> & { kind?: Setup['kind'] }
 
 /** What sets a setup apart from the model's others. */
 export function setupName(setup: SetupFacts): string {
   if (setup.kind === 'build') return `Build ${(setup.git_sha ?? '').slice(0, 8)}`
-  const { hotrod, hotrod_budget: budget, expert_slots: slots } = setup
+  const { tempo, tempo_budget: budget, expert_slots: slots } = setup
   const known = [
-    hotrod === 0 ? 'Tempo off' : budget != null ? `Tempo ${budget}` : hotrod ? 'Tempo' : null,
+    tempo === 0 ? 'Tempo off' : budget != null ? `Tempo ${budget}` : tempo ? 'Tempo' : null,
     slots != null ? `${slots} slots` : null,
   ].filter((part) => part !== null)
   return known.length > 0 ? known.join(', ') : 'Settings not recorded'
@@ -187,12 +187,12 @@ export function promptsDiffer(measures: Measure[]): boolean {
 
 const SETTINGS: Record<string, string> = {
   model_id: 'Model', quant: 'Quantization', manifest_sha256: 'Install', git_sha: 'Commit', git_dirty: 'Edited sources',
-  build_uuid: 'Build', expert_slots: 'Expert slots a layer', hotrod: 'Tempo', hotrod_budget: 'Tempo budget',
+  build_uuid: 'Build', expert_slots: 'Expert slots a layer', tempo: 'Tempo', tempo_budget: 'Tempo budget',
   elastic_slots: 'Elastic slots', ram_target_bytes: 'Memory target', max_context: 'Longest context', kv_bits: 'KV bits',
   thinking: 'Thinking', reasoning_effort: 'Thinking effort', prompt_cache_mode: 'Prompt cache', sequences: 'At once',
   macos_version: 'macOS', env: 'Environment settings',
 }
-const YES_NO = new Set(['git_dirty', 'hotrod', 'elastic_slots'])
+const YES_NO = new Set(['git_dirty', 'tempo', 'elastic_slots'])
 
 export const settingName = (name: string) => SETTINGS[name] ?? name
 
@@ -216,13 +216,13 @@ export const setupTitle = (setup: Setup) => `${shortModel(setup.model_id)}, ${se
 const PROMPT_WORDS: Record<string, string> = { '<8k': 'under 8k', '8-32k': 'of 8k to 32k', '>32k': 'over 32k' }
 
 /** One finding of "what got slower lately", in words. */
-export function slowerText({ hotrod, slots, prompt, measure, before, after, change }: Slower) {
+export function slowerText({ tempo, slots, prompt, measure, before, after, change }: Slower) {
   const wording = MEASURES[measure]
   const format = wording?.format ?? String
   return {
     what: wording?.label ?? measure,
     change: change.replace('-', '−'),
     detail: [`${format(before)} before, ${format(after)} now`, `prompts ${PROMPT_WORDS[prompt] ?? prompt}`,
-      hotrod !== null && `Tempo ${hotrod}`, slots !== null && `${slots} slots`].filter(Boolean).join(' · '),
+      tempo !== null && `Tempo ${tempo}`, slots !== null && `${slots} slots`].filter(Boolean).join(' · '),
   }
 }

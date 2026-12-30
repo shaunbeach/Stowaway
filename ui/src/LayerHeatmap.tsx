@@ -35,12 +35,12 @@ function Scale({ metric, most, reply }: { metric: Metric; most: number; reply: R
   const note = reply === null ? 'No reply yet: the next message fills the map' : reply.running ? {
     exact_hit_rate: 'Live: lookups since the last reading that found the expert the router chose',
     misses: 'Live: lookups that went to the SSD since the last reading',
-    hotrod_standins: 'Live: experts Tempo replaced since the last reading',
+    tempo_standins: 'Live: experts Tempo replaced since the last reading',
     active_slots: 'Live: of the slots the layer started with',
   }[metric] : {
     exact_hit_rate: 'Whole reply: lookups that found the expert the router chose',
     misses: 'Whole reply: lookups that went to the SSD',
-    hotrod_standins: 'Whole reply: experts Tempo replaced',
+    tempo_standins: 'Whole reply: experts Tempo replaced',
     active_slots: 'The fewest during the reply, of the slots the layer started with',
   }[metric]
   return (

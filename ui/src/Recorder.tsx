@@ -143,7 +143,7 @@ function Readings({ ticks }: { ticks: TelemetryTick[] }) {
                 <td>{fixed(tick.perf.tok_per_sec, 1)}</td><td>{fixed(tick.perf.prompt_tok_per_sec, 1)}</td>
                 <td>{whole(tick.perf.context_used)}</td><td>{whole(inMB(ssdBytesPerSecond(tick)))}</td>
                 <td>{fixed(inGB(tick.memory.footprint_bytes), 2)}</td><td>{whole(inMB(tick.memory.swap_used_bytes))}</td>
-                <td>{whole(sum(tick.layers.misses))}</td><td>{whole(sum(tick.layers.hotrod_standins))}</td>
+                <td>{whole(sum(tick.layers.misses))}</td><td>{whole(sum(tick.layers.tempo_standins))}</td>
               </tr>
             ))}
           </tbody>

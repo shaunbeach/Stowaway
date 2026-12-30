@@ -188,7 +188,7 @@ export function FitLayoutModal({
             {error && <p className="problem" role="alert">{error}</p>}
             {savedName && (
               <p className="notice-good">
-                Saved <b>{savedName}</b> to <code>~/.tinytitan/slot-layouts/{savedName}.json</code>.
+                Saved <b>{savedName}</b> to <code>~/.stowaway/slot-layouts/{savedName}.json</code>.
               </p>
             )}
 
@@ -223,7 +223,7 @@ export function FitLayoutModal({
           <div className="modal-body">
             {manageError && <p className="problem" role="alert">{manageError}</p>}
             {savedLayouts.length === 0 ? (
-              <p className="note">No saved layouts in <code>~/.tinytitan/slot-layouts/</code> yet. Fit one on the first tab.</p>
+              <p className="note">No saved layouts in <code>~/.stowaway/slot-layouts/</code> yet. Fit one on the first tab.</p>
             ) : (
               <div className="saved-list">
                 {savedLayouts.map((item) => (

@@ -14,14 +14,14 @@ const sampleRun: LayoutFitRun = {
   last_ms: 1_798_310_000_000,
   replies: 42,
   layout: 'qwen4-sensitivity',
-  hotrod: 1,
-  hotrod_budget: 0.02,
+  tempo: 1,
+  tempo_budget: 0.02,
   launch: {
     ram_gb: 11.3,
     prompt_cache_ram_mib: 0,
-    hotrod: 1,
-    hotrod_budget: 0.02,
-    hotrod_min_rank: 1,
+    tempo: 1,
+    tempo_budget: 0.02,
+    tempo_min_rank: 1,
     reasoning_budget: 16384,
     reasoning_budget_message: null,
     no_mmproj: true,
@@ -38,9 +38,9 @@ test('CLI, YAML, and JSON exports match the exact schema and never emit elastic 
   const cli = buildCliCommand(cfg)
   assert.equal(
     cli,
-    `stowaway --ram 11.3 --prompt-cache-ram 0 --hotrod-budget 0.02 --slot-layout cpp-code --reasoning-budget 16384 --reasoning-budget-message "${DEFAULT_REASONING_BUDGET_MESSAGE}" --no-mmproj --client server --model qwen4-35b-a3b-ud-q4_k_m --answers default --thinking high --concurrency 1`,
+    `stowaway --ram 11.3 --prompt-cache-ram 0 --tempo-budget 0.02 --slot-layout cpp-code --reasoning-budget 16384 --reasoning-budget-message "${DEFAULT_REASONING_BUDGET_MESSAGE}" --no-mmproj --client server --model qwen4-35b-a3b-ud-q4_k_m --answers default --thinking high --concurrency 1`,
   )
-  assert.ok(!cli.includes('TINYTITAN_ELASTIC_SLOTS'))
+  assert.ok(!cli.includes('STOWAWAY_ELASTIC_SLOTS'))
 
   const expectedYaml = [
     'stowaway-cpp-code:',
@@ -78,14 +78,14 @@ test('presets switch Tempo budget cleanly while keeping edited fields', () => {
   const daily = applyPreset(edited, 'daily', sampleRun)
   assert.equal(daily.baseUrl, 'http://localhost:8082/v1')
   assert.equal(daily.contextWindow, 65536)
-  assert.match(buildCliCommand(daily), /--hotrod-budget 0\.02 --slot-layout cpp-code/)
+  assert.match(buildCliCommand(daily), /--tempo-budget 0\.02 --slot-layout cpp-code/)
 
   const fast = applyPreset(daily, 'fast', sampleRun)
-  assert.match(buildCliCommand(fast), /--hotrod-budget 0\.03 --slot-layout cpp-code/)
+  assert.match(buildCliCommand(fast), /--tempo-budget 0\.03 --slot-layout cpp-code/)
 
   const precise = applyPreset(fast, 'precise', sampleRun)
   const preciseCli = buildCliCommand(precise)
-  assert.ok(!preciseCli.includes('--hotrod'))
+  assert.ok(!preciseCli.includes('--tempo'))
   assert.match(preciseCli, /--slot-layout cpp-code/)
 })
 

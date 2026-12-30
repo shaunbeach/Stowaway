@@ -18,7 +18,7 @@ export interface TelemetryInit {
     layer_types: string[]
   }
   config: {
-    hotrod_budget: number | null
+    tempo_budget: number | null
     elastic_slots: boolean
     ram_cap_bytes: number | null
     max_context: number
@@ -54,7 +54,7 @@ export interface TelemetryTick {
     active_slots: number[]
     /** Every lookup is one of these three. */
     exact_hits: number[]
-    hotrod_standins: number[]
+    tempo_standins: number[]
     misses: number[]
   }
 }

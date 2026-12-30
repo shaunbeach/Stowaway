@@ -601,7 +601,7 @@ export function EngineBayPage({
                             <button type="button" className="parked-run-row" onClick={() => startReplayWithRun(r.run_id)}>
                               <div>
                                 <b>{r.day ?? 'Run'} · {r.run_id.slice(0, 8)}</b>
-                                <span>{layoutLabel(r.layout)} · {whole(r.replies)} replies{r.hotrod ? ` · Tempo ${r.hotrod_budget ?? 'on'}` : ''}</span>
+                                <span>{layoutLabel(r.layout)} · {whole(r.replies)} replies{r.tempo ? ` · Tempo ${r.tempo_budget ?? 'on'}` : ''}</span>
                               </div>
                               <span className="pill">Replay ›</span>
                             </button>

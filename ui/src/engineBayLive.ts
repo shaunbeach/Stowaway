@@ -179,7 +179,7 @@ export function extractLiveSnapshot(
     Math.max(0, latestTick?.layers.exact_hits[i] ?? 0),
   )
   const layerStandins = Array.from({ length: numLayers }, (_, i) =>
-    Math.max(0, latestTick?.layers.hotrod_standins[i] ?? 0),
+    Math.max(0, latestTick?.layers.tempo_standins[i] ?? 0),
   )
   const layerMisses = Array.from({ length: numLayers }, (_, i) =>
     Math.max(0, latestTick?.layers.misses[i] ?? 0),
@@ -247,7 +247,7 @@ export function extractLiveSnapshot(
         ? clamp(slotRetention * 0.45 + hitRate * 0.55, 0.15, 0.96)
         : clamp(slotRetention * 0.85, 0.2, 0.92)
 
-  const tempoBudget = init?.config.hotrod_budget ?? null
+  const tempoBudget = init?.config.tempo_budget ?? null
   const tempoEnabled = tempoBudget !== null || totalStandins > 0
   const layoutName = !hasModel
     ? 'qwen4-sensitivity'

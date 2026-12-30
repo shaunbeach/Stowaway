@@ -151,15 +151,15 @@ function Detail({ full: { request, run, layers, usual, heat } }: { full: Request
 
 function runFacts(run: RunFacts): Fact[] {
   const levers = [
-    run.hotrod_knapsack ? 'knapsack' : null,
-    run.hotrod_regret_promote ? 'regret' : null,
-    run.hotrod_ghost_lfu ? 'ghost-LFU' : null,
-    run.hotrod_prefill_seed ? 'prefill-seed' : null,
-    run.hotrod_byte_scale ? 'byte-scale' : null,
+    run.tempo_knapsack ? 'knapsack' : null,
+    run.tempo_regret_promote ? 'regret' : null,
+    run.tempo_ghost_lfu ? 'ghost-LFU' : null,
+    run.tempo_prefill_seed ? 'prefill-seed' : null,
+    run.tempo_byte_scale ? 'byte-scale' : null,
   ].filter(Boolean)
   return [
-    run.hotrod !== null && ['Tempo', run.hotrod
-      ? `${run.hotrod_budget ?? 'unbounded'}${run.hotrod_min_rank !== undefined && run.hotrod_min_rank !== null ? ` (rank ≥ ${run.hotrod_min_rank})` : ''}`
+    run.tempo !== null && ['Tempo', run.tempo
+      ? `${run.tempo_budget ?? 'unbounded'}${run.tempo_min_rank !== undefined && run.tempo_min_rank !== null ? ` (rank ≥ ${run.tempo_min_rank})` : ''}`
       : 'Off'],
     levers.length > 0 && ['Tempo levers', levers.join(', ')],
     (run.base_expert_slots !== undefined && run.base_expert_slots !== null)
@@ -200,9 +200,9 @@ function LayerSection({ rows, slotsPerLayer }: { rows: LayerRow[]; slotsPerLayer
     return rows.map((row): Layer => ({
       index: row.layer, type: '',
       exactHitRate: exactHitRate({
-        exactHits: row.exact_hits ?? 0, standIns: row.hotrod_standins ?? 0, misses: row.misses ?? 0,
+        exactHits: row.exact_hits ?? 0, standIns: row.tempo_standins ?? 0, misses: row.misses ?? 0,
       }),
-      misses: row.misses ?? 0, standIns: row.hotrod_standins ?? 0,
+      misses: row.misses ?? 0, standIns: row.tempo_standins ?? 0,
       slots: row.active_slots,
       fullSlots: slotsPerLayer?.[row.layer] ?? fallbackMax,
     }))
@@ -225,14 +225,14 @@ function LayerSection({ rows, slotsPerLayer }: { rows: LayerRow[]; slotsPerLayer
             <tbody>
               {rows.map((row) => {
                 const hit = exactHitRate({
-                  exactHits: row.exact_hits ?? 0, standIns: row.hotrod_standins ?? 0, misses: row.misses ?? 0,
+                  exactHits: row.exact_hits ?? 0, standIns: row.tempo_standins ?? 0, misses: row.misses ?? 0,
                 })
                 const full = slotsPerLayer?.[row.layer]
                 return (
                   <tr key={row.layer}>
                     <td>{row.layer}</td>
                     <td>{hit === null ? '–' : percent(hit)}</td>
-                    <td>{row.hotrod_standins === null ? '–' : whole(row.hotrod_standins)}</td>
+                    <td>{row.tempo_standins === null ? '–' : whole(row.tempo_standins)}</td>
                     <td>{row.misses === null ? '–' : whole(row.misses)}</td>
                     <td>{row.demand_read_bytes === undefined || row.demand_read_bytes === null ? '–' : `${fixed(inMB(row.demand_read_bytes), 1)}M`}</td>
                     <td>{row.prefetch_read_bytes === undefined || row.prefetch_read_bytes === null ? '–' : `${fixed(inMB(row.prefetch_read_bytes), 1)}M`}</td>

@@ -2,12 +2,12 @@ import { percent, whole } from './format.ts'
 import type { TelemetryInit, TelemetryTick } from './telemetry.ts'
 import { exactHitRate, lookupsOf, type Reply } from './totals.ts'
 
-export type Metric = 'exact_hit_rate' | 'misses' | 'hotrod_standins' | 'active_slots'
+export type Metric = 'exact_hit_rate' | 'misses' | 'tempo_standins' | 'active_slots'
 
 export const METRICS: { id: Metric; label: string }[] = [
   { id: 'exact_hit_rate', label: 'Exact Hit Rate' },
   { id: 'misses', label: 'SSD Misses' },
-  { id: 'hotrod_standins', label: 'Tempo Stand-ins' },
+  { id: 'tempo_standins', label: 'Tempo Stand-ins' },
   { id: 'active_slots', label: 'Active Slots' },
 ]
 
@@ -48,7 +48,7 @@ export function layersOf(init: TelemetryInit, tick: TelemetryTick | undefined, r
     }
     const now = {
       exactHits: tick?.layers.exact_hits[index] ?? 0,
-      standIns: tick?.layers.hotrod_standins[index] ?? 0,
+      standIns: tick?.layers.tempo_standins[index] ?? 0,
       misses: tick?.layers.misses[index] ?? 0,
     }
     // A reading without lookups keeps the reply's rate, so the map does not blink.
@@ -69,7 +69,7 @@ export function valueText(layer: Layer, metric: Metric): string {
   switch (metric) {
     case 'exact_hit_rate': return layer.exactHitRate === null ? '–' : percent(layer.exactHitRate)
     case 'misses': return whole(layer.misses)
-    case 'hotrod_standins': return whole(layer.standIns)
+    case 'tempo_standins': return whole(layer.standIns)
     case 'active_slots': return layer.slots === null ? '–' : whole(layer.slots)
   }
 }
@@ -106,7 +106,7 @@ export function level(layer: Layer, metric: Metric, most: number): number {
  * does, and would leave every layer dark for the rest of the reply.
  */
 export function highestCount(ticks: TelemetryTick[], reply: Reply | null, metric: Metric): number {
-  if (metric !== 'misses' && metric !== 'hotrod_standins') return 0
+  if (metric !== 'misses' && metric !== 'tempo_standins') return 0
   if (!reply?.running) {
     return Math.max(0, ...(reply?.layers ?? []).map((total) => metric === 'misses' ? total.misses : total.standIns))
   }
