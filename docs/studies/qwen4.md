@@ -377,8 +377,7 @@ prior 96-slot HotRod `0.03` default on both WikiText (`0.0539` vs `0.0545`) and 
 ### Decode admission bypass — negative result
 
 **Verdict: Rejected / Not Merged.** Tested on unmerged branch `feat/admission-bypass`
-(`7c6cf56e`; raw logs and full breakdown archived in
-`~/Documents/stowaway-bench/qwen4-admission-bypass-2026-12-28/summary.md`).
+(`7c6cf56e`).
 
 - **Mechanism tested:** An Orochi-inspired, decode-only shared-scratch admission
   filter (`TINYTITAN_ADMISSION_BYPASS=off | lfu | 2hit`, default `off`) in
@@ -426,8 +425,7 @@ prior 96-slot HotRod `0.03` default on both WikiText (`0.0539` vs `0.0545`) and 
 ## Phase 4: 2-bit Lloyd-Max Tier-2 victim cache — iso-RAM negative result (2026-12-28)
 
 **Verdict: Rejected / Not Merged (No-Go for iso-RAM 2-bit).** Tested on unmerged
-branch `exp/phase4-lloyd-max-study` (`aed73fe7`; raw logs and full breakdown archived
-in `~/Documents/stowaway-bench/qwen4-phase4-lloyd-max-2026-12-28/summary.md`).
+branch `exp/phase4-lloyd-max-study` (`aed73fe7`).
 
 - **Prototype & exact iso-RAM density:** On Tier-1 eviction (and prefill overflow
   seeding), experts were quantized on the fly to 4-level fixed Gaussian Lloyd-Max
