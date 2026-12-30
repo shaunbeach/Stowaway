@@ -12,9 +12,13 @@ import Metal
 ///
 /// Two caches, both per QSA layer:
 ///
-/// - the **raw** indexer keys, cached before their norm and rope exactly as
-///   the reference does, because a block's pooled vector is the mean of raw
-///   members and normalizing first would change what is averaged;
+/// - a small **raw-key tail ring** (`rawRingCapacity` rows, a multiple of
+///   `compressRatio`, default 64 = 16 KiB per layer), cached before norm and
+///   rope exactly as the reference does, because a block's pooled vector is
+///   the mean of raw members and normalizing first would change what is
+///   averaged. Completed blocks are never repooled, so raw keys older than
+///   the ring are discarded instead of growing with the context; prefill
+///   chunks stage through one shared `prefillRawBuf` across layers;
 /// - the **pooled** block vectors, post-norm and post-rope. Only the block
 ///   holding the newest token changes on a decode step, so a step repools one
 ///   block and leaves the history alone.
@@ -63,6 +67,23 @@ public final class QSAIndexer {
     let budget: Int
     let ropeTheta: Float
     let rotaryDim: Int
+    /// Rows held per layer in the raw-key tail ring (a multiple of
+    /// `compressRatio`, at least `rawRingMinRows`), so a single block never
+    /// wraps across the end of the ring and a short speculative rollback keeps
+    /// the partial block intact.
+    let rawRingCapacity: Int
+
+    /// Minimum raw-key rows kept per layer between turns (16 KiB at D=128,
+    /// matching one Apple Silicon VM page and covering speculative rollbacks).
+    static let rawRingMinRows = 64
+
+    /// Raw-key tail-ring rows for `compressRatio`: always a multiple of
+    /// `compressRatio` so no block straddles the ring wrap boundary.
+    static func rawRingRows(compressRatio: Int) -> Int {
+        precondition(compressRatio > 0)
+        return ((max(rawRingMinRows, compressRatio) + compressRatio - 1)
+                / compressRatio) * compressRatio
+    }
 
     private let ctx: MetalContext
     private let poolPSO: MTLComputePipelineState
@@ -89,15 +110,20 @@ public final class QSAIndexer {
     private let queryBuf: MTLBuffer
     /// One token's raw key, before it joins the cache.
     private let keyBuf: MTLBuffer
-    /// Per layer: `[capacity, headDim]` raw keys and
-    /// `[capacity / compressRatio + 1, headDim]` pooled blocks.
+    /// Per layer: `[rawRingCapacity, headDim]` raw-key tail ring and
+    /// `[reservedTokens / compressRatio + 1, headDim]` pooled blocks.
     private var rawKeys: [Int: MTLBuffer] = [:]
     private var pooled: [Int: MTLBuffer] = [:]
+    /// Shared across layers for prefill chunk raw-key projections:
+    /// `[tokens + compressRatio - 1, headDim]` FP16, grown on demand.
+    private var prefillRawBuf: MTLBuffer?
     /// `[n_blocks]` float scores, and the `[capacity]` byte selection.
     /// Bytes of the prefill scratch currently held (scores, selection mask,
-    /// compacted indices and chunk queries), for STOWAWAY_PREFILL_MEMTRACE.
+    /// compacted indices, chunk queries and raw-key staging), for
+    /// STOWAWAY_PREFILL_MEMTRACE.
     var prefillScratchBytes: Int {
         scoresBuf.length + keepBuf.length + (queryRowsBuf?.length ?? 0)
+            + (prefillRawBuf?.length ?? 0)
             + (keepIndexBuf?.length ?? 0) + (keepCountBuf?.length ?? 0)
     }
     private var scoresBuf: MTLBuffer
@@ -138,6 +164,7 @@ public final class QSAIndexer {
         self.budget = budget ?? config.budget
         self.ropeTheta = ropeTheta
         self.rotaryDim = rotaryDim
+        self.rawRingCapacity = Self.rawRingRows(compressRatio: config.compressRatio)
         self.capacity = capacity
         self.reservedTokens = Self.initialTokens(capacity: capacity)
         self.poolPSO = try context.pipeline("qsa_pool_block")
@@ -179,12 +206,24 @@ public final class QSAIndexer {
         return (0..<blocks * headDim).map { Float(ptr[$0]) }
     }
 
-    /// The raw indexer keys for one layer, before norm and rope.
+    /// Raw indexer keys currently held in `layer`'s tail ring (at most
+    /// `rawRingCapacity` rows, ordered by ring slot), before norm and rope.
     func debugRawKeys(layer: Int, count: Int) -> [Float]? {
         guard let raw = rawKeys[layer] else { return nil }
+        let rows = min(max(count, 0), rawRingCapacity)
         let ptr = raw.contents().bindMemory(to: Float16.self,
-                                            capacity: count * headDim)
-        return (0..<count * headDim).map { Float(ptr[$0]) }
+                                            capacity: rows * headDim)
+        return (0..<rows * headDim).map { Float(ptr[$0]) }
+    }
+
+    /// One raw indexer key row from `layer`'s tail ring at logical `position`.
+    func debugRawKeyRow(layer: Int, position: Int) -> [Float]? {
+        guard let raw = rawKeys[layer], position >= 0 else { return nil }
+        let slot = position % rawRingCapacity
+        let ptr = raw.contents().bindMemory(to: Float16.self,
+                                            capacity: rawRingCapacity * headDim)
+        let base = slot * headDim
+        return (0..<headDim).map { Float(ptr[base + $0]) }
     }
 
     func debugSnapshot(cells: Int, blocks: Int) -> (keep: [UInt8], scores: [Float]) {
@@ -216,10 +255,11 @@ public final class QSAIndexer {
         retire(retired)
     }
 
-    /// Bytes one layer's raw-key and pooled-block caches take for `tokens`.
+    /// Bytes one layer's raw-key tail ring and pooled-block cache take for `tokens`.
     static func layerBytes(headDim: Int, compressRatio: Int, tokens: Int) -> Int {
         let f16 = MemoryLayout<Float16>.stride
-        return (tokens + tokens / compressRatio + 1) * headDim * f16
+        return (rawRingRows(compressRatio: compressRatio) + tokens / compressRatio + 1)
+            * headDim * f16
     }
 
     /// Bytes the key caches of every sparse-attention layer hold once a
@@ -283,17 +323,14 @@ public final class QSAIndexer {
             return
         }
         let kept = min(reservedTokens, target)
-        for layer in Array(rawKeys.keys) {
-            guard let oldRaw = rawKeys[layer], let oldPool = pooled[layer] else { continue }
-            let (raw, pool) = try makeLayerBuffers(layer, tokens: target)
+        for layer in Array(pooled.keys) {
+            guard let oldPool = pooled[layer] else { continue }
+            let pool = try makePooledBuffer(layer, tokens: target)
             let f16 = MemoryLayout<Float16>.stride
-            memcpy(raw.contents(), oldRaw.contents(),
-                   min(kept * headDim * f16, oldRaw.length, raw.length))
             memcpy(pool.contents(), oldPool.contents(),
                    min((kept / compressRatio + 1) * headDim * f16, oldPool.length, pool.length))
-            rawKeys[layer] = raw
             pooled[layer] = pool
-            retire([oldRaw, oldPool])
+            retire([oldPool])
         }
         reservedTokens = target
     }
@@ -324,18 +361,26 @@ public final class QSAIndexer {
         commandBuffer.commit()
     }
 
+    private func makePooledBuffer(_ layer: Int, tokens: Int) throws -> MTLBuffer {
+        let f16 = MemoryLayout<Float16>.stride
+        guard let pool = ctx.device.makeBuffer(
+                  length: (tokens / compressRatio + 1) * headDim * f16,
+                  options: .storageModeShared) else {
+            throw MetalError.bufferAllocationFailed("QSA indexer pooled layer \(layer)")
+        }
+        pool.label = "qsa.pooled.L\(layer)"
+        return pool
+    }
+
     private func makeLayerBuffers(_ layer: Int, tokens: Int) throws
         -> (raw: MTLBuffer, pooled: MTLBuffer) {
         let f16 = MemoryLayout<Float16>.stride
         guard let raw = ctx.device.makeBuffer(
-                  length: tokens * headDim * f16, options: .storageModeShared),
-              let pool = ctx.device.makeBuffer(
-                  length: (tokens / compressRatio + 1) * headDim * f16,
-                  options: .storageModeShared) else {
-            throw MetalError.bufferAllocationFailed("QSA indexer layer \(layer)")
+                  length: rawRingCapacity * headDim * f16, options: .storageModeShared) else {
+            throw MetalError.bufferAllocationFailed("QSA indexer raw ring layer \(layer)")
         }
-        raw.label = "qsa.rawKeys.L\(layer)"
-        pool.label = "qsa.pooled.L\(layer)"
+        raw.label = "qsa.rawRing.L\(layer)"
+        let pool = try makePooledBuffer(layer, tokens: tokens)
         return (raw, pool)
     }
 
@@ -372,23 +417,26 @@ public final class QSAIndexer {
         try requireReserved(position + 1)
         let buffers = try layerBuffers(layer)
         let key = weights.keyProjection
+        let ringSlot = position % rawRingCapacity
         try gemv.encode(commandBuffer: commandBuffer,
                         weights: key.buffer, weightsOffset: Int(key.offset),
                         scales: key.buffer, scalesOffset: Int(key.scaleOffset),
                         biases: key.buffer, biasesOffset: Int(key.biasOffset),
                         x: hidden, xOffset: hiddenOffset,
                         y: buffers.raw,
-                        yOffset: position * headDim * MemoryLayout<Float16>.stride,
+                        yOffset: ringSlot * headDim * MemoryLayout<Float16>.stride,
                         m: UInt32(headDim), n: UInt32(hiddenColumns(key)),
                         isBF16: key.dtype == 1)
 
         // Repool the block this token joined. Members present is what the
         // mean divides by, so a tail block is not diluted by absent members.
+        // Because `rawRingCapacity` is a multiple of `compressRatio`, the
+        // block's slots `[first % rawRingCapacity ..< +count]` never wrap.
         let block = position / compressRatio
         let first = block * compressRatio
         let count = position - first + 1
         try encodePool(commandBuffer: commandBuffer, buffers: buffers,
-                       block: block, first: first, count: count)
+                       block: block, first: first % rawRingCapacity, count: count)
         try rms.encodeBF16W(commandBuffer: commandBuffer,
                             x: buffers.pooled,
                             xOffset: block * headDim * MemoryLayout<Float16>.stride,
@@ -442,19 +490,35 @@ public final class QSAIndexer {
                            weights: Weights, layer: Int,
                            startPosition: Int, tokens: Int,
                            eps: Float, rope positions: RopePositions = RopePositions()) throws {
+        precondition(tokens > 0, "QSA prefill pooling requires at least one token")
         precondition(startPosition + tokens <= capacity,
                      "QSA indexer capacity \(capacity) exceeded at "
                          + "\(startPosition + tokens)")
         try requireReserved(startPosition + tokens)
         let buffers = try layerBuffers(layer)
+        guard let prefillRaw = prefillRawBuf else {
+            throw MetalError.commandEncoderFailed
+        }
         let f16 = MemoryLayout<Float16>.stride
+        let rowBytes = headDim * f16
         let endPosition = startPosition + tokens
         let firstBlock = startPosition / compressRatio
         let lastBlock = (endPosition - 1) / compressRatio
         let blockCount = lastBlock - firstBlock + 1
-        try encodePoolRange(commandBuffer: commandBuffer, buffers: buffers,
+        let firstBlockPos = firstBlock * compressRatio
+        let prefixCount = startPosition - firstBlockPos
+        if prefixCount > 0 {
+            try encodeCopyRawPrefix(commandBuffer: commandBuffer, from: buffers.raw,
+                                    to: prefillRaw, firstBlockPos: firstBlockPos,
+                                    prefixCount: prefixCount, rowBytes: rowBytes)
+        }
+        try encodePoolRange(commandBuffer: commandBuffer, rawKeys: prefillRaw,
+                            rawBase: firstBlockPos, pooled: buffers.pooled,
                             firstBlock: firstBlock, blockCount: blockCount,
                             visibleKeys: endPosition)
+        try encodeSaveRawTail(commandBuffer: commandBuffer, from: prefillRaw,
+                              to: buffers.raw, firstBlockPos: firstBlockPos,
+                              endPosition: endPosition, tokens: tokens, rowBytes: rowBytes)
         try rms.encodeBF16WPerHead(commandBuffer: commandBuffer,
                                    x: buffers.pooled,
                                    xOffset: firstBlock * headDim * f16,
@@ -488,33 +552,90 @@ public final class QSAIndexer {
             stride: UInt32(compressRatio), theta: ropeTheta)
     }
 
-    /// The raw-key cache slice a prefill chunk's projection should write into.
+    /// Copies the straddling first block's existing prefix rows from the layer's
+    /// tail ring into the start of `prefillRaw`. `firstBlockPos` and
+    /// `rawRingCapacity` are both multiples of `compressRatio`, so the prefix
+    /// slice never wraps across the end of the ring.
+    private func encodeCopyRawPrefix(commandBuffer: MTLCommandBuffer,
+                                     from rawRing: MTLBuffer,
+                                     to prefillRaw: MTLBuffer,
+                                     firstBlockPos: Int, prefixCount: Int,
+                                     rowBytes: Int) throws {
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        let srcSlot = firstBlockPos % rawRingCapacity
+        blit.copy(from: rawRing, sourceOffset: srcSlot * rowBytes,
+                  to: prefillRaw, destinationOffset: 0,
+                  size: prefixCount * rowBytes)
+        blit.endEncoding()
+    }
+
+    /// Persists the trailing `min(tokens, rawRingCapacity)` newly projected raw
+    /// keys into the layer's tail ring so subsequent chunks, decode steps,
+    /// rollbacks and snapshots have the intact tail.
+    private func encodeSaveRawTail(commandBuffer: MTLCommandBuffer,
+                                   from prefillRaw: MTLBuffer,
+                                   to rawRing: MTLBuffer,
+                                   firstBlockPos: Int, endPosition: Int,
+                                   tokens: Int, rowBytes: Int) throws {
+        let copyCount = min(tokens, rawRingCapacity)
+        guard copyCount > 0 else { return }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        let copyStart = endPosition - copyCount
+        let srcStartRow = copyStart - firstBlockPos
+        let dstStart = copyStart % rawRingCapacity
+        let firstRun = min(copyCount, rawRingCapacity - dstStart)
+        blit.copy(from: prefillRaw, sourceOffset: srcStartRow * rowBytes,
+                  to: rawRing, destinationOffset: dstStart * rowBytes,
+                  size: firstRun * rowBytes)
+        let secondRun = copyCount - firstRun
+        if secondRun > 0 {
+            blit.copy(from: prefillRaw, sourceOffset: (srcStartRow + firstRun) * rowBytes,
+                      to: rawRing, destinationOffset: 0,
+                      size: secondRun * rowBytes)
+        }
+        blit.endEncoding()
+    }
+
+    /// The shared raw-key staging slice a prefill chunk's projection should
+    /// write into, leaving `startPosition % compressRatio` leading rows for a
+    /// straddling first block's prefix from the layer's tail ring.
     func rawKeyDestination(layer: Int, startPosition: Int, tokens: Int = 1) throws
         -> (buffer: MTLBuffer, offset: Int) {
         try requireReserved(startPosition + tokens)
-        let buffers = try layerBuffers(layer)
-        return (buffers.raw,
-                startPosition * headDim * MemoryLayout<Float16>.stride)
+        _ = try layerBuffers(layer)
+        let prefixCount = startPosition % compressRatio
+        try growPrefillRawScratch(rows: prefixCount + tokens)
+        guard let prefillRaw = prefillRawBuf else {
+            throw MetalError.bufferAllocationFailed("QSA indexer chunk raw keys")
+        }
+        return (prefillRaw,
+                prefixCount * headDim * MemoryLayout<Float16>.stride)
     }
 
     private func encodePoolRange(commandBuffer: MTLCommandBuffer,
-                                 buffers: (raw: MTLBuffer, pooled: MTLBuffer),
+                                 rawKeys: MTLBuffer, rawBase: Int,
+                                 pooled: MTLBuffer,
                                  firstBlock: Int, blockCount: Int,
                                  visibleKeys: Int) throws {
         guard let enc = commandBuffer.makeComputeCommandEncoder() else {
             throw MetalError.commandEncoderFailed
         }
         enc.setComputePipelineState(poolRangePSO)
-        enc.setBuffer(buffers.raw, offset: 0, index: 0)
-        enc.setBuffer(buffers.pooled, offset: 0, index: 1)
+        enc.setBuffer(rawKeys, offset: 0, index: 0)
+        enc.setBuffer(pooled, offset: 0, index: 1)
         var d = UInt32(headDim), fb = UInt32(firstBlock)
         var bc = UInt32(blockCount), r = UInt32(compressRatio)
-        var n = UInt32(visibleKeys)
+        var n = UInt32(visibleKeys), base = UInt32(rawBase)
         enc.setBytes(&d, length: MemoryLayout<UInt32>.size, index: 2)
         enc.setBytes(&fb, length: MemoryLayout<UInt32>.size, index: 3)
         enc.setBytes(&bc, length: MemoryLayout<UInt32>.size, index: 4)
         enc.setBytes(&r, length: MemoryLayout<UInt32>.size, index: 5)
         enc.setBytes(&n, length: MemoryLayout<UInt32>.size, index: 6)
+        enc.setBytes(&base, length: MemoryLayout<UInt32>.size, index: 7)
         let w = min(poolRangePSO.maxTotalThreadsPerThreadgroup, 256)
         enc.dispatchThreads(
             MTLSize(width: headDim * blockCount, height: 1, depth: 1),
@@ -676,12 +797,15 @@ public final class QSAIndexer {
     }
 
     /// Bytes the GPU prefill selection holds for a chunk of `chunkTokens`
-    /// whatever the context: the chunk's queries, its compacted selection
-    /// and the score scratch at its cap. For the `--ram` planner.
+    /// whatever the context: the chunk's queries, shared raw-key staging, its
+    /// compacted selection and the score scratch at its cap. For the `--ram`
+    /// planner.
     static func prefillScratchBytes(config: SparseIndexerConfig, chunkTokens: Int) -> Int {
         guard config.enabled, chunkTokens > 0 else { return 0 }
         let width = config.budget + config.compressRatio - 1
-        return chunkTokens * config.numHeads * config.headDim * MemoryLayout<Float16>.stride
+        let f16 = MemoryLayout<Float16>.stride
+        return chunkTokens * config.numHeads * config.headDim * f16
+            + (chunkTokens + config.compressRatio - 1) * config.headDim * f16
             + chunkTokens * (width + 1) * MemoryLayout<UInt32>.stride
             + prefillScoreScratchBytes
     }
@@ -863,6 +987,19 @@ public final class QSAIndexer {
                             counts: countBuf)
     }
 
+    private func growPrefillRawScratch(rows: Int) throws {
+        let needed = rows * headDim * MemoryLayout<Float16>.stride
+        if let existing = prefillRawBuf, existing.length >= needed { return }
+        guard let made = ctx.device.makeBuffer(length: needed,
+                                               options: .storageModeShared) else {
+            throw MetalError.bufferAllocationFailed("QSA indexer chunk raw keys")
+        }
+        made.label = "qsa.chunkRawKeys"
+        let replaced = prefillRawBuf
+        prefillRawBuf = made
+        if let replaced { retire([replaced]) }
+    }
+
     private func growQueryScratch(rows: Int) throws {
         let needed = rows * heads * headDim * MemoryLayout<Float16>.stride
         if let existing = queryRowsBuf, existing.length >= needed { return }
@@ -1017,19 +1154,27 @@ extension QSAIndexer {
         (position + compressRatio - 1) / compressRatio
     }
 
+    /// Raw-key rows in the current partial block at `position`
+    /// (`0..<compressRatio`). Completed blocks are already folded into
+    /// `pooled`, so only this partial block's raw rows are needed to resume
+    /// pooling at `position`.
+    func snapshotRawRows(at position: Int) -> Int {
+        position % compressRatio
+    }
+
     /// The layers whose key caches a snapshot carries, in payload order. Every
     /// sparse-attention layer appends a key for every token, so after the
     /// first token each one has its caches.
     var snapshotLayers: [Int] { rawKeys.keys.sorted() }
 
-    /// Per layer of `layers`, the raw-key bytes then the pooled-block bytes
-    /// that hold positions `0..<position`.
+    /// Per layer of `layers`, the partial-block raw-key bytes then the
+    /// pooled-block bytes that hold positions `0..<position`.
     func snapshotSegmentLengths(at position: Int, layers: [Int]) throws -> [Int] {
         guard position > 0, position <= capacity else {
             throw InferenceStateSnapshotError.invalidPosition(position)
         }
         let rowBytes = headDim * MemoryLayout<Float16>.stride
-        let raw = position * rowBytes
+        let raw = snapshotRawRows(at: position) * rowBytes
         let pooledBytes = snapshotBlocks(at: position) * rowBytes
         return layers.flatMap { _ in [raw, pooledBytes] }
     }
@@ -1037,8 +1182,8 @@ extension QSAIndexer {
     /// Copies the key caches of `layers` for positions `0..<position` to
     /// `base`, as `snapshotSegmentLengths` lays them out. Returns the bytes
     /// written. The caller has drained the queue, so no command buffer still
-    /// writes these rows; the pooled blocks are copied as they stand, the
-    /// partial last one included, so a restore leaves exactly what a live
+    /// writes these rows; only the partial last block's raw rows (if any) and
+    /// every pooled block are saved, so a restore leaves exactly what a live
     /// continuation would read.
     func writeSnapshotPayload(to base: UnsafeMutableRawPointer, position: Int,
                               layers: [Int], segmentLengths: [Int]) throws -> Int {
@@ -1046,6 +1191,9 @@ extension QSAIndexer {
               position <= reservedTokens else {
             throw InferenceStateSnapshotError.invalidLayout
         }
+        let rowBytes = headDim * MemoryLayout<Float16>.stride
+        let partialStart = (position / compressRatio) * compressRatio
+        let rawOffset = (partialStart % rawRingCapacity) * rowBytes
         var offset = 0
         for (index, layer) in layers.enumerated() {
             guard let raw = rawKeys[layer], let pool = pooled[layer] else {
@@ -1053,11 +1201,13 @@ extension QSAIndexer {
             }
             let rawBytes = segmentLengths[2 * index]
             let pooledBytes = segmentLengths[2 * index + 1]
-            guard rawBytes <= raw.length, pooledBytes <= pool.length else {
+            guard rawOffset + rawBytes <= raw.length, pooledBytes <= pool.length else {
                 throw InferenceStateSnapshotError.invalidLayout
             }
-            memcpy(base + offset, raw.contents(), rawBytes)
-            offset += rawBytes
+            if rawBytes > 0 {
+                memcpy(base + offset, raw.contents() + rawOffset, rawBytes)
+                offset += rawBytes
+            }
             memcpy(base + offset, pool.contents(), pooledBytes)
             offset += pooledBytes
         }
@@ -1066,7 +1216,7 @@ extension QSAIndexer {
 
     /// Replaces every layer's key caches with a snapshot's: drops what the
     /// previous sequence left, reserves room for `position`, and makes each
-    /// of `layers` and fills its first `position` raw rows and their blocks.
+    /// of `layers` and fills its partial-block raw rows and pooled blocks.
     func restoreSnapshot(position: Int, layers: [Int], segmentLengths: [Int],
                          bytes: UnsafeRawBufferPointer, offset: inout Int) throws {
         guard !layers.isEmpty, Set(layers).count == layers.count,
@@ -1075,18 +1225,31 @@ extension QSAIndexer {
         }
         reset()
         try reserve(tokens: position)
+        let rowBytes = headDim * MemoryLayout<Float16>.stride
+        let partialStart = (position / compressRatio) * compressRatio
+        let rawOffset = (partialStart % rawRingCapacity) * rowBytes
         for (index, layer) in layers.enumerated() {
             let (raw, pool) = try layerBuffers(layer)
-            for (destination, length) in [(raw, segmentLengths[2 * index]),
-                                          (pool, segmentLengths[2 * index + 1])] {
-                guard length <= destination.length, offset >= 0,
-                      offset <= bytes.count - length,
-                      let source = bytes.baseAddress?.advanced(by: offset) else {
+            let rawBytes = segmentLengths[2 * index]
+            let pooledBytes = segmentLengths[2 * index + 1]
+            guard rawOffset + rawBytes <= raw.length,
+                  pooledBytes <= pool.length,
+                  offset >= 0,
+                  offset <= bytes.count - rawBytes - pooledBytes else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            if rawBytes > 0 {
+                guard let source = bytes.baseAddress?.advanced(by: offset) else {
                     throw InferenceStateSnapshotError.invalidLayout
                 }
-                memcpy(destination.contents(), source, length)
-                offset += length
+                memcpy(raw.contents() + rawOffset, source, rawBytes)
+                offset += rawBytes
             }
+            guard let pooledSource = bytes.baseAddress?.advanced(by: offset) else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            memcpy(pool.contents(), pooledSource, pooledBytes)
+            offset += pooledBytes
         }
     }
 }

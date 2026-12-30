@@ -16,17 +16,32 @@ struct QSAIndexerReserveTests {
                        ropeTheta: 10_000_000, rotaryDim: 64, capacity: capacity)
     }
 
-    /// Fills the first `rows` raw-key rows of `layer` with a known pattern.
-    private static func fillRaw(_ indexer: QSAIndexer, layer: Int, rows: Int) throws {
-        let dest = try indexer.rawKeyDestination(layer: layer, startPosition: 0)
-        let ptr = (dest.buffer.contents() + dest.offset)
-            .bindMemory(to: Float16.self, capacity: rows * 128)
-        for i in 0..<(rows * 128) { ptr[i] = Float16(Float(i % 2039) * 0.25) }
+    /// Fills `layer`'s pooled blocks and tail ring with distinct fp16 patterns.
+    private static func fillLayer(_ indexer: QSAIndexer, layer: Int,
+                                  pooledBlocks: Int) throws {
+        _ = try indexer.rawKeyDestination(layer: layer, startPosition: 0)
+        let buffers = try #require(indexer.debugLayerBuffers(layer: layer))
+        let rawCount = indexer.rawRingCapacity * 128
+        let rawPtr = buffers.raw.contents().bindMemory(to: Float16.self, capacity: rawCount)
+        for i in 0..<rawCount { rawPtr[i] = Float16(Float(i % 2039) * 0.25) }
+        let poolCount = pooledBlocks * 128
+        let poolPtr = buffers.pooled.contents().bindMemory(to: Float16.self, capacity: poolCount)
+        for i in 0..<poolCount { poolPtr[i] = Float16(Float((i + 17) % 2039) * 0.125) }
     }
 
-    private static func rawMatches(_ indexer: QSAIndexer, layer: Int, rows: Int) -> Bool {
-        guard let raw = indexer.debugRawKeys(layer: layer, count: rows) else { return false }
-        return raw.enumerated().allSatisfy { $0.element == Float(Float16(Float($0.offset % 2039) * 0.25)) }
+    private static func layerMatches(_ indexer: QSAIndexer, layer: Int,
+                                     pooledBlocks: Int) -> Bool {
+        guard let raw = indexer.debugRawKeys(layer: layer, count: indexer.rawRingCapacity),
+              let pooled = indexer.debugPooled(layer: layer, blocks: pooledBlocks) else {
+            return false
+        }
+        let rawOK = raw.enumerated().allSatisfy {
+            $0.element == Float(Float16(Float($0.offset % 2039) * 0.25))
+        }
+        let poolOK = pooled.enumerated().allSatisfy {
+            $0.element == Float(Float16(Float(($0.offset + 17) % 2039) * 0.125))
+        }
+        return rawOK && poolOK
     }
 
     @Test("Bytes for a context match what reserving it allocates")
@@ -51,13 +66,13 @@ struct QSAIndexerReserveTests {
                 == QSAIndexer.layerBytes(headDim: 128, compressRatio: 4, tokens: 8_192))
     }
 
-    @Test("Growing keeps the rows already written")
+    @Test("Growing keeps the pooled blocks and tail ring already written")
     func growKeepsRows() throws {
         let indexer = try Self.makeIndexer(capacity: 100_000)
-        try Self.fillRaw(indexer, layer: 3, rows: 8_192)
+        try Self.fillLayer(indexer, layer: 3, pooledBlocks: 2_048)
         try indexer.reserve(tokens: 9_000)
         #expect(indexer.reservedTokens == 16_384)
-        #expect(Self.rawMatches(indexer, layer: 3, rows: 8_192))
+        #expect(Self.layerMatches(indexer, layer: 3, pooledBlocks: 2_048))
         #expect(indexer.allocatedBytes
                 == QSAIndexer.layerBytes(headDim: 128, compressRatio: 4, tokens: 16_384))
         // A layer first used after the grow is made at the reserved size.
@@ -79,7 +94,7 @@ struct QSAIndexerReserveTests {
     @Test("A much shorter sequence gives memory back; reset returns to the start")
     func shrinkAndReset() throws {
         let indexer = try Self.makeIndexer(capacity: 100_000)
-        try Self.fillRaw(indexer, layer: 3, rows: 8_192)
+        try Self.fillLayer(indexer, layer: 3, pooledBlocks: 2_048)
         try indexer.reserve(tokens: 70_000)
         #expect(indexer.reservedTokens == 81_920)
         // Within the slack: kept.
@@ -87,7 +102,7 @@ struct QSAIndexerReserveTests {
         #expect(indexer.reservedTokens == 81_920)
         try indexer.reserve(tokens: 100)
         #expect(indexer.reservedTokens == 8_192)
-        #expect(Self.rawMatches(indexer, layer: 3, rows: 8_192))
+        #expect(Self.layerMatches(indexer, layer: 3, pooledBlocks: 2_048))
         try indexer.reserve(tokens: 70_000)
         indexer.reset()
         #expect(indexer.reservedTokens == 8_192)
@@ -114,10 +129,19 @@ struct QSAIndexerReserveTests {
             tokens: 32_768)
         #expect(QSAIndexer.plannedBytes(config: cfg, tokens: 32_768, maxContext: 262_144)
                 == layers * perLayer)
-        // ~10.5 MB a layer at 32k against ~84 MB at the full context.
-        #expect(perLayer == (32_768 + 8_192 + 1) * 128 * 2)
+        // ~2.1 MB a layer at 32k (64-row tail ring + 8,193 pooled blocks)
+        // against ~10.5 MB before compact raw rings and ~84 MB at full context.
+        #expect(perLayer == (QSAIndexer.rawRingRows(compressRatio: 4) + 8_192 + 1) * 128 * 2)
         #expect(QSAIndexer.plannedBytes(config: .qwen36MTP, tokens: 32_768,
                                         maxContext: 262_144) == 0)
+        // Shared prefill raw staging adds ~1 MiB across all layers at 4,096 chunk tokens.
+        let chunk = 4_096
+        let expectedScratch = chunk * 4 * 128 * 2
+            + (chunk + 3) * 128 * 2
+            + chunk * (cfg.sparseIndexer.budget + 4) * 4
+            + QSAIndexer.prefillScoreScratchBytes
+        #expect(QSAIndexer.prefillScratchBytes(config: cfg.sparseIndexer, chunkTokens: chunk)
+                == expectedScratch)
     }
 
     private static func waitUntilEmpty(_ buffers: [MTLBuffer], on queue: MTLCommandQueue) {
@@ -146,7 +170,7 @@ struct QSAIndexerReserveTests {
         #expect(!indexer.willGrow(forTokens: 50_000))
     }
 
-    @Test("Replaced layer buffers are emptied on retireQueue while still referenced")
+    @Test("Replaced pooled buffers are emptied on retireQueue while fixed raw rings stay in place")
     func reserveRetiresReplacedLayerBuffers() throws {
         let ctx = try MetalContext()
         let indexer = try QSAIndexer(context: ctx, config: Self.config,
@@ -159,10 +183,10 @@ struct QSAIndexerReserveTests {
 
         try indexer.reserve(tokens: KVCacheManager.initialCapacityTokens + 1)
         let replacement = try #require(indexer.debugLayerBuffers(layer: 3))
-        #expect(replacement.raw !== old.raw)
+        #expect(replacement.raw === old.raw)
         #expect(replacement.pooled !== old.pooled)
 
-        Self.waitUntilEmpty([old.raw, old.pooled], on: ctx.queue)
+        Self.waitUntilEmpty([old.pooled], on: ctx.queue)
         #expect(replacement.raw.setPurgeableState(.keepCurrent) != .empty)
         #expect(replacement.pooled.setPurgeableState(.keepCurrent) != .empty)
     }

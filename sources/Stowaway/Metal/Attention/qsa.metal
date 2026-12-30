@@ -19,11 +19,11 @@ using namespace metal;
 // against every other one.
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void qsa_pool_block(
-    device const half* rawKeys  [[buffer(0)]],  // [n_kv, D]
+    device const half* rawKeys  [[buffer(0)]],  // [ringCap, D]
     device       half* pooled   [[buffer(1)]],  // [n_blocks, D]
     constant     uint& D        [[buffer(2)]],
     constant     uint& blockIdx [[buffer(3)]],
-    constant     uint& first    [[buffer(4)]],  // first key of the block
+    constant     uint& first    [[buffer(4)]],  // first key's ring slot
     constant     uint& count    [[buffer(5)]],  // members present
     uint               d        [[thread_position_in_grid]]
 ) {
@@ -39,16 +39,18 @@ void qsa_pool_block(
 //
 // A chunk fills many blocks at once, and dispatching one kernel per block
 // would be thousands of dispatches a layer. `n_kv` bounds the last block,
-// which is the only one that can be ragged.
+// which is the only one that can be ragged. `rawKeys` holds only the chunk's
+// slice starting at logical position `rawBase = firstBlock * ratio`.
 [[kernel, max_total_threads_per_threadgroup(256)]]
 void qsa_pool_blocks(
-    device const half* rawKeys    [[buffer(0)]],  // [n_kv, D]
+    device const half* rawKeys    [[buffer(0)]],  // [n_kv - rawBase, D]
     device       half* pooled     [[buffer(1)]],  // [n_blocks, D]
     constant     uint& D          [[buffer(2)]],
     constant     uint& firstBlock [[buffer(3)]],
     constant     uint& blockCount [[buffer(4)]],
     constant     uint& ratio      [[buffer(5)]],
     constant     uint& nKV        [[buffer(6)]],
+    constant     uint& rawBase    [[buffer(7)]],
     uint               tid        [[thread_position_in_grid]]
 ) {
     if (tid >= D * blockCount) return;
@@ -60,7 +62,7 @@ void qsa_pool_blocks(
     const uint count = min(ratio, nKV - first);
     float acc = 0.0f;
     for (uint i = 0; i < count; ++i) {
-        acc += float(rawKeys[(first + i) * D + d]);
+        acc += float(rawKeys[(first + i - rawBase) * D + d]);
     }
     pooled[block * D + d] = half(acc / float(count));
 }
