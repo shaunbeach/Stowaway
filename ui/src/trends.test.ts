@@ -10,8 +10,8 @@ const speed = (a: number | null, b: number | null, clear: boolean | null = true)
 const side = { replies: 50, first_ms: 0, last_ms: 0, speeds: null }
 
 test('a setup is named by what sets it apart', () => {
-  assert.equal(setupName(setup({ hotrod: 1, hotrod_budget: 0.04, expert_slots: 88 })), 'HotRod 0.04, 88 slots')
-  assert.equal(setupName(setup({ hotrod: 0, hotrod_budget: null, expert_slots: 88 })), 'HotRod off, 88 slots')
+  assert.equal(setupName(setup({ hotrod: 1, hotrod_budget: 0.04, expert_slots: 88 })), 'Tempo 0.04, 88 slots')
+  assert.equal(setupName(setup({ hotrod: 0, hotrod_budget: null, expert_slots: 88 })), 'Tempo off, 88 slots')
   assert.equal(setupName(setup({ hotrod: null, hotrod_budget: null, expert_slots: null })), 'Settings not recorded')
   assert.equal(setupName(setup({ kind: 'build', git_sha: '1a2b3c4d5e6f' })), 'Build 1a2b3c4d')
 })
@@ -29,7 +29,7 @@ test('a verdict knows which way is better, and what may be chance', () => {
   assert.deepEqual(verdict(speed(10, 10.2, false)), { text: '+2%, may be chance', tone: 'same' })
   // Shares differ by points: from 2% to 4% is not "100% more".
   assert.deepEqual(verdict({ name: 'miss_rate', better: 'lower', a: 0.04, b: 0.02, clear: true }), { text: '−2.0 points', tone: 'better' })
-  // Fewer experts in memory is how HotRod works, not a fault.
+  // Fewer experts in memory is how Tempo works, not a fault.
   assert.equal(verdict({ name: 'exact_hit_rate', better: 'higher', a: 0.9, b: 0.8, clear: true })?.tone, 'same')
   assert.equal(verdict(speed(null, 15)), null)
 })
@@ -61,5 +61,5 @@ test('settings and findings in words', () => {
   assert.equal(settingText('hotrod', '0'), 'off')
   assert.equal(settingText('ram_target_bytes', '10737418240, -'), '10.00 GB, not recorded')
   assert.deepEqual(slowerText({ hotrod: 0.04, slots: 88, prompt: '>32k', measure: 'decode_tok_s', before: 15, after: 13, change: '-13.3%' }),
-    { what: 'Writing speed', change: '−13.3%', detail: '15.0 tok/s before, 13.0 tok/s now · prompts over 32k · HotRod 0.04 · 88 slots' })
+    { what: 'Writing speed', change: '−13.3%', detail: '15.0 tok/s before, 13.0 tok/s now · prompts over 32k · Tempo 0.04 · 88 slots' })
 })

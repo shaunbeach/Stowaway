@@ -121,7 +121,7 @@ describe('layerSlotDiff', () => {
 })
 
 describe('replayFrameToEngineBayState', () => {
-  it('drives 3D cylinder heat, fuel-line flow, HotRod glow, and RAM fill from each frame', () => {
+  it('drives 3D cylinder heat, fuel-line flow, Tempo glow, and RAM fill from each frame', () => {
     const replay = sampleReplay()
     const calm = replayFrameToEngineBayState(replay, 0, 'active')
     const burst = replayFrameToEngineBayState(replay, 1, 'active')
@@ -136,11 +136,11 @@ describe('replayFrameToEngineBayState', () => {
     assert.ok(burst.fuelLines.flowSpeed > calm.fuelLines.flowSpeed)
     assert.ok(burst.fuelLines.intensity > calm.fuelLines.intensity)
 
-    // HotRod ring stays off when standins === 0 and glows when HotRod skips misses.
-    assert.equal(calm.hotrod.active, false)
-    assert.equal(calm.hotrod.glow, 0)
-    assert.equal(burst.hotrod.active, true)
-    assert.ok(burst.hotrod.glow > 0.5)
+    // Tempo ring stays off when standins === 0 and glows when Tempo skips misses.
+    assert.equal(calm.tempo.active, false)
+    assert.equal(calm.tempo.glow, 0)
+    assert.equal(burst.tempo.active, true)
+    assert.ok(burst.tempo.glow > 0.5)
 
     // Flywheel cooling reservoir rises as footprint/KV grows across the run.
     assert.ok(burst.flywheel.fillRatio > calm.flywheel.fillRatio)
@@ -166,7 +166,7 @@ describe('replayFrameToEngineBayState', () => {
 })
 
 describe('parseRouteTraceToReplay', () => {
-  it('simulates token-by-token Ghost-LFU hits, HotRod bypasses, and KV growth', () => {
+  it('simulates token-by-token Ghost-LFU hits, Tempo bypasses, and KV growth', () => {
     const trace = [
       '# TINYTITAN_ROUTE_TRACE sample',
       '0 0 1 2 3 4',
@@ -183,18 +183,18 @@ describe('parseRouteTraceToReplay', () => {
       slotsPerLayer: [4, 2],
       uniformBase: 8,
       modelName: 'Qwen4',
-      hotrodBudget: 0.03,
+      tempoBudget: 0.03,
       ramTargetGb: 11.2,
     })
 
     assert.equal(parsed.source, 'trace')
     assert.equal(parsed.frames.length, 3)
     assert.equal(parsed.run.slot_layout, 'custom-cpp')
-    // Token 0 is completely cold -> 0 hits; layer 1 (cap 2) overflows ranks 2–3 to HotRod stand-ins.
+    // Token 0 is completely cold -> 0 hits; layer 1 (cap 2) overflows ranks 2–3 to Tempo stand-ins.
     assert.equal(parsed.frames[0]!.exact_hit_rate, 0)
     assert.equal(parsed.frames[0]!.miss_rate, 0.75)
     assert.equal(parsed.frames[0]!.standin_rate, 0.25)
-    // Token 1 reuses resident experts (hits > 0) and continues triggering tail-rank HotRod stand-ins.
+    // Token 1 reuses resident experts (hits > 0) and continues triggering tail-rank Tempo stand-ins.
     assert.ok((parsed.frames[1]!.exact_hit_rate ?? 0) > 0.5)
     assert.ok((parsed.frames[1]!.standin_rate ?? 0) > 0)
     // KV cache grows strictly across tokens.

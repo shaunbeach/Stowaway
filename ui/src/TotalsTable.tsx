@@ -8,7 +8,7 @@ const COLUMNS = [
   { id: 'type', label: 'Type' },
   { id: 'rate', label: 'Exact Hit Rate' },
   { id: 'misses', label: 'SSD Misses' },
-  { id: 'standIns', label: 'HotRod Stand-ins' },
+  { id: 'standIns', label: 'Tempo Stand-ins' },
   { id: 'lookups', label: 'Lookups' },
   { id: 'fewest', label: 'Fewest slots' },
   { id: 'start', label: 'Slots at start' },

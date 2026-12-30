@@ -8,7 +8,7 @@ import { fixed, whole } from './format.ts'
 import { shortModel } from './history.ts'
 import {
   askExploration, drawnSettings, heatLabel, heatWords, settingLabel, settingTones, waitHeadline,
-  type Exploration, type HeatAnswer, type HotRodSetting, type WaitsBy,
+  type Exploration, type HeatAnswer, type TempoSetting, type WaitsBy,
 } from './explore.ts'
 import { askSetups, modelsOf, PROMPT_SIZES, type PromptSize, type SetupFacts } from './trends.ts'
 import { useAnswer } from './useAnswer.ts'
@@ -53,7 +53,7 @@ export function ExplorePage({ shown, news, onSetup }: { shown: boolean; news: nu
 
 function Findings({ answer: { setups, heat, waits, layout_fit }, model, prompt, news, toneOf, onSetup }: {
   answer: Exploration; model: string; prompt: PromptSize; news: number
-  toneOf: (setting: HotRodSetting) => string; onSetup: (setup: SetupFacts) => void
+  toneOf: (setting: TempoSetting) => string; onSetup: (setup: SetupFacts) => void
 }) {
   if (setups.length === 0 && waits.read.length === 0 && (layout_fit?.layouts.length ?? 0) === 0) {
     return <section className="empty"><h2>No replies like these</h2><p>Try all prompts.</p></section>
@@ -92,7 +92,7 @@ function Finding<Way extends string>({ title, headline, ways, way, onWay, childr
 
 const speed = (value: number) => `${fixed(value, 1)} tok/s`
 
-function Heat({ heat, toneOf }: { heat: HeatAnswer; toneOf: (setting: HotRodSetting) => string }) {
+function Heat({ heat, toneOf }: { heat: HeatAnswer; toneOf: (setting: TempoSetting) => string }) {
   const [way, setWay] = useState<'all' | 'held'>('all')
   const { levels } = heat
   if (levels.length < 2) {
@@ -112,7 +112,7 @@ function Heat({ heat, toneOf }: { heat: HeatAnswer; toneOf: (setting: HotRodSett
     : [{ name: 'All', tone: 'ink', format: speed }]
   return (
     <Finding title="Does heat slow it down?" headline={headline} way={way} onWay={setWay}
-      ways={several ? [{ id: 'all', label: 'All replies' }, { id: 'held', label: 'Hold HotRod constant' }] : []}>
+      ways={several ? [{ id: 'all', label: 'All replies' }, { id: 'held', label: 'Hold Tempo constant' }] : []}>
       <LineChart label="Writing speed by how hot the Mac was" height={210} fromZero dots named missing="too few replies" series={series}
         axis={(value) => value.toLocaleString('en-US')}
         points={levels.map(({ level, replies, decode_tok_s }, i) => ({
@@ -120,7 +120,7 @@ function Heat({ heat, toneOf }: { heat: HeatAnswer; toneOf: (setting: HotRodSett
           values: holding ? drawn.map((setting) => setting.levels[i]?.decode_tok_s ?? null) : [decode_tok_s],
         }))} />
       <p className="note axis-name">
-        Heat when the reply began. Writing speed of the middle reply, tok/s{holding && ', one line for each HotRod budget'}.
+        Heat when the reply began. Writing speed of the middle reply, tok/s{holding && ', one line for each Tempo budget'}.
       </p>
       {notes.map((note, i) => <p key={note} className={i === 1 && !holding ? 'note caution' : 'note'}>
         {i === 1 && !holding && <span aria-hidden="true">▲ </span>}{note}

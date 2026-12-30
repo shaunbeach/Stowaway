@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { scale } from './chart.ts'
 import { fixed, mb, percent, whole } from './format.ts'
 import {
-  elsewhere, frontier, labelSides, placeable, settingLabel, tradeHeadline, type HotRodSetting, type SetupPoint,
+  elsewhere, frontier, labelSides, placeable, settingLabel, tradeHeadline, type TempoSetting, type SetupPoint,
 } from './explore.ts'
 import { setupName, type SetupFacts } from './trends.ts'
 
@@ -12,7 +12,7 @@ const WIDTH = 480
 
 /** Speed against stand-ins, one mark a setup, with the same setups in a table beside it. */
 export function TradeOff({ setups, toneOf, onSetup }: {
-  setups: SetupPoint[]; toneOf: (setting: HotRodSetting) => string; onSetup: (setup: SetupFacts) => void
+  setups: SetupPoint[]; toneOf: (setting: TempoSetting) => string; onSetup: (setup: SetupFacts) => void
 }) {
   const [over, setOver] = useState<string | null>(null)
   const points = placeable(setups)
@@ -28,7 +28,7 @@ export function TradeOff({ setups, toneOf, onSetup }: {
   const headline = tradeHeadline(setups)
   return (
     <section className="card finding">
-      <header><h2>What does HotRod buy, and what does it cost?</h2></header>
+      <header><h2>What does Tempo buy, and what does it cost?</h2></header>
       {headline && <p className="says">{headline}</p>}
       <div className="trade">
         <div>
@@ -69,7 +69,7 @@ export function TradeOff({ setups, toneOf, onSetup }: {
           <p className="note trade-axis">Across: the share of experts answered by a stand-in. Up: writing speed, tok/s.</p>
         </div>
         <table className="setups" onPointerLeave={() => setOver(null)}>
-          <thead><tr><th>HotRod</th><th>Slots</th><th>Replies</th><th>tok/s</th><th>Stand-ins</th><th>SSD a token</th></tr></thead>
+          <thead><tr><th>Tempo</th><th>Slots</th><th>Replies</th><th>tok/s</th><th>Stand-ins</th><th>SSD a token</th></tr></thead>
           <tbody>
             {setups.map((setup) => (
               <tr key={setup.id} className={over === setup.id ? 'over' : undefined} onPointerEnter={() => setOver(setup.id)} onClick={() => onSetup(setup)}
@@ -93,7 +93,7 @@ export function TradeOff({ setups, toneOf, onSetup }: {
       {best.length > 1 && <p className="note">The line joins the setups that no other beats with as few stand-ins.</p>}
       {setups.some(elsewhere) && (
         <p className="note caution">
-          <span aria-hidden="true">▲</span> Hollow: ran mostly on other days than HotRod off. Stowaway itself may have changed in
+          <span aria-hidden="true">▲</span> Hollow: ran mostly on other days than Tempo off. Stowaway itself may have changed in
           between, so do not rank these against the filled ones.
         </p>
       )}

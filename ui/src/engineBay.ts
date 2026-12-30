@@ -9,15 +9,15 @@ import type { Feed } from './telemetry.ts'
 
 export type EngineBayMode = 'live' | 'inspect' | 'telemetry'
 export type LayoutComparison = 'active' | 'uniform'
-export type PathMode = 'explore' | 'context' | 'experts' | 'hotrod' | 'inside'
-export type GuidedPathId = 'context' | 'experts' | 'hotrod'
-export type OperatingPreset = 'cache_hit' | 'warm_miss' | 'hotrod_bypass' | 'ssd_stall'
+export type PathMode = 'explore' | 'context' | 'experts' | 'tempo' | 'inside'
+export type GuidedPathId = 'context' | 'experts' | 'tempo'
+export type OperatingPreset = 'cache_hit' | 'warm_miss' | 'tempo_bypass' | 'ssd_stall'
 export type CameraPresetId = 'three_quarter' | 'front' | 'rear' | 'top' | 'left' | 'right' | 'under'
 export type SubsystemId =
   | 'fuel_tank'
   | 'fuel_lines'
   | 'engine_block'
-  | 'hotrod_turbo'
+  | 'tempo_turbo'
   | 'flywheel_cooling'
 
 export type PartId =
@@ -94,7 +94,7 @@ export interface EngineBayState {
     missRate: number | null
     demandCV: number | null
   }
-  hotrod: {
+  tempo: {
     active: boolean
     budget: number | null
     standinRate: number | null
@@ -208,9 +208,9 @@ export interface OperatingPresetProfile {
   ramCeilingGb: number
   flowSpeed: number
   flowIntensity: number
-  hotrodActive: boolean
-  hotrodBudget: number | null
-  hotrodGlow: number
+  tempoActive: boolean
+  tempoBudget: number | null
+  tempoGlow: number
   heatBias: number
   ramFill: number
   pressure: 'normal' | 'warning' | 'critical'
@@ -230,9 +230,9 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
     ramCeilingGb: 11.2,
     flowSpeed: 0.35,
     flowIntensity: 0.14,
-    hotrodActive: false,
-    hotrodBudget: null,
-    hotrodGlow: 0.0,
+    tempoActive: false,
+    tempoBudget: null,
+    tempoGlow: 0.0,
     heatBias: 0.14,
     ramFill: 0.74,
     pressure: 'normal',
@@ -250,16 +250,16 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
     ramCeilingGb: 11.2,
     flowSpeed: 1.05,
     flowIntensity: 0.52,
-    hotrodActive: false,
-    hotrodBudget: null,
-    hotrodGlow: 0.0,
+    tempoActive: false,
+    tempoBudget: null,
+    tempoGlow: 0.0,
     heatBias: 0.48,
     ramFill: 0.82,
     pressure: 'normal',
   },
-  hotrod_bypass: {
-    id: 'hotrod_bypass',
-    label: 'HotRod Bypass',
+  tempo_bypass: {
+    id: 'tempo_bypass',
+    label: 'Tempo Bypass',
     summary: 'Bypass manifold active — secondary misses answered from RAM under budget.',
     tokPerSec: 17.6,
     ssdMBs: 520,
@@ -270,9 +270,9 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
     ramCeilingGb: 11.2,
     flowSpeed: 0.76,
     flowIntensity: 0.34,
-    hotrodActive: true,
-    hotrodBudget: 0.02,
-    hotrodGlow: 0.88,
+    tempoActive: true,
+    tempoBudget: 0.02,
+    tempoGlow: 0.88,
     heatBias: 0.36,
     ramFill: 0.84,
     pressure: 'normal',
@@ -290,9 +290,9 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
     ramCeilingGb: 11.2,
     flowSpeed: 2.35,
     flowIntensity: 0.96,
-    hotrodActive: false,
-    hotrodBudget: null,
-    hotrodGlow: 0.0,
+    tempoActive: false,
+    tempoBudget: null,
+    tempoGlow: 0.0,
     heatBias: 0.88,
     ramFill: 0.96,
     pressure: 'warning',
@@ -302,7 +302,7 @@ export const OPERATING_PRESETS: Record<OperatingPreset, OperatingPresetProfile> 
 export const OPERATING_PRESET_ORDER: readonly OperatingPreset[] = [
   'cache_hit',
   'warm_miss',
-  'hotrod_bypass',
+  'tempo_bypass',
   'ssd_stall',
 ]
 
@@ -322,7 +322,7 @@ export const ENGINE_PARTS: readonly EnginePartDef[] = [
   { id: 'block_housing', name: 'Billet Crankcase & Valley Housing', category: 'Engine Block', subsystem: 'engine_block' },
   { id: 'bank_a', name: 'Cylinder Bank A (Layers 0–19)', category: 'Engine Block', subsystem: 'engine_block' },
   { id: 'bank_b', name: 'Cylinder Bank B (Layers 20–39)', category: 'Engine Block', subsystem: 'engine_block' },
-  { id: 'turbo_housing', name: 'HotRod Volute & Bypass Manifold', category: 'HotRod', subsystem: 'hotrod_turbo' },
+  { id: 'turbo_housing', name: 'Tempo Volute & Bypass Manifold', category: 'Tempo', subsystem: 'tempo_turbo' },
   { id: 'flywheel_assembly', name: 'Toothed Flywheel & Drive Shaft', category: 'Memory', subsystem: 'flywheel_cooling' },
   { id: 'coolant_reservoir', name: 'KV / RAM Ceiling Reservoir', category: 'Memory', subsystem: 'flywheel_cooling' },
 ]
@@ -331,7 +331,7 @@ export const PATH_MODES: readonly { id: PathMode; label: string }[] = [
   { id: 'explore', label: 'Explore' },
   { id: 'context', label: 'Context' },
   { id: 'experts', label: 'Experts' },
-  { id: 'hotrod', label: 'HotRod' },
+  { id: 'tempo', label: 'Tempo' },
   { id: 'inside', label: 'Inside' },
 ]
 
@@ -509,7 +509,7 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
       },
     },
   ],
-  hotrod: [
+  tempo: [
     {
       step: 1,
       shortLabel: 'Cache Miss Detection',
@@ -520,13 +520,13 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
       focusSubsystems: ['fuel_lines', 'engine_block'],
       manual: {
         title: '1 · Cache Miss Detection',
-        subtitle: 'HotRod Path · Step 1 of 4 · Resident Residency Check',
+        subtitle: 'Tempo Path · Step 1 of 4 · Resident Residency Check',
         whatItIs:
           'Right after the router chooses its top-8 experts, Stowaway checks which ones are resident in that layer’s RAM slots (or already landed from prefetch). Resident picks execute immediately on the GPU.',
-        healthy: 'Most top-8 picks are exact hits; only occasional misses enter the HotRod planner.',
-        bottleneck: 'High miss rates force HotRod to evaluate multiple substitutions per layer.',
+        healthy: 'Most top-8 picks are exact hits; only occasional misses enter the Tempo planner.',
+        bottleneck: 'High miss rates force Tempo to evaluate multiple substitutions per layer.',
         tuning: [
-          { flag: '--ram <GB>', effect: 'More RAM slots reduce misses before HotRod ever has to intervene.' },
+          { flag: '--ram <GB>', effect: 'More RAM slots reduce misses before Tempo ever has to intervene.' },
         ],
       },
     },
@@ -537,13 +537,13 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
       anchorAssembly: 'engine_block',
       cameraPos: [1.6, 5.4, 8.8],
       cameraTarget: [0, 1.0, 1.0],
-      focusSubsystems: ['engine_block', 'hotrod_turbo'],
+      focusSubsystems: ['engine_block', 'tempo_turbo'],
       focusLayerKind: 'all',
       manual: {
         title: '2 · Rank & Budget Gate',
-        subtitle: 'HotRod Path · Step 2 of 4 · `weight × gap ≤ budget`',
+        subtitle: 'Tempo Path · Step 2 of 4 · `weight × gap ≤ budget`',
         whatItIs:
-          'Rank 0 is kept exact by default (`--hotrod-min-rank 1`). For missing ranks 1–7, HotRod finds the highest-scoring resident stand-in and tests whether `routing_weight × logit_gap` fits within `--hotrod-budget`.',
+          'Rank 0 is kept exact by default (`--hotrod-min-rank 1`). For missing ranks 1–7, Tempo finds the highest-scoring resident stand-in and tests whether `routing_weight × logit_gap` fits within `--hotrod-budget`.',
         healthy: 'Cheap tail-rank misses pass the gate cleanly while high-impact misses still read from SSD.',
         bottleneck: 'Too-loose budgets or `--hotrod-min-rank 0` approve costly substitutions that increase drift.',
         tuning: [
@@ -556,13 +556,13 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
       step: 3,
       shortLabel: 'Bypass Turbo vs. SSD',
       anchor: [0.0, 2.45, 3.35],
-      anchorAssembly: 'hotrod_turbo',
+      anchorAssembly: 'tempo_turbo',
       cameraPos: [2.4, 4.4, 10.6],
       cameraTarget: [0, 1.2, 2.8],
-      focusSubsystems: ['hotrod_turbo', 'engine_block'],
+      focusSubsystems: ['tempo_turbo', 'engine_block'],
       manual: {
         title: '3 · Bypass Manifold / Turbo',
-        subtitle: 'HotRod Path · Step 3 of 4 · Two-Regime SSD Knapsack',
+        subtitle: 'Tempo Path · Step 3 of 4 · Two-Regime SSD Knapsack',
         whatItIs:
           'If skipping every miss avoids waking the SSD at all, the bypass manifold opens (up to 1.35× budget on ranks ≥ 2). If a rank-0 miss already wakes the SSD, secondary misses tighten to 0.5× budget so they piggyback on the disk read.',
         healthy: 'Warm amber wastegate glow with 2× faster decode and zero avoidable SSD wakeups.',
@@ -577,13 +577,13 @@ export const PATH_STEPS: Record<GuidedPathId, readonly PathStep[]> = {
       step: 4,
       shortLabel: 'KLD & Regret Guard',
       anchor: [3.2, 2.15, 1.9],
-      anchorAssembly: 'hotrod_turbo',
+      anchorAssembly: 'tempo_turbo',
       cameraPos: [6.4, 5.2, 11.2],
       cameraTarget: [2.4, 0.9, 1.2],
-      focusSubsystems: ['hotrod_turbo', 'engine_block', 'flywheel_cooling'],
+      focusSubsystems: ['tempo_turbo', 'engine_block', 'flywheel_cooling'],
       manual: {
         title: '4 · Output KLD & Regret Guard',
-        subtitle: 'HotRod Path · Step 4 of 4 · Anti-Starvation & Quality Cap',
+        subtitle: 'Tempo Path · Step 4 of 4 · Anti-Starvation & Quality Cap',
         whatItIs:
           'Per-layer regret is capped at 2.5× budget per token, and repeatedly substituted experts accumulate decayed ghost regret until Stowaway promotes them into RAM — preventing any layer from starving or drifting.',
         healthy: 'Added KL divergence stays tiny (~0.010 on code at budget 0.02, ~0.011 at 0.03).',
@@ -723,8 +723,8 @@ function buildFromLive(
   const overallHit = sumLookups > 0 ? sumHits / sumLookups : null
   const overallMiss = sumLookups > 0 ? sumMisses / sumLookups : null
   const overallStandin = sumLookups > 0 ? sumStandins / sumLookups : null
-  const hotrodBudget = init.config.hotrod_budget
-  const hotrodActive = hotrodBudget !== null || (overallStandin !== null && overallStandin > 0)
+  const tempoBudget = init.config.hotrod_budget
+  const tempoActive = tempoBudget !== null || (overallStandin !== null && overallStandin > 0)
   const ramTargetGb = init.config.ram_cap_bytes ? Number((init.config.ram_cap_bytes / 1_073_741_824).toFixed(1)) : null
   const ramUsedGb = lastTick ? Number((lastTick.memory.footprint_bytes / 1_073_741_824).toFixed(2)) : null
   const fillRatio = ramTargetGb && ramUsedGb ? clamp(ramUsedGb / ramTargetGb, 0.12, 1) : 0.65
@@ -758,11 +758,11 @@ function buildFromLive(
       missRate: overallMiss,
       demandCV: null,
     },
-    hotrod: {
-      active: hotrodActive,
-      budget: hotrodBudget,
+    tempo: {
+      active: tempoActive,
+      budget: tempoBudget,
       standinRate: overallStandin,
-      glow: hotrodActive ? clamp(0.28 + (overallStandin ?? 0.05) * 4.5, 0.25, 1) : 0,
+      glow: tempoActive ? clamp(0.28 + (overallStandin ?? 0.05) * 4.5, 0.25, 1) : 0,
     },
     flywheel: {
       ramTargetGb,
@@ -779,7 +779,7 @@ function buildFromLive(
 /** Build the complete 3D Engine Bay state from inspect preset, recorded telemetry, or live feed. */
 export function buildEngineBayState(input: EngineBayInput): EngineBayState {
   const { mode, comparison } = input
-  const preset: OperatingPreset = input.preset ?? 'hotrod_bypass'
+  const preset: OperatingPreset = input.preset ?? 'tempo_bypass'
 
   if (mode === 'telemetry') {
     const tel = input.telemetry
@@ -844,8 +844,8 @@ export function buildEngineBayState(input: EngineBayInput): EngineBayState {
       const avgStandin = standinCount > 0 ? standinSum / standinCount : null
       const avgHit = hitCount > 0 ? hitSum / hitCount : null
       const launch = tel.run?.launch
-      const hotrodBudget = launch?.hotrod_budget ?? tel.run?.hotrod_budget ?? null
-      const hotrodActive = launch?.hotrod === 1 || tel.run?.hotrod === 1 || (avgStandin !== null && avgStandin > 0.005)
+      const tempoBudget = launch?.hotrod_budget ?? tel.run?.hotrod_budget ?? null
+      const tempoActive = launch?.hotrod === 1 || tel.run?.hotrod === 1 || (avgStandin !== null && avgStandin > 0.005)
       const ramTargetGb = launch?.ram_gb ?? null
       const ramUsedGb = ramTargetGb !== null ? Number((ramTargetGb * 0.91).toFixed(1)) : null
       const demandCV = shownScope.demand_cv
@@ -879,11 +879,11 @@ export function buildEngineBayState(input: EngineBayInput): EngineBayState {
           missRate: avgMiss,
           demandCV,
         },
-        hotrod: {
-          active: hotrodActive,
-          budget: hotrodBudget,
+        tempo: {
+          active: tempoActive,
+          budget: tempoBudget,
           standinRate: avgStandin,
-          glow: hotrodActive ? clamp(0.25 + (avgStandin ?? 0.06) * 5.2, 0.25, 1) : 0,
+          glow: tempoActive ? clamp(0.25 + (avgStandin ?? 0.06) * 5.2, 0.25, 1) : 0,
         },
         flywheel: {
           ramTargetGb,
@@ -926,7 +926,7 @@ export function buildEngineBayState(input: EngineBayInput): EngineBayState {
     // Combine operating preset load with per-layer tightness so presets visibly change cylinder heat.
     const simHeat = clamp(profile.heatBias * (0.65 + 0.35 * slotTightness) + sens * 0.08, 0.06, 0.98)
     const simMiss = clamp(profile.missPct * slotTightness, 0.01, 0.75)
-    const simBypass = profile.hotrodActive ? clamp(profile.bypassPct * slotTightness, 0, 0.4) : 0
+    const simBypass = profile.tempoActive ? clamp(profile.bypassPct * slotTightness, 0, 0.4) : 0
     const simHit = clamp(1 - simMiss - simBypass, 0, 1)
     const status: CylinderTelemetry['status'] =
       simHeat >= 0.68 ? 'tight' : simHeat <= 0.28 ? 'spare' : 'balanced'
@@ -974,11 +974,11 @@ export function buildEngineBayState(input: EngineBayInput): EngineBayState {
       missRate: profile.missPct,
       demandCV: comparison === 'uniform' ? 0.76 : 0.40,
     },
-    hotrod: {
-      active: profile.hotrodActive,
-      budget: profile.hotrodBudget,
+    tempo: {
+      active: profile.tempoActive,
+      budget: profile.tempoBudget,
       standinRate: profile.bypassPct,
-      glow: profile.hotrodGlow,
+      glow: profile.tempoGlow,
     },
     flywheel: {
       ramTargetGb: profile.ramCeilingGb,
@@ -996,7 +996,7 @@ export const SUBSYSTEM_ORDER: readonly SubsystemId[] = [
   'fuel_tank',
   'fuel_lines',
   'engine_block',
-  'hotrod_turbo',
+  'tempo_turbo',
   'flywheel_cooling',
 ]
 
@@ -1028,7 +1028,7 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
     tuning: [
       { flag: '--slot-layout <name>', effect: 'Moves RAM slots to the layers with the highest miss-per-MB slope to quiet the fuel lines.' },
       { flag: 'stowaway-layouts fit', effect: 'Fits a custom per-layer slot map from your real telemetry or route traces.' },
-      { flag: '--hotrod-budget <x>', effect: 'Lets HotRod answer secondary-rank misses from RAM instead of opening the injectors.' },
+      { flag: '--hotrod-budget <x>', effect: 'Lets Tempo answer secondary-rank misses from RAM instead of opening the injectors.' },
     ],
   },
   engine_block: {
@@ -1046,15 +1046,15 @@ export const SHOP_MANUAL: Record<SubsystemId, ShopManualCard> = {
       { flag: 'TINYTITAN_LAYER_SLOTS', effect: 'Explicit comma-separated slot counts per layer for controlled A/B tests.' },
     ],
   },
-  hotrod_turbo: {
+  tempo_turbo: {
     title: 'Bypass Manifold / Turbo',
-    subtitle: 'HotRod Approximate Routing & KLD Guard',
+    subtitle: 'Tempo Approximate Routing & KLD Guard',
     whatItIs:
-      'HotRod is an optional decode bypass. When a secondary-rank expert (rank ≥ 1) misses RAM, HotRod checks whether a resident stand-in is close enough in router logit space (`weight × gap ≤ budget`). A two-regime knapsack tightens substitutions when the SSD is already awake and caps per-layer regret to protect accuracy (KLD).',
+      'Tempo is an optional decode bypass. When a secondary-rank expert (rank ≥ 1) misses RAM, Tempo checks whether a resident stand-in is close enough in router logit space (`weight × gap ≤ budget`). A two-regime knapsack tightens substitutions when the SSD is already awake and caps per-layer regret to protect accuracy (KLD).',
     healthy:
       'Thin warm amber wastegate glow when active: cuts SSD waits 2–2.5× while keeping stand-in rate modest (7–12%) and KL divergence tight against exact 8-bit reference output.',
     bottleneck:
-      'Over-aggressive budgets (or `--hotrod-min-rank 0`) light the manifold crimson and raise KLD, which can cause code drift or repetition loops. Turning HotRod off eliminates stand-ins completely at the cost of lower tok/s.',
+      'Over-aggressive budgets (or `--hotrod-min-rank 0`) light the manifold crimson and raise KLD, which can cause code drift or repetition loops. Turning Tempo off eliminates stand-ins completely at the cost of lower tok/s.',
     tuning: [
       { flag: '--hotrod-budget 0.02', effect: 'Daily default on Qwen4: tight KLD for coding and multi-step tool use.' },
       { flag: '--hotrod-budget 0.03', effect: 'Faster option: slightly higher speed and KLD.' },

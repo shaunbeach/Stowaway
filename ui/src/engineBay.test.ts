@@ -69,7 +69,7 @@ test('inspect mode uses a selected saved layout when provided', () => {
   assert.ok(state.cylinders[0]!.heightScale > state.cylinders[3]!.heightScale)
 })
 
-test('telemetry mode drives cylinder heat, fuel-line flow, HotRod glow, RAM gauge, and uniform comparison', () => {
+test('telemetry mode drives cylinder heat, fuel-line flow, Tempo glow, RAM gauge, and uniform comparison', () => {
   const scope: LayoutFitScope = {
     replies: 40, runs: 2, num_layers: 4, stability_r: 0.91, stability_p10: 0.78, run_stability_r: 0.95,
     demand_cv: 0.38, top5_demand_share: 1.0,
@@ -104,9 +104,9 @@ test('telemetry mode drives cylinder heat, fuel-line flow, HotRod glow, RAM gaug
     telemetry: { modelId: 'qwen4-35b-a3b-ud-q4_k_m_4-Bit', layoutName: 'qwen4-sensitivity', scope, uniformScope, run },
   })
   assert.equal(active.mode, 'telemetry')
-  assert.equal(active.hotrod.active, true)
-  assert.equal(active.hotrod.budget, 0.02)
-  assert.ok(active.hotrod.glow > 0.3)
+  assert.equal(active.tempo.active, true)
+  assert.equal(active.tempo.budget, 0.02)
+  assert.ok(active.tempo.glow > 0.3)
   assert.equal(active.flywheel.ramTargetGb, 11.3)
   assert.equal(active.flywheel.promptCacheRamMiB, 0)
   // Tight L2 is hotter than spare L0.
@@ -138,7 +138,7 @@ test('telemetry mode falls back to inspect cutaway cleanly when neither run nor 
 })
 
 test('guided path steps have sequential badges, focused subsystems, cameras, and manual cards', () => {
-  for (const pathId of ['context', 'experts', 'hotrod'] as const) {
+  for (const pathId of ['context', 'experts', 'tempo'] as const) {
     const steps = PATH_STEPS[pathId]
     assert.ok(steps.length >= 3, `${pathId} should have at least 3 steps`)
     steps.forEach((step, idx) => {
@@ -156,13 +156,13 @@ test('guided path steps have sequential badges, focused subsystems, cameras, and
   assert.equal(PATH_STEPS.context.some((s) => s.focusLayerKind === 'qsa'), true)
 })
 
-test('operating-state presets drive HUD metrics, flow speed, HotRod glow, and cylinder heat', () => {
+test('operating-state presets drive HUD metrics, flow speed, Tempo glow, and cylinder heat', () => {
   const states = Object.fromEntries(
     OPERATING_PRESET_ORDER.map((preset) => [preset, buildEngineBayState({ mode: 'inspect', comparison: 'active', preset })]),
   )
   const hit = states.cache_hit!
   const warm = states.warm_miss!
-  const bypass = states.hotrod_bypass!
+  const bypass = states.tempo_bypass!
   const stall = states.ssd_stall!
 
   assert.ok((hit.hud.tokPerSec ?? 0) > (warm.hud.tokPerSec ?? 0))
@@ -170,10 +170,10 @@ test('operating-state presets drive HUD metrics, flow speed, HotRod glow, and cy
   assert.ok((hit.hud.ssdMBs ?? 0) < (warm.hud.ssdMBs ?? 0) && (warm.hud.ssdMBs ?? 0) < (stall.hud.ssdMBs ?? 0))
   assert.ok(hit.fuelLines.intensity < warm.fuelLines.intensity && warm.fuelLines.intensity < stall.fuelLines.intensity)
   assert.ok(hit.cylinders[0]!.heat < warm.cylinders[0]!.heat && warm.cylinders[0]!.heat < stall.cylinders[0]!.heat)
-  assert.equal(bypass.hotrod.active, true)
-  assert.ok(bypass.hotrod.glow > 0.7 && (bypass.hud.bypassPct ?? 0) > 0)
-  assert.equal(hit.hotrod.active, false)
-  assert.equal(hit.hotrod.glow, 0)
+  assert.equal(bypass.tempo.active, true)
+  assert.ok(bypass.tempo.glow > 0.7 && (bypass.hud.bypassPct ?? 0) > 0)
+  assert.equal(hit.tempo.active, false)
+  assert.equal(hit.tempo.glow, 0)
   assert.ok(stall.flywheel.fillRatio > hit.flywheel.fillRatio)
 })
 

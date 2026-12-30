@@ -41,7 +41,7 @@ export function ComparePage({ shown, news }: { shown: boolean; news: number }) {
       {!problem && list && !(a && b) && (
         <section className="empty">
           <h2>Nothing to compare yet</h2>
-          <p>This needs ten replies each with two models, HotRod budgets or slot counts.</p>
+          <p>This needs ten replies each with two models, Tempo budgets or slot counts.</p>
         </section>
       )}
       {a && b && answer && <Result answer={answer} a={a} b={b} />}

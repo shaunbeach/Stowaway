@@ -158,10 +158,10 @@ function runFacts(run: RunFacts): Fact[] {
     run.hotrod_byte_scale ? 'byte-scale' : null,
   ].filter(Boolean)
   return [
-    run.hotrod !== null && ['HotRod', run.hotrod
+    run.hotrod !== null && ['Tempo', run.hotrod
       ? `${run.hotrod_budget ?? 'unbounded'}${run.hotrod_min_rank !== undefined && run.hotrod_min_rank !== null ? ` (rank ≥ ${run.hotrod_min_rank})` : ''}`
       : 'Off'],
-    levers.length > 0 && ['HotRod levers', levers.join(', ')],
+    levers.length > 0 && ['Tempo levers', levers.join(', ')],
     (run.base_expert_slots !== undefined && run.base_expert_slots !== null)
       ? ['Expert slots (base / max)', `${whole(run.base_expert_slots)} / ${whole(run.expert_slots ?? run.base_expert_slots)}`]
       : run.expert_slots !== null && ['Expert slots a layer', whole(run.expert_slots)],

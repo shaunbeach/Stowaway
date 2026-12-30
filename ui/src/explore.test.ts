@@ -12,19 +12,19 @@ const point = (budget: number | null, decode_tok_s: number, standin_rate: number
 })
 const off = point(null, 7, 0)
 
-test('the line joins only setups that are best, and ran beside HotRod off', () => {
+test('the line joins only setups that are best, and ran beside Tempo off', () => {
   const setups = placeable([point(0.05, 14, 0.15), point(0.02, 10, 0.13), off, point(0.02, 12, 0.11),
     point(0.04, 16, 0.07, { beside_off: 0 }), point(0.3, 20, null)])
   assert.deepEqual(frontier(setups).map(({ decode_tok_s }) => decode_tok_s), [7, 12, 14])
-  // Without HotRod off nothing says which setups can be ranked.
+  // Without Tempo off nothing says which setups can be ranked.
   assert.deepEqual(frontier(placeable([point(1, 9, 0.1, { beside_off: null }), point(1, 10, 0.2, { beside_off: null })])), [])
 })
 
-test('the headline compares with HotRod off on the same days, at the same slots', () => {
+test('the headline compares with Tempo off on the same days, at the same slots', () => {
   const others = [point(0.04, 16, 0.07, { beside_off: 0.1 }), point(0.05, 15, 0.1, { expert_slots: 96 })]
   assert.equal(tradeHeadline([off, point(0.05, 14, 0.15), ...others]),
-    'HotRod 0.05 writes 2.0 times as fast as HotRod off, with stand-ins for 15.0% of its experts.')
-  assert.equal(tradeHeadline([off, point(0.05, 7.1, null)]), 'HotRod writes no faster than HotRod off here.')
+    'Tempo 0.05 writes 2.0 times as fast as Tempo off, with stand-ins for 15.0% of its experts.')
+  assert.equal(tradeHeadline([off, point(0.05, 7.1, null)]), 'Tempo writes no faster than Tempo off here.')
   assert.equal(tradeHeadline([off, others[0]!]), null)
   assert.match(tradeHeadline([point(1, 9, 0.1, { beside_off: null })]) ?? '', /cannot be told/)
 })
@@ -54,15 +54,15 @@ const heat: HeatAnswer = {
   held: { change: -0.018, low: -0.08, high: 0.02, replies: 752 },
 }
 
-test('heat gets no credit for HotRod', () => {
+test('heat gets no credit for Tempo', () => {
   const all = heatWords(heat, false)
   assert.equal(all.headline, 'Replies that began on a hot Mac were written 53% faster.')
-  assert.match(all.notes[1] ?? '', /^But 55% of the replies on a cool Mac had HotRod off, and 2% of those on a hot one/)
+  assert.match(all.notes[1] ?? '', /^But 55% of the replies on a cool Mac had Tempo off, and 2% of those on a hot one/)
   const held = heatWords(heat, true)
-  assert.equal(held.headline, 'With the same HotRod setting, heat made no clear difference.')
-  assert.deepEqual(held.notes, ['−2%, and likely between −8% and +2%.', 'HotRod off is left out: only 18 of its replies began hot.'])
+  assert.equal(held.headline, 'With the same Tempo setting, heat made no clear difference.')
+  assert.deepEqual(held.notes, ['−2%, and likely between −8% and +2%.', 'Tempo off is left out: only 18 of its replies began hot.'])
   const slower = heatWords({ ...heat, held: { change: -0.1, low: -0.15, high: -0.04, replies: 752 } }, true)
-  assert.equal(slower.headline, 'With the same HotRod setting, a hot Mac wrote 10% slower.')
+  assert.equal(slower.headline, 'With the same Tempo setting, a hot Mac wrote 10% slower.')
   assert.equal(heatWords({ ...heat, held: null }, true).headline, 'Too few replies to compare.')
 })
 

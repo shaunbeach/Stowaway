@@ -63,8 +63,8 @@ export interface LiveTickSnapshot {
   expertCacheMiB: number | null
   cacheResidency: number
   pressure: 'normal' | 'warning' | 'critical'
-  hotrodBudget: number | null
-  hotrodEnabled: boolean
+  tempoBudget: number | null
+  tempoEnabled: boolean
   totalHits: number
   totalStandins: number
   totalMisses: number
@@ -115,7 +115,7 @@ export interface LiveSmootherState {
   /** Active cache residency gauge [0.15, 0.96]. */
   cacheResidency: number
   targetCacheResidency: number
-  /** Smoothed HotRod stand-ins per token and turbo spool glow [0, 1]. */
+  /** Smoothed Tempo stand-ins per token and turbo spool glow [0, 1]. */
   standinsPerTok: number
   targetStandinsPerTok: number
   turboSpool: number
@@ -247,8 +247,8 @@ export function extractLiveSnapshot(
         ? clamp(slotRetention * 0.45 + hitRate * 0.55, 0.15, 0.96)
         : clamp(slotRetention * 0.85, 0.2, 0.92)
 
-  const hotrodBudget = init?.config.hotrod_budget ?? null
-  const hotrodEnabled = hotrodBudget !== null || totalStandins > 0
+  const tempoBudget = init?.config.hotrod_budget ?? null
+  const tempoEnabled = tempoBudget !== null || totalStandins > 0
   const layoutName = !hasModel
     ? 'qwen4-sensitivity'
     : new Set(initialSlots).size > 1 ? 'active-uneven' : 'uniform'
@@ -282,8 +282,8 @@ export function extractLiveSnapshot(
     expertCacheMiB,
     cacheResidency: Number(cacheResidency.toFixed(3)),
     pressure: mapPressure(latestTick?.memory.pressure, mac),
-    hotrodBudget,
-    hotrodEnabled,
+    tempoBudget,
+    tempoEnabled,
     totalHits,
     totalStandins,
     totalMisses,
@@ -386,7 +386,7 @@ export function ingestLiveSnapshot(smoother: LiveSmootherState, snap: LiveTickSn
     smoother.targetFuelFlowSpeed = IDLE_FUEL_FLOW
   }
 
-  // Bypass Manifold / Turbo: HotRod stand-in rate (stand-ins/tok) & spool intensity.
+  // Bypass Manifold / Turbo: Tempo stand-in rate (stand-ins/tok) & spool intensity.
   smoother.targetStandinsPerTok = working ? snap.standinsPerTok : 0
   if (working && snap.totalStandins > 0) {
     const perLayerStandinLoad = clamp(snap.standinsPerTok / Math.max(8, snap.numLayers * 1.6), 0, 1)
@@ -433,7 +433,7 @@ export function ingestLiveSnapshot(smoother: LiveSmootherState, snap: LiveTickSn
         smoother.layerMissEma[i] = (smoother.layerMissEma[i] ?? 0) * 0.35 + missFrac * 0.65
       }
 
-      // Thermal ramp: cool steel-cyan on hits (0.18..0.34), amber on HotRod bypass (0.45..0.68), crimson on SSD misses (0.70..0.98).
+      // Thermal ramp: cool steel-cyan on hits (0.18..0.34), amber on Tempo bypass (0.45..0.68), crimson on SSD misses (0.70..0.98).
       const missHeat = clamp(missFrac / 0.22, 0, 1) * 0.84
       const standinHeat = clamp(standinFrac / 0.28, 0, 1) * 0.52
       const hitBaseline = 0.18 + clamp(lookups / expectedPerLayer, 0, 1) * 0.12
@@ -635,7 +635,7 @@ export function buildLiveEngineBayState(
   return {
     mode: 'live',
     comparison,
-    preset: turboActive ? 'hotrod_bypass' : lineIntensity > 0.65 ? 'ssd_stall' : 'cache_hit',
+    preset: turboActive ? 'tempo_bypass' : lineIntensity > 0.65 ? 'ssd_stall' : 'cache_hit',
     sourceLabel: stateTag,
     modelName: snap.modelName,
     layoutName: comparison === 'uniform' ? 'uniform' : snap.layoutName,
@@ -661,9 +661,9 @@ export function buildLiveEngineBayState(
       missRate: snap.missRate,
       demandCV: null,
     },
-    hotrod: {
+    tempo: {
       active: turboActive,
-      budget: snap.hotrodBudget,
+      budget: snap.tempoBudget,
       standinRate: snap.standinRate,
       standinsPerTok: working ? snap.standinsPerTok : 0,
       glow: Number(turboGlow.toFixed(3)),

@@ -7,7 +7,7 @@ export type Metric = 'exact_hit_rate' | 'misses' | 'hotrod_standins' | 'active_s
 export const METRICS: { id: Metric; label: string }[] = [
   { id: 'exact_hit_rate', label: 'Exact Hit Rate' },
   { id: 'misses', label: 'SSD Misses' },
-  { id: 'hotrod_standins', label: 'HotRod Stand-ins' },
+  { id: 'hotrod_standins', label: 'Tempo Stand-ins' },
   { id: 'active_slots', label: 'Active Slots' },
 ]
 

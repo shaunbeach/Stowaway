@@ -19,7 +19,7 @@ export function LayersPage({ shown, feed, connection, onHistory }: {
     <>
       <header className="page-head">
         <h1>Layers</h1>
-        <p className="lead">How each layer of the model finds its experts: in memory, with a HotRod stand-in, or on the SSD.</p>
+        <p className="lead">How each layer of the model finds its experts: in memory, with a Tempo stand-in, or on the SSD.</p>
       </header>
       {init && ticks.length > 0 ? (
         <div className="readings">

@@ -266,7 +266,7 @@ function tagSubtree(object: THREE.Object3D, sel: EngineSelection) {
 }
 
 function isGuidedPath(mode: PathMode): mode is GuidedPathId {
-  return mode === 'context' || mode === 'experts' || mode === 'hotrod'
+  return mode === 'context' || mode === 'experts' || mode === 'tempo'
 }
 
 export function EngineBayCanvas({
@@ -822,29 +822,29 @@ export function EngineBayCanvas({
     rebuildCylinders(stateRef.current.cylinders.length)
 
     // ------------------------------------------------------------------
-    // 4. BYPASS MANIFOLD / TURBO (HotRod)
+    // 4. BYPASS MANIFOLD / TURBO (Tempo)
     // ------------------------------------------------------------------
-    const hotrodGroup = new THREE.Group()
-    const voluteMat = makeCastAlum('hotrod_turbo', true)
-    const turboAlumMat = makeBrushedAlum('hotrod_turbo')
-    const turboGunmetalMat = makeGunmetal('hotrod_turbo')
-    const turboSteelMat = makeDarkSteel('hotrod_turbo')
+    const tempoGroup = new THREE.Group()
+    const voluteMat = makeCastAlum('tempo_turbo', true)
+    const turboAlumMat = makeBrushedAlum('tempo_turbo')
+    const turboGunmetalMat = makeGunmetal('tempo_turbo')
+    const turboSteelMat = makeDarkSteel('tempo_turbo')
 
     const volutePos = new THREE.Vector3(0, 1.28, 3.25)
     const volute = new THREE.Mesh(createVoluteGeometry(), voluteMat)
     volute.position.copy(volutePos)
     addCadEdges(volute, edgeMat, 28)
-    hotrodGroup.add(volute)
+    tempoGroup.add(volute)
 
     const turboFrontShroud = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.74, 0.42, 24, 1, true), turboAlumMat)
     turboFrontShroud.rotation.x = Math.PI / 2
     turboFrontShroud.position.set(0, 1.28, 3.44)
-    hotrodGroup.add(turboFrontShroud)
+    tempoGroup.add(turboFrontShroud)
 
     const backplate = new THREE.Mesh(new THREE.CylinderGeometry(0.74, 0.74, 0.14, 24), turboGunmetalMat)
     backplate.rotation.x = Math.PI / 2
     backplate.position.set(0, 1.28, 3.04)
-    hotrodGroup.add(backplate)
+    tempoGroup.add(backplate)
 
     const impellerGroup = new THREE.Group()
     impellerGroup.position.set(0, 1.28, 3.30)
@@ -860,14 +860,14 @@ export function EngineBayCanvas({
       blade.rotation.y = 0.32
       impellerGroup.add(blade)
     }
-    hotrodGroup.add(impellerGroup)
+    tempoGroup.add(impellerGroup)
 
     const wastegateMat = registerMat(new THREE.MeshStandardMaterial({
       color: 0x3f4754, emissive: 0xf59e0b, emissiveIntensity: 0.0, metalness: 0.65, roughness: 0.25,
-    }), 'hotrod_turbo')
+    }), 'tempo_turbo')
     const wastegateRing = new THREE.Mesh(new THREE.TorusGeometry(0.66, 0.038, 10, 32), wastegateMat)
     wastegateRing.position.set(0, 1.28, 3.64)
-    hotrodGroup.add(wastegateRing)
+    tempoGroup.add(wastegateRing)
 
     const bypassLeft = new THREE.CatmullRomCurve3([
       new THREE.Vector3(-0.98, 1.28, 3.22),
@@ -880,14 +880,14 @@ export function EngineBayCanvas({
       new THREE.Vector3(2.95, 0.35, 1.56),
     ])
     for (const runner of [bypassLeft, bypassRight]) {
-      hotrodGroup.add(new THREE.Mesh(new THREE.TubeGeometry(runner, 24, 0.14, 12, false), voluteMat))
+      tempoGroup.add(new THREE.Mesh(new THREE.TubeGeometry(runner, 24, 0.14, 12, false), voluteMat))
       const endFlange = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.09, 14), turboAlumMat)
       endFlange.position.copy(runner.getPointAt(0.95))
       endFlange.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), runner.getTangentAt(0.95))
-      hotrodGroup.add(endFlange)
+      tempoGroup.add(endFlange)
     }
-    tagSubtree(hotrodGroup, { kind: 'subsystem', id: 'hotrod_turbo' })
-    root.add(hotrodGroup)
+    tagSubtree(tempoGroup, { kind: 'subsystem', id: 'tempo_turbo' })
+    root.add(tempoGroup)
 
     // ------------------------------------------------------------------
     // 5. FLYWHEEL & COOLING RESERVOIR
@@ -1121,7 +1121,7 @@ export function EngineBayCanvas({
     const assemblyOffset = (sub: SubsystemId, p: number): [number, number, number] => {
       if (sub === 'fuel_tank') return [-p * 3.0, 0, 0]
       if (sub === 'fuel_lines') return [-p * 1.25, p * 0.85, 0]
-      if (sub === 'hotrod_turbo') return [0, p * 1.05, p * 2.15]
+      if (sub === 'tempo_turbo') return [0, p * 1.05, p * 2.15]
       if (sub === 'flywheel_cooling') return [p * 2.9, 0, 0]
       return [0, 0, 0]
     }
@@ -1203,7 +1203,7 @@ export function EngineBayCanvas({
       if (Math.abs(pullApartRef.current - pullT) < 1e-3) pullT = pullApartRef.current
       fuelTankGroup.position.x = -8.6 - pullT * 3.0
       fuelLinesGroup.position.set(-pullT * 1.25, pullT * 0.85, 0)
-      hotrodGroup.position.set(0, pullT * 1.05, pullT * 2.15)
+      tempoGroup.position.set(0, pullT * 1.05, pullT * 2.15)
       flywheelRootGroup.position.x = 7.0 + pullT * 2.9
 
       // Parts visibility toggles from searchable Parts drawer.
@@ -1213,7 +1213,7 @@ export function EngineBayCanvas({
       blockHousingGroup.visible = !hidden.block_housing
       bankAGroup.visible = !hidden.bank_a
       bankBGroup.visible = !hidden.bank_b
-      hotrodGroup.visible = !hidden.turbo_housing
+      tempoGroup.visible = !hidden.turbo_housing
       flywheelSubGroup.visible = !hidden.flywheel_assembly
       reservoirSubGroup.visible = !hidden.coolant_reservoir
 
@@ -1354,18 +1354,18 @@ export function EngineBayCanvas({
         entry.capMat.emissiveIntensity = layerGhosted ? 0 : isSel ? 0.65 : 0
       }
 
-      // 4. HotRod turbo wheel & wastegate bypass ring (stand-ins/tok & spool intensity).
-      const glow = isLiveMode ? smoother.turboSpool : cur.hotrod.glow
-      const spinning = (isLiveMode ? glow > 0.02 : cur.hotrod.active && glow > 0.05)
+      // 4. Tempo turbo wheel & wastegate bypass ring (stand-ins/tok & spool intensity).
+      const glow = isLiveMode ? smoother.turboSpool : cur.tempo.glow
+      const spinning = (isLiveMode ? glow > 0.02 : cur.tempo.active && glow > 0.05)
       if (!animationPausedRef.current) {
         impellerGroup.rotation.z -= dt * speed * (spinning ? 2.0 + glow * 9.0 : 0.1)
       }
       wastegateMat.emissive.setHex(glow > 0.68 ? 0xe11d48 : 0xf59e0b)
-      const targetWastegate = focusSet && !focusSet.has('hotrod_turbo')
+      const targetWastegate = focusSet && !focusSet.has('tempo_turbo')
         ? 0.0 : spinning ? 0.4 + glow * 1.5 : 0.0
       wastegateMat.emissiveIntensity += (targetWastegate - wastegateMat.emissiveIntensity) * lerpFactor
-      voluteMat.emissive.setHex(isSelectedSubsystem('hotrod_turbo') ? 0xd97706 : 0x000000)
-      voluteMat.emissiveIntensity = isSelectedSubsystem('hotrod_turbo') ? 0.28 : 0
+      voluteMat.emissive.setHex(isSelectedSubsystem('tempo_turbo') ? 0xd97706 : 0x000000)
+      voluteMat.emissiveIntensity = isSelectedSubsystem('tempo_turbo') ? 0.28 : 0
 
       // 5. Flywheel RPM (decode tok/s) & cooling reservoir (KV/memory utilization).
       const rpm = isLiveMode

@@ -1,5 +1,5 @@
 // The setups, trends and comparisons of tools/stowaway_history.py, and how the
-// two pages word them. A setup is a model with its HotRod budget and expert
+// two pages word them. A setup is a model with its Tempo budget and expert
 // slots, or with the commit Stowaway was built from.
 
 import { ask, duration, shortModel } from './history.ts'
@@ -33,7 +33,7 @@ export interface TrendDay {
   standin_rate: Measured
   miss_rate: Measured
   completion_tokens: Measured
-  /** The HotRod budgets of that day, with commas between; null if unknown. */
+  /** The Tempo budgets of that day, with commas between; null if unknown. */
   hotrod: string | null
   gpu_temp_c: Measured
 }
@@ -95,7 +95,7 @@ export function setupName(setup: SetupFacts): string {
   if (setup.kind === 'build') return `Build ${(setup.git_sha ?? '').slice(0, 8)}`
   const { hotrod, hotrod_budget: budget, expert_slots: slots } = setup
   const known = [
-    hotrod === 0 ? 'HotRod off' : budget != null ? `HotRod ${budget}` : hotrod ? 'HotRod' : null,
+    hotrod === 0 ? 'Tempo off' : budget != null ? `Tempo ${budget}` : hotrod ? 'Tempo' : null,
     slots != null ? `${slots} slots` : null,
   ].filter((part) => part !== null)
   return known.length > 0 ? known.join(', ') : 'Settings not recorded'
@@ -127,7 +127,7 @@ export const MEASURES: Record<string, Wording> = {
   itl_p95_ms: { label: 'Slowest 5% of gaps', format: duration, judged: true },
   itl_max_ms: { label: 'Longest gap', format: duration, judged: true },
   exact_hit_rate: { label: 'Experts in memory', format: percent, judged: false },
-  standin_rate: { label: 'HotRod stand-ins', format: percent, judged: false },
+  standin_rate: { label: 'Tempo stand-ins', format: percent, judged: false },
   miss_rate: { label: 'Experts read from the SSD', format: percent, judged: true },
   read_bytes_per_token: { label: 'SSD reads per token', format: mb, judged: true },
   footprint_bytes: { label: 'Memory in use', format: gb, judged: false },
@@ -187,7 +187,7 @@ export function promptsDiffer(measures: Measure[]): boolean {
 
 const SETTINGS: Record<string, string> = {
   model_id: 'Model', quant: 'Quantization', manifest_sha256: 'Install', git_sha: 'Commit', git_dirty: 'Edited sources',
-  build_uuid: 'Build', expert_slots: 'Expert slots a layer', hotrod: 'HotRod', hotrod_budget: 'HotRod budget',
+  build_uuid: 'Build', expert_slots: 'Expert slots a layer', hotrod: 'Tempo', hotrod_budget: 'Tempo budget',
   elastic_slots: 'Elastic slots', ram_target_bytes: 'Memory target', max_context: 'Longest context', kv_bits: 'KV bits',
   thinking: 'Thinking', reasoning_effort: 'Thinking effort', prompt_cache_mode: 'Prompt cache', sequences: 'At once',
   macos_version: 'macOS', env: 'Environment settings',
@@ -223,6 +223,6 @@ export function slowerText({ hotrod, slots, prompt, measure, before, after, chan
     what: wording?.label ?? measure,
     change: change.replace('-', '−'),
     detail: [`${format(before)} before, ${format(after)} now`, `prompts ${PROMPT_WORDS[prompt] ?? prompt}`,
-      hotrod !== null && `HotRod ${hotrod}`, slots !== null && `${slots} slots`].filter(Boolean).join(' · '),
+      hotrod !== null && `Tempo ${hotrod}`, slots !== null && `${slots} slots`].filter(Boolean).join(' · '),
   }
 }

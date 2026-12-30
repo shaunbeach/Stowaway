@@ -158,9 +158,9 @@ export function FitLayoutModal({
               <label>
                 <span>Objective</span>
                 <select value={objective} onChange={(e) => setObjective(e.target.value as FitObjective)}>
-                  <option value="balanced">Balanced (HotRod quality + speed)</option>
-                  <option value="rank0">Rank-0 (HotRod speed)</option>
-                  <option value="misses">Misses (exact / HotRod off)</option>
+                  <option value="balanced">Balanced (Tempo quality + speed)</option>
+                  <option value="rank0">Rank-0 (Tempo speed)</option>
+                  <option value="misses">Misses (exact / Tempo off)</option>
                 </select>
               </label>
               <label className="span-full">

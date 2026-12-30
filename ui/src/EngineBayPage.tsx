@@ -38,7 +38,7 @@ const EngineBayCanvas = lazy(() =>
 type EngineViewMode = '3d' | 'split' | 'map'
 
 const isGuided = (mode: PathMode): mode is GuidedPathId =>
-  mode === 'context' || mode === 'experts' || mode === 'hotrod'
+  mode === 'context' || mode === 'experts' || mode === 'tempo'
 
 const LIVE_STATE_LABEL: Record<string, string> = {
   decoding: 'Generating',
@@ -65,7 +65,7 @@ export function EngineBayPage({
   const [showUniformDiff, setShowUniformDiff] = useState(true)
   const [pathMode, setPathMode] = useState<PathMode>('explore')
   const [pathStepIndex, setPathStepIndex] = useState(0)
-  const [preset, setPreset] = useState<OperatingPreset>('hotrod_bypass')
+  const [preset, setPreset] = useState<OperatingPreset>('tempo_bypass')
   const [comparison, setComparison] = useState<LayoutComparison>('active')
   const [pullApart, setPullApart] = useState(0)
   const [speedScale, setSpeedScale] = useState(1.0)
@@ -336,7 +336,7 @@ export function EngineBayPage({
       slotsPerLayer: slots,
       uniformBase: state.uniformBase || DEFAULT_UNIFORM_BASE,
       modelName: state.modelName,
-      hotrodBudget: state.hotrod.budget ?? 0.02,
+      tempoBudget: state.tempo.budget ?? 0.02,
       ramTargetGb: state.flywheel.ramTargetGb ?? 11.2,
     })
     if (parsed.frames.length === 0) {
@@ -487,8 +487,8 @@ export function EngineBayPage({
                 <span className={`state ${liveSnapshot.engineState === 'decoding' || liveSnapshot.engineState === 'prefill' ? liveSnapshot.engineState : ''}`}>
                   {stateLabel}
                 </span>
-                {liveSnapshot.hotrodBudget !== null && (
-                  <span className="badge">HotRod {liveSnapshot.hotrodBudget}</span>
+                {liveSnapshot.tempoBudget !== null && (
+                  <span className="badge">Tempo {liveSnapshot.tempoBudget}</span>
                 )}
               </div>
               <dl className="parked-telemetry-grid">
@@ -601,7 +601,7 @@ export function EngineBayPage({
                             <button type="button" className="parked-run-row" onClick={() => startReplayWithRun(r.run_id)}>
                               <div>
                                 <b>{r.day ?? 'Run'} · {r.run_id.slice(0, 8)}</b>
-                                <span>{layoutLabel(r.layout)} · {whole(r.replies)} replies{r.hotrod ? ` · HotRod ${r.hotrod_budget ?? 'on'}` : ''}</span>
+                                <span>{layoutLabel(r.layout)} · {whole(r.replies)} replies{r.hotrod ? ` · Tempo ${r.hotrod_budget ?? 'on'}` : ''}</span>
                               </div>
                               <span className="pill">Replay ›</span>
                             </button>
@@ -850,9 +850,9 @@ export function EngineBayPage({
                   <dt>{isLive ? 'Stand-ins/tok' : 'Bypass'}</dt>
                   <dd>
                     {isLive
-                      ? (state.hotrod.standinsPerTok === null || state.hotrod.standinsPerTok === undefined
+                      ? (state.tempo.standinsPerTok === null || state.tempo.standinsPerTok === undefined
                           ? '–'
-                          : fixed(state.hotrod.standinsPerTok, 1))
+                          : fixed(state.tempo.standinsPerTok, 1))
                       : (state.hud.bypassPct === null ? '–' : percent(state.hud.bypassPct))}
                   </dd>
                 </div>

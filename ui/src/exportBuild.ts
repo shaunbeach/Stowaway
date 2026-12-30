@@ -19,9 +19,9 @@ export interface ExportBuildConfig {
   trimTarget: number
   ramGb: number | null
   promptCacheRamMiB: number | null
-  hotrod: boolean
-  hotrodBudget: number | null
-  hotrodMinRank: number | null
+  tempo: boolean
+  tempoBudget: number | null
+  tempoMinRank: number | null
   reasoningBudget: number | null
   reasoningBudgetMessage: string
   noMmproj: boolean
@@ -102,9 +102,9 @@ export function configFromRun(
     trimTarget: 0.3,
     ramGb: launch.ram_gb ?? 11.2,
     promptCacheRamMiB: launch.prompt_cache_ram_mib ?? 0,
-    hotrod: launch.hotrod === 1 || (launch.hotrod === undefined && run?.hotrod === 1),
-    hotrodBudget: launch.hotrod_budget ?? run?.hotrod_budget ?? null,
-    hotrodMinRank: launch.hotrod_min_rank ?? null,
+    tempo: launch.hotrod === 1 || (launch.hotrod === undefined && run?.hotrod === 1),
+    tempoBudget: launch.hotrod_budget ?? run?.hotrod_budget ?? null,
+    tempoMinRank: launch.hotrod_min_rank ?? null,
     reasoningBudget: launch.reasoning_budget ?? 16384,
     reasoningBudgetMessage: launch.reasoning_budget_message || DEFAULT_REASONING_BUDGET_MESSAGE,
     noMmproj: launch.no_mmproj ?? true,
@@ -116,27 +116,27 @@ export function configFromRun(
   return applyPreset(base, preset, run)
 }
 
-/** Apply a speed/accuracy preset without losing the user's edited non-HotRod fields. */
+/** Apply a speed/accuracy preset without losing the user's edited non-Tempo fields. */
 export function applyPreset(
   config: ExportBuildConfig,
   preset: ExportPreset,
   run: LayoutFitRun | null,
 ): ExportBuildConfig {
   if (preset === 'daily') {
-    return { ...config, hotrod: true, hotrodBudget: 0.02, hotrodMinRank: null }
+    return { ...config, tempo: true, tempoBudget: 0.02, tempoMinRank: null }
   }
   if (preset === 'fast') {
-    return { ...config, hotrod: true, hotrodBudget: 0.03, hotrodMinRank: null }
+    return { ...config, tempo: true, tempoBudget: 0.03, tempoMinRank: null }
   }
   if (preset === 'precise') {
-    return { ...config, hotrod: false, hotrodBudget: null, hotrodMinRank: null }
+    return { ...config, tempo: false, tempoBudget: null, tempoMinRank: null }
   }
   const launch = run?.launch
   return {
     ...config,
-    hotrod: launch ? launch.hotrod === 1 : run?.hotrod === 1,
-    hotrodBudget: launch?.hotrod_budget ?? run?.hotrod_budget ?? null,
-    hotrodMinRank: launch?.hotrod_min_rank ?? null,
+    tempo: launch ? launch.hotrod === 1 : run?.hotrod === 1,
+    tempoBudget: launch?.hotrod_budget ?? run?.hotrod_budget ?? null,
+    tempoMinRank: launch?.hotrod_min_rank ?? null,
   }
 }
 
@@ -156,14 +156,14 @@ export function buildCliCommand(config: ExportBuildConfig): string {
   if (config.promptCacheRamMiB !== null && Number.isFinite(config.promptCacheRamMiB) && config.promptCacheRamMiB >= 0) {
     parts.push('--prompt-cache-ram', String(Math.round(config.promptCacheRamMiB)))
   }
-  if (config.hotrod) {
-    if (config.hotrodBudget !== null && Number.isFinite(config.hotrodBudget)) {
-      parts.push('--hotrod-budget', String(config.hotrodBudget))
+  if (config.tempo) {
+    if (config.tempoBudget !== null && Number.isFinite(config.tempoBudget)) {
+      parts.push('--hotrod-budget', String(config.tempoBudget))
     } else {
       parts.push('--hotrod')
     }
-    if (config.hotrodMinRank !== null && Number.isFinite(config.hotrodMinRank) && config.hotrodMinRank !== 1) {
-      parts.push('--hotrod-min-rank', String(Math.round(config.hotrodMinRank)))
+    if (config.tempoMinRank !== null && Number.isFinite(config.tempoMinRank) && config.tempoMinRank !== 1) {
+      parts.push('--hotrod-min-rank', String(Math.round(config.tempoMinRank)))
     }
   }
   if (config.layoutName.trim()) {

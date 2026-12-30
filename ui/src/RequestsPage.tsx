@@ -159,7 +159,7 @@ export function RequestsPage({ news, shown, of }: {
 
   const hasActiveFilter = Boolean(
     filter.model || filter.status || filter.setup || filter.datePreset !== 'all'
-    || filter.runId || filter.hotrodBudget || filter.cacheTier || filter.workspace || filter.q,
+    || filter.runId || filter.tempoBudget || filter.cacheTier || filter.workspace || filter.q,
   )
 
   const groups = useMemo(() => {
@@ -218,10 +218,10 @@ export function RequestsPage({ news, shown, of }: {
               </option>
             ))}
           </select>
-          <select value={filter.hotrodBudget} onChange={(event) => choose({ hotrodBudget: event.target.value })} aria-label="HotRod budget">
-            <option value="">All HotRod</option>
+          <select value={filter.tempoBudget} onChange={(event) => choose({ tempoBudget: event.target.value })} aria-label="Tempo budget">
+            <option value="">All Tempo</option>
             {list?.facets?.hotrod_budgets.map(({ budget, requests }) => (
-              <option key={budget} value={budget}>HotRod {budget} ({whole(requests)})</option>
+              <option key={budget} value={budget}>Tempo {budget} ({whole(requests)})</option>
             ))}
           </select>
           <select value={filter.cacheTier} onChange={(event) => choose({ cacheTier: event.target.value as '' | CacheTier })} aria-label="Cache tier">

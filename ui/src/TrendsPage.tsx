@@ -75,7 +75,7 @@ function Charts({ trends: { days, slower, compared } }: { trends: Trends }) {
         <LineChart label={title} height={150} fromZero={fromZero} dots axis={axis} series={series} leastSpan={fromZero ? 0 : 10}
           points={days.map((day) => ({
             at: noon(day.day).getTime(), values: values(day), short: dayLabel(day.day),
-            label: `${dayLabel(day.day)}, ${whole(day.replies)} replies${day.hotrod ? `, HotRod ${day.hotrod.replaceAll(',', ' and ')}` : ''}`,
+            label: `${dayLabel(day.day)}, ${whole(day.replies)} replies${day.hotrod ? `, Tempo ${day.hotrod.replaceAll(',', ' and ')}` : ''}`,
           }))} />
       </Card>
     )
@@ -95,7 +95,7 @@ function Charts({ trends: { days, slower, compared } }: { trends: Trends }) {
         {chart('Reading speed, tok/s', plain, one('Reading', (v) => `${fixed(v, 0)} tok/s`), (day) => [day.prefill_tok_s])}
         {chart('Wait for the first token', seconds, one('Wait', duration), (day) => [day.ttft_ms])}
         {chart('Where the experts were', (v) => `${Math.round(v * 100)}%`, [
-          { name: 'In memory', tone: 'one', format: percent }, { name: 'HotRod stand-in', tone: 'two', format: percent },
+          { name: 'In memory', tone: 'one', format: percent }, { name: 'Tempo stand-in', tone: 'two', format: percent },
           { name: 'Read from the SSD', tone: 'three', format: percent },
         ], (day) => [day.exact_hit_rate, day.standin_rate, day.miss_rate])}
         {chart('Hottest the GPU got', celsius, one('GPU', celsius), (day) => [day.gpu_temp_c], false)}

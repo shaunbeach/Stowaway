@@ -60,7 +60,7 @@ export function SyncedLayerMap({
 
       <div className="layer-map-legend">
         <span><i className="lm-swatch lm-hit" />RAM Hit</span>
-        <span><i className="lm-swatch lm-bypass" />HotRod Bypass</span>
+        <span><i className="lm-swatch lm-bypass" />Tempo Bypass</span>
         <span><i className="lm-swatch lm-miss" />SSD Miss</span>
         {showUniformDiff && <span className="lm-uniform-legend"><i className="lm-uniform-tick-key" />Uniform ({state.uniformBase})</span>}
       </div>

@@ -20,7 +20,7 @@ export interface SetupPoint {
   quarters: [number, number]
   standin_rate: Measured
   read_bytes_per_token: Measured
-  /** The share of its replies from days HotRod off ran too; null where it never ran. */
+  /** The share of its replies from days Tempo off ran too; null where it never ran. */
   beside_off: Measured
 }
 
@@ -31,15 +31,15 @@ export interface HeatLevel {
   decode_tok_s: Measured
 }
 
-export interface HotRodSetting { hotrod: Measured; hotrod_budget: Measured }
+export interface TempoSetting { hotrod: Measured; hotrod_budget: Measured }
 
 /** Hottest against coolest, as a share, and the range chance leaves it in. */
 export interface Difference { change: number; low: number; high: number; replies: number }
 
 export interface HeatAnswer {
-  /** `off`: the share of the level's replies with HotRod off. */
+  /** `off`: the share of the level's replies with Tempo off. */
   levels: (HeatLevel & { off: number })[]
-  settings: (HotRodSetting & { levels: HeatLevel[] })[]
+  settings: (TempoSetting & { levels: HeatLevel[] })[]
   together: Difference | null
   held: Difference | null
 }
@@ -143,19 +143,19 @@ export const askLayoutFit = (
   model, ...(prompt && { prompt }), ...(day && { day }), ...(runId && { run_id: runId }),
 }, signal)
 
-// HotRod's settings
+// Tempo's settings
 
-export const settingLabel = ({ hotrod, hotrod_budget: budget }: HotRodSetting): string =>
+export const settingLabel = ({ hotrod, hotrod_budget: budget }: TempoSetting): string =>
   hotrod === 0 ? 'Off' : budget !== null ? String(budget) : hotrod ? 'On' : 'Not recorded'
 
-const inWords = (setting: HotRodSetting) => `HotRod ${settingLabel(setting).replace(/^O/, 'o')}`
+const inWords = (setting: TempoSetting) => `Tempo ${settingLabel(setting).replace(/^O/, 'o')}`
 
 /**
- * The colour of each HotRod setting of a model: grey for off, then darker with
+ * The colour of each Tempo setting of a model: grey for off, then darker with
  * the budget. Taken from every setup of the model, so that choosing a prompt
  * size repaints nothing.
  */
-export function settingTones(setups: Pick<Setup, 'hotrod' | 'hotrod_budget'>[]): (setting: HotRodSetting) => string {
+export function settingTones(setups: Pick<Setup, 'hotrod' | 'hotrod_budget'>[]): (setting: TempoSetting) => string {
   const budgets = [...new Set(setups.filter(({ hotrod }) => hotrod !== 0).map(({ hotrod_budget: budget }) => budget ?? null))]
     .sort((a, b) => (a ?? 0) - (b ?? 0))
   const first = budgets.length === 1 ? 4 : 3
@@ -163,7 +163,7 @@ export function settingTones(setups: Pick<Setup, 'hotrod' | 'hotrod_budget'>[]):
     hotrod === 0 ? 'rest' : `step-${Math.min(6, first + Math.max(0, budgets.indexOf(hotrod_budget)))}`
 }
 
-/** Mostly run on other days than HotRod off, so not measured beside it. */
+/** Mostly run on other days than Tempo off, so not measured beside it. */
 export const elsewhere = ({ beside_off }: SetupPoint) => beside_off !== null && mostlyApart(beside_off)
 
 export type Placed = SetupPoint & { standin_rate: number }
@@ -172,7 +172,7 @@ export const placeable = (setups: SetupPoint[]): Placed[] =>
 
 /**
  * The setups that no other beats with as few stand-ins, of those run beside
- * HotRod off. Where it never ran, nothing says which setups shared their days.
+ * Tempo off. Where it never ran, nothing says which setups shared their days.
  */
 export function frontier(setups: Placed[]): Placed[] {
   let best = 0
@@ -181,18 +181,18 @@ export function frontier(setups: Placed[]): Placed[] {
     .filter(({ decode_tok_s }) => decode_tok_s > best && (best = decode_tok_s, true))
 }
 
-/** The fastest HotRod setup against HotRod off, where both ran on the same days. */
+/** The fastest Tempo setup against Tempo off, where both ran on the same days. */
 export function tradeHeadline(setups: SetupPoint[]): string | null {
   const off = setups.filter(({ hotrod }) => hotrod === 0).sort((a, b) => b.replies - a.replies)[0]
   const beside = setups.filter((setup) => setup.hotrod && !elsewhere(setup))
   const alike = beside.filter(({ expert_slots }) => expert_slots === off?.expert_slots)
   const best = (alike.length > 0 ? alike : beside).sort((a, b) => b.decode_tok_s - a.decode_tok_s)[0]
-  if (!off) return 'HotRod off was not used here, so what HotRod buys cannot be told.'
+  if (!off) return 'Tempo off was not used here, so what Tempo buys cannot be told.'
   if (!best) return null
   const times = best.decode_tok_s / off.decode_tok_s
   const price = best.standin_rate === null ? '' : `, with stand-ins for ${percent(best.standin_rate)} of its experts`
-  return times < 1.05 ? `HotRod writes no faster than HotRod off here${price}.`
-    : `${inWords(best)} writes ${fixed(times, 1)} times as fast as HotRod off${price}.`
+  return times < 1.05 ? `Tempo writes no faster than Tempo off here${price}.`
+    : `${inWords(best)} writes ${fixed(times, 1)} times as fast as Tempo off${price}.`
 }
 
 export type LabelSide = 'above' | 'below' | 'right' | 'left'
@@ -238,7 +238,7 @@ export function heatWords(heat: HeatAnswer, holding: boolean): { headline: strin
   if (!found || !cool || !hot) {
     return {
       headline: 'Too few replies to compare.',
-      notes: [holding ? 'No HotRod setting has 30 replies that began cool and 30 that began hot.'
+      notes: [holding ? 'No Tempo setting has 30 replies that began cool and 30 that began hot.'
         : 'This needs 30 replies that began on a cool Mac and 30 on a hot one.'],
     }
   }
@@ -252,14 +252,14 @@ export function heatWords(heat: HeatAnswer, holding: boolean): { headline: strin
       headline: clear ? `Replies that began on a ${name} Mac were written ${change}.`
         : `Replies that began on a ${name} Mac were written about as fast.`,
       notes: [range, ...(mixed ? [cool.off - hot.off > 0.1
-        ? `But ${Math.round(cool.off * 100)}% of the replies on a cool Mac had HotRod off, and ${Math.round(hot.off * 100)}% of those on a ${name} one. This shows HotRod's speed, not the heat's.`
-        : 'But the HotRod settings were not the same on a cool Mac and a hot one.'] : [])],
+        ? `But ${Math.round(cool.off * 100)}% of the replies on a cool Mac had Tempo off, and ${Math.round(hot.off * 100)}% of those on a ${name} one. This shows Tempo's speed, not the heat's.`
+        : 'But the Tempo settings were not the same on a cool Mac and a hot one.'] : [])],
     }
   }
   const left = settings.filter((setting) => setting.levels[0]?.decode_tok_s == null || setting.levels.at(-1)?.decode_tok_s == null)
   return {
-    headline: clear ? `With the same HotRod setting, a ${name} Mac wrote ${change}.`
-      : 'With the same HotRod setting, heat made no clear difference.',
+    headline: clear ? `With the same Tempo setting, a ${name} Mac wrote ${change}.`
+      : 'With the same Tempo setting, heat made no clear difference.',
     notes: [range, ...left.map((setting) => {
       const [first, last] = [setting.levels[0]?.replies ?? 0, setting.levels.at(-1)?.replies ?? 0]
       return `${inWords(setting)} is left out: only ${Math.min(first, last)} of its replies began ${last <= first ? name : 'cool'}.`

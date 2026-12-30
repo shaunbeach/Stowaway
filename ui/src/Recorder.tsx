@@ -111,7 +111,7 @@ function SummaryFigures({ ticks, all }: { ticks: TelemetryTick[]; all: ReturnTyp
     ['Swap change', `${run.swapChange >= 524_288 ? '+' : ''}${mb(run.swapChange)}`],
     ['Exact hit rate', rate === null ? '–' : percent(rate)],
     ['SSD misses', whole(all.misses)],
-    ['HotRod stand-ins', whole(all.standIns)],
+    ['Tempo stand-ins', whole(all.standIns)],
   ]
   return (
     <dl className="summary">

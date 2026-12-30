@@ -66,7 +66,7 @@ function makeTick(overrides: Partial<TelemetryTick> & { ts_ms: number }): Teleme
 }
 
 describe('Engine Bay Live zero-growth telemetry adapter', () => {
-  it('maps live SSE fields onto cylinders, fuel lines, HotRod turbo, and flywheel/cooling accurately', () => {
+  it('maps live SSE fields onto cylinders, fuel lines, Tempo turbo, and flywheel/cooling accurately', () => {
     const init = sampleInit(4)
     const tick = makeTick({ ts_ms: 10_000 })
     const snap = extractLiveSnapshot(init, tick, 'connected')
@@ -82,9 +82,9 @@ describe('Engine Bay Live zero-growth telemetry adapter', () => {
     assert.equal(state.mode, 'live')
     assert.equal(state.hud.tokPerSec, 18.5)
     assert.equal(state.hud.ssdMBs, 1100)
-    assert.equal(state.hotrod.active, true)
-    assert.equal(state.hotrod.standinsPerTok, 5)
-    assert.ok(state.hotrod.glow > 0.4)
+    assert.equal(state.tempo.active, true)
+    assert.equal(state.tempo.standinsPerTok, 5)
+    assert.ok(state.tempo.glow > 0.4)
     assert.ok(state.fuelLines.intensity > 0.45)
     assert.ok((state.flywheel.rpmScale ?? 0) > 2.0)
     assert.ok(state.flywheel.fillRatio > 0.8)
@@ -161,7 +161,7 @@ describe('Engine Bay Live zero-growth telemetry adapter', () => {
 
     assert.equal(smoother.layerPulse[3], 0, 'cylinder pulse decays smoothly to 0')
     assert.ok(smoother.layerHeat[3]! < 0.15, 'cylinder heat decays smoothly to idle glow')
-    assert.ok(smoother.turboSpool < 0.01, 'HotRod turbo spools down to rest')
+    assert.ok(smoother.turboSpool < 0.01, 'Tempo turbo spools down to rest')
     assert.ok(smoother.flywheelRpm > 0.1 && smoother.flywheelRpm < 0.5, 'flywheel eases to smooth idle RPM')
     assert.equal(isLiveSmootherSettled(smoother), true)
   })
@@ -176,8 +176,8 @@ describe('Engine Bay Live zero-growth telemetry adapter', () => {
     const state = buildLiveEngineBayState(snap, 'active')
     assert.equal(state.cylinders.length, 40)
     assert.equal(state.hud.tokPerSec, null)
-    assert.equal(state.hotrod.active, false)
-    assert.equal(state.hotrod.glow, 0)
+    assert.equal(state.tempo.active, false)
+    assert.equal(state.tempo.glow, 0)
     assert.ok((state.flywheel.rpmScale ?? 0) > 0 && (state.flywheel.rpmScale ?? 0) < 0.5)
 
     const smoother = createLiveSmoother(40)

@@ -69,7 +69,7 @@ test('CLI, YAML, and JSON exports match the exact schema and never emit elastic 
   assert.equal(exportFilename(cfg, 'json'), 'stowaway-cpp-code.json')
 })
 
-test('presets switch HotRod budget cleanly while keeping edited fields', () => {
+test('presets switch Tempo budget cleanly while keeping edited fields', () => {
   const edited = {
     ...configFromRun('qwen4-35b-a3b-ud-q4_k_m_4-Bit', 'cpp-code', sampleRun, 'from-run'),
     baseUrl: 'http://localhost:8082/v1',

@@ -44,7 +44,7 @@ export function LivePage({ shown, streamURL, feed, connection, mac, writing, rec
           <div className="identity">
             <p className="model" title={init.model.name}>{init.model.name ? shortModel(init.model.name) : 'No model loaded'}</p>
             {tick && <State init={init} tick={tick} />}
-            <span className="badge">HotRod {init.config.hotrod_budget ?? 'off'}</span>
+            <span className="badge">Tempo {init.config.hotrod_budget ?? 'off'}</span>
             {init.config.elastic_slots && <span className="badge">Elastic slots</span>}
             <div className="actions">
               <RecordButton recording={recording} ready={connection === 'connected'}
@@ -128,7 +128,7 @@ function Figures({ feed, init, tick }: { feed: Feed; init: TelemetryInit; tick: 
         {lookups && all > 0 ? (
           <ShareBar label="Expert lookups" format={percent} parts={[
             { name: 'In memory', value: lookups.exactHits / all, tone: 'one' },
-            { name: 'HotRod stand-in', value: lookups.standIns / all, tone: 'two' },
+            { name: 'Tempo stand-in', value: lookups.standIns / all, tone: 'two' },
             { name: 'Read from the SSD', value: lookups.misses / all, tone: 'three' },
           ]} />
         ) : <p className="note">Send a message and this fills in.</p>}

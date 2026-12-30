@@ -153,7 +153,7 @@ export function ShopManualDrawer({
               <div><dt>Uniform base</dt><dd>{cylinder.uniformSlots}</dd></div>
               <div><dt>Exact hit</dt><dd>{cylinder.hitRate === null ? '–' : percent(cylinder.hitRate)}</dd></div>
               <div><dt>SSD miss</dt><dd>{cylinder.missRate === null ? '–' : percent(cylinder.missRate)}</dd></div>
-              <div><dt>HotRod stand-in</dt><dd>{cylinder.standinRate === null ? '–' : percent(cylinder.standinRate)}</dd></div>
+              <div><dt>Tempo stand-in</dt><dd>{cylinder.standinRate === null ? '–' : percent(cylinder.standinRate)}</dd></div>
               <div><dt>KLD impact</dt><dd>{Math.round(cylinder.kldContribution * 100)}%</dd></div>
               {cylinder.effectiveExperts !== null && (
                 <div><dt>Eff. experts</dt><dd>{fixed(cylinder.effectiveExperts, 1)}</dd></div>
@@ -199,7 +199,7 @@ export function ShopManualDrawer({
   )
 }
 
-function SubsystemReadout({ id, state }: { id: 'fuel_tank' | 'fuel_lines' | 'engine_block' | 'hotrod_turbo' | 'flywheel_cooling'; state: EngineBayState }) {
+function SubsystemReadout({ id, state }: { id: 'fuel_tank' | 'fuel_lines' | 'engine_block' | 'tempo_turbo' | 'flywheel_cooling'; state: EngineBayState }) {
   if (id === 'fuel_tank') {
     return (
       <dl className="manual-stats">
@@ -235,14 +235,14 @@ function SubsystemReadout({ id, state }: { id: 'fuel_tank' | 'fuel_lines' | 'eng
       </dl>
     )
   }
-  if (id === 'hotrod_turbo') {
+  if (id === 'tempo_turbo') {
     return (
       <dl className="manual-stats">
-        <div><dt>Status</dt><dd>{state.hotrod.active ? 'Active' : 'Off (Exact)'}</dd></div>
-        <div><dt>Budget</dt><dd>{state.hotrod.budget === null ? (state.hotrod.active ? 'Unbounded' : 'Off') : String(state.hotrod.budget)}</dd></div>
-        <div><dt>Stand-in rate</dt><dd>{state.hotrod.standinRate === null ? '–' : percent(state.hotrod.standinRate)}</dd></div>
-        {state.hotrod.standinsPerTok !== null && state.hotrod.standinsPerTok !== undefined && (
-          <div><dt>Stand-ins / tok</dt><dd>{fixed(state.hotrod.standinsPerTok, 1)}</dd></div>
+        <div><dt>Status</dt><dd>{state.tempo.active ? 'Active' : 'Off (Exact)'}</dd></div>
+        <div><dt>Budget</dt><dd>{state.tempo.budget === null ? (state.tempo.active ? 'Unbounded' : 'Off') : String(state.tempo.budget)}</dd></div>
+        <div><dt>Stand-in rate</dt><dd>{state.tempo.standinRate === null ? '–' : percent(state.tempo.standinRate)}</dd></div>
+        {state.tempo.standinsPerTok !== null && state.tempo.standinsPerTok !== undefined && (
+          <div><dt>Stand-ins / tok</dt><dd>{fixed(state.tempo.standinsPerTok, 1)}</dd></div>
         )}
       </dl>
     )

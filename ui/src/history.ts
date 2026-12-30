@@ -195,7 +195,7 @@ export interface Filter {
   fromDate: string
   toDate: string
   runId: string
-  hotrodBudget: string
+  tempoBudget: string
   cacheTier: '' | CacheTier
   workspace: string
   q: string
@@ -212,7 +212,7 @@ export function defaultFilter(of: SetupFacts | null = null): Filter {
     fromDate: '',
     toDate: '',
     runId: '',
-    hotrodBudget: '',
+    tempoBudget: '',
     cacheTier: '',
     workspace: '',
     q: '',
@@ -259,7 +259,7 @@ export function requestQueryParams(filter: Filter, before: string | null, now = 
     ...(range.from_ts && { from_ts: range.from_ts }),
     ...(range.to_ts && { to_ts: range.to_ts }),
     ...(filter.runId && { run_id: filter.runId }),
-    ...(filter.hotrodBudget && { hotrod_budget: filter.hotrodBudget }),
+    ...(filter.tempoBudget && { hotrod_budget: filter.tempoBudget }),
     ...(filter.cacheTier && { cache_tier: filter.cacheTier }),
     ...(filter.workspace && { workspace: filter.workspace }),
     ...(q && { q }),
@@ -301,9 +301,9 @@ export function byRun(rows: RequestRow[]): { key: string; label: string; rows: R
     const key = row.run_id ?? 'unknown'
     let group = byKey.get(key)
     if (!group) {
-      const budget = row.hotrod === 0 ? 'HotRod off'
-        : row.hotrod_budget !== undefined && row.hotrod_budget !== null ? `HotRod ${row.hotrod_budget}`
-        : row.hotrod === 1 ? 'HotRod unbounded' : ''
+      const budget = row.hotrod === 0 ? 'Tempo off'
+        : row.hotrod_budget !== undefined && row.hotrod_budget !== null ? `Tempo ${row.hotrod_budget}`
+        : row.hotrod === 1 ? 'Tempo unbounded' : ''
       const sha = row.git_sha ? row.git_sha.slice(0, 7) : ''
       const label = [shortModel(row.model_id), budget, sha, key.slice(0, 8)].filter(Boolean).join(' · ')
       group = { key, label, rows: [] }
@@ -421,7 +421,7 @@ export function expertParts({ exact_hit_rate, standin_rate, miss_rate }: Request
   if (exact_hit_rate === null) return []
   return [
     { name: 'In memory', value: exact_hit_rate, tone: 'one' },
-    { name: 'HotRod stand-in', value: standin_rate ?? 0, tone: 'two' },
+    { name: 'Tempo stand-in', value: standin_rate ?? 0, tone: 'two' },
     { name: 'Read from the SSD', value: miss_rate ?? 0, tone: 'three' },
   ]
 }

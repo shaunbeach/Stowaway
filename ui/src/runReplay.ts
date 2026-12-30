@@ -96,7 +96,7 @@ export const askRunReplay = (
 ): Promise<RunReplayResponse> =>
   ask<RunReplayResponse>('run_replay', { run_id: runId, limit: String(limit) }, signal)
 
-/** Exact per-layer RAM Hit / HotRod Bypass / SSD Miss breakdown (sums to 1 when lookups > 0). */
+/** Exact per-layer RAM Hit / Tempo Bypass / SSD Miss breakdown (sums to 1 when lookups > 0). */
 export function layerBreakdown(hits: number, standins: number, misses: number): LayerBreakdown {
   const safeHits = Math.max(0, Number.isFinite(hits) ? hits : 0)
   const safeStandins = Math.max(0, Number.isFinite(standins) ? standins : 0)
@@ -221,7 +221,7 @@ export function replayFrameToEngineBayState(
       : null
 
     const sens = layerSensitivityWeight(layer, numLayers)
-    // Combine miss rate, HotRod bypass heat, demand ratio, and working-set pressure.
+    // Combine miss rate, Tempo bypass heat, demand ratio, and working-set pressure.
     const baseHeat = normalizeLayerHeat(missRate, demandRatio, pressure, sens)
     const bypassBoost = standinRate !== null ? clamp(standinRate * 1.4, 0, 0.35) : 0
     const heat = clamp(baseHeat + bypassBoost * 0.45, 0.04, 1)
@@ -293,11 +293,11 @@ export function replayFrameToEngineBayState(
     fillRatio = clamp(0.55 + (safeIndex / (totalFrames - 1)) * 0.25, 0.2, 0.9)
   }
 
-  const hotrodBudget = run.hotrod_budget ?? run.launch?.hotrod_budget ?? null
+  const tempoBudget = run.hotrod_budget ?? run.launch?.hotrod_budget ?? null
   const frameHasStandins = (overallBypass ?? 0) > 0.0005
-  const hotrodEnabled = run.hotrod === 1 || run.launch?.hotrod === 1 || hotrodBudget !== null || frameHasStandins
-  // Light up the bypass ring whenever HotRod is actively skipping misses on this frame.
-  const hotrodGlow = frameHasStandins
+  const tempoEnabled = run.hotrod === 1 || run.launch?.hotrod === 1 || tempoBudget !== null || frameHasStandins
+  // Light up the bypass ring whenever Tempo is actively skipping misses on this frame.
+  const tempoGlow = frameHasStandins
     ? clamp(0.32 + (overallBypass ?? 0) * 4.8, 0.32, 1)
     : 0
 
@@ -318,7 +318,7 @@ export function replayFrameToEngineBayState(
   return {
     mode: 'telemetry',
     comparison,
-    preset: frameHasStandins ? 'hotrod_bypass' : lineIntensity > 0.65 ? 'ssd_stall' : 'warm_miss',
+    preset: frameHasStandins ? 'tempo_bypass' : lineIntensity > 0.65 ? 'ssd_stall' : 'warm_miss',
     sourceLabel: `${replay.source === 'trace' ? 'Trace' : `Run ${run.run_id.slice(0, 8)}`} · ${frameTag}`,
     modelName: run.model_id,
     layoutName: comparison === 'uniform' ? 'uniform' : run.slot_layout,
@@ -345,11 +345,11 @@ export function replayFrameToEngineBayState(
       missRate: overallMiss,
       demandCV,
     },
-    hotrod: {
-      active: hotrodEnabled && frameHasStandins,
-      budget: hotrodBudget,
+    tempo: {
+      active: tempoEnabled && frameHasStandins,
+      budget: tempoBudget,
       standinRate: overallBypass,
-      glow: Number(hotrodGlow.toFixed(3)),
+      glow: Number(tempoGlow.toFixed(3)),
     },
     flywheel: {
       ramTargetGb,
@@ -371,7 +371,7 @@ export interface RouteTraceParseOptions {
   slotsPerLayer: readonly number[]
   uniformBase: number
   modelName?: string
-  hotrodBudget?: number | null
+  tempoBudget?: number | null
   ramTargetGb?: number
   maxFrames?: number
 }
@@ -433,7 +433,7 @@ export function parseRouteTraceToReplay(
   const ramTargetGb = options.ramTargetGb ?? 11.2
   const ramTargetBytes = Math.round(ramTargetGb * 1_073_741_824)
   const baseFootprintBytes = Math.round(ramTargetBytes * 0.72)
-  const useHotrod = options.hotrodBudget !== null && options.hotrodBudget !== undefined && options.hotrodBudget > 0
+  const useTempo = options.tempoBudget !== null && options.tempoBudget !== undefined && options.tempoBudget > 0
 
   const frames: RunReplayFrame[] = []
 
@@ -474,8 +474,8 @@ export function parseRouteTraceToReplay(
         sc.set(exp, (sc.get(exp) ?? 0) + weight)
         if (res.has(exp)) {
           hits += 1
-        } else if (useHotrod && rank >= 2 && res.size >= cap) {
-          // Tail-rank miss while cache is full: eligible for HotRod stand-in bypass.
+        } else if (useTempo && rank >= 2 && res.size >= cap) {
+          // Tail-rank miss while cache is full: eligible for Tempo stand-in bypass.
           standins += 1
         } else {
           misses += 1
@@ -552,8 +552,8 @@ export function parseRouteTraceToReplay(
       slot_layout: options.layoutName,
       base_expert_slots: uniformBase,
       slots_per_layer: slotsPerLayer,
-      hotrod: useHotrod ? 1 : 0,
-      hotrod_budget: options.hotrodBudget ?? null,
+      hotrod: useTempo ? 1 : 0,
+      hotrod_budget: options.tempoBudget ?? null,
       ram_target_bytes: ramTargetBytes,
     },
     frames,

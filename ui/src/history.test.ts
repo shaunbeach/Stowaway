@@ -69,7 +69,7 @@ test('dateRange and requestQueryParams serialize analyst filters', () => {
     model: 'qwen4',
     datePreset: '7d',
     runId: 'run-1',
-    hotrodBudget: '0.02',
+    tempoBudget: '0.02',
     cacheTier: 'ram',
     workspace: 'stowaway',
     q: '  err_foo  ',
@@ -96,8 +96,8 @@ test('byRun groups rows by run_id with readable labels', () => {
   const grouped = byRun(rows)
   assert.equal(grouped.length, 2)
   assert.deepEqual(grouped[0]!.rows.map((r) => r.request_id), ['1', '3'])
-  assert.equal(grouped[0]!.label, 'qwen4 · HotRod 0.02 · abcdef1 · run-aaaa')
-  assert.equal(grouped[1]!.label, 'qwen4 · HotRod off · run-bbbb')
+  assert.equal(grouped[0]!.label, 'qwen4 · Tempo 0.02 · abcdef1 · run-aaaa')
+  assert.equal(grouped[1]!.label, 'qwen4 · Tempo off · run-bbbb')
 })
 
 test('stageGroups and itlBuckets summarize engine stages and token latency histogram', () => {
