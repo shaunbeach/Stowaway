@@ -1,6 +1,6 @@
 //
 //  Model+Loading.swift
-//  TinyTitan
+//  Stowaway
 //
 //  Opening a `.gturbo` install: the hashing/verification pipeline that turns a
 //  directory into a typed `Model`, split out of `Model.swift` so the model's

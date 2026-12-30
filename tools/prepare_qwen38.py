@@ -2,7 +2,7 @@
 """Convert Qwen/Qwen3.8-Flash-Next into an affine snapshot StowawayRepack imports.
 
 Why this exists: the installed 4-bit model came from a third-party MLX repack.
-TinyTitan does not need one. It needs an affine group-64 layout, and it can produce
+Stowaway does not need one. It needs an affine group-64 layout, and it can produce
 that from Qwen's own bf16 release, which is both better provenance and better
 numerics -- quantizing once from the original weights beats inheriting somebody
 else's quantization error.

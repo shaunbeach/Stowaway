@@ -128,7 +128,7 @@ class HistoryTests(unittest.TestCase):
         with open(os.path.join(self.folder, "server.jsonl"), "a") as handle:
             handle.writelines(json.dumps(record) + "\n" for record in runs)
 
-    def test_heat_is_not_credited_with_what_hotrod_does(self):
+    def test_heat_is_not_credited_with_what_tempo_does(self):
         # Tempo doubles the speed and mostly runs hot; heat itself takes a tenth.
         found, number = [], 0
         for name, level, speed, count in (("off", "nominal", 10.0, 90), ("off", "heavy", 9.0, 30),

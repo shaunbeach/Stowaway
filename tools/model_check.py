@@ -448,7 +448,7 @@ class AccessError(RuntimeError):
 
 
 def _get(url: str, *, want_json: bool, missing_ok: bool = False):
-    request = urllib.request.Request(url, headers={"User-Agent": "tinytitan-model-check"})
+    request = urllib.request.Request(url, headers={"User-Agent": "stowaway-model-check"})
     token = os.environ.get("HF_TOKEN")
     if token:
         # Not sent on to the host a download redirects to.

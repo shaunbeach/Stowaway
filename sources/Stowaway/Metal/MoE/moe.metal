@@ -980,7 +980,7 @@ static inline float2 moe_int4_gate_up_rows_simd_dev_vec_u16load(
 // the same x vector, but each SIMD row loop re-loads the full x from L2.
 // Staging it in threadgroup memory once per threadgroup (cooperatively, then
 // a barrier) removes those re-reads — measured 38% -> 56% of peak bandwidth
-// on the M3 with 16 rows/threadgroup (TinyTitanBench moe_phase1_xsh16).
+// on the M3 with 16 rows/threadgroup (StowawayBench moe_phase1_xsh16).
 static inline float2 moe_int4_gate_up_rows_simd_tgmem_u16load(
     threadgroup const half* x,
     device const uint8_t* gateW,
@@ -1446,7 +1446,7 @@ kernel void moe_affine_phase2_down_reduce_kn(
 }
 
 // ---------------------------------------------------------------------------
-// Phase 1, second layout (TinyTitanBench moe_phase1_v2; wired only if it wins).
+// Phase 1, second layout (StowawayBench moe_phase1_v2; wired only if it wins).
 // Same per-row arithmetic as moe_int4_gate_up_rows_simd_tgmem_u16load -- the
 // fma order, the s*dot + b*sum factoring and the half rounding are untouched,
 // so rows are bit-identical -- with three changes to the load pattern, which
@@ -1640,7 +1640,7 @@ static inline float wide_group_dot(device const uint8_t* group_bytes,
 // (amax / denominator from the checkpoint). A weight is
 // e2m1(code) * e4m3(block scale) * matrix scale.
 //
-// Both decodes are arithmetic, after upstream TinyTitan's nvfp4_gemv_ids:
+// Both decodes are arithmetic, after the reference nvfp4_gemv_ids:
 // the E2M1 magnitude bits shifted into an fp16 give value * 2^-14 (the
 // subnormal 0.5 included) and the E4M3 bits give value * 2^-8, so a row sum
 // is rescaled by 2^22 once at the end.

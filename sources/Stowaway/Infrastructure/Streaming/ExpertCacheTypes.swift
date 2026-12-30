@@ -1,6 +1,6 @@
 //
 //  ExpertCacheTypes.swift
-//  TinyTitan
+//  Stowaway
 //
 //  The value types the expert streaming stack speaks in: a cache plan, its
 //  policy, layout and backend, the advice a read returns, and the statistics a

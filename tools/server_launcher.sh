@@ -65,7 +65,7 @@
 #              Qwen4) goes to the expert cache instead
 #   --tempo        faster, approximate writing: an expert that is not in memory
 #              may be replaced by the closest one that is (off by default;
-#              docs/guides/hotrod.md). `--tempo-budget <x>` caps how far a
+#              docs/guides/tempo.md). `--tempo-budget <x>` caps how far a
 #              stand-in may stray and `--tempo-min-rank <n>` (default 1) keeps
 #              the top picks exact; either one implies --tempo
 #   --slot-layout <name>  expert-cache slot layout: a built-in name (`uniform`,
@@ -284,7 +284,7 @@ while [[ $# -gt 0 ]]; do
     --yarn)     YARN=1; shift ;;
     # The benchmark harnesses measure the prompt cache as a variable, so the
     # launcher has to be able to turn it off; `multi-prefix` (the default) is
-    # the 1 GiB cache (TinyTitan's published numbers used 256 MiB).
+    # the 1 GiB cache (the earlier baseline used 256 MiB).
     --prompt-cache) CACHE_ARG="${2:?--prompt-cache needs multi-prefix or off}"; shift 2 ;;
     # The cache's RAM tier alone. 0 keeps live continuation (the next turn of
     # the conversation in the engine) and sends snapshots straight to the

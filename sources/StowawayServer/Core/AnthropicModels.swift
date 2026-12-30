@@ -330,7 +330,7 @@ public enum AnthropicMapper {
                         role: "tool", content: content,
                         toolCalls: nil, toolCallID: useID, name: nil))
                 case "thinking", "redacted_thinking":
-                    // Replayed thoughts from an earlier turn. TinyTitan never
+                    // Replayed thoughts from an earlier turn. Stowaway never
                     // renders a model's prior thinking into its prompt.
                     continue
                 case "document", "search_result", "server_tool_use",

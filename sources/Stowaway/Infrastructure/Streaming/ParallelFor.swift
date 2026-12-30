@@ -6,7 +6,7 @@ import Dispatch
 /// The safe replacement for `DispatchQueue.concurrentPerform` on a fixed-width
 /// worker pool. `concurrentPerform` blocks the calling thread and counts it as
 /// one of its workers; called from `ExpertIOScheduler`'s four worker threads,
-/// concurrent fetches can starve the GCD pool. Upstream TinyTitan hit exactly
+/// concurrent fetches can starve the GCD pool. Earlier concurrent dispatch hit exactly
 /// that: a full 4,096-token MoE prefill chunk deadlocked mid-layer at 0% CPU
 /// (`61f92ba1`). Here the caller only waits on a group while the iterations run
 /// as independent members of the global pool, so they always get threads,

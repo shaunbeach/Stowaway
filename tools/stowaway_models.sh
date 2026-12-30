@@ -370,7 +370,7 @@ stowaway_catalog_keep_installed() {
 # Only installs that are on disk are listed: this menu is what the person is
 # about to load, so a model or a width that is not in models/ is not offered.
 # The labels left out are collected in STOWAWAY_CATALOG_MISSING, so the caller can
-# say in one line what TinyTitan supports but this checkout does not have. Returns
+# say in one line what Stowaway supports but this checkout does not have. Returns
 # 1 with STOWAWAY_CATALOG_ERROR set when models/ holds none of them.
 stowaway_static_catalog() {
   local models_dir="$1" key bits dir added
@@ -434,7 +434,7 @@ stowaway_catalog_find_dir() {
 # a hundred-chapter novel over ten sessions was about 100 KB. There is no
 # RAM ceiling by default; STOWAWAY_MEMORY_CACHE_MIB sets one for anyone who
 # wants it. The files live in a dedicated folder under the checkout,
-# <TinyTitan>/memory, beside models/ (override with STOWAWAY_MEMORY_DIR). One file
+# <Stowaway>/memory, beside models/ (override with STOWAWAY_MEMORY_DIR). One file
 # per project; a project untouched for 30 days is deleted, and at most 100
 # are kept (STOWAWAY_MEMORY_RETENTION_DAYS, STOWAWAY_MEMORY_MAX_WORKSPACES).
 #
@@ -464,7 +464,7 @@ stowaway_export_memory_environment() {
     fi
   fi
   export STOWAWAY_WORKSPACE_DIR="${STOWAWAY_WORKSPACE_DIR:-$workspace_dir}"
-  export STOWAWAY_MEMORY_NAMESPACE="${STOWAWAY_MEMORY_NAMESPACE:-tinytitan}"
+  export STOWAWAY_MEMORY_NAMESPACE="${STOWAWAY_MEMORY_NAMESPACE:-stowaway}"
   local stowaway_root
   stowaway_root="${BASE_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
   export STOWAWAY_MEMORY_DIR="${STOWAWAY_MEMORY_DIR:-$stowaway_root/memory}"

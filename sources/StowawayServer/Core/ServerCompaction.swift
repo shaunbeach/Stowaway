@@ -173,7 +173,7 @@ public enum ServerCompaction {
     ///
     /// It says what it is before it says what happened, so the model treats the
     /// note as prior context rather than as a fresh instruction. The mapper puts
-    /// it in the leading system block rather than as its own message: TinyTitan's
+    /// it in the leading system block rather than as its own message: Stowaway's
     /// chat template wants exactly one opening system message, and a compacted
     /// window stands in for the opening of the conversation anyway.
     public static func replayNote(_ envelope: CompactionEnvelope) -> String {

@@ -106,7 +106,7 @@ public struct MemoryKey: Hashable, Sendable, CustomStringConvertible, Codable {
 ///
 /// `workspace` is the repository or project. `user` separates people sharing
 /// one server. `namespace` separates whole deployments on one Valkey, so a
-/// second TinyTitan on the same machine cannot read the first one's memory.
+/// second Stowaway instance on the same machine cannot read the first one's memory.
 public struct MemoryScope: Hashable, Sendable, Codable {
     public static let maximumComponentLength = 96
 

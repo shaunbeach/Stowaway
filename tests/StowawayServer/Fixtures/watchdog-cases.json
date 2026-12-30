@@ -1,5 +1,5 @@
 {
-  "note": "Shared between tests/TinyTitanServer/WatchdogTests.swift and benchmark/watchdog_calibrate.py --selftest. The calibration is a Python port of the Swift detector; if the two ever disagree here, the corpus numbers stop describing what ships.",
+  "note": "Shared between tests/StowawayServer/WatchdogTests.swift and benchmark/watchdog_calibrate.py --selftest. The calibration is a Python port of the Swift detector; if the two ever disagree here, the corpus numbers stop describing what ships.",
   "defaults": {
     "window": 64,
     "history": 1200,

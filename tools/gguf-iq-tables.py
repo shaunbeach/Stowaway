@@ -7,8 +7,8 @@ Reads the grids from gguf-py (llama.cpp's Python package, which carries
 ggml-common.h's tables), checks the ones the Swift decoders already embed
 against them, and writes:
 
-    sources/TinyTitan/Metal/Quant/gguf_iq_tables.metal
-    sources/TinyTitanFormat/GGUF/GGUFIQTables+IQ3S.swift
+    sources/Stowaway/Metal/Quant/gguf_iq_tables.metal
+    sources/StowawayFormat/GGUF/GGUFIQTables+IQ3S.swift
 
 Regenerate rather than edit. Needs numpy and gguf (llama.cpp's gguf-py).
 """
@@ -36,7 +36,7 @@ def packed(name, width):
 
 
 def swift_table(name):
-    text = "".join(p.read_text() for p in (ROOT / "sources/TinyTitanFormat/GGUF").glob("GGUFIQTables*.swift"))
+    text = "".join(p.read_text() for p in (ROOT / "sources/StowawayFormat/GGUF").glob("GGUFIQTables*.swift"))
     if name == "iq1sGrid":  # kept as two generated halves
         return swift_table("iq1sGridLow") + swift_table("iq1sGridHigh")
     m = re.search(r"static let %s: \[UInt(?:64|32)\] = \[(.*?)\]" % name, text, re.S)
@@ -75,7 +75,7 @@ for name, (values, kind, _) in grids.items():
     lines.append("};")
     lines.append("")
 lines.append("constant float gguf_kvalues_iq4nl[16] = {%s};" % ", ".join(str(v) for v in kvalues))
-(ROOT / "sources/TinyTitan/Metal/Quant/gguf_iq_tables.metal").write_text("\n".join(lines) + "\n")
+(ROOT / "sources/Stowaway/Metal/Quant/gguf_iq_tables.metal").write_text("\n".join(lines) + "\n")
 
 iq3s = grids["iq3s_grid"][0]
 swift = [
@@ -89,5 +89,5 @@ swift = [
 for i in range(0, len(iq3s), 6):
     swift.append("        " + ", ".join("0x%08x" % v for v in iq3s[i:i + 6]) + ",")
 swift += ["    ]", "}", ""]
-(ROOT / "sources/TinyTitanFormat/GGUF/GGUFIQTables+IQ3S.swift").write_text("\n".join(swift))
+(ROOT / "sources/StowawayFormat/GGUF/GGUFIQTables+IQ3S.swift").write_text("\n".join(swift))
 print("wrote gguf_iq_tables.metal and GGUFIQTables+IQ3S.swift; existing Swift grids match gguf-py")

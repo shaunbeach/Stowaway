@@ -2,7 +2,7 @@ import Foundation
 import Testing
 
 /// Shared ChatML tokenizer fixture for the StowawayServer test target. The same
-/// synthetic byte-level BPE fixture the TinyTitan/Core tokenizer tests use,
+/// synthetic byte-level BPE fixture the Stowaway tokenizer tests use,
 /// bundled here so server tests exercise the real ChatML pipeline offline.
 enum TokenizerFixture {
     static func folder() throws -> URL {

@@ -16,7 +16,7 @@ import Stowaway
 extension StowawayBench {
     /// What the CPU side-engine can actually read, and at how many threads.
     ///
-    /// The premise of the side-engine is that TinyTitan leaves the CPU idle --
+    /// The premise of the side-engine is that Stowaway leaves the CPU idle --
     /// measured, 0.20 of one core out of eight while a 35B generates. That
     /// is true of the *cores* and says nothing about the *memory*, which is
     /// the resource decode is bound by on both sides. The GPU already reads

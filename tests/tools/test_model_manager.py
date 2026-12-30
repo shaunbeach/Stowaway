@@ -57,7 +57,7 @@ class ModelManagerTests(unittest.TestCase):
         self.env = dict(
             os.environ,
             STOWAWAY_BIN_DIR=str(bin_dir),
-            STOWAWAY_MODEL_LOCATIONS=f"internal={self.internal}|tinytitan;external={self.external}|tinytitan-external",
+            STOWAWAY_MODEL_LOCATIONS=f"internal={self.internal}|stowaway;external={self.external}|stowaway-external",
             STOWAWAY_ASSUME_YES="1",
             STOWAWAY_SERVER_PATTERN="no-such-process-model-manager-test",
             FAKE_LOG=str(self.log),
@@ -131,7 +131,7 @@ class ModelManagerTests(unittest.TestCase):
         self.assertEqual((dest / "packed_experts" / "layer_0.bin").read_text(), "weights" * 3)
         self.assertEqual(self.receipt_dir(dest), str(dest))
         self.assertFalse(any(p.name.endswith(".moving") for p in self.external.iterdir()))
-        self.assertIn("tinytitan-external", out)
+        self.assertIn("stowaway-external", out)
 
     def test_failed_verify_keeps_the_original(self) -> None:
         src = self.install(self.internal, "qwen3.6_35B_A3B_4Bit")

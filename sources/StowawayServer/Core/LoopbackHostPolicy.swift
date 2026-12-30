@@ -1,7 +1,7 @@
 import Foundation
 import NIOHTTP1
 
-/// The `Host` half of upstream TinyTitan's loopback trust boundary (AUD-0019),
+/// The `Host` half of Stowaway's loopback trust boundary (AUD-0019),
 /// ported on its own.
 ///
 /// The server binds `127.0.0.1` with no authentication. Other processes on the

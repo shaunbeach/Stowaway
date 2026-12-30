@@ -96,8 +96,8 @@ jobs:
       # happens-before TSan does not model, reproduced under load on 2026-09-18.
       # `tools/tsan-suppressions.txt` carries the report, the reproduction and the
       # argument that the racy block is the drainer task's own frame rather than
-      # `SSEOutbox` (whose fields are all lock-guarded). Anything in TinyTitan code
-      # still has a TinyTitan top frame, so a real race still fails this job.
+      # `SSEOutbox` (whose fields are all lock-guarded). Anything in Stowaway code
+      # still has a Stowaway top frame, so a real race still fails this job.
       TSAN_OPTIONS: suppressions=${{ github.workspace }}/tools/tsan-suppressions.txt
     steps:
       - uses: actions/checkout@v4

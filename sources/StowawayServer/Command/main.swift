@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import StowawayPage
-// `MemberImportVisibility`: `ServerArguments` exposes `ModelFamily` (an TinyTitan
+// `MemberImportVisibility`: `ServerArguments` exposes `ModelFamily` (a Stowaway
 // type) and its `rawValue`, so this file names that module directly rather than
 // relying on StowawayServerCore re-exporting it.
 import Stowaway

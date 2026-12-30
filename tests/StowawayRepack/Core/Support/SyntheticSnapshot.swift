@@ -10,7 +10,7 @@ enum SyntheticSnapshot {
     }
 
     /// Build the snapshot. `seed` controls the pseudo-random payload bytes so
-    /// tests can pre-compute byte-fidelity expectations. TinyTitan is Qwen-only,
+    /// tests can pre-compute byte-fidelity expectations. This synthetic snapshot helper is Qwen-only,
     /// so this produces the same qwen3_5_moe-shaped snapshot as `buildQwen`.
     static func build(at dir: String, seed: UInt64 = 0xA17B_EEF1_5FAC_E202) throws -> Snapshot {
         try buildQwen(at: dir, seed: seed)

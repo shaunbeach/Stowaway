@@ -4,7 +4,7 @@
 # Sourced, never executed, by tools/model_manager.sh and tools/add_model.sh so
 # both mean the same thing by "internal" or "external".
 #
-#   STOWAWAY_MODEL_LOCATIONS="internal=$HOME/.stowaway/models|tinytitan;external=/Volumes/External/stowaway/models|tinytitan-external"
+#   STOWAWAY_MODEL_LOCATIONS="internal=$HOME/.stowaway/models|stowaway;external=/Volumes/External/stowaway/models|stowaway-external"
 #
 # Entries are `;`-separated `<label>=<models folder>[|<start command>]`. The
 # optional command is only what the tools print as "start it with"; a

@@ -1,4 +1,4 @@
-# ThreadSanitizer suppressions for TinyTitan's CI gate.
+# ThreadSanitizer suppressions for Stowaway's CI gate.
 #
 # Used by the `thread-sanitizer` job (and by any local `swift test
 # --sanitize=thread`), through:
@@ -47,7 +47,7 @@
 #
 # Why `race_top` rather than `race`. `race_top` matches only the **top frame** of
 # one of the two stacks; here that is Swift's own continuation-resume helper. A
-# real race inside `SSEOutbox` would have TinyTitan code as a top frame and still
+# real race inside `SSEOutbox` would have Stowaway code as a top frame and still
 # be reported, which is the property that keeps this gate meaningful. Confirmed
 # on 2026-09-18: with this file the six-process storm reports nothing and TSan
 # prints "Matched 1 suppressions"; with a pattern that matches nothing the same

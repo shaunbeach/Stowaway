@@ -143,7 +143,7 @@ import Testing
     }
 
     private func benchmarkScript() throws -> URL {
-        // <root>/tests/TinyTitan/CPUEngine/<this file>
+        // <root>/tests/Stowaway/CPUEngine/<this file>
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // CPUEngine
             .deletingLastPathComponent()   // Stowaway

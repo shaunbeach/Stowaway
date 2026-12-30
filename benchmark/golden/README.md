@@ -7,7 +7,7 @@ byte.
 
 - One folder per Mac model (`sysctl -n hw.model`), because the last bit of a sum
   can differ between GPU generations. `Mac16,12` is the 16 GB MacBook Air M4 this
-  project is developed on. `Mac15,3` is upstream TinyTitan's M3.
+  project is developed on. `Mac15,3` is the earlier M3 reference capture.
 - The header of each file says what was run and at which commit it was captured.
 - `prompts/long-document.txt` is model input. Changing a byte of it invalidates
   every `-longdoc` file, so do not correct or update it.

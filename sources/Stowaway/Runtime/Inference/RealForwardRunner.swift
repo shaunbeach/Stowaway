@@ -757,7 +757,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         // family qualifies (the one-layer MTP draft has no exported sidecar
         // and must stay silently on the GPU); with the switch on and the
         // sidecar missing, construction fails closed with the export command.
-        // Off unless `STOWAWAY_PREFILL_ANE` asks for it. Measured on TinyTitan's
+        // Off unless `STOWAWAY_PREFILL_ANE` asks for it. Measured on the
         // 24 GB M3, end to end on an idle machine with a
         // 9,316-token prompt: 313.6 s against 99.9 s at 4-bit, a 3.14x
         // request, and 1.91x at 8-bit. It costs about 0.023 s per generated

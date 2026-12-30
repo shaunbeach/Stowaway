@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare Ornith 1.5's official native MTP layer for TinyTitan import.
+"""Prepare Ornith 1.5's official native MTP layer for Stowaway import.
 
 The official MLX releases omit MTP. This tool consumes only shard 16 from the
 pinned original checkpoint, verifies its index/config/tensor contract, applies

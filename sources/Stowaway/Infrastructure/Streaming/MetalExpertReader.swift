@@ -28,7 +28,7 @@ public final class MetalExpertIOService: @unchecked Sendable {
 /// The production streamer deliberately remains on `F_NOCACHE` pread until an
 /// A/B run proves this path does not grow an undeclared page-cache working set.
 /// Metal I/O exposes queue and command concurrency but its public contract does
-/// not promise TinyTitan's bounded-cache invariant.
+/// not promise Stowaway's bounded-cache invariant.
 /// unchecked-invariant: the queue and file handle are immutable Metal objects;
 /// each fetch owns a distinct command buffer and this type has no mutable state.
 public final class MetalExpertReader: @unchecked Sendable {

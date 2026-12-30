@@ -240,7 +240,7 @@ def post(messages, model, workspace, max_tokens=1200):
     # conversations against one server two projects.
     request = urllib.request.Request(f"{BASE}/chat/completions", data=body,
                                      headers={"Content-Type": "application/json",
-                                              "X-TinyTitan-Workspace": workspace})
+                                              "X-Stowaway-Workspace": workspace})
     started = time.time()
     with urllib.request.urlopen(request, timeout=3600) as response:
         payload = json.load(response)
@@ -283,7 +283,7 @@ def assert_arm_is_real(arm: str, prompt: str, prompt_tokens: int):
 
 
 def assert_header_is_honoured(model: str):
-    """Four tokens that prove X-TinyTitan-Workspace decides the workspace.
+    """Four tokens that prove X-Stowaway-Workspace decides the workspace.
 
     Two sessions of a 35B model are ten minutes; this finds an ignored header
     in seconds, which is the difference between a rerun and an afternoon. The
@@ -299,7 +299,7 @@ def assert_header_is_honoured(model: str):
         time.sleep(2)
     placed = placements_logged()
     raise SystemExit(
-        f"ABORT: a request carrying X-TinyTitan-Workspace: {PROBE_WORKSPACE} was placed "
+        f"ABORT: a request carrying X-Stowaway-Workspace: {PROBE_WORKSPACE} was placed "
         f"in {sorted({scope for scope, _ in placed}) or 'no logged workspace'} "
         f"(via {sorted({via for _, via in placed}) or '-'}). The header is not "
         f"choosing the workspace, so both projects would share one store and the "
@@ -328,7 +328,7 @@ def assert_projects_are_separate():
         if sources and sources != {"header"}:
             raise SystemExit(
                 f"ABORT: the server placed sessions via {sorted(sources)}, not "
-                f"'header'. X-TinyTitan-Workspace is not reaching the placement "
+                f"'header'. X-Stowaway-Workspace is not reaching the placement "
                 f"decision, so both projects share a store.")
         if not workspaces <= scopes:
             raise SystemExit(
@@ -426,7 +426,7 @@ def run_arm(arm: str):
         raise SystemExit(
             "ABORT: set STOWAWAY_MEMVAL_SERVER_LOG or STOWAWAY_MEMVAL_MEMDIR. Without "
             "one of them this run cannot show that the two projects went to two "
-            "workspaces, and an ignored X-TinyTitan-Workspace header would be "
+            "workspaces, and an ignored X-Stowaway-Workspace header would be "
             "reported as a total leak.")
     model = model_id()
     if memory_on and SERVER_LOG:

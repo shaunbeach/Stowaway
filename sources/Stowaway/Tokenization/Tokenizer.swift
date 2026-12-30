@@ -85,7 +85,7 @@ public enum ModelReasoningEffort: String, Codable, CaseIterable, Sendable {
 /// pad / end-of-turn) and adapts encode/decode to Int32 to match the buffer
 /// types kernels consume.
 ///
-/// TinyTitan owns the minimal chat framing because the upstream
+/// Stowaway owns the minimal chat framing because the upstream
 /// `tokenizer_config.json` has no `chat_template`. Literal control-token text in
 /// user content is accepted as a trusted-input research-runtime limitation.
 /// unchecked-invariant: immutable after `load`. The stored token ids and the

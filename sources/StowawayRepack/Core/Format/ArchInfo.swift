@@ -958,7 +958,7 @@ struct ArchInfo: Sendable, Equatable {
                 detail: "ple_layer_ids entry out of range after 1-based "
                     + "conversion: \(id + 1)")
         }
-        // The quantized checkpoint declares its own affine group size; TinyTitan
+        // The quantized checkpoint declares its own affine group size; Stowaway
         // must repack at whatever the source used, never at a default.
         let quant = (root["quantization"] as? [String: Any])
             ?? (root["quantization_config"] as? [String: Any]) ?? [:]

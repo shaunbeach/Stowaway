@@ -5,7 +5,7 @@ import Foundation
 ///
 /// The closure does not reliably run on the calling actor's executor, so an
 /// actor that appended the continuation to its own array from inside it mutated
-/// actor state off the actor. Upstream TinyTitan found this (AUD-143, ported
+/// actor state off the actor. Caught by audit (AUD-143, ported
 /// here): their stand-alone probe of that shape, built with `swiftc -O` and this
 /// project's Swift 6.4, ran clean 0 of 6 times here (two `SIGSEGV`, one trap,
 /// three hangs), against no crashes with the list behind a lock. The server's

@@ -215,7 +215,7 @@ public struct StubWatchdog: Watchdog {
 
 /// The same tool called with the same arguments, over and over.
 ///
-/// B2: this one does not watch the output stream. TinyTitan returns a tool call
+/// B2: this one does not watch the output stream. Stowaway returns a tool call
 /// to the client and the repeat appears in the *next* request's history, so
 /// the evidence is in the incoming messages and the check belongs beside the
 /// existing unresolved-tool-call validation.

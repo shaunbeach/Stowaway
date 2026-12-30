@@ -16,10 +16,9 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import stowaway_stats as stats
 
 RECORDS = "docs/reference/telemetry-records.md"
-# Studies say what was true on their date; the migration plan catalogs legacy/candidate names.
+# Studies say what was true on their date.
 LIVING = [p for p in glob.glob(ROOT + "/docs/**/*.md", recursive=True)
-          if not re.search(r"/docs/(studies|personal)/", p)
-          and os.path.basename(p) != "stowaway-identity-rename-plan.md"]
+          if not re.search(r"/docs/(studies|personal)/", p)]
 LIVING += [os.path.join(ROOT, name) for name in ("README.md", "QUICKSTART.md", "AGENTS.md")]
 
 

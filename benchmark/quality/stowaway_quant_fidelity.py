@@ -7,7 +7,7 @@ the weights -- is answerable directly and cheaply: pull the same tensors from
 both repos by HTTP range, dequantize the MLX affine blocks, and measure the
 error against the official values.
 
-Reference point: TinyTitan's own shipping 4-bit g64 models measure ~2% relative
+Reference point: Stowaway's own shipping 4-bit g64 models measure ~2% relative
 error on attention tensors. Comparable error means sound; an order of
 magnitude worse means broken.
 """

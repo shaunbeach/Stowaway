@@ -1077,7 +1077,7 @@ class CrossFilesystemTests(unittest.TestCase):
         self.image = self.root / "volume.dmg"
         try:
             subprocess.run(["hdiutil", "create", "-size", "64m", "-fs", "APFS",
-                            "-volname", "TinyTitanTest", str(self.image)],
+                            "-volname", "StowawayTest", str(self.image)],
                            check=True, capture_output=True)
             subprocess.run(["hdiutil", "attach", str(self.image),
                             "-mountpoint", str(self.mount), "-nobrowse", "-quiet"],

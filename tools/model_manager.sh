@@ -24,7 +24,7 @@
 # and only then deletes the original. Interrupted or failed, the original is
 # untouched and the partial copy is what `clean` removes.
 #
-# Models in use cannot be moved safely, so a running TinyTitan server is named
+# Models in use cannot be moved safely, so a running Stowaway server is named
 # and stopped only if you say so.
 #
 # Every move, swap, delete, verify and clean is recorded in the model history

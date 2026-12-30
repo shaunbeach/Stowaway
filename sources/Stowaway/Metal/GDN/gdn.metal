@@ -904,7 +904,7 @@ kernel void gdn_gated_norm(
     }
 }
 
-// ---- bench variants (TinyTitanBench gdn_inproj_*) ----
+// ---- bench variants (StowawayBench gdn_inproj_*) ----
 // Access-pattern sweep for the fused in-proj GEMV: xsh8 (8 rows/TG +
 // threadgroup-staged x), r16 (16 rows/TG, device x), xsh16 (16 rows + tgmem).
 
@@ -1082,7 +1082,7 @@ GDN_IN_PROJ_VARIANT(gdn_in_proj_gemv_simd_r16, 16, 0)
 GDN_IN_PROJ_VARIANT(gdn_in_proj_gemv_simd_xsh16, 16, 1)
 
 // ----------------------------------------------------------------------------
-// Micro-benchmark candidates for the in_proj GEMV (TinyTitanBench gdn_inproj_*).
+// Micro-benchmark candidates for the in_proj GEMV (StowawayBench gdn_inproj_*).
 // The production kernel runs one simdgroup per row with one 4-byte weight
 // load per lane per iteration -- about 40 KB in flight across the whole
 // dispatch, which is what a latency-bound 50 GB/s looks like on a 100 GB/s

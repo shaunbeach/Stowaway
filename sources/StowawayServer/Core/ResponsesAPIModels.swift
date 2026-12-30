@@ -407,7 +407,7 @@ public enum ResponsesAPIMapper {
     /// The conversation a Responses request renders to.
     ///
     /// Instructions and developer guidance become one leading system message —
-    /// TinyTitan's chat template requires exactly that and rejects the developer
+    /// Stowaway's chat template requires exactly that and rejects the developer
     /// role — followed by the items in order. Shared by `/v1/responses` and
     /// `/v1/responses/compact`, so the two cannot disagree about what an item
     /// means, and a compacted window replays through exactly the path the
@@ -488,7 +488,7 @@ public enum ResponsesAPIMapper {
     }
 
     /// Build the chat-completions request equivalent to a responses request.
-    /// TinyTitan's chat template requires exactly one leading system message and
+    /// Stowaway's chat template requires exactly one leading system message and
     /// rejects the developer role, so instructions and developer guidance are
     /// merged into a single opening system message. `priorItems` is the
     /// conversation a `previous_response_id` resolved to; it precedes the

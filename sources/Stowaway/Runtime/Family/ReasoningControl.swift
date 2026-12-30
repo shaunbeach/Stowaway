@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which reasoning controls a family's chat template truthfully defines.
-/// TinyTitan exposes exactly what the installed template implements: Ornith 1.5
+/// Stowaway exposes exactly what the installed template implements: Ornith 1.5
 /// and Qwen 3.6 define only the binary `enable_thinking` switch, while the
 /// Qwen3.8-Flash-Next template additionally defines `reasoning_effort`
 /// low|medium|xhigh (default xhigh) while thinking is on, and Inkling 2's

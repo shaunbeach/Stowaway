@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Reference check for TinyTitan's vision encoder.
+"""Reference check for Stowaway's vision encoder.
 
 Loads a Qwen3-VL merger mmproj (the GGUF llama.cpp and the model publishers
 ship, e.g. Qwen 3.6 / Ornith 1.5 35B-A3B) into transformers'
-`Qwen3VLVisionModel`, runs it on the patches TinyTitan dumped, and compares the
-output with TinyTitan's embeddings.
+`Qwen3VLVisionModel`, runs it on the patches Stowaway dumped, and compares the
+output with Stowaway's embeddings.
 
     STOWAWAY_TEST_MMPROJ=<mmproj.gguf> STOWAWAY_TEST_VISION_IMAGE=<image> \\
     STOWAWAY_TEST_VISION_DUMP=<dir> swift test --no-parallel --filter VisionEncoderLiveTests
@@ -172,7 +172,7 @@ def gemma_main(args):
 def minicpm_forward(meta, tensors, patches, grid, dtype):
     """MiniCPM-V 4.7's tower as llama.cpp's `clip_graph_minicpmv4_6` builds it:
     patches row-major, gathers by explicit row-major indices -- deliberately not
-    the nested order TinyTitan's encoder relies on."""
+    the nested order Stowaway's encoder relies on."""
     import torch
     import torch.nn.functional as F
 
@@ -253,7 +253,7 @@ def minicpm_main(args):
     p = int(meta["clip.vision.patch_size"])
     patches = np.fromfile(dump / "patches.f32", dtype=np.float32).reshape(-1, 3 * p * p)
     coords = np.fromfile(dump / "coordinates.i32", dtype=np.int32).reshape(-1, 2)
-    # TinyTitan's nested order back to row-major, which the reference indexes.
+    # Stowaway's nested order back to row-major, which the reference indexes.
     row_major = np.empty_like(patches)
     row_major[coords[:, 0] * grid["width"] + coords[:, 1]] = patches
     inputs = torch.from_numpy(row_major)
@@ -377,7 +377,7 @@ def report(ours, served, reference, what):
     rel, cos, worst = stats(ours)
     served_rel, served_cos, served_worst = stats(served)
     print(f"{what} -> {reference.shape[0]} tokens x {reference.shape[1]}")
-    print(f"TinyTitan vs fp32:   relative L2 {rel:.5f}  max abs {worst:.4f}  "
+    print(f"Stowaway vs fp32:   relative L2 {rel:.5f}  max abs {worst:.4f}  "
           f"cosine min {cos.min():.6f} mean {cos.mean():.6f}")
     print(f"torch bf16 vs fp32:  relative L2 {served_rel:.5f}  max abs {served_worst:.4f}  "
           f"cosine min {served_cos.min():.6f} mean {served_cos.mean():.6f}")
@@ -393,7 +393,7 @@ def main():
     ap.add_argument("--mmproj", help="Qwen3-VL merger mmproj GGUF")
     ap.add_argument("--gemma-pack", help="Gemma 4 vision pack directory (<model>.vision.gturbo)")
     ap.add_argument("--install-config", help="with --gemma-pack: the install's tokenizer/config.json")
-    ap.add_argument("--dump", required=True, help="directory TinyTitan's live test wrote")
+    ap.add_argument("--dump", required=True, help="directory Stowaway's live test wrote")
     ap.add_argument("--minicpm", action="store_true",
                     help="--mmproj is a MiniCPM-V 4.7 mmproj (MiniCPMVisionEncoderLiveTests' dump)")
     ap.add_argument("--inkling", action="store_true",
@@ -440,11 +440,11 @@ def main():
     rel, cos, worst = stats(ours)
     served_rel, served_cos, served_worst = stats(served)
     print(f"grid {grid['height']}x{grid['width']} patches -> {reference.shape[0]} tokens x {reference.shape[1]}")
-    print(f"TinyTitan vs fp32:   relative L2 {rel:.5f}  max abs {worst:.4f}  "
+    print(f"Stowaway vs fp32:   relative L2 {rel:.5f}  max abs {worst:.4f}  "
           f"cosine min {cos.min():.6f} mean {cos.mean():.6f}")
     print(f"torch bf16 vs fp32:  relative L2 {served_rel:.5f}  max abs {served_worst:.4f}  "
           f"cosine min {served_cos.min():.6f} mean {served_cos.mean():.6f}")
-    # Pass when TinyTitan is closer to the fp32 reference than the model's own
+    # Pass when Stowaway is closer to the fp32 reference than the model's own
     # bf16 serving precision is, with an absolute ceiling besides.
     ok = rel < min(0.03, served_rel) and cos.mean() > 0.9995
     print("PASS" if ok else "FAIL")

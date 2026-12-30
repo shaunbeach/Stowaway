@@ -12,7 +12,7 @@ import StowawayMemory
 /// constructed at all.
 ///
 /// Why the engine executes these tools when it executes no others: the
-/// server's own tools are the client's, and no client knows about TinyTitan
+/// server's own tools are the client's, and no client knows about Stowaway
 /// memory. A memory tool the client would have to run is a memory tool
 /// nothing runs.
 public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, ResidencyManaging {
@@ -28,7 +28,7 @@ public actor MemoryBackend: ServerInferenceBackend, PromptTokenCounting, Residen
     /// This is the constraint the whole design turns on. The fragment sits at
     /// the head of the prompt, so if it changed between turns the prefix
     /// would change and every cached KV block after it would be invalid.
-    /// TinyTitan prefills at roughly twice its decode rate rather than the
+    /// Stowaway prefills at roughly twice its decode rate rather than the
     /// hundredfold of a GPU server, so a needless cache miss costs minutes,
     /// not milliseconds. The bootstrap is therefore computed once per
     /// conversation and frozen, even though memory keeps changing underneath

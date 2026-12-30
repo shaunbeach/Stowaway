@@ -114,8 +114,8 @@ for ((round = 1; round <= rounds; round++)); do
     for r in ${replies[@]+"${replies[@]}"}; do
       n=$((n + 1))
       read -r req ptok ctok ttft sha <<< "$r"
-      gen=$(grep "Stowaway generation\|TinyTitan generation" "$log" | sed -n "${n}p")
-      rnr=$(grep "Stowaway runner\|TinyTitan runner" "$log" | sed -n "${n}p")
+      gen=$(grep "Stowaway generation" "$log" | sed -n "${n}p")
+      rnr=$(grep "Stowaway runner" "$log" | sed -n "${n}p")
       peak=$(awk -v p="$req" '$1 == p && NF > 1 && $2 > m { m = $2 } END { if (m) print m }' "$out/$run.mem")
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$label" "$round" "$req" "$ptok" "$ctok" "$ttft" \
         "$(field "$gen" prefill_s)" "$(field "$gen" decode_tok_s)" "$(field "$rnr" expert_hit_rate)" \

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Built-in system prompts for TinyTitan "concise mode": answer directly and
+/// Built-in system prompts for Stowaway "concise mode": answer directly and
 /// lean, without preamble, filler, or closing codas.
 ///
 /// The prompts are derived from the Nail-Qwen3.6-35B-A3B chat template
@@ -50,7 +50,7 @@ public enum ConcisePrompt {
 
     /// Apply the concise system prompt to a message list.
     ///
-    /// TinyTitan's chat template requires exactly one leading system message, so
+    /// Stowaway's chat template requires exactly one leading system message, so
     /// the concise prompt is folded into the existing first system/developer
     /// message (appended at the end, so our instructions come last within the
     /// system block — the Nail template's append-after-user-guidance idea) or

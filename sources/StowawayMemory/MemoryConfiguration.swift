@@ -7,7 +7,7 @@ import Foundation
 /// how much it is allowed to hold.
 public struct ContinuityStorageConfiguration: Sendable, Equatable {
     /// Directory holding the journals. Created with owner-only permissions.
-    /// The start scripts pass `<TinyTitan>/memory`, beside `models/`; the binary
+    /// The start scripts pass `<Stowaway>/memory`, beside `models/`; the binary
     /// alone falls back to `~/.stowaway/memory`.
     public var directory: URL
     /// A project file untouched for this many days has its session log

@@ -412,7 +412,7 @@ kernel void dequant_int4_qrg_gemv_simd(
 }
 
 // ---------------------------------------------------------------------------
-// Micro-benchmark variants (TinyTitanBench): same buffer contract and dispatch as
+// Micro-benchmark variants (StowawayBench): same buffer contract and dispatch as
 // dequant_int4_qkv_gemv_simd, so the achieved bandwidth can be compared
 // directly. `bandwidth` preserves the loads but drops the dequant ALU (tests
 // whether the dequant math is the limiter); `unroll2` issues two independent

@@ -36,7 +36,7 @@ public struct UnparsedToolCall: Equatable, Sendable {
 ///
 /// The request's tool list says what the client can run, not what the model
 /// may write. A name outside it used to fail the whole generation, which cost
-/// an agent its turn (upstream TinyTitan saw Goose's turn end in a 500 this
+/// an agent its turn (a client turn previously ended in a 500 this
 /// way). Returned as a call instead, the client sees the name and refuses it
 /// under its own policy, as it would refuse any call it cannot run, and the
 /// model can correct itself on the next turn. Nothing runs here either way.

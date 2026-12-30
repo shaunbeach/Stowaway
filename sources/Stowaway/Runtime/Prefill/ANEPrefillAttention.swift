@@ -15,7 +15,7 @@ import Metal
 /// **Off by default.** `environmentValue` returns `.off` when
 /// `STOWAWAY_PREFILL_ANE` is unset, because a path that changes output must be
 /// asked for: the project's quality rule keeps the default byte-identical to the
-/// GPU, and upstream TinyTitan measured its own Ornith sidecar diverging from
+/// GPU, and an earlier Ornith sidecar measurement showed divergence from
 /// the GPU's greedy output (TT-099) and withdrew it. It was on by default from
 /// upstream's v4.6, which meant exporting a sidecar silently changed what the
 /// server wrote. `STOWAWAY_PREFILL_ANE=on` opts in; someone who asked for `on`

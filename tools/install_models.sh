@@ -501,7 +501,7 @@ install_all() {
 # The one question an install has to ask.
 #
 # The model is the only real choice a person makes — everything else about
-# setting TinyTitan up is automatic — so it is shown as a list with the disk each
+# setting Stowaway up is automatic — so it is shown as a list with the disk each
 # one costs and what it is for, with the verified default first. Enter takes the
 # default. The entries and their sizes come from `STOWAWAY_MODEL_CHOICES` in
 # tools/stowaway_models.sh, so the installer cannot offer a model that does not

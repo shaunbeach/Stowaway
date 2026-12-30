@@ -28,7 +28,7 @@ struct DenseGPUEquivalenceTests {
     ]
 
     private func repositoryRoot() -> URL {
-        // <root>/tests/TinyTitan/CPUEngine/<this file>
+        // <root>/tests/Stowaway/CPUEngine/<this file>
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()   // CPUEngine
             .deletingLastPathComponent()   // Stowaway
