@@ -183,6 +183,8 @@ final class ExpertIOScheduler: @unchecked Sendable {
         for index in 0..<workerCount {
             DispatchQueue(label: "Stowaway.expert-io.\(index)", qos: .userInitiated)
                 .async { [weak self] in
+                    AppleSiliconThreading.pinCurrentThreadToPCore(
+                        affinityTag: AppleSiliconThreading.expertIOSchedulerBaseTag + Int32(index))
                     self?.runWorker()
                 }
         }

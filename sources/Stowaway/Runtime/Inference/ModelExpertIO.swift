@@ -144,10 +144,14 @@ extension Model {
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
         let validSlots = Set(avoidingSlots.filter { $0 >= 0 && $0 < streamer.slotCount })
         let prefetchPointers = prefetched.mapValues { $0.contents() }
-        return RoutedExpertFetchPlan(
+        let plan = RoutedExpertFetchPlan(
             layer: layer, cachePlan: try streamer.planExpertsCached(
                 experts: experts, avoidingSlots: validSlots, prefetched: prefetchPointers,
                 accountingExperts: accountingExperts, isDecodeStep: isDecodeStep))
+        if isDecodeStep {
+            expertHotness.record(layer: layer, experts: accountingExperts ?? experts)
+        }
+        return plan
     }
 
     public func recordRoutedDecodeRouteUsage(layer: Int,
@@ -159,6 +163,9 @@ extension Model {
         streamer.recordDecodeRouteUsage(experts: experts,
                                         executedExperts: executedExperts,
                                         executedCount: executedCount)
+        if !experts.isEmpty {
+            expertHotness.record(layer: layer, experts: experts)
+        }
     }
 
     @discardableResult
@@ -179,8 +186,11 @@ extension Model {
                                              stagedPointers: [Int: UnsafeMutableRawPointer]) throws -> Int {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
-        return streamer.seedFromPrefill(
+        let seeded = streamer.seedFromPrefill(
             scores: scores, sumRecency: sumRecency, stagedPointers: stagedPointers)
+        expertHotness.recordScores(layer: layer, scores: scores,
+                                   scale: 1.0 / max(1e-6, sumRecency))
+        return seeded
     }
 
     public func boostRoutedExpertsFromShortPrefill(layer: Int,
@@ -191,6 +201,8 @@ extension Model {
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
         streamer.boostFromShortPrefill(
             scores: scores, sumRecency: sumRecency, tokenCount: tokenCount)
+        expertHotness.recordScores(layer: layer, scores: scores,
+                                   scale: 1.0 / max(1e-6, sumRecency))
     }
 
     public func planRoutedExpertsIfPossible(layer: Int,
@@ -282,16 +294,50 @@ extension Model {
         return streamers.map { $0?.residentExpertsByPriority() ?? [] }
     }
 
-    /// Reads `experts` of `layer` into its cache as ordinary demand loads,
-    /// skipping any already resident and keeping at most the layer's slot
-    /// count. Returns how many were read.
-    public func warmRoutedExperts(layer: Int, experts: [Int]) throws -> Int {
+    public func beginShortPrefillShield(layer: Int, experts: Set<Int>) throws {
+        guard !experts.isEmpty else { return }
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
-        let resident = Set(streamer.residentExperts())
-        let wanted = experts.filter { $0 >= 0 && $0 < streamer.layout.expertsPerLayer
-            && !resident.contains($0) }
-        let room = streamer.activeSlotCount - resident.count
+        streamer.beginShortPrefillShield(experts: experts)
+    }
+
+    public func endShortPrefillShield(layer: Int) {
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer] }
+        streamer?.endShortPrefillShield()
+    }
+
+    /// Top active/hot routed expert IDs per layer for lightweight snapshot
+    /// `expert_warm` metadata. Prefers the live session's resident priority
+    /// order and falls back to cumulative decayed hotness for unopened layers.
+    public func routedExpertSnapshotWarmHints(maxPerLayer: Int) -> [[Int]]? {
+        guard config.numExperts > 0, maxPerLayer > 0 else { return nil }
+        let resident = routedExpertWarmList()
+        let hot = expertHotness.rankedExperts(limit: maxPerLayer)
+        let hints: [[Int]] = (0..<config.numLayers).map { layer in
+            guard !config.layerHasDenseFFN(layer) else { return [] }
+            let live = layer < resident.count ? resident[layer] : []
+            if !live.isEmpty { return Array(live.prefix(maxPerLayer)) }
+            return layer < hot.count ? Array(hot[layer].prefix(maxPerLayer)) : []
+        }
+        return hints.contains(where: { !$0.isEmpty }) ? hints : nil
+    }
+
+    /// Reads `experts` of `layer` into its cache as ordinary demand loads,
+    /// skipping any already resident and keeping at most the layer's slot
+    /// count (or empty slots only when `allowEviction` is false). Returns how
+    /// many were read.
+    public func warmRoutedExperts(layer: Int,
+                                  experts: [Int],
+                                  allowEviction: Bool = false) throws -> Int {
+        try ensureLayerOpened(layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
+        var seen = Set(streamer.residentExperts())
+        let wanted = experts.filter {
+            $0 >= 0 && $0 < streamer.layout.expertsPerLayer && seen.insert($0).inserted
+        }
+        let room = allowEviction
+            ? streamer.activeSlotCount
+            : (streamer.activeSlotCount - streamer.residentExperts().count)
         let chosen = Array(wanted.prefix(max(0, room)))
         guard !chosen.isEmpty,
               // Each streamer owns one layer file: its plans address layer 0

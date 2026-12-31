@@ -1338,6 +1338,25 @@ extension RealForwardRunner {
                 }
 
                 let routedTileScheduler = PrefillRoutedTileScheduler(config: schedulerConfig)
+                let shortShieldActive = PreadExpertStreamer.shortPrefillShieldEnabled
+                    && prefillStager?.layer != L
+                    && t < PrefillExpertStager.minimumChunkTokens(for: cfg.family)
+                if shortShieldActive,
+                   let activeSlots = model.routedExpertActiveSlotCount(layer: L) {
+                    let shielded = Self.shortPrefillShieldSet(
+                        routeIDs: routeIDScratch,
+                        tokenCount: t,
+                        topK: cfg.topKExperts,
+                        numExperts: cfg.numExperts,
+                        activeSlots: activeSlots,
+                        tileExpertCount: routeTileExpertCount)
+                    try model.beginShortPrefillShield(layer: L, experts: shielded)
+                }
+                defer {
+                    if shortShieldActive {
+                        model.endShortPrefillShield(layer: L)
+                    }
+                }
                 for (tileIndex, tile) in routes.tiles.enumerated() {
                     let tileExperts = try PrefillStreamedTileBinding.expertIDs(
                         forTile: tileIndex,
@@ -1616,10 +1635,56 @@ extension RealForwardRunner {
             _ = try model.seedRoutedExpertsFromPrefill(
                 layer: L, scores: scores, sumRecency: sumRecency,
                 stagedPointers: stagedPointers)
-        } else if t >= 8 {
+        } else if t >= 1 {
             try model.boostRoutedExpertsFromShortPrefill(
                 layer: L, scores: scores, sumRecency: sumRecency, tokenCount: t)
         }
+    }
+
+    /// Picks the top prompt-selected experts to shield in L1 during an
+    /// unstaged short-prompt prefill (`t < minimumChunkTokens`). Leaves
+    /// headroom (`min(tileExpertCount, max(1, activeSlots / 4))`) when the
+    /// prompt touches more distinct experts than fit in L1 so later tail tiles
+    /// churn only inside unshielded slots instead of evicting hot prompt
+    /// experts before Decode Token 1.
+    static func shortPrefillShieldSet(routeIDs: [UInt32],
+                                      tokenCount t: Int,
+                                      topK k: Int,
+                                      numExperts: Int,
+                                      activeSlots: Int,
+                                      tileExpertCount: Int) -> Set<Int> {
+        guard t > 0, k > 0, numExperts > 0, activeSlots > 0,
+              routeIDs.count >= t * k else { return [] }
+        let invT = 1.0 / Double(max(1, t))
+        var scores = [Double](repeating: 0, count: numExperts)
+        for pos in 0..<t {
+            let rec = exp(-3.0 * Double(t - 1 - pos) * invT)
+            let base = pos * k
+            for r in 0..<k {
+                let e = Int(routeIDs[base + r])
+                if e >= 0 && e < numExperts {
+                    scores[e] += rec * Double(TempoTuning.rankWeight(r))
+                }
+            }
+        }
+        var active: [(id: Int, score: Double)] = []
+        active.reserveCapacity(min(numExperts, t * k))
+        for e in 0..<numExperts where scores[e] > 0 {
+            active.append((e, scores[e]))
+        }
+        guard !active.isEmpty else { return [] }
+        let cap: Int
+        if active.count <= activeSlots {
+            cap = active.count
+        } else {
+            let reserve = min(max(1, tileExpertCount), max(1, activeSlots / 4))
+            cap = max(0, activeSlots - reserve)
+        }
+        guard cap > 0 else { return [] }
+        active.sort { a, b in
+            a.score != b.score ? a.score > b.score : a.id < b.id
+        }
+        return Set(active.prefix(cap).map(\.id))
     }
 
     /// Issues this layer's staged reads: the experts not resident in its

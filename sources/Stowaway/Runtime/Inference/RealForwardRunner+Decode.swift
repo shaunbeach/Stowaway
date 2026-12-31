@@ -47,6 +47,8 @@ extension RealForwardRunner {
                               into logits: MTLBuffer,
                               emitHead: Bool,
                               outputMode: PrefillOutputMode) async throws {
+        AppleSiliconThreading.pinCurrentThreadToPCore(
+            affinityTag: AppleSiliconThreading.decodeAffinityTag)
         let tPreamble = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let kvPosition = kv?.position(slot: slot) ?? 0
         guard kvPosition == position else {

@@ -1770,6 +1770,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 expected: payloadBytes,
                 actual: payload.count)
         }
+        let expertWarm = model.routedExpertSnapshotWarmHints(
+            maxPerLayer: Self.snapshotExpertWarmMaxPerLayer)
         return InferenceStateSnapshot(
             descriptor: InferenceStateSnapshotDescriptor(
                 position: kv.position,
@@ -1781,7 +1783,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 indexerLayers: sparse.indexerLayers,
                 indexerSegmentLengths: sparse.indexerLengths,
                 pleSegmentLengths: sparse.pleLengths,
-                gdnStateFormat: gdnState != nil ? gdnPrecision.label : nil),
+                gdnStateFormat: gdnState != nil ? gdnPrecision.label : nil,
+                expertWarm: expertWarm),
             payload: payload)
     }
 
@@ -2048,26 +2051,98 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         model.routedExpertWarmList()
     }
 
-    /// Warm start: reloads a previous session's resident experts, layer by
-    /// layer in small batches, so the first reply does not begin on an empty
-    /// cache. Each batch takes the forward-step gate, so it never overlaps a
-    /// prefill or decode step, and `shouldStop` is checked before every batch:
-    /// a request that arrives costs at most the batch in flight. Which
+    /// Exports the model's cumulative decayed expert hotness table (30-minute
+    /// half-life) for persistence across restarts. Nil for dense models.
+    public func exportExpertHotnessSnapshot(
+        nowUnixSeconds: Double = Date().timeIntervalSince1970
+    ) -> ExpertHotnessSnapshot? {
+        guard cfg.numExperts > 0 else { return nil }
+        return model.expertHotness.exportSnapshot(nowUnixSeconds: nowUnixSeconds)
+    }
+
+    /// Ranked warm-start expert lists derived from the cumulative decayed
+    /// hotness table (capped per layer by slot count), falling back to the
+    /// currently resident priority list for layers without hotness samples.
+    public func expertWarmListFromHotness(
+        nowUnixSeconds: Double = Date().timeIntervalSince1970
+    ) -> [[Int]] {
+        guard cfg.numExperts > 0 else { return Array(repeating: [], count: cfg.numLayers) }
+        let ranked = model.expertHotness.rankedExperts(
+            maxPerLayer: model.expertSlotCounts,
+            nowUnixSeconds: nowUnixSeconds)
+        let resident = model.routedExpertWarmList()
+        return (0..<cfg.numLayers).map { layer in
+            let hot = layer < ranked.count ? ranked[layer] : []
+            if !hot.isEmpty { return hot }
+            return layer < resident.count ? resident[layer] : []
+        }
+    }
+
+    /// Maximum hot/active expert IDs recorded per layer in snapshot metadata.
+    public static let snapshotExpertWarmMaxPerLayer = 32
+
+    /// Maximum hinted experts per layer pre-warmed on snapshot restore.
+    /// `STOWAWAY_SNAPSHOT_WARM_PER_LAYER=0` disables restore pre-warming for A/B.
+    public static let snapshotExpertWarmRestoreLimit: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_SNAPSHOT_WARM_PER_LAYER"],
+              let value = Int(raw) else { return 16 }
+        return max(0, min(value, snapshotExpertWarmMaxPerLayer))
+    }()
+
+    /// Pre-warms missing experts listed in a restored snapshot's `expert_warm`
+    /// metadata so the first decoded tokens after a restore do not stutter on
+    /// cold SSD reads. Already-resident experts are skipped at zero I/O cost.
+    @discardableResult
+    public func warmSnapshotExpertHints(
+        _ hints: [[Int]]?,
+        maxPerLayer: Int = snapshotExpertWarmRestoreLimit
+    ) async -> Int {
+        guard let hints, maxPerLayer > 0, cfg.numExperts > 0 else { return 0 }
+        let layerLimit = min(hints.count, cfg.numLayers)
+        var read = 0
+        for layer in 0..<layerLimit {
+            guard !cfg.layerHasDenseFFN(layer) else { continue }
+            let layerHints = Array(hints[layer].prefix(maxPerLayer))
+            guard !layerHints.isEmpty else { continue }
+            do { try await forwardStepGate.acquire() } catch { return read }
+            let loaded = (try? model.warmRoutedExperts(
+                layer: layer, experts: layerHints, allowEviction: true)) ?? 0
+            await forwardStepGate.release()
+            read += loaded
+        }
+        return read
+    }
+
+    /// Model-intrinsic cold-boot warm-start lists ranked by `||gate.weight[e]||_2`.
+    public func routerNormWarmList() -> [[Int]] {
+        model.routerNormWarmList()
+    }
+
+    /// Warm start: reloads hot or router-norm-ranked experts in breadth-first
+    /// priority rounds across all layers so an early request still benefits
+    /// from top experts on every layer rather than only the first few layers.
+    /// Each batch takes the forward-step gate, so it never overlaps a prefill
+    /// or decode step, and `shouldStop` is checked before every batch. Which
     /// experts are resident never changes output. Returns experts read.
     public func warmExpertCache(_ lists: [[Int]], batchSize: Int = 16,
                                 shouldStop: @Sendable () -> Bool) async -> Int {
+        let step = max(1, batchSize)
+        let layerLimit = min(lists.count, cfg.numLayers)
+        let maxDepth = lists.prefix(layerLimit).map(\.count).max() ?? 0
         var read = 0
-        for (layer, experts) in lists.enumerated() where layer < cfg.numLayers {
-            var start = 0
-            while start < experts.count {
+        var start = 0
+        while start < maxDepth {
+            for layer in 0..<layerLimit {
+                let experts = lists[layer]
+                guard start < experts.count else { continue }
                 if shouldStop() { return read }
-                let batch = Array(experts[start..<min(experts.count, start + batchSize)])
+                let batch = Array(experts[start..<min(experts.count, start + step)])
                 do { try await forwardStepGate.acquire() } catch { return read }
                 let loaded = (try? model.warmRoutedExperts(layer: layer, experts: batch)) ?? 0
                 await forwardStepGate.release()
                 read += loaded
-                start += batchSize
             }
+            start += step
         }
         return read
     }

@@ -1423,6 +1423,27 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         chunkRetentionStart = useClock + 1
     }
 
+    /// Short-prompt L1 shielding (`STOWAWAY_SHORT_PREFILL_SHIELD=0` opts out):
+    /// during an unstaged short-prompt prefill (`t < minimumChunkTokens`),
+    /// protects the top prompt-selected experts in each layer from being
+    /// evicted by low-frequency tail tiles before Decode Token 1 completes.
+    public static let shortPrefillShieldEnabled =
+        ProcessInfo.processInfo.environment["STOWAWAY_SHORT_PREFILL_SHIELD"] != "0"
+
+    private var shortPrefillShield: Set<Int> = []
+
+    public func beginShortPrefillShield(experts: Set<Int>) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        shortPrefillShield = experts
+    }
+
+    public func endShortPrefillShield() {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        shortPrefillShield.removeAll(keepingCapacity: true)
+    }
+
     public func endChunkRetention() {
         cacheLock.lock()
         defer { cacheLock.unlock() }
@@ -1430,6 +1451,16 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     }
 
     private func shouldEvictSlot(_ lhs: Int, before rhs: Int) -> Bool {
+        let lhsExpert = slotExpert[lhs]
+        let rhsExpert = slotExpert[rhs]
+        if !shortPrefillShield.isEmpty {
+            if lhsExpert < 0 || rhsExpert < 0 {
+                return lhsExpert < rhsExpert
+            }
+            let lhsShielded = shortPrefillShield.contains(lhsExpert)
+            let rhsShielded = shortPrefillShield.contains(rhsExpert)
+            if lhsShielded != rhsShielded { return rhsShielded }
+        }
         if cachePolicy == .lru {
             return slotLastUse[lhs] < slotLastUse[rhs]
         }
@@ -1438,8 +1469,6 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             let rhsUsed = slotLastUse[rhs] >= start
             if lhsUsed != rhsUsed { return rhsUsed }
         }
-        let lhsExpert = slotExpert[lhs]
-        let rhsExpert = slotExpert[rhs]
         if lhsExpert < 0 || rhsExpert < 0 {
             return lhsExpert < rhsExpert
         }
@@ -1660,7 +1689,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     public func boostFromShortPrefill(scores: [Double],
                                       sumRecency: Double,
                                       tokenCount: Int) {
-        guard tokenCount >= 8 else { return }
+        guard tokenCount >= 1 else { return }
         cacheLock.lock()
         defer { cacheLock.unlock() }
         guard chunkRetentionStart == nil else { return }

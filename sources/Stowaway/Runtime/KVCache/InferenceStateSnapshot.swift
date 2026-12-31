@@ -30,6 +30,26 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
     /// written before Q8_0 snapshot compression existed); `"q8_0"` means
     /// 32-element Q8_0 blocks unpacked back to FP32 on restore.
     public let gdnStateFormat: String?
+    /// Lightweight per-layer list of hot/active routed expert IDs captured
+    /// with this snapshot (`"expert_warm"` in metadata JSON). Nil for dense
+    /// models or snapshots written before `expert_warm` hints existed; older
+    /// snapshots decode cleanly with `nil`.
+    public let expertWarm: [[Int]]?
+
+    private enum CodingKeys: String, CodingKey {
+        case version
+        case position
+        case kvSegmentLengths
+        case gdnSegmentLengths
+        case payloadBytes
+        case ropePositionOffset
+        case holdsImages
+        case indexerLayers
+        case indexerSegmentLengths
+        case pleSegmentLengths
+        case gdnStateFormat
+        case expertWarm = "expert_warm"
+    }
 
     public init(version: Int = currentVersion,
                 position: Int,
@@ -41,7 +61,8 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
                 indexerLayers: [Int]? = nil,
                 indexerSegmentLengths: [Int]? = nil,
                 pleSegmentLengths: [Int]? = nil,
-                gdnStateFormat: String? = nil) {
+                gdnStateFormat: String? = nil,
+                expertWarm: [[Int]]? = nil) {
         self.version = version
         self.position = position
         self.kvSegmentLengths = kvSegmentLengths
@@ -56,6 +77,8 @@ public struct InferenceStateSnapshotDescriptor: Codable, Equatable, Sendable {
         self.gdnStateFormat = (gdnStateFormat == nil
             || gdnStateFormat == GDNSnapshotPrecision.fp32.label)
             ? nil : gdnStateFormat
+        self.expertWarm = expertWarm?.contains(where: { !$0.isEmpty }) == true
+            ? expertWarm : nil
     }
 
     /// Resolved GDN state snapshot format, or nil if `gdnStateFormat` names an

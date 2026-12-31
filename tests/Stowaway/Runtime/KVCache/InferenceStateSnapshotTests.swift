@@ -90,4 +90,34 @@ struct InferenceStateSnapshotTests {
             try unknown.validatedPayloadBytes()
         }
     }
+
+    @Test("expert_warm metadata round-trips and remains backward-compatible with older snapshots")
+    func expertWarmHintsBackwardCompat() throws {
+        // Older snapshot without expert_warm decodes cleanly with nil.
+        let legacyJSON = #"{"version":1,"position":10,"kvSegmentLengths":[4,4],"gdnSegmentLengths":[2],"payloadBytes":10}"#
+        let legacy = try JSONDecoder().decode(InferenceStateSnapshotDescriptor.self,
+                                              from: Data(legacyJSON.utf8))
+        #expect(legacy.expertWarm == nil)
+        #expect(try legacy.validatedPayloadBytes() == 10)
+
+        // All-empty hints normalize to nil and omit the key.
+        let empty = InferenceStateSnapshotDescriptor(
+            position: 10, kvSegmentLengths: [4, 4], gdnSegmentLengths: [2],
+            payloadBytes: 10, expertWarm: [[], []])
+        let emptyJSON = String(decoding: try JSONEncoder().encode(empty), as: UTF8.self)
+        #expect(!emptyJSON.contains("expert_warm"))
+        #expect(empty.expertWarm == nil)
+
+        // Populated hints serialize under "expert_warm" without affecting payloadBytes.
+        let hinted = InferenceStateSnapshotDescriptor(
+            position: 10, kvSegmentLengths: [4, 4], gdnSegmentLengths: [2],
+            payloadBytes: 10, expertWarm: [[7, 2, 5], [], [3]])
+        let data = try JSONEncoder().encode(hinted)
+        let json = String(decoding: data, as: UTF8.self)
+        #expect(json.contains(#""expert_warm""#))
+        let decoded = try JSONDecoder().decode(InferenceStateSnapshotDescriptor.self, from: data)
+        #expect(decoded == hinted)
+        #expect(decoded.expertWarm == [[7, 2, 5], [], [3]])
+        #expect(try decoded.validatedPayloadBytes() == 10)
+    }
 }

@@ -322,6 +322,11 @@ final class ServerPromptStateStore: @unchecked Sendable {
         }.value
         do {
             try runner.restoreInferenceState(loaded.snapshot)
+            let warmed = await runner.warmSnapshotExpertHints(
+                loaded.snapshot.descriptor.expertWarm)
+            if warmed > 0 {
+                ServerLog.residency("snapshot restore warmed \(warmed) hinted experts")
+            }
             return loaded.tier
         } catch {
             remove(entryIDs: [entryID])

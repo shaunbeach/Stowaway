@@ -956,11 +956,17 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 ServerExpertWarmList.fileURL(directory: $0, modelID: model.modelID)
             } : nil
         let warmIdentity = (id: model.modelID, hash: model.sourceSnapshotHash)
-        let warmLists = warmStartURL.flatMap {
-            ServerExpertWarmList.load(from: $0, modelID: warmIdentity.id,
-                                      sourceSnapshotHash: warmIdentity.hash,
-                                      layerCount: model.config.numLayers)
-        }
+        let resolvedWarmStart: ServerExpertWarmList.ResolvedWarmStart? =
+            ServerExpertWarmList.enabled
+            ? ServerExpertWarmList.resolveStartup(
+                from: warmStartURL,
+                modelID: warmIdentity.id,
+                sourceSnapshotHash: warmIdentity.hash,
+                layerCount: model.config.numLayers,
+                slotCounts: model.expertSlotCounts,
+                hotnessTable: model.config.numExperts > 0 ? model.expertHotness : nil,
+                routerNormFallback: { model.routerNormWarmList() })
+            : nil
         // Read before the session takes the model over.
         let details = LoadedModelDetails(
             manifestSHA256: LoadedModelDetails.manifestDigest(modelDirectory: modelDirectory),
@@ -1005,8 +1011,10 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         // user is still on their way to the first message. A request that
         // triggered this load stops it at once (`generate`), so an on-demand
         // reload is no slower than before.
-        if let lists = warmLists {
+        if let warmStart = resolvedWarmStart {
             let control = session.warmStartControl
+            let lists = warmStart.layers
+            let source = warmStart.source.rawValue
             Task.detached(priority: .utility) {
                 let started = ContinuousClock.now
                 let read = await runner.warmExpertCache(lists, shouldStop: { control.isStopped })
@@ -1014,8 +1022,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                     + Double((ContinuousClock.now - started).components.seconds)
                 let why = control.hasServed ? " (stopped by a request)"
                     : control.isStopped ? " (stopped as the model was released)" : ""
-                ServerLog.residency(String(format: "warm start read %d experts in %.1f s%@",
-                                           read, seconds, why))
+                ServerLog.residency(String(
+                    format: "warm start (%@) read %d experts in %.1f s%@",
+                    source, read, seconds, why))
             }
         }
         ledger.expertCacheBytes = Int(Double(loadSlots) * cachePerSlotBytes)
@@ -1084,11 +1093,13 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             // A local, so the autoclosure below captures it rather than `self`
             // (a deinit cannot read its stored properties once `self` escapes).
             let runner = runner
-            _ = try? ServerExpertWarmList.saveOnRelease(served: warmStartControl.hasServed,
-                                                        layers: runner.expertWarmList(),
-                                                        modelID: warmIdentity.id,
-                                                        sourceSnapshotHash: warmIdentity.hash,
-                                                        to: warmStartURL)
+            _ = try? ServerExpertWarmList.saveOnRelease(
+                served: warmStartControl.hasServed,
+                layers: runner.expertWarmListFromHotness(),
+                hotness: runner.exportExpertHotnessSnapshot(),
+                modelID: warmIdentity.id,
+                sourceSnapshotHash: warmIdentity.hash,
+                to: warmStartURL)
         }
         if let entry = deferredSnapshot, let promptStateStore,
            entry.id == activePromptCacheEntryID,

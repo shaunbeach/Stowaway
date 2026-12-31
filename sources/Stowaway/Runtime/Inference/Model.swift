@@ -55,6 +55,9 @@ public struct Model {
     public let expertSlotLayoutName: String
     /// Per-layer expert traffic and the stores' sizes for `/v1/telemetry`.
     public let telemetry: ModelTelemetry
+    /// Cumulative time-decayed routed-expert hotness (30-minute half-life) for
+    /// persistent warm start and per-snapshot `expert_warm` hints.
+    public let expertHotness: ExpertHotnessTable
     public let expertCachePolicy: ExpertCachePolicy
     public let integrityPolicy: ModelIntegrityPolicy
     public var modelID: String { manifest.modelID }
@@ -308,6 +311,9 @@ public struct Model {
         }
         self.telemetry = Self.makeTelemetry(config: config, layout: packedExpertsLayout,
                                             slotCounts: expertSlotCounts)
+        self.expertHotness = ExpertHotnessTable(
+            layerCount: config.numLayers,
+            expertsPerLayer: config.numExperts)
         self.expertCachePolicy = expertCachePolicy
         self.integrityPolicy = integrityPolicy
         self.residentWeights = residentWeights

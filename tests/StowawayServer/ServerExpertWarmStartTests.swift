@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import Stowaway
 @testable import StowawayServerCore
 
 /// The warm-start list belongs to exactly one model: another model, another
@@ -88,5 +89,71 @@ struct ServerExpertWarmStartTests {
         // Served but empty (nothing cached) still writes nothing.
         #expect(try !ServerExpertWarmList.saveOnRelease(served: true, layers: [[], []],
                                                         modelID: "m", sourceSnapshotHash: nil, to: url))
+    }
+
+    @Test func v2HotnessPersistsDecaysAndFallsBackToRouterNormOnColdBoot() throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = ServerExpertWarmList.fileURL(directory: root, modelID: "m")
+        let t0: Double = 1_700_000_000
+
+        // 1. Fresh cold boot (no file): falls back to router-norm ranking.
+        let coldTable = ExpertHotnessTable(layerCount: 2, expertsPerLayer: 8, nowUnixSeconds: t0)
+        let coldResolved = ServerExpertWarmList.resolveStartup(
+            from: url,
+            modelID: "m",
+            sourceSnapshotHash: "h1",
+            layerCount: 2,
+            slotCounts: [3, 3],
+            hotnessTable: coldTable,
+            coldPrewarm: true,
+            nowUnixSeconds: t0,
+            routerNormFallback: { [[4, 1, 0], [7, 2, 3]] })
+        #expect(coldResolved == ServerExpertWarmList.ResolvedWarmStart(
+            layers: [[4, 1, 0], [7, 2, 3]], source: .routerNormFallback))
+
+        // Cold prewarm disabled returns nil when no file exists.
+        let disabledCold = ServerExpertWarmList.resolveStartup(
+            from: url, modelID: "m", sourceSnapshotHash: "h1",
+            layerCount: 2, slotCounts: [3, 3], hotnessTable: coldTable,
+            coldPrewarm: false, nowUnixSeconds: t0,
+            routerNormFallback: { [[4, 1, 0], [7, 2, 3]] })
+        #expect(disabledCold == nil)
+
+        // 2. Save v2 file with hotness snapshot and verify decayed reload after 30 min.
+        let activeTable = ExpertHotnessTable(layerCount: 2, expertsPerLayer: 8, nowUnixSeconds: t0)
+        activeTable.record(layer: 0, experts: [6, 3], nowUnixSeconds: t0)
+        activeTable.record(layer: 1, experts: [2], nowUnixSeconds: t0)
+        let snap = activeTable.exportSnapshot(nowUnixSeconds: t0)
+        try ServerExpertWarmList.saveOnRelease(
+            served: true,
+            layers: activeTable.rankedExperts(nowUnixSeconds: t0),
+            hotness: snap,
+            modelID: "m",
+            sourceSnapshotHash: "h1",
+            to: url)
+
+        let nextTable = ExpertHotnessTable(layerCount: 2, expertsPerLayer: 8, nowUnixSeconds: t0 + 1_800)
+        let warmResolved = ServerExpertWarmList.resolveStartup(
+            from: url, modelID: "m", sourceSnapshotHash: "h1",
+            layerCount: 2, slotCounts: [3, 3], hotnessTable: nextTable,
+            coldPrewarm: true, nowUnixSeconds: t0 + 1_800,
+            routerNormFallback: { [[0]] })
+        #expect(warmResolved == ServerExpertWarmList.ResolvedWarmStart(
+            layers: [[6, 3], [2]], source: .hotnessFile))
+        #expect(abs(nextTable.score(layer: 0, expert: 6, at: t0 + 1_800)
+                    - activeTable.score(layer: 0, expert: 6, at: t0) * 0.5) < 1e-4)
+
+        // 3. Legacy v1 file without hotness still resolves cleanly.
+        let v1JSON = #"{"version":1,"modelID":"m","sourceSnapshotHash":"h1","layers":[[5,1],[4]]}"#
+        try Data(v1JSON.utf8).write(to: url)
+        let legacyTable = ExpertHotnessTable(layerCount: 2, expertsPerLayer: 8, nowUnixSeconds: t0)
+        let legacyResolved = ServerExpertWarmList.resolveStartup(
+            from: url, modelID: "m", sourceSnapshotHash: "h1",
+            layerCount: 2, slotCounts: [3, 3], hotnessTable: legacyTable,
+            coldPrewarm: true, nowUnixSeconds: t0,
+            routerNormFallback: { [[0]] })
+        #expect(legacyResolved == ServerExpertWarmList.ResolvedWarmStart(
+            layers: [[5, 1], [4]], source: .warmListFile))
     }
 }

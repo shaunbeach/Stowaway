@@ -6,12 +6,49 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <mach/mach.h>
+#include <mach/thread_policy.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #define STOWAWAY_IO_MAX_THREADS 16
+#define STOWAWAY_IO_AFFINITY_BASE 2
+
+static pthread_once_t pcore_env_once = PTHREAD_ONCE_INIT;
+static int pcore_pinning_enabled = 1;
+
+static void init_pcore_pinning_config(void) {
+    const char *raw = getenv("STOWAWAY_PIN_PCORES");
+    if (raw != NULL && strcmp(raw, "0") == 0) {
+        pcore_pinning_enabled = 0;
+        return;
+    }
+    pcore_pinning_enabled = 1;
+    setenv("VECLIB_MAXIMUM_THREADS", "1", 1);
+}
+
+/// Best-effort P-core binding for a ParallelExpertReader worker thread.
+/// Gracefully falls back when the sysctl or Mach affinity policy is denied.
+static void pin_worker_to_pcore(int slot) {
+    if (!pcore_pinning_enabled) {
+        return;
+    }
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    char cluster = 'P';
+    (void)sysctlbyname("kern.sched_thread_bind_cluster_type", NULL, NULL, &cluster, 1);
+    thread_affinity_policy_data_t policy;
+    policy.affinity_tag = STOWAWAY_IO_AFFINITY_BASE + slot;
+    mach_port_t self_port = mach_thread_self();
+    (void)thread_policy_set(self_port,
+                            THREAD_AFFINITY_POLICY,
+                            (thread_policy_t)&policy,
+                            THREAD_AFFINITY_POLICY_COUNT);
+    mach_port_deallocate(mach_task_self(), self_port);
+}
 
 struct stowaway_expert_reader {
     int fds[STOWAWAY_IO_MAX_THREADS];
@@ -73,6 +110,7 @@ static void *worker_main(void *arg) {
     if (slot < 0) {
         return NULL;
     }
+    pin_worker_to_pcore(slot);
     int fd = r->fds[slot];
 
     pthread_mutex_lock(&r->lock);
@@ -175,6 +213,10 @@ stowaway_expert_reader *stowaway_expert_reader_create(const char *path,
         pthread_mutex_destroy(&r->lock);
         goto sync_init_failed;
     }
+
+    // Configure process-wide threading once before spawning workers so
+    // `setenv` never races with worker threads under TSan.
+    pthread_once(&pcore_env_once, init_pcore_pinning_config);
 
     // Publish thread identities under the lock before any worker looks for its
     // own slot, otherwise a fast worker can fail to find itself.
