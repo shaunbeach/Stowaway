@@ -49,6 +49,14 @@ extension RealForwardRunner {
                               outputMode: PrefillOutputMode) async throws {
         AppleSiliconThreading.pinCurrentThreadToPCore(
             affinityTag: AppleSiliconThreading.decodeAffinityTag)
+        CausalProfiler.recordGlobal(.tokenStart,
+                                    layer: CausalProfiler.globalLayerSentinel,
+                                    aux0: UInt32(max(0, position)))
+        defer {
+            CausalProfiler.recordGlobal(.tokenEnd,
+                                        layer: CausalProfiler.globalLayerSentinel,
+                                        aux0: UInt32(max(0, position)))
+        }
         let tPreamble = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let kvPosition = kv?.position(slot: slot) ?? 0
         guard kvPosition == position else {
@@ -217,9 +225,46 @@ extension RealForwardRunner {
 
         // Each visit sets the core-loop pass its state accesses use.
         defer { coreLoopPass = 0 }
+        let singleCBCtrl: SingleCBMoEController? = {
+            guard let ctrl = singleCBController,
+                  !splitKernelTiming,
+                  !activationDumpActive(position: position),
+                  !qsaSelectVerify,
+                  !(qsaIndexer != nil && !qsaGPUSelectEnabled),
+                  prefetchTraceFD < 0 else { return nil }
+            return ctrl
+        }()
+        var singleCBActive = false
+        var tSingleCBLayersStart: UInt64 = 0
+        if let ctrl = singleCBCtrl {
+            ctrl.beginToken()
+            singleCBActive = true
+            tSingleCBLayersStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        }
+        defer {
+            if singleCBActive {
+                singleCBCtrl?.abortAndCleanup()
+            }
+        }
         for visit in cfg.executionVisits {
             let L = visit.layer
             coreLoopPass = visit.pass
+            if let ctrl = singleCBCtrl, !cfg.layerHasDenseFFN(L) {
+                try runCoreLoopPrologueDecode(visit: visit, position: position)
+                try encodeSingleCBLayer(controller: ctrl,
+                                        layer: L,
+                                        position: position,
+                                        slot: slot,
+                                        isLinear: cfg.layerIsLinear(L),
+                                        eps: eps)
+                continue
+            }
+            if singleCBActive, let ctrl = singleCBCtrl {
+                // Drain prior routed layers before a dense layer executes on
+                // the legacy path (e.g. mixed dense/MoE models).
+                try ctrl.drainWorker()
+                try ctrl.settleAllOccupied(waitForGPU: true)
+            }
             // Dumping drains the previous layer's routed command first. The
             // residual is only settled once that has landed, and a dump taken
             // at encode time would read whatever the buffer held before the
@@ -517,6 +562,9 @@ extension RealForwardRunner {
                 decodeSpunBuffers.append((role: "attn_tail_router", cb: tailCB))
             } else {
                 recordKernelGPU(role: "attn_norm_qkv", attnCB)
+                CausalProfiler.recordGlobalGPU(role: .attn, layer: UInt32(L),
+                                               position: UInt32(max(0, position)),
+                                               commandBuffer: attnCB)
                 // Staged pieces were committed ahead of attnCB on the same
                 // queue, so they completed before the tail wait above.
                 try settleSplitTimedBuffers()
@@ -524,6 +572,9 @@ extension RealForwardRunner {
                     recordKernelGPU(role: "attn_softmax", attentionCB)
                 }
                 recordKernelGPU(role: "attn_tail_router", tailCB)
+                CausalProfiler.recordGlobalGPU(role: .tailRouter, layer: UInt32(L),
+                                               position: UInt32(max(0, position)),
+                                               commandBuffer: tailCB)
             }
             let waitNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tWait
             totalWaitNanos &+= waitNanos
@@ -695,31 +746,57 @@ extension RealForwardRunner {
         }
         if emitHead {
             let useFusedHeadForThisToken = useFusedGreedyHead && outputMode == .greedyIfAvailable
-            let tHead = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-            if useFusedHeadForThisToken {
-                try runHead(gFusionHead, role: "head_fused")
-                totalHeadFusedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
-                lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
+            if singleCBActive, let ctrl = singleCBCtrl {
+                if useFusedHeadForThisToken {
+                    let headNanos = try runHeadWithSingleCB(
+                        gFusionHead, role: "head_fused",
+                        controller: ctrl, position: position,
+                        layersStart: tSingleCBLayersStart)
+                    totalHeadFusedNanos &+= headNanos
+                    lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
+                } else {
+                    let headNanos = try runHeadWithSingleCB(
+                        { cb in
+                            try gFinalNorm(cb)
+                            try gLmHead(cb)
+                        }, role: "head_logits",
+                        controller: ctrl, position: position,
+                        layersStart: tSingleCBLayersStart)
+                    totalHeadNanos &+= headNanos
+                }
+                singleCBActive = false
             } else {
-                try runHead({ cb in
-                    try gFinalNorm(cb)
-                    try gLmHead(cb)
-                }, role: "head_logits")
-                if activationDumpActive(position: position) {
-                    dumpActivation("mixer_out", normed, count: cfg.hiddenSize,
-                                   position: position)
-                    dumpActivation("logits", logits, count: cfg.vocabSize,
-                                   position: position)
+                let tHead = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                if useFusedHeadForThisToken {
+                    try runHead(gFusionHead, role: "head_fused")
+                    totalHeadFusedNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
+                    lastGreedyToken = greedyTokenBuf.contents().load(as: UInt32.self)
+                } else {
+                    try runHead({ cb in
+                        try gFinalNorm(cb)
+                        try gLmHead(cb)
+                    }, role: "head_logits")
+                    if activationDumpActive(position: position) {
+                        dumpActivation("mixer_out", normed, count: cfg.hiddenSize,
+                                       position: position)
+                        dumpActivation("logits", logits, count: cfg.vocabSize,
+                                       position: position)
+                    }
+                    // The last prompt position's logits, however prefill produced
+                    // them: the one place a batched path and the sequential
+                    // oracle can be compared as numbers rather than as text.
+                    if activationDumpDirectory != nil, emitHead {
+                        dumpActivation("prefill_logits", logits,
+                                       count: cfg.vocabSize, position: 0)
+                    }
+                    totalHeadNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
                 }
-                // The last prompt position's logits, however prefill produced
-                // them: the one place a batched path and the sequential
-                // oracle can be compared as numbers rather than as text.
-                if activationDumpDirectory != nil, emitHead {
-                    dumpActivation("prefill_logits", logits,
-                                   count: cfg.vocabSize, position: 0)
-                }
-                totalHeadNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tHead
             }
+        } else if singleCBActive, let ctrl = singleCBCtrl {
+            try ctrl.drainWorker()
+            try ctrl.settleAllOccupied(waitForGPU: true)
+            totalBodyNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tSingleCBLayersStart
+            singleCBActive = false
         }
         if let pending = pendingRoutedCommand {
             try finishPendingRoutedCommand(pending, waitIfNeeded: true)
@@ -730,6 +807,252 @@ extension RealForwardRunner {
         if slot == 0 { try dflashShadow?.end(shadowDraft, position: position) }
 
         kv?.advance(slot: slot, by: 1)
+    }
+
+    /// Encodes and commits the head command buffer right behind the last
+    /// single-CB layer, drains the worker while GPU finishes, then waits on
+    /// `headCB` and settles all single-CB slots. Returns head wait nanos.
+    private func runHeadWithSingleCB(
+        _ body: (MTLCommandBuffer) throws -> Void,
+        role: String,
+        controller: SingleCBMoEController,
+        position: Int,
+        layersStart: UInt64
+    ) throws -> UInt64 {
+        guard let headCB = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        try body(headCB)
+        headCB.commit()
+        try controller.drainWorker()
+        let afterWorker = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        totalBodyNanos &+= afterWorker - layersStart
+        try waitForCompletion(headCB)
+        let headNanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - afterWorker
+        recordKernelGPU(role: role, headCB)
+        CausalProfiler.recordGlobalGPU(role: .head,
+                                       layer: CausalProfiler.globalLayerSentinel,
+                                       position: UInt32(max(0, position)),
+                                       commandBuffer: headCB)
+        try controller.settleAllOccupied(waitForGPU: false)
+        return headNanos
+    }
+
+    /// Encodes one routed MoE layer (attention + router + tagged atomic
+    /// publish + shared expert + `encodeWaitForEvent` + pre-encoded routed MoE
+    /// + residual tail) into a single command buffer and enqueues it to the
+    /// dedicated `USER_INTERACTIVE` pthread worker.
+    /// lint:allow-long single-CB layer pipeline sharing the layer's command buffer and slot reservation.
+    private func encodeSingleCBLayer(
+        controller: SingleCBMoEController,
+        layer L: Int,
+        position: Int,
+        slot: Int,
+        isLinear: Bool,
+        eps: Float
+    ) throws {
+        try model.ensureRoutedLayerOpened(L)
+        let D = UInt32(cfg.hiddenSize)
+        let FmoE = UInt32(cfg.moeIntermediateSize)
+        let topK = UInt32(cfg.topKExperts)
+        let sandwich = cfg.ffnSandwichNorms
+        let inNorm = try model.inputNorm(layer: L)
+        let postAttn = try model.postAttnNorm(layer: L)
+        let nextRouterW: TensorView? =
+            (nextLayerPredictionEnabled && L + 1 < cfg.numLayers && !cfg.layerHasDenseFFN(L + 1))
+            ? try model.router(layer: L + 1) : nil
+        let publishPred = nextRouterW != nil
+        let publishTempo = tempoMode
+        let recordWaitReached = CausalProfiler.isEnabled
+
+        let reservation = try controller.reserveSlot(
+            layer: L,
+            position: position,
+            publishPrediction: publishPred,
+            publishTempo: publishTempo,
+            targetLayer: L + 1,
+            recordWaitReached: recordWaitReached)
+        let tEncodeStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+
+        let perExpertScale: (buffer: any MTLBuffer, offset: Int)
+        if sandwich {
+            let view = try model.routerPerExpertScale(layer: L)
+            perExpertScale = (view.buffer, Int(view.offset))
+        } else {
+            perExpertScale = (onesPerExpertScale!, 0)
+        }
+        let routerHidden = sandwich ? routerInput : routedX
+        let routedOffsets = try model.routedExpertOffsets(layer: L)
+        let layerNVFP4 = routedExpertNVFP4.indices.contains(L) && routedExpertNVFP4[L]
+        let layerGGUF = routedExpertGGUF.indices.contains(L) ? routedExpertGGUF[L] : nil
+
+        // Keep `attnCB` staged commits (`rotate()`) active so the M4 Metal
+        // DVFS governor stays in its high performance state, while keeping
+        // router -> tagged atomic publish -> sharedExpert -> encodeWaitForEvent
+        // -> routedMoE -> tail inside ONE single `tailCB`.
+        guard var attnCB = ctx.queue.makeCommandBuffer(),
+              let tailCB = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+
+        var softmaxCB: MTLCommandBuffer?
+
+        try encodePLEDecode(commandBuffer: attnCB, layer: L, position: position, eps: eps)
+        var keepMask: MTLBuffer?
+        if qsaIndexer != nil, cfg.fullAttentionLayerMask[L] == 1 {
+            keepMask = try encodeQSAEntryAndSelect(
+                passthrough: &attnCB, hidden: hidden, norm: inNorm, out: normed,
+                layer: L, position: position, slot: slot, eps: eps)
+        } else {
+            try encodeResidualEntryDecode(commandBuffer: attnCB, hidden: hidden,
+                                          norm: inNorm, out: normed,
+                                          sublayer: .attention, layer: L, eps: eps)
+            try rotate(&attnCB, role: "glue.entry_attn")
+        }
+        if slot == 0, let shadow = dflashShadow, let tap = shadow.drafter.tapIndex(forTargetLayer: L) {
+            try shadow.drafter.encodeTapCopy(attnCB, tap: tap, src: normed, rows: 1, start: position)
+        }
+        try encodeDecodeAttention(attnCB: &attnCB, tailCB: tailCB, softmaxCB: &softmaxCB,
+                                  layer: L, position: position, slot: slot,
+                                  isLinear: isLinear, rmsEps: eps, keepMask: keepMask)
+
+        // Commit attnCB (and softmaxCB if any) before encoding tailCB so the
+        // GPU runs attention while tailCB is encoded.
+        attnCB.commit()
+        var auxCBs: [(role: String, cb: MTLCommandBuffer)] = splitTimedBuffers
+        splitTimedBuffers.removeAll(keepingCapacity: true)
+        auxCBs.append(("attn_norm_qkv", attnCB))
+        if let attentionCB = softmaxCB {
+            attentionCB.commit()
+            auxCBs.append(("attn_softmax", attentionCB))
+        }
+
+        if sandwich, let fusedPostAttentionSetup {
+            let preFFN = try model.preFFN(layer: L)
+            let preFFN2 = try model.preFFN2(layer: L)
+            try fusedPostAttentionSetup.encode(
+                commandBuffer: tailCB, hidden: hidden, attn: oOut,
+                denseX: denseX, routedX: routedX, routerX: routerInput,
+                postAttentionWeight: postAttn.buffer,
+                postAttentionWeightOffset: Int(postAttn.offset),
+                preFFNWeight: preFFN.buffer, preFFNWeightOffset: Int(preFFN.offset),
+                preFFN2Weight: preFFN2.buffer, preFFN2WeightOffset: Int(preFFN2.offset),
+                d: D, eps: eps)
+        } else {
+            try encodeResidualExitDecode(commandBuffer: tailCB, hidden: hidden,
+                                         delta: oOut, sublayer: .attention, layer: L)
+            try encodeResidualEntryDecode(commandBuffer: tailCB, hidden: hidden,
+                                          norm: postAttn, out: routedX,
+                                          sublayer: .mlp, layer: L, eps: eps)
+        }
+
+        let routerW = try model.router(layer: L)
+        let selectionBias = cfg.routerSigmoidBias
+            ? try model.routerExpertBias(layer: L) : nil
+        try moe.encodeRouter(commandBuffer: tailCB,
+            weights: routerW.buffer, weightsOffset: Int(routerW.offset),
+            scales: routerW.buffer, scalesOffset: Int(routerW.scaleOffset),
+            biases: routerW.buffer, biasesOffset: Int(routerW.biasOffset),
+            hidden: routerHidden,
+            effectiveScale: effectiveScaleBuffers[L],
+            perExpertScale: perExpertScale.buffer,
+            perExpertScaleOffset: perExpertScale.offset,
+            outIndices: outIndices, outWeights: outWeights,
+            numExperts: UInt32(cfg.numExperts), d: D, topK: topK,
+            selectionBias: selectionBias.map { ($0.buffer, Int($0.offset)) })
+
+        if let nextRouterW {
+            let nextPerExpertScale: (buffer: any MTLBuffer, offset: Int)
+            if sandwich {
+                let view = try model.routerPerExpertScale(layer: L + 1)
+                nextPerExpertScale = (view.buffer, Int(view.offset))
+            } else {
+                nextPerExpertScale = perExpertScale
+            }
+            try moe.encodeRouter(commandBuffer: tailCB,
+                weights: nextRouterW.buffer, weightsOffset: Int(nextRouterW.offset),
+                scales: nextRouterW.buffer, scalesOffset: Int(nextRouterW.scaleOffset),
+                biases: nextRouterW.buffer, biasesOffset: Int(nextRouterW.biasOffset),
+                hidden: routerHidden,
+                effectiveScale: effectiveScaleBuffers[L + 1],
+                perExpertScale: nextPerExpertScale.buffer,
+                perExpertScaleOffset: nextPerExpertScale.offset,
+                outIndices: prefetchPredictionIndices,
+                outWeights: prefetchPredictionWeights,
+                numExperts: UInt32(cfg.numExperts), d: D, topK: topK,
+                selectionBias: try cfg.routerSigmoidBias
+                    ? model.routerExpertBias(layer: L + 1).asBufferOffset : nil,
+                logits: moe.predictionLogits)
+        }
+
+        // GPU -> CPU self-tagged atomic publish (tag + payload in every word).
+        try moe.encodeTaggedRouterPublish(
+            commandBuffer: tailCB,
+            topKIndices: outIndices,
+            topKWeights: outWeights,
+            routerLogits: moe.routerLogits,
+            predictionIndices: prefetchPredictionIndices,
+            mailbox: reservation.mailbox,
+            tag: reservation.tag,
+            topK: topK,
+            numExperts: UInt32(cfg.numExperts),
+            publishPrediction: publishPred,
+            publishTempo: publishTempo)
+
+        // Shared expert runs in the same CB while the CPU worker resolves slots.
+        if cfg.layerRunsSharedStage(L) {
+            try encodeSharedExpertInto(tailCB, layer: L)
+        }
+        if recordWaitReached {
+            try moe.encodeMarkWaitReached(commandBuffer: tailCB,
+                                          waitReachedBuffer: reservation.waitReachedBuffer,
+                                          sequence: UInt32(reservation.tag))
+        }
+
+        // CPU -> GPU synchronization: pre-satisfied wait when CPU finishes first.
+        tailCB.encodeWaitForEvent(controller.slotEvent, value: reservation.waitValue)
+
+        // Pre-encoded argument-buffer-driven routed MoE + residual exit.
+        try moe.encodeRoutedGPUFastPath(
+            commandBuffer: tailCB,
+            routedArgBuffer: reservation.routedArgBuffer,
+            routedOffsets: routedOffsets,
+            x: routedX,
+            acts: moeActs,
+            routingWeights: outWeights,
+            residual: (sandwich || !cfg.layerRunsSharedStage(L)) ? zeroResidual : h1Buf,
+            y: h2Buf,
+            d: D,
+            f: FmoE,
+            topK: topK,
+            ioStatus: reservation.ioStatusBuffer,
+            nvfp4: layerNVFP4,
+            gguf: layerGGUF)
+
+        if sandwich, let fusedLayerTail {
+            let postFFN2 = try model.postFFN2(layer: L)
+            let postFFN = try model.postFFN(layer: L)
+            try fusedLayerTail.encode(
+                commandBuffer: tailCB, h2: h2Buf, h1: h1Buf, hidden: hidden,
+                postFFN2Weight: postFFN2.buffer, postFFN2WeightOffset: Int(postFFN2.offset),
+                postFFNWeight: postFFN.buffer, postFFNWeightOffset: Int(postFFN.offset),
+                d: D, eps: 1e-6, layerScalar: sandwichLayerScalars[L])
+        } else {
+            try encodeResidualExitDecode(commandBuffer: tailCB, hidden: hidden,
+                                         delta: h2Buf, sublayer: .mlp, layer: L)
+        }
+
+        let wordCount = TaggedRouterWord.wordCount(
+            topK: cfg.topKExperts,
+            numExperts: cfg.numExperts,
+            publishPrediction: publishPred,
+            publishTempo: publishTempo)
+        try controller.enqueue(reservation: reservation,
+                               commandBuffer: tailCB,
+                               auxiliaryCBs: auxCBs,
+                               wordCount: wordCount)
+        tailCB.commit()
+        totalCb1Nanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tEncodeStart
     }
 
     /// Runs the head's command buffer to completion: through `decodeSpinner`
@@ -1356,6 +1679,46 @@ extension RealForwardRunner {
         for i in 0..<slots.count { ptr[i] = slots[i] }
     }
 
+    /// Encodes the shared dense MLP into an existing command buffer.
+    func encodeSharedExpertInto(
+        _ commandBuffer: MTLCommandBuffer,
+        layer L: Int,
+        rowX: MTLBuffer? = nil,
+        rowY: MTLBuffer? = nil
+    ) throws {
+        let routedX = rowX ?? self.routedX
+        let h1Buf = rowY ?? self.h1Buf
+        let sharedProj = try sharedProjections(layer: L)
+        let D = UInt32(cfg.hiddenSize)
+        try shared.encode(commandBuffer: commandBuffer,
+                          x: cfg.ffnSandwichNorms ? denseX : routedX,
+                          gate: sharedProj.gate,
+                          up: sharedProj.up,
+                          down: sharedProj.down,
+                          y: h1Buf,
+                          scratchGate: denseScratchGate,
+                          scratchUp: denseScratchUp,
+                          scratchAct: denseScratchAct)
+        if cfg.ffnSandwichNorms {
+            let postFFN1 = try model.postFFN1(layer: L)
+            try rms.encodeBF16W(commandBuffer: commandBuffer, x: h1Buf,
+                                weight: postFFN1.buffer, weightOffset: Int(postFFN1.offset),
+                                out: h1Buf, d: D, eps: 1e-6)
+        }
+        if cfg.sharedExpertGated {
+            let gateView = sharedProj.scalarGate!
+            try encodeScalarGate(commandBuffer: commandBuffer,
+                                 view: gateView,
+                                 x: routedX,
+                                 y: sharedScalarGateBuf!,
+                                 n: D)
+            try elementwise!.encodeSigmoidScalarMul(commandBuffer: commandBuffer,
+                                                    y: h1Buf,
+                                                    gate: sharedScalarGateBuf!,
+                                                    count: cfg.hiddenSize)
+        }
+    }
+
     /// Encodes the shared dense MLP and commits it immediately.
     ///
     /// It depends only on `routedX`, which `tailCB` produces, so it can be
@@ -1374,45 +1737,10 @@ extension RealForwardRunner {
         x rowX: MTLBuffer? = nil,
         y rowY: MTLBuffer? = nil
     ) throws -> MTLCommandBuffer {
-        // A multi-row pass (RealForwardRunner+DFlashPass) gives each row its
-        // own MLP input and shared output; decode uses the runner's.
-        let routedX = rowX ?? self.routedX
-        let h1Buf = rowY ?? self.h1Buf
-        let sharedProj = try sharedProjections(layer: L)
-        let D = UInt32(cfg.hiddenSize)
         guard let sharedCB = ctx.queue.makeCommandBuffer() else {
             throw ModelError.residentBufferWrapFailed
         }
-        // Gemma's dense MLP reads its own pre-norm and ends in its own
-        // post-norm; Qwen's shared expert reads the MLP input.
-        try shared.encode(commandBuffer: sharedCB,
-                          x: cfg.ffnSandwichNorms ? denseX : routedX,
-                          gate: sharedProj.gate,
-                          up: sharedProj.up,
-                          down: sharedProj.down,
-                          y: h1Buf,
-                          scratchGate: denseScratchGate,
-                          scratchUp: denseScratchUp,
-                          scratchAct: denseScratchAct)
-        if cfg.ffnSandwichNorms {
-            let postFFN1 = try model.postFFN1(layer: L)
-            try rms.encodeBF16W(commandBuffer: sharedCB, x: h1Buf,
-                                weight: postFFN1.buffer, weightOffset: Int(postFFN1.offset),
-                                out: h1Buf, d: D, eps: 1e-6)
-        }
-        if cfg.sharedExpertGated {
-            // out = sigmoid(shared_expert_gate(moeX)) * shared_mlp(moeX)
-            let gateView = sharedProj.scalarGate!
-            try encodeScalarGate(commandBuffer: sharedCB,
-                                 view: gateView,
-                                 x: routedX,
-                                 y: sharedScalarGateBuf!,
-                                 n: D)
-            try elementwise!.encodeSigmoidScalarMul(commandBuffer: sharedCB,
-                                                y: h1Buf,
-                                                gate: sharedScalarGateBuf!,
-                                                count: cfg.hiddenSize)
-        }
+        try encodeSharedExpertInto(sharedCB, layer: L, rowX: rowX, rowY: rowY)
         completionClock?.track(sharedCB)
         sharedCB.commit()
         return sharedCB
@@ -1512,6 +1840,30 @@ extension RealForwardRunner {
     ) throws -> (experts: [Int], substitutions: Int) {
         let logits = routerLogitsBuffer.contents()
             .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
+        return try chooseTempoStandInsWithReader(
+            layer: layer, experts: experts, weight: weight,
+            logit: { logits[$0] }, availableMask: availableMask)
+    }
+
+    func chooseTempoStandInsWithArray(
+        layer: Int,
+        experts: [Int],
+        weight: (Int) -> Float,
+        logits: [Float],
+        availableMask: [Bool]
+    ) throws -> (experts: [Int], substitutions: Int) {
+        try chooseTempoStandInsWithReader(
+            layer: layer, experts: experts, weight: weight,
+            logit: { logits[$0] }, availableMask: availableMask)
+    }
+
+    private func chooseTempoStandInsWithReader(
+        layer: Int,
+        experts: [Int],
+        weight: (Int) -> Float,
+        logit: (Int) -> Float,
+        availableMask: [Bool]
+    ) throws -> (experts: [Int], substitutions: Int) {
         let selectionBiasFn: ((Int) -> Float)?
         let costUsesSelectionBias: Bool
         let sbMode = TempoTuning.sigmoidBiasMode(for: cfg.family)
@@ -1569,7 +1921,7 @@ extension RealForwardRunner {
                 knapsackEnabled: TempoTuning.knapsack,
                 regretPromoteEnabled: TempoTuning.regretPromote)
             let decision = TempoPlan.applyStandInsKnapsack(
-                experts: experts, weight: weight, logit: { logits[$0] },
+                experts: experts, weight: weight, logit: logit,
                 isAvailable: { e in availableMask[e] },
                 expertCount: cfg.numExperts,
                 minRank: tempoMinRank, budget: effectiveBudget,
@@ -1599,7 +1951,7 @@ extension RealForwardRunner {
             return (decision.experts, decision.substitutions)
         }
         return TempoPlan.applyStandIns(
-            experts: experts, weight: weight, logit: { logits[$0] },
+            experts: experts, weight: weight, logit: logit,
             isAvailable: { e in availableMask[e] },
             expertCount: cfg.numExperts,
             minRank: tempoMinRank, budget: tempoBudget,
@@ -1682,6 +2034,14 @@ extension RealForwardRunner {
     ) async throws {
         let D    = UInt32(cfg.hiddenSize)
         let FmoE = UInt32(cfg.moeIntermediateSize)
+        CausalProfiler.recordGlobal(.routerPublishObserved,
+                                    layer: UInt32(L),
+                                    aux0: UInt32(max(0, position)),
+                                    aux1: 0)
+        CausalProfiler.recordGlobal(.slotResolveStart,
+                                    layer: UInt32(L),
+                                    aux0: UInt32(max(0, position)),
+                                    aux1: 0)
         let readbackStarted = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let idxPtr = outIndices.contents().bindMemory(to: UInt32.self,
                                                       capacity: cfg.topKExperts)
@@ -2132,6 +2492,17 @@ extension RealForwardRunner {
                                                nvfp4: layerNVFP4,
                                                gguf: layerGGUF)
         try gTail(routedCB)
+        CausalProfiler.recordGlobal(.slotResolveEnd,
+                                    layer: UInt32(L),
+                                    aux0: UInt32(max(0, position)),
+                                    aux1: UInt32(missCount))
+        CausalProfiler.recordGlobal(.sharedEventSignal,
+                                    layer: UInt32(L),
+                                    aux0: CausalProfiler.packSignalAux(
+                                        preSatisfied: false,
+                                        missCount: missCount,
+                                        measured: false),
+                                    aux1: 0)
         routedCB.commit()
         if TempoTuning.decouplePrefetch {
             try beginPredictivePrefetch(targetLayer: target, targetStep: tStep,

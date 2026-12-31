@@ -392,6 +392,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let decodeSpinner: CompletionSpinner?
     /// Buffers waited on through `decodeSpinner`, settled at the next wait.
     var decodeSpunBuffers: [(role: String, cb: MTLCommandBuffer)] = []
+    /// Single-CB tagged-atomic router + `MTLSharedEvent` MoE coordinator
+    /// (`STOWAWAY_SINGLE_CB_MOE=1`, default on for eligible routed models).
+    var singleCBController: SingleCBMoEController?
     /// Where the decode n-gram gather runs (`beginPLEGather`), and the one in
     /// flight.
     let pleGatherQueue = DispatchQueue(label: "stowaway.ple-gather", qos: .userInitiated)
@@ -893,7 +896,10 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                                  routedWeightBits: model.routedExpertWeightBits,
                                  routerWeightBits: model.effectiveRouterWeightBits,
                                  eventGatedIO: expertIOSynchronization == .event
-                                     || (cfg.family == .inkling2 && TempoTuning.inklingGPUSelect),
+                                     || (cfg.family == .inkling2 && TempoTuning.inklingGPUSelect)
+                                     || (SingleCBMoEController.enabled
+                                         && cfg.family != .inkling2
+                                         && cfg.numExperts > 0),
                                  specializedD: UInt32(cfg.hiddenSize),
                                  specializedF: UInt32(cfg.moeIntermediateSize),
                                  specializedNumExperts: UInt32(cfg.numExperts),
@@ -1476,6 +1482,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             moe.slotResidency = slotResidency
         }
         self.dflashShadow = DFlashShadow.fromEnvironment(model: model, context: context)
+        let singleCBEligible = SingleCBMoEController.enabled
+            && cfg.family != .inkling2
+            && cfg.numExperts > 0
+            && moe.slotResidency != nil
+            && cfg.topKExperts <= moe.maxStreamedExperts
+            && cfg.executionVisits.count == cfg.numLayers
+            && decodeExpertExecution != .gpuResidency
+        self.singleCBController = singleCBEligible
+            ? SingleCBMoEController(runner: self) : nil
     }
 
     /// The DFlash shadow's scores so far, one line, or nil when shadow mode is off.

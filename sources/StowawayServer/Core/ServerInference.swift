@@ -342,6 +342,7 @@ private struct RunnerCounterSnapshot {
     let tempoSubstitutions: UInt64
     let layers: [LayerTelemetrySnapshot]
     let loaded: LoadedModelTelemetry?
+    let causalCursor: UInt64
 }
 
 /// Per-generation decode state that `runRawCompletion`'s progress closure
@@ -1656,7 +1657,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             expertStreaming: runner.expertStreamingStatistics(),
             tempoSubstitutions: runner.totalTempoSubstitutions,
             layers: runner.telemetry.layers.map(\.snapshot),
-            loaded: LoadedModelTelemetry.current.loaded)
+            loaded: LoadedModelTelemetry.current.loaded,
+            causalCursor: CausalProfiler.shared?.cursor ?? 0)
         runner.resetKernelGPUTimings()
         if slots == 1 { runner.resetRouteUsage() }
         // Read here, on the request's task: the token callback runs inside the
@@ -2622,6 +2624,15 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         if ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil {
             emitKernelDiagnostics(result: result)
+        }
+        if CausalProfiler.isEnabled, let profiler = CausalProfiler.shared {
+            print(profiler.formatSummary(sinceCursor: runnerSnapshot.causalCursor))
+            if let path = CausalProfiler.traceOutputPath {
+                if let written = try? profiler.dumpBinary(
+                    to: path, sinceCursor: runnerSnapshot.causalCursor) {
+                    print("Stowaway causal_dump path=\(path) events=\(written)")
+                }
+            }
         }
     }
 

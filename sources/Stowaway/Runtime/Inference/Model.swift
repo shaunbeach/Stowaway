@@ -1083,6 +1083,7 @@ public struct Model {
             metalStagingPool: metalStagingPool,
             metalIOService: metalIOService,
             telemetry: telemetry.layers[L])
+        streamersBox.streamers[L]?.diagnosticLayerIndex = L
         if let slotResidency, let streamer = streamersBox.streamers[L] {
             streamer.attachResidencySet(slotResidency)
         }

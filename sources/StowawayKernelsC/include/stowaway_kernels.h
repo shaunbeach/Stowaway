@@ -5,7 +5,9 @@
 #include <stdint.h>
 
 // Re-exported so the Swift module surfaces every C entry point.
+#include "stowaway_causal_profiler.h"
 #include "stowaway_expert_io.h"
+#include "stowaway_single_cb_worker.h"
 
 /// `out[r] = sum_i (q[r][i] * scale[r][g(i)] + bias[r][g(i)]) * x[i]`
 ///

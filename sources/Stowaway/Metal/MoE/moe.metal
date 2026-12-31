@@ -2066,3 +2066,72 @@ kernel void moe_phase2_wide_down_reduce(
         y[d] = half(clamp(acc, -65504.0f, 65504.0f));
     }
 }
+
+struct TaggedRouterPublishParams {
+    uint tag_shifted;        // (gen8 & 0xFFu) << 24, gen8 in 1..255
+    uint top_k;              // K (<= 16)
+    uint num_experts;        // NE (<= 512)
+    uint publish_prediction; // 0 or 1: also publish K predicted next-layer expert IDs
+    uint publish_tempo;      // 0 or 1: also publish K fp16 weights + 2*NE fp32 logit halves
+};
+
+/// Publishes router outputs directly into `.storageModeShared` memory as
+/// self-tagged 32-bit atomic words (`[31:24] = gen8`, `[23:0] = payload`).
+/// Tag and payload travel together in each atomic store so the CPU never reads
+/// non-atomic shared memory behind a separate ready flag.
+/// Dispatch: 1 threadgroup of 32 threads.
+kernel void moe_publish_tagged_router(
+    device const uint* topk_indices [[buffer(0)]],
+    device const half* topk_weights [[buffer(1)]],
+    device const float* router_logits [[buffer(2)]],
+    device const uint* pred_indices [[buffer(3)]],
+    device atomic_uint* mailbox [[buffer(4)]],
+    constant TaggedRouterPublishParams& params [[buffer(5)]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint tag = params.tag_shifted;
+    const uint k = min(params.top_k, kMaxStreamedExperts);
+    if (lane < k) {
+        const uint idx = topk_indices[lane] & 0x00FFFFFFu;
+        atomic_store_explicit(&mailbox[lane], tag | idx, memory_order_relaxed);
+    }
+    uint base = k;
+    if (params.publish_prediction != 0u) {
+        if (lane < k) {
+            const uint pidx = pred_indices[lane] & 0x00FFFFFFu;
+            atomic_store_explicit(&mailbox[base + lane], tag | pidx, memory_order_relaxed);
+        }
+        base += k;
+    }
+    if (params.publish_tempo != 0u) {
+        if (lane < k) {
+            const uint wbits = uint(as_type<ushort>(topk_weights[lane]));
+            atomic_store_explicit(&mailbox[base + lane], tag | wbits, memory_order_relaxed);
+        }
+        base += k;
+        const uint ne = params.num_experts;
+        for (uint e = lane; e < ne; e += 32u) {
+            const uint fbits = as_type<uint>(router_logits[e]);
+            atomic_store_explicit(&mailbox[base + 2u * e],
+                                  tag | (fbits & 0xFFFFu),
+                                  memory_order_relaxed);
+            atomic_store_explicit(&mailbox[base + 2u * e + 1u],
+                                  tag | (fbits >> 16u),
+                                  memory_order_relaxed);
+        }
+    }
+}
+
+/// Optional profiler-only 1-thread marker encoded right before
+/// `encodeWaitForEvent` when `STOWAWAY_CAUSAL_PROFILE` is enabled, allowing
+/// the CPU worker to verify whether it signaled the shared event before the
+/// GPU reached the wait.
+kernel void moe_mark_wait_reached(
+    device atomic_uint* wait_reached [[buffer(0)]],
+    constant uint& seq [[buffer(1)]],
+    uint tid [[thread_position_in_threadgroup]]
+) {
+    if (tid == 0u) {
+        atomic_store_explicit(wait_reached, seq, memory_order_relaxed);
+    }
+}

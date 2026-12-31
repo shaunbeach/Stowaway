@@ -255,6 +255,28 @@ is a queued buffer that waits for the router and does no work, and it keeps the
 clock up. In 17 minutes of back-to-back code requests it held 16.47 tok/s, against
 16.09 without it, for 1.4% more energy a token and no thermal warning.
 
+**Phase 2 single-CB atomic router + M4 GPU DVFS finding (2026-12-30).** Moving
+`router -> tagged atomic publish -> sharedExpert -> encodeWaitForEvent -> routedMoE -> tail`
+into a single `tailCB` driven by a dedicated `USER_INTERACTIVE` `pthread_create`
+worker (`STOWAWAY_SINGLE_CB_MOE=1`, opt-out `0`; `sources/Stowaway/Runtime/Inference/SingleCBMoEController.swift`)
+cut exact-decode `body_ms` by 5.8–10.8 ms/tok (+7.9% warm sustained 256 tok:
+12.60 → 13.60 tok/s; +15.7% cold/mixed 128 tok: 12.06 → 13.95 tok/s, p95 ITL
+155.6 → 91.8 ms; 2 interleaved rounds with 75 s cool-downs, 0 swap, bit-identical
+to `STOWAWAY_SINGLE_CB_MOE=0`). `CausalProfiler` (`STOWAWAY_CAUSAL_PROFILE=1`)
+measured 6.7 µs median router-to-signal latency and 91.2% pre-satisfied
+`MTLSharedEvent` waits on cache-hit layers (97.2% under Tempo).
+
+A key M4 Air hardware constraint surfaced during bring-up: **keeping `attnCB`'s
+staged `rotate()` commits separate from `tailCB` is required to hold the M4 GPU
+in its high DVFS clock state.** Collapsing `attnCB` into `tailCB` (suppressing
+`rotate()`) dropped the GPU into a low-clock state — slowing unrelated kernels
+across the board (`head_logits` 5.16 → 6.80 ms/tok, `sample` 0.138 → 0.340 ms/tok)
+and regressing warm exact decode to 10.26 tok/s (matching `STOWAWAY_SINGLE_CB_MOE=0`
+with `STOWAWAY_DECODE_STAGED_COMMITS=0`, which dropped from 12.21 to 8.69 tok/s
+and raised `head_logits` to 6.98 ms/tok). Keeping `attnCB` staged while merging
+only the router-through-routed `tailCB` restored full GPU clocks and captured the
+single-CB win.
+
 ## Images
 
 Qwen4 reads images through Unsloth's `mmproj-F16.gguf` (0.9 GB), linked under the

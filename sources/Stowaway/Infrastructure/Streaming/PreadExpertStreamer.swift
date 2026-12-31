@@ -104,6 +104,9 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         return value != "0"
     }
 
+    /// Layer index in the parent `Model` for `CausalProfiler` NVMe spans.
+    var diagnosticLayerIndex: Int = 0
+
     /// `mlock`, replaced in tests to refuse a slot.
     var lockMemory: (UnsafeMutableRawPointer, Int) -> Int32 = { mlock($0, $1) }
 
@@ -1264,11 +1267,31 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             offsets.append(try fileOffset(plan: plan, index: index))
             destinations.append(slotPointer(plan.assignedSlots[index]))
         }
+        let missCount = UInt32(plan.misses.count)
+        let bytesKiB = UInt32((UInt64(plan.misses.count) * layout.expertStride) / 1024)
+        CausalProfiler.recordGlobal(.nvmePreadStart,
+                                    layer: UInt32(diagnosticLayerIndex),
+                                    aux0: missCount, aux1: bytesKiB)
+        defer {
+            CausalProfiler.recordGlobal(.nvmePreadEnd,
+                                        layer: UInt32(diagnosticLayerIndex),
+                                        aux0: missCount, aux1: bytesKiB)
+        }
         try reader.fetch(offsets: offsets, into: destinations)
     }
 
     private func executeCachedPreads(_ plan: ExpertCachePlan,
                                      parallel: Bool) throws {
+        let missCount = UInt32(plan.misses.count)
+        let bytesKiB = UInt32((UInt64(plan.misses.count) * layout.expertStride) / 1024)
+        CausalProfiler.recordGlobal(.nvmePreadStart,
+                                    layer: UInt32(diagnosticLayerIndex),
+                                    aux0: missCount, aux1: bytesKiB)
+        defer {
+            CausalProfiler.recordGlobal(.nvmePreadEnd,
+                                        layer: UInt32(diagnosticLayerIndex),
+                                        aux0: missCount, aux1: bytesKiB)
+        }
         if parallel {
             let firstError = Mutex<Error?>(nil)
             // Not `concurrentPerform`: this runs on ExpertIOScheduler's fixed
@@ -1324,6 +1347,19 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         return slotMemory.compactMap(\.buffer)
+    }
+
+    /// Returns any non-retired slot buffer and offset for safe fault-fallback
+    /// argument-buffer population when a single-CB layer aborts on I/O error.
+    var firstAvailableSlotBuffer: (buffer: MTLBuffer, offset: Int)? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        for slot in 0..<slotCount where !slotRetired[slot] {
+            if let buffer = slotMemory[slot].buffer {
+                return (buffer, Int(slotBufferOffsets[slot]))
+            }
+        }
+        return nil
     }
 
     public func expertResidencyResources() -> ExpertResidencyResources {

@@ -254,6 +254,27 @@ extension Model {
         }
     }
 
+    /// Ensures layer `layer`'s routed streamer is open and its slot buffers are
+    /// registered in `slotResidency` before pre-encoding single-CB routed MoE.
+    func ensureRoutedLayerOpened(_ layer: Int) throws {
+        try ensureLayerOpened(layer)
+    }
+
+    /// Synchronously executes a reserved fetch plan directly on the calling
+    /// thread (used by the dedicated single-CB `USER_INTERACTIVE` pthread).
+    func executeRoutedExpertPlanSync(_ plan: RoutedExpertFetchPlan) throws -> [TensorView] {
+        try ensureLayerOpened(plan.layer)
+        let streamer = streamersQueue.sync { streamersBox.streamers[plan.layer]! }
+        let buffers = try streamer.executeExpertCachePlan(plan.cachePlan)
+        return Self.makeExpertViews(buffers, layer: plan.layer, experts: plan.experts)
+    }
+
+    /// Safe fallback slot buffer for a layer if a single-CB I/O error occurs
+    /// and the GPU event must still be signaled to avoid a queue hang.
+    func firstAvailableSlotBuffer(layer: Int) -> (buffer: MTLBuffer, offset: Int)? {
+        streamersQueue.sync { streamersBox.streamers[layer]?.firstAvailableSlotBuffer }
+    }
+
     public func routedExpertBuffers(for plan: RoutedExpertFetchPlan) throws -> [TensorView] {
         try ensureLayerOpened(plan.layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[plan.layer]! }

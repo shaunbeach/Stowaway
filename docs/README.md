@@ -63,6 +63,7 @@ otherwise, and are what was true on the date given.
 | [qwen4](studies/qwen4.md) | Qwen4 35B-A3B: quality, speed and memory | supported |
 | [qwen4-dflash](studies/qwen4-dflash.md) | DFlash2 speculative decoding for Qwen4 | built, off by default |
 | [qwen4-looping](studies/qwen4-looping.md) | Running Qwen4's middle layers three times | no gain, stopped |
+| [tier3-kv-paging-research](studies/tier3-kv-paging-research.md) | Cold-SSD Tier-3 KV paging for 128k+ context | deferred research note |
 | [inkling-2-mini](studies/inkling-2-mini.md) | Inkling 2 Mini: builds, quality, speed | supported |
 | [inkling-dflash2](studies/inkling-dflash2.md) | DFlash2 speculative decoding for Inkling | slower, stopped |
 | [inkling-turboquant](studies/inkling-turboquant.md) | TurboQuant K/V for Inkling | plan, not built |

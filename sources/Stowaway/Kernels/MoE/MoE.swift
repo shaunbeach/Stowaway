@@ -2,6 +2,56 @@ import Foundation
 import StowawayFormat
 import Metal
 
+/// Packing helpers for the 32-bit self-tagged atomic router mailbox words:
+/// `[31:24] = gen8 (1...255, 0 is uninitialized sentinel)` and `[23:0] = payload`.
+public enum TaggedRouterWord {
+    public static let payloadMask: UInt32 = 0x00FF_FFFF
+
+    @inline(__always)
+    public static func nextTag(after current: UInt8) -> UInt8 {
+        current == 255 ? 1 : current &+ 1
+    }
+
+    @inline(__always)
+    public static func pack(tag: UInt8, payload: UInt32) -> UInt32 {
+        precondition(tag != 0, "tagged router word tag 0 is reserved as sentinel")
+        return (UInt32(tag) << 24) | (payload & payloadMask)
+    }
+
+    @inline(__always)
+    public static func unpackTag(_ word: UInt32) -> UInt8 {
+        UInt8(truncatingIfNeeded: word >> 24)
+    }
+
+    @inline(__always)
+    public static func unpackPayload(_ word: UInt32) -> UInt32 {
+        word & payloadMask
+    }
+
+    @inline(__always)
+    public static func packFloat32Halves(tag: UInt8, value: Float) -> (lo: UInt32, hi: UInt32) {
+        let bits = value.bitPattern
+        return (pack(tag: tag, payload: bits & 0xFFFF),
+                pack(tag: tag, payload: bits >> 16))
+    }
+
+    @inline(__always)
+    public static func unpackFloat32Halves(loPayload: UInt32, hiPayload: UInt32) -> Float {
+        let bits = (loPayload & 0xFFFF) | ((hiPayload & 0xFFFF) << 16)
+        return Float(bitPattern: bits)
+    }
+
+    @inline(__always)
+    public static func wordCount(topK: Int, numExperts: Int,
+                                 publishPrediction: Bool,
+                                 publishTempo: Bool) -> Int {
+        var count = topK
+        if publishPrediction { count += topK }
+        if publishTempo { count += topK + 2 * numExperts }
+        return count
+    }
+}
+
 @frozen
 public struct MoEExpertOffsets {
     public var gateWOff: UInt32
@@ -81,6 +131,9 @@ final class MoE {
     private let routerTopKSimd: Bool
     private let residencyClassifyPSO: MTLComputePipelineState
     private let gpuSelectExpertsPSO: MTLComputePipelineState
+    private let taggedRouterPublishPSO: MTLComputePipelineState
+    private let markWaitReachedPSO: MTLComputePipelineState
+    private let phase1FunctionForArgEncoder: MTLFunction
     let routerLogits: MTLBuffer
     /// Raw-logit scratch for probe routers (next-layer prediction, traces), so
     /// they never overwrite the layer's own `routerLogits`.
@@ -217,6 +270,8 @@ final class MoE {
         self.routerSelectKNSimdPSO = try? context.pipeline("router_topk_select_kn_simd")
         self.residencyClassifyPSO = try context.pipeline("moe_classify_expert_residency")
         self.gpuSelectExpertsPSO = try context.pipeline("moe_gpu_select_experts")
+        self.taggedRouterPublishPSO = try context.pipeline("moe_publish_tagged_router")
+        self.markWaitReachedPSO = try context.pipeline("moe_mark_wait_reached")
         let phase1Name = routedWeightBits == 4
             ? "moe_phase1_gate_up_act_u16load" : "moe_affine_phase1_gate_up_act"
         let phase1SubsetName = routedWeightBits == 4
@@ -282,6 +337,7 @@ final class MoE {
         self.predictionLogits = predictionLogits
         readyStatus.contents().storeBytes(of: UInt32(1), as: UInt32.self)
         self.alwaysReadyIOStatus = readyStatus
+        self.phase1FunctionForArgEncoder = phase1Function
         self.routedArgEncoder = phase1Function.makeArgumentEncoder(bufferIndex: 0)
         guard let reusable = context.device.makeBuffer(
             length: routedArgEncoder.encodedLength,
@@ -580,6 +636,90 @@ final class MoE {
                                    d: d, f: f,
                                    ioStatus: ioStatus, ioStatusOffset: 0,
                                    nvfp4: nvfp4, gguf: gguf)
+    }
+
+    /// Creates a dedicated argument encoder for a background worker thread so
+    /// argument-buffer updates never contend with the main encoding thread.
+    func makeWorkerArgumentEncoder() -> MTLArgumentEncoder {
+        phase1FunctionForArgEncoder.makeArgumentEncoder(bufferIndex: 0)
+    }
+
+    /// Re-encodes an argument buffer using a caller-owned `MTLArgumentEncoder`.
+    static func writeRoutedArgumentBuffer(encoder: MTLArgumentEncoder,
+                                          buffer: MTLBuffer,
+                                          routedBlobs: [MTLBuffer],
+                                          routedBufferOffsets: [Int]?) {
+        encoder.setArgumentBuffer(buffer, offset: 0)
+        for (index, blob) in routedBlobs.enumerated() {
+            encoder.setBuffer(blob, offset: routedBufferOffsets?[index] ?? 0, index: index)
+        }
+    }
+
+    struct TaggedRouterPublishParams {
+        var tagShifted: UInt32
+        var topK: UInt32
+        var numExperts: UInt32
+        var publishPrediction: UInt32
+        var publishTempo: UInt32
+    }
+
+    /// Publishes router outputs as self-tagged 32-bit atomic words into shared
+    /// memory right after `encodeRouter` inside the same command buffer.
+    func encodeTaggedRouterPublish(
+        commandBuffer: MTLCommandBuffer,
+        topKIndices: MTLBuffer,
+        topKWeights: MTLBuffer,
+        routerLogits: MTLBuffer,
+        predictionIndices: MTLBuffer,
+        mailbox: MTLBuffer,
+        mailboxOffset: Int = 0,
+        tag: UInt8,
+        topK: UInt32,
+        numExperts: UInt32,
+        publishPrediction: Bool,
+        publishTempo: Bool
+    ) throws {
+        precondition(tag != 0, "tagged router publish requires non-zero generation tag")
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        var params = TaggedRouterPublishParams(
+            tagShifted: UInt32(tag) << 24,
+            topK: topK,
+            numExperts: numExperts,
+            publishPrediction: publishPrediction ? 1 : 0,
+            publishTempo: publishTempo ? 1 : 0)
+        encoder.setComputePipelineState(taggedRouterPublishPSO)
+        encoder.setBuffer(topKIndices, offset: 0, index: 0)
+        encoder.setBuffer(topKWeights, offset: 0, index: 1)
+        encoder.setBuffer(routerLogits, offset: 0, index: 2)
+        encoder.setBuffer(predictionIndices, offset: 0, index: 3)
+        encoder.setBuffer(mailbox, offset: mailboxOffset, index: 4)
+        encoder.setBytes(&params, length: MemoryLayout<TaggedRouterPublishParams>.stride, index: 5)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: 1, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+        encoder.endEncoding()
+    }
+
+    /// Profiler-only marker right before `encodeWaitForEvent`.
+    func encodeMarkWaitReached(
+        commandBuffer: MTLCommandBuffer,
+        waitReachedBuffer: MTLBuffer,
+        waitReachedOffset: Int = 0,
+        sequence: UInt32
+    ) throws {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            throw MetalError.commandEncoderFailed
+        }
+        var seq = sequence
+        encoder.setComputePipelineState(markWaitReachedPSO)
+        encoder.setBuffer(waitReachedBuffer, offset: waitReachedOffset, index: 0)
+        encoder.setBytes(&seq, length: MemoryLayout<UInt32>.stride, index: 1)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: 1, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+        encoder.endEncoding()
     }
 
     /// An argument buffer with no views encoded yet, for callers that
