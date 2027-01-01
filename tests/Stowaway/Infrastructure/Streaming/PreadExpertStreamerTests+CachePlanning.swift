@@ -56,21 +56,20 @@ extension PreadExpertStreamerTests {
     #expect(try residents(retaining: true) == [2, 3])
   }
 
-  @Test func adviseExpertsDoesNotChangeLoadedBytes() throws {
+  @Test func adviseExpertsSkipsPageCacheUnderBoundedNoCacheIO() throws {
     let url = try Self.writeSyntheticLayer()
     defer { try? FileManager.default.removeItem(at: url) }
     let device = try MetalContext().device
     let streamer = try PreadExpertStreamer(
-      layout: Self.makeLayout(path: url.path), device: device, slotCount: 4)
+      layout: Self.makeLayout(path: url.path), device: device, slotCount: 4,
+      useBoundedReader: true)
     let experts = [0, 2, 3]
 
     let advice = streamer.adviseExperts(experts: experts)
     #expect(advice.requested == experts.count)
-    #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-      #expect(advice.failed == 0)
-    #else
-      #expect(advice.failed == experts.count)
-    #endif
+    #expect(advice.calls == 0)
+    #expect(advice.bytes == 0)
+    #expect(advice.failed == 0)
 
     let results = try streamer.loadExpertsCached(experts: experts)
     for (index, result) in results.enumerated() {
@@ -79,12 +78,13 @@ extension PreadExpertStreamerTests {
     }
   }
 
-  @Test func adviseExpertMissesSkipsResidentSlots() throws {
+  @Test func adviseExpertMissesSkipsResidentSlotsInPageCacheMode() throws {
     let url = try Self.writeSyntheticLayer()
     defer { try? FileManager.default.removeItem(at: url) }
     let device = try MetalContext().device
     let streamer = try PreadExpertStreamer(
-      layout: Self.makeLayout(path: url.path), device: device, slotCount: 4)
+      layout: Self.makeLayout(path: url.path), device: device, slotCount: 4,
+      useBoundedReader: false)
 
     _ = try streamer.loadExpertsCached(experts: [0])
     let advice = streamer.adviseExpertMisses(experts: [0, 1, 2])

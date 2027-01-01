@@ -283,4 +283,23 @@ struct Phase2CausalAndSingleCBTests {
             }
         }
     }
+
+    @Test func singleCBPrivateWeightsBufferPreservesExactFP16BitsWithoutTouchingSharedOutWeights() throws {
+        let ctx = try MetalContext()
+        let k = 8
+        let byteCount = k * MemoryLayout<UInt16>.stride
+        let sharedOut = try #require(ctx.device.makeBuffer(length: byteCount, options: .storageModeShared))
+        let slotWeights = try #require(ctx.device.makeBuffer(length: byteCount, options: .storageModeShared))
+        let sharedPtr = sharedOut.contents().bindMemory(to: UInt16.self, capacity: k)
+        for i in 0..<k { sharedPtr[i] = Float16(0.125).bitPattern }
+
+        let mailboxBits: [UInt16] = (0..<k).map { Float16(Float($0 + 1) * 0.0625).bitPattern }
+        SingleCBMoEController.writeFP16WeightBits(mailboxBits, into: slotWeights)
+
+        let slotPtr = slotWeights.contents().bindMemory(to: UInt16.self, capacity: k)
+        for i in 0..<k {
+            #expect(slotPtr[i] == mailboxBits[i])
+            #expect(sharedPtr[i] == Float16(0.125).bitPattern)
+        }
+    }
 }

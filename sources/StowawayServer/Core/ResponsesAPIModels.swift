@@ -443,10 +443,24 @@ public enum ResponsesAPIMapper {
                         param: "input", code: "invalid_value")
                 }
                 let function = OpenAIFunctionCall(name: item.name ?? "", arguments: item.arguments ?? "{}")
-                messages.append(OpenAIChatMessage(
-                    role: "assistant", content: nil,
-                    toolCalls: [OpenAIToolCall(id: callID, type: "function", function: function)],
-                    toolCallID: nil, name: nil))
+                let toolCall = OpenAIToolCall(id: callID, type: "function", function: function)
+                // Coalesce consecutive assistant message + function_call items
+                // (and parallel function_call items) into one assistant turn,
+                // matching how `ServerPromptCache.publish` records the turn so
+                // prompt-cache continuation matching hits on Codex tool loops.
+                if let last = messages.last, last.role == "assistant" {
+                    messages[messages.count - 1] = OpenAIChatMessage(
+                        role: "assistant",
+                        content: last.content,
+                        toolCalls: (last.toolCalls ?? []) + [toolCall],
+                        toolCallID: nil,
+                        name: nil)
+                } else {
+                    messages.append(OpenAIChatMessage(
+                        role: "assistant", content: nil,
+                        toolCalls: [toolCall],
+                        toolCallID: nil, name: nil))
+                }
             case "function_call_output":
                 messages.append(OpenAIChatMessage(
                     role: "tool", content: try outputContent(item.output),

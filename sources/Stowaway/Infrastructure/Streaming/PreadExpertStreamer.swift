@@ -259,7 +259,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 telemetry: LayerTelemetry? = nil,
                 ghostLFU: Bool? = nil,
                 lfuDecay: Bool? = nil,
-                decouplePrefetch: Bool? = nil) throws {
+                decouplePrefetch: Bool? = nil,
+                useBoundedReader: Bool? = nil) throws {
         precondition(slotCount > 0, "slotCount must be positive")
         self.layout = layout
         self.slotCount = slotCount
@@ -391,7 +392,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                 throw error
             }
             self.boundedReader = nil
-        } else if ProcessInfo.processInfo.environment["STOWAWAY_BOUNDED_IO"] != "0" {
+        } else if useBoundedReader ?? (ProcessInfo.processInfo.environment["STOWAWAY_BOUNDED_IO"] != "0") {
             self.metalReader = nil
             do {
                 self.boundedReader = try ParallelExpertReader(
@@ -1950,6 +1951,15 @@ public final class PreadExpertStreamer: @unchecked Sendable {
 
     private func adviseRanges(_ ranges: [(offset: UInt64, count: UInt64)],
                               requested: Int) -> ExpertIOAdviceResult {
+        // When `boundedReader` is active, expert reads use `F_NOCACHE` FDs so
+        // they stay out of the unified buffer cache. Calling `F_RDADVISE` on
+        // the non-`F_NOCACHE` `self.fd` would ask XNU to populate the page
+        // cache right before `boundedReader` bypasses it, wasting NVMe IOPS
+        // and undermining the bounded-memory contract.
+        guard boundedReader == nil else {
+            return ExpertIOAdviceResult(requested: requested, failed: 0,
+                                        calls: 0, bytes: 0, maxCallNanos: 0)
+        }
         let coalesced = Self.coalescedAdjacentAdviceRanges(ranges)
         var failed = 0
         var bytes: UInt64 = 0

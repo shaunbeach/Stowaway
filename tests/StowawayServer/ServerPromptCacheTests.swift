@@ -716,6 +716,85 @@ struct ServerPromptCacheTests {
             == original.generationConfig.maxNewTokens)
     }
 
+    @Test func toolContinuationCachesThroughTurnAndMatchesCoalescedResponsesTurn() async throws {
+        let tokenizer = try await GFTokenizer.load(from: TokenizerFixture.folder())
+        let tools = [
+            GFTokenizer.FunctionDefinition(
+                name: "read",
+                description: "Read a file",
+                parameters: .object([
+                    "type": .string("object"),
+                    "properties": .object(["path": .object(["type": .string("string")])]),
+                ])),
+        ]
+        let initial = request(
+            messages: [GFTokenizer.Message(role: .user, content: "Inspect both.")],
+            tools: tools)
+        let prompt = try tokenizer.encodeToolChat(messages: initial.messages, tools: tools)
+        let generated = tokenizer.encode(
+            "Checking both.\n<tool_call>read</tool_call>", addBOS: false)
+        let kvBacked = prompt + generated
+        var cache = ServerPromptCache()
+        cache.publish(
+            domain: domain,
+            request: initial,
+            content: "Checking both.",
+            calls: [
+                ParsedToolCall(id: "call_1", name: "read",
+                               arguments: .object(["path": .string("a.txt")]),
+                               argumentsJSON: "{\"path\":\"a.txt\"}"),
+                ParsedToolCall(id: "call_2", name: "read",
+                               arguments: .object(["path": .string("b.txt")]),
+                               argumentsJSON: "{\"path\":\"b.txt\"}"),
+            ],
+            result: rawResult(prompt: prompt, kvBacked: kvBacked,
+                              boundary: tokenizer.endOfTurnID, reason: .toolCalls))
+
+        // Simulate Codex `/v1/responses` echoing prose + two parallel function_calls.
+        let responsesJSON = """
+        {
+          "model": "m",
+          "input": [
+            {"type": "message", "role": "user", "content": "Inspect both."},
+            {"type": "message", "role": "assistant", "content": "Checking both."},
+            {"type": "function_call", "call_id": "call_1", "name": "read",
+             "arguments": "{\\"path\\": \\"a.txt\\"}"},
+            {"type": "function_call", "call_id": "call_2", "name": "read",
+             "arguments": "{\\"path\\": \\"b.txt\\"}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "alpha"},
+            {"type": "function_call_output", "call_id": "call_2", "output": "beta"}
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(ResponsesAPIRequest.self,
+                                               from: Data(responsesJSON.utf8))
+        let chatReq = try ResponsesAPIMapper.chatRequest(decoded)
+        let validated = try OpenAIRequestValidator.validate(chatReq, modelID: "m")
+        let next = validated.replacingMessages(validated.messages, tools: tools)
+        let rendered = try tokenizer.encodeToolChat(messages: next.messages, tools: tools)
+
+        #expect(cache.entries.first?.renderedThroughTurnIDs == nil)
+        let firstMatch = cache.match(
+            domain: domain, request: next, renderedPromptIDs: rendered, tokenizer: tokenizer)
+        guard case .hit(_, let eff1, let cached1) = firstMatch else {
+            Issue.record("expected prompt-cache hit for coalesced Responses API tool turn")
+            return
+        }
+        #expect(cached1 == kvBacked.count)
+        let cachedThrough = try #require(cache.entries.first?.renderedThroughTurnIDs)
+        #expect(!cachedThrough.isEmpty)
+
+        // Second match reuses the cached throughTurn tokens and yields the exact same bridge.
+        let secondMatch = cache.match(
+            domain: domain, request: next, renderedPromptIDs: rendered, tokenizer: tokenizer)
+        guard case .hit(_, let eff2, let cached2) = secondMatch else {
+            Issue.record("expected repeat hit")
+            return
+        }
+        #expect(cached2 == cached1)
+        #expect(eff2 == eff1)
+    }
+
     private func request(
         messages: [GFTokenizer.Message],
         tools: [GFTokenizer.FunctionDefinition] = []

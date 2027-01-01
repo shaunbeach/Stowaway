@@ -1402,7 +1402,9 @@ public struct GFTokenizer: @unchecked Sendable {
         cachedMessages: [Message],
         assistant: Message,
         incomingMessages: [Message],
-        tools: [FunctionDefinition]
+        tools: [FunctionDefinition],
+        renderedFull: [Int32]? = nil,
+        renderedThroughTurn: [Int32]? = nil
     ) throws -> [Int32] {
         // The KV holds the assistant turn as it was *generated*, reasoning
         // included; a re-render cannot reproduce that (the request carries no
@@ -1423,16 +1425,22 @@ public struct GFTokenizer: @unchecked Sendable {
             // verified template continuation below covers it.
             return try encodeTemplateContinuation(cachedMessages: cachedMessages,
                                                   incomingMessages: incomingMessages,
-                                                  tools: tools)
+                                                  tools: tools,
+                                                  renderedFull: renderedFull,
+                                                  renderedThroughTurn: renderedThroughTurn)
         }
         if dialect == .gemma {
             return try encodeGemmaToolResultContinuation(cachedMessages: cachedMessages,
                                                          incomingMessages: incomingMessages,
-                                                         tools: tools)
+                                                         tools: tools,
+                                                         renderedFull: renderedFull,
+                                                         renderedThroughTurn: renderedThroughTurn)
         }
         return try encodeTemplateContinuation(cachedMessages: cachedMessages,
                                               incomingMessages: incomingMessages,
-                                              tools: tools)
+                                              tools: tools,
+                                              renderedFull: renderedFull,
+                                              renderedThroughTurn: renderedThroughTurn)
     }
 
     /// Gemma keeps the tool responses inside the model's turn: the KV holds the
@@ -1444,12 +1452,14 @@ public struct GFTokenizer: @unchecked Sendable {
     private func encodeGemmaToolResultContinuation(
         cachedMessages: [Message],
         incomingMessages: [Message],
-        tools: [FunctionDefinition]
+        tools: [FunctionDefinition],
+        renderedFull: [Int32]? = nil,
+        renderedThroughTurn: [Int32]? = nil
     ) throws -> [Int32] {
         let turnCount = cachedMessages.count + 1
-        let throughTurn = try encodeToolChat(
+        let throughTurn = try renderedThroughTurn ?? encodeToolChat(
             messages: Array(incomingMessages.prefix(turnCount)), tools: tools)
-        let full = try encodeToolChat(messages: incomingMessages, tools: tools)
+        let full = try renderedFull ?? encodeToolChat(messages: incomingMessages, tools: tools)
         guard let callEnd = throughTurn.lastIndex(of: toolCallEndID),
               full.count > callEnd + 1,
               full[...callEnd].elementsEqual(throughTurn[...callEnd]),
@@ -1468,16 +1478,18 @@ public struct GFTokenizer: @unchecked Sendable {
     public func encodeTemplateContinuation(
         cachedMessages: [Message],
         incomingMessages: [Message],
-        tools: [FunctionDefinition]
+        tools: [FunctionDefinition],
+        renderedFull: [Int32]? = nil,
+        renderedThroughTurn: [Int32]? = nil
     ) throws -> [Int32] {
         let turnCount = cachedMessages.count + 1
         guard incomingMessages.count > turnCount,
               incomingMessages[cachedMessages.count].role == .assistant else {
             throw GFTokenizerError.unsupportedForDialect("template KV continuation")
         }
-        let throughTurn = try encodeToolChat(
+        let throughTurn = try renderedThroughTurn ?? encodeToolChat(
             messages: Array(incomingMessages.prefix(turnCount)), tools: tools)
-        let full = try encodeToolChat(messages: incomingMessages, tools: tools)
+        let full = try renderedFull ?? encodeToolChat(messages: incomingMessages, tools: tools)
         guard let close = throughTurn.lastIndex(of: endOfTurnID),
               close < full.count,
               full[close] == endOfTurnID,

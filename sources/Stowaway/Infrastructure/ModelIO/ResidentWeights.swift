@@ -95,6 +95,10 @@ final class ResidentWeights: @unchecked Sendable {
     private let fileURL: URL
     private let fd: Int32
     let offRAMEmbedding: OffRAMEmbedding?
+    /// Exact file byte ranges of `model_weights.bin` mapped into RAM (skipping
+    /// any `OffRAMEmbedding` hole). Used to target `F_RDADVISE` so load-time
+    /// read-ahead never pulls a skipped embedding table into the page cache.
+    let mappedFileRanges: [Range<UInt64>]
     /// The whole table, mapped the first time something needs all of it (a
     /// MTP adapter that shares the target's embedding).
     private let mappedTable = Mutex<ResidentBuffer?>(nil)
@@ -116,6 +120,7 @@ final class ResidentWeights: @unchecked Sendable {
                 ranges = resume < end ? [start..<cut, resume..<end] : [start..<cut]
             }
         }
+        self.mappedFileRanges = ranges
         self.segments = try ranges.map { range in
             Segment(start: range.lowerBound, resident: try ResidentBuffer(
                 fileURL: fileURL, fileOffset: range.lowerBound,

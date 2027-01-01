@@ -145,10 +145,12 @@ extension Model {
         // SHA-256: weights via FD, layout via in-memory data. Under a usable
         // trusted-receipt policy the installer already pinned these hashes at
         // install time, so re-hashing the full weights file is skipped; the
-        // payload is instead warmed with F_RDADVISE so GPU first-touch does
-        // not fault on cold pages. A receipt that failed to validate falls
-        // back to the full hash here.
-        if resolvedIntegrityPolicy == .fullSha256 || !trustedReceiptUsable {
+        // mapped resident ranges are warmed with F_RDADVISE below (after
+        // OffRAMEmbedding planning so the skipped embedding hole is never
+        // faulted into the page cache). A receipt that failed to validate
+        // falls back to the full hash here.
+        let warmMappedRangesWithRDAdvice = resolvedIntegrityPolicy != .fullSha256 && trustedReceiptUsable
+        if !warmMappedRangesWithRDAdvice {
             let eagerShaStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             try Sha256Verifier.verifyFile(fileDescriptor: weightsFD,
                                           named: "model_weights.bin",
@@ -158,8 +160,6 @@ extension Model {
                 throw ModelError.checksumMismatch(file: "packed_experts/layout.json")
             }
             stats.eagerSha256Nanos = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - eagerShaStart
-        } else {
-            _ = RDAdvice.call(fd: weightsFD, offset: 0, byteCount: weightsSize)
         }
 
         // -- decode layout from StowawayFormat wire codec
@@ -200,6 +200,13 @@ extension Model {
             offRAMEmbedding: OffRAMEmbedding.plan(config: expecting, index: residentIndex),
             device: device,
             fileDescriptor: weightsFD)
+        if warmMappedRangesWithRDAdvice {
+            for range in residentWeights.mappedFileRanges {
+                _ = RDAdvice.call(fd: weightsFD,
+                                  offset: range.lowerBound,
+                                  byteCount: range.upperBound - range.lowerBound)
+            }
+        }
 
         // A checkpoint may keep the small per-head tensors the GDN kernels read
         // as bf16 in fp32 instead (the dense Qwen 3.5 installs do, following

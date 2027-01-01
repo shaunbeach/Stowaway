@@ -80,7 +80,12 @@ enum TempoTuning {
 
     static func sigmoidBiasMode(for family: ModelFamily) -> SigmoidBiasMode {
         if let override = sigmoidBiasOverride { return override }
-        return family == .inkling2 ? .both : .off
+        switch family {
+        case .inkling2, .lfm2moe, .flint, .maxwell:
+            return .both
+        default:
+            return .off
+        }
     }
 
     /// Rescale Gemma 4 stand-in routing weights by

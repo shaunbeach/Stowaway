@@ -154,6 +154,24 @@ import Foundation
         }
     }
 
+    @Test func singleExpertInlineFetchMatchesExactBytes() throws {
+        let url = try Self.makeFixture(count: 6)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let reader = try ParallelExpertReader(path: url.path,
+                                              expertStride: Self.stride,
+                                              threads: 4)
+        try Self.withDestinations(1) { bufs in
+            try reader.fetch(experts: [3], into: bufs)
+            let bytes = UnsafeBufferPointer(
+                start: bufs[0].assumingMemoryBound(to: UInt8.self), count: Self.stride)
+            #expect(bytes.allSatisfy { $0 == UInt8(3 % 251) })
+
+            let offset = UInt64(5 * Self.stride)
+            try reader.fetch(offsets: [offset], into: bufs)
+            #expect(bytes.allSatisfy { $0 == UInt8(5 % 251) })
+        }
+    }
+
     @Test func threadCountIsClampedToTheSupportedRange() throws {
         let url = try Self.makeFixture(count: 4)
         defer { try? FileManager.default.removeItem(at: url) }

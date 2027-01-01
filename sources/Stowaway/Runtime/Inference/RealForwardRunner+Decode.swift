@@ -1013,13 +1013,16 @@ extension RealForwardRunner {
         tailCB.encodeWaitForEvent(controller.slotEvent, value: reservation.waitValue)
 
         // Pre-encoded argument-buffer-driven routed MoE + residual exit.
+        // Under Tempo, read routing weights from this slot's private buffer
+        // (populated atomically by the worker before signaling `slotEvent`)
+        // rather than shared `outWeights`.
         try moe.encodeRoutedGPUFastPath(
             commandBuffer: tailCB,
             routedArgBuffer: reservation.routedArgBuffer,
             routedOffsets: routedOffsets,
             x: routedX,
             acts: moeActs,
-            routingWeights: outWeights,
+            routingWeights: publishTempo ? reservation.routedWeightsBuffer : outWeights,
             residual: (sandwich || !cfg.layerRunsSharedStage(L)) ? zeroResidual : h1Buf,
             y: h2Buf,
             d: D,
@@ -1465,10 +1468,24 @@ extension RealForwardRunner {
                                    weightBits: model.kvProjectionWeightBits,
                                    x: kInBuf, y: kWrite.buffer,
                                    yOffset: kWrite.offset, m: kvDim, n: D)
-                try encodeRoleGEMV(commandBuffer: attnCB, projection: vProj,
-                                   weightBits: model.kvProjectionWeightBits,
-                                   x: vInBuf, y: vWrite.buffer,
-                                   yOffset: vWrite.offset, m: kvDim, n: D)
+                if isFull && cfg.attentionKEqV && kInBuf === vInBuf {
+                    // Full layers with K == V reuse k_proj: copy the freshly
+                    // projected FP16 K rows into V instead of running the
+                    // identical k_proj GEMV a second time (bit-identical).
+                    let copyBytes = Int(kvDim) * MemoryLayout<Float16>.stride
+                    guard let blit = attnCB.makeBlitCommandEncoder() else {
+                        throw ModelError.residentBufferWrapFailed
+                    }
+                    blit.copy(from: kWrite.buffer, sourceOffset: kWrite.offset,
+                              to: vWrite.buffer, destinationOffset: vWrite.offset,
+                              size: copyBytes)
+                    blit.endEncoding()
+                } else {
+                    try encodeRoleGEMV(commandBuffer: attnCB, projection: vProj,
+                                       weightBits: model.kvProjectionWeightBits,
+                                       x: vInBuf, y: vWrite.buffer,
+                                       yOffset: vWrite.offset, m: kvDim, n: D)
+                }
             }
 
             let rotated = cfg.family == .inkling2 ? 0 : (isFull

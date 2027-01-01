@@ -281,6 +281,19 @@ static int submit_batch(stowaway_expert_reader *r,
                         const uint64_t *offsets,
                         void *const *destinations,
                         size_t count) {
+    // Fast path for a single miss (the dominant case at 85-95% cache hit
+    // rates): read inline via stateless pread() on fd 0 instead of taking the
+    // batch mutex, waking all worker threads with pthread_cond_broadcast, and
+    // putting the caller to sleep.
+    if (count == 1) {
+        int fd = r->fds[0];
+        if (fd < 0) { return EBADF; }
+        uint64_t offset = offsets != NULL
+            ? offsets[0]
+            : (uint64_t)expert_ids[0] * (uint64_t)r->expert_stride;
+        return read_one(fd, destinations[0], r->expert_stride, offset);
+    }
+
     pthread_mutex_lock(&r->lock);
     // A caller owns the published pointers until its workers finish and it
     // clears the batch below. Without this predicate a second caller could

@@ -1489,6 +1489,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
     private func resolveCacheStart(
         cacheRequest: ValidatedChatRequest,
         promptIDs: [Int32],
+        templatePromptIDs: [Int32]? = nil,
         renderTokenizer: GFTokenizer,
         imageDigests: [String] = [],
         tier: inout String?
@@ -1501,6 +1502,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 domain: domain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
+                templateRenderedPromptIDs: templatePromptIDs,
+                allowRenderedPromptIDsForTemplate: false,
                 tokenizer: renderTokenizer,
                 imageDigests: imageDigests) {
             case .miss:
@@ -1526,6 +1529,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 domain: domain,
                 request: cacheRequest,
                 renderedPromptIDs: promptIDs,
+                templateRenderedPromptIDs: templatePromptIDs,
+                allowRenderedPromptIDsForTemplate: false,
                 tokenizer: renderTokenizer,
                 imageDigests: imageDigests,
                 isUsable: resumableEntryFilter(promptTokens: promptIDs.count)) {
@@ -1723,9 +1728,16 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
 
         let lookupStart = ContinuousClock.now
         var cacheTier: String?
+        let reusableTemplatePromptIDs: [Int32]? = (
+            concisePrompt == nil
+            && (needsToolTemplate
+                || renderTokenizer.chatTemplateOverride != nil
+                || renderTokenizer.dialect != .chatml)
+        ) ? prepared.promptIDs : nil
         var resolved = try await resolveCacheStart(
             cacheRequest: cacheRequest,
             promptIDs: promptIDs,
+            templatePromptIDs: reusableTemplatePromptIDs,
             renderTokenizer: renderTokenizer,
             imageDigests: imageDigests,
             tier: &cacheTier)

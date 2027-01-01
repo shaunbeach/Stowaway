@@ -219,4 +219,53 @@ import Stowaway
             _ = try ResponsesAPIMapper.chatRequest(request)
         }
     }
+
+    @Test func consecutiveAssistantProseAndFunctionCallsCoalesceIntoOneTurn() throws {
+        let request = try decode("""
+        {
+          "model": "m",
+          "input": [
+            {"type": "message", "role": "user", "content": "Inspect both files."},
+            {"type": "message", "role": "assistant", "content": "I'll read both."},
+            {"type": "function_call", "call_id": "call_1", "name": "read",
+             "arguments": "{\\"path\\": \\"a.txt\\"}"},
+            {"type": "function_call", "call_id": "call_2", "name": "read",
+             "arguments": "{\\"path\\": \\"b.txt\\"}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "alpha"},
+            {"type": "function_call_output", "call_id": "call_2", "output": "beta"}
+          ]
+        }
+        """)
+        let chat = try ResponsesAPIMapper.chatRequest(request)
+        #expect(chat.messages.count == 4)
+        #expect(chat.messages[0].role == "user")
+        #expect(chat.messages[1].role == "assistant")
+        #expect(try chat.messages[1].content?.textValue() == "I'll read both.")
+        #expect(chat.messages[1].toolCalls?.map(\.id) == ["call_1", "call_2"])
+        #expect(chat.messages[2].role == "tool")
+        #expect(chat.messages[2].toolCallID == "call_1")
+        #expect(chat.messages[3].role == "tool")
+        #expect(chat.messages[3].toolCallID == "call_2")
+    }
+
+    @Test func parallelFunctionCallsWithoutProseCoalesceIntoOneAssistantMessage() throws {
+        let request = try decode("""
+        {
+          "model": "m",
+          "input": [
+            {"type": "function_call", "call_id": "call_1", "name": "ls", "arguments": "{}"},
+            {"type": "function_call", "call_id": "call_2", "name": "pwd", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "a"},
+            {"type": "function_call_output", "call_id": "call_2", "output": "/"}
+          ]
+        }
+        """)
+        let chat = try ResponsesAPIMapper.chatRequest(request)
+        #expect(chat.messages.count == 3)
+        #expect(chat.messages[0].role == "assistant")
+        #expect(chat.messages[0].content == nil)
+        #expect(chat.messages[0].toolCalls?.map(\.id) == ["call_1", "call_2"])
+        #expect(chat.messages[1].role == "tool")
+        #expect(chat.messages[2].role == "tool")
+    }
 }

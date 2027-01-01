@@ -55,6 +55,11 @@ struct ServerPromptCacheEntry: Codable, Sendable, Equatable {
     /// uncommitted, and it matches any later prompt that starts with those
     /// tokens -- a new conversation with the same system prompt and tools.
     var kind: ServerPromptCacheEntryKind? = nil
+    /// Cached render of `inputMessages + [renderedThroughTurnAssistant]` with
+    /// `tools`, populated on the first template-continuation match so repeated
+    /// checks avoid re-running full-transcript Jinja + BPE renders.
+    var renderedThroughTurnIDs: [Int32]? = nil
+    var renderedThroughTurnAssistant: GFTokenizer.Message? = nil
 
     var isSystemPrefix: Bool { kind == .systemPrefix }
 }
@@ -220,24 +225,29 @@ struct ServerPromptCache: Sendable {
         domain: ServerPromptCacheDomain,
         request: ValidatedChatRequest,
         renderedPromptIDs: [Int32],
+        templateRenderedPromptIDs: [Int32]? = nil,
+        allowRenderedPromptIDsForTemplate: Bool = true,
         tokenizer: GFTokenizer,
         imageDigests: [String] = [],
         isUsable: (ServerPromptCacheEntry) -> Bool = { _ in true }
     ) -> ServerPromptCacheMatch {
+        let resolvedTemplateFull: [Int32]? = templateRenderedPromptIDs
+            ?? ((allowRenderedPromptIDsForTemplate && imageDigests.isEmpty) ? renderedPromptIDs : nil)
         var best: (index: Int, effective: [Int32], cached: Int)?
-        for (index, entry) in entries.enumerated() {
-            let entryImages = entry.imageDigests ?? []
-            guard isUsable(entry),
-                  entry.domain == domain,
-                  entry.tools == request.tools,
+        for index in entries.indices {
+            let entryImages = entries[index].imageDigests ?? []
+            guard isUsable(entries[index]),
+                  entries[index].domain == domain,
+                  entries[index].tools == request.tools,
                   imageDigests.starts(with: entryImages),
-                  entry.kvPosition == entry.kvBackedTokenIDs.count,
-                  entry.kvPosition > 0,
-                  entry.isSystemPrefix || entry.uncommittedBoundaryTokenIDs.count == 1,
+                  entries[index].kvPosition == entries[index].kvBackedTokenIDs.count,
+                  entries[index].kvPosition > 0,
+                  entries[index].isSystemPrefix || entries[index].uncommittedBoundaryTokenIDs.count == 1,
                   let candidate = match(
-                    entry: entry,
+                    entry: &entries[index],
                     request: request,
                     renderedPromptIDs: renderedPromptIDs,
+                    templateRenderedPromptIDs: resolvedTemplateFull,
                     tokenizer: tokenizer) else { continue }
             if candidate.cached > (best?.cached ?? -1) {
                 best = (index, candidate.effective, candidate.cached)
@@ -253,9 +263,10 @@ struct ServerPromptCache: Sendable {
     }
 
     private func match(
-        entry: ServerPromptCacheEntry,
+        entry: inout ServerPromptCacheEntry,
         request: ValidatedChatRequest,
         renderedPromptIDs: [Int32],
+        templateRenderedPromptIDs: [Int32]?,
         tokenizer: GFTokenizer
     ) -> (effective: [Int32], cached: Int)? {
         if entry.isSystemPrefix {
@@ -301,9 +312,10 @@ struct ServerPromptCache: Sendable {
             // through its template.
             if tokenizer.chatTemplateOverride != nil || tokenizer.dialect != .chatml {
                 return matchTemplateTextContinuation(
-                    entry: entry,
+                    entry: &entry,
                     request: request,
                     continuation: continuation,
+                    templateRenderedPromptIDs: templateRenderedPromptIDs,
                     tokenizer: tokenizer)
             }
             return matchTextContinuation(
@@ -312,9 +324,10 @@ struct ServerPromptCache: Sendable {
                 tokenizer: tokenizer)
         }
         return matchToolContinuation(
-            entry: entry,
+            entry: &entry,
             request: request,
             continuation: continuation,
+            templateRenderedPromptIDs: templateRenderedPromptIDs,
             tokenizer: tokenizer)
     }
 
@@ -387,19 +400,50 @@ struct ServerPromptCache: Sendable {
     /// verified against the full render instead (`encodeTemplateContinuation`),
     /// so a template that renders a user turn differently re-prefills rather
     /// than resuming on a prompt the model was never meant to see.
+    /// Returns (and caches on `entry`) the template render of the conversation
+    /// through the cached assistant turn when the incoming assistant message
+    /// matches byte-for-byte. Avoids re-rendering the full prefix on repeated
+    /// continuation checks.
+    private func cachedThroughTurnIDs(
+        entry: inout ServerPromptCacheEntry,
+        request: ValidatedChatRequest,
+        tokenizer: GFTokenizer
+    ) -> [Int32]? {
+        let turnCount = entry.inputMessages.count + 1
+        guard request.messages.count >= turnCount else { return nil }
+        let incomingAssistant = request.messages[entry.inputMessages.count]
+        if let cached = entry.renderedThroughTurnIDs,
+           entry.renderedThroughTurnAssistant == incomingAssistant {
+            return cached
+        }
+        guard let rendered = try? tokenizer.encodeToolChat(
+            messages: Array(request.messages.prefix(turnCount)),
+            tools: request.tools) else {
+            return nil
+        }
+        entry.renderedThroughTurnIDs = rendered
+        entry.renderedThroughTurnAssistant = incomingAssistant
+        return rendered
+    }
+
     private func matchTemplateTextContinuation(
-        entry: ServerPromptCacheEntry,
+        entry: inout ServerPromptCacheEntry,
         request: ValidatedChatRequest,
         continuation: [GFTokenizer.Message],
+        templateRenderedPromptIDs: [Int32]?,
         tokenizer: GFTokenizer
     ) -> (effective: [Int32], cached: Int)? {
         guard let last = continuation.last,
               last.role == .user,
               let boundary = entry.uncommittedBoundaryTokenIDs.first,
+              let throughTurn = cachedThroughTurnIDs(
+                entry: &entry, request: request, tokenizer: tokenizer),
               let bridge = try? tokenizer.encodeTemplateContinuation(
                 cachedMessages: entry.inputMessages,
                 incomingMessages: request.messages,
-                tools: request.tools) else {
+                tools: request.tools,
+                renderedFull: templateRenderedPromptIDs,
+                renderedThroughTurn: throughTurn) else {
             return nil
         }
         if bridge.first == boundary { return (entry.kvBackedTokenIDs + bridge, entry.kvPosition) }
@@ -417,9 +461,10 @@ struct ServerPromptCache: Sendable {
     }
 
     private func matchToolContinuation(
-        entry: ServerPromptCacheEntry,
+        entry: inout ServerPromptCacheEntry,
         request: ValidatedChatRequest,
         continuation: [GFTokenizer.Message],
+        templateRenderedPromptIDs: [Int32]?,
         tokenizer: GFTokenizer
     ) -> (effective: [Int32], cached: Int)? {
         // The results come first, in the order of the calls. What follows them
@@ -439,11 +484,15 @@ struct ServerPromptCache: Sendable {
               }) else {
             return nil
         }
+        let throughTurn = cachedThroughTurnIDs(
+            entry: &entry, request: request, tokenizer: tokenizer)
         guard let bridge = try? tokenizer.encodeToolResultContinuation(
             cachedMessages: entry.inputMessages,
             assistant: entry.assistantTurn.message,
             incomingMessages: request.messages,
-            tools: request.tools),
+            tools: request.tools,
+            renderedFull: templateRenderedPromptIDs,
+            renderedThroughTurn: throughTurn),
               bridge.first == entry.uncommittedBoundaryTokenIDs.first else {
             return nil
         }

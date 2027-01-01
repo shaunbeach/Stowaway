@@ -199,18 +199,31 @@ extension RealForwardRunner {
                              xStrideElements: D,
                              yStrideElements: kvDim,
                              useTwoRowProjection: useTwoRowProjection)
-        try encodeAffineProjection(commandBuffer: cb,
-                             family: .kv,
-                             weightBits: model.kvProjectionWeightBits,
-                             weights: views.v!,
-                             x: scratch.normed,
-                             y: scratch.vStage,
-                             rows: kvDim,
-                             columns: D,
-                             tokenCount: t,
-                             xStrideElements: D,
-                             yStrideElements: kvDim,
-                             useTwoRowProjection: useTwoRowProjection)
+        if isFull && cfg.attentionKEqV {
+            // Full layers with K == V reuse k_proj: copy kStage -> vStage
+            // rather than running the identical k_proj matmul twice.
+            let copyBytes = t * kvDim * MemoryLayout<Float16>.stride
+            guard let blit = cb.makeBlitCommandEncoder() else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            blit.copy(from: scratch.kStage, sourceOffset: 0,
+                      to: scratch.vStage, destinationOffset: 0,
+                      size: copyBytes)
+            blit.endEncoding()
+        } else {
+            try encodeAffineProjection(commandBuffer: cb,
+                                 family: .kv,
+                                 weightBits: model.kvProjectionWeightBits,
+                                 weights: views.v!,
+                                 x: scratch.normed,
+                                 y: scratch.vStage,
+                                 rows: kvDim,
+                                 columns: D,
+                                 tokenCount: t,
+                                 xStrideElements: D,
+                                 yStrideElements: kvDim,
+                                 useTwoRowProjection: useTwoRowProjection)
+        }
         if activationDumpActive(position: startPosition) {
             dumpActivationDeferred("L\(L)_in", scratch.normed,
                                    count: t * D, position: startPosition)

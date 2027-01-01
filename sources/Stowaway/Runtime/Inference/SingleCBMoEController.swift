@@ -40,6 +40,7 @@ final class SingleCBMoEController: @unchecked Sendable {
         let waitValue: UInt64
         let mailbox: MTLBuffer
         let routedArgBuffer: MTLBuffer
+        let routedWeightsBuffer: MTLBuffer
         let ioStatusBuffer: MTLBuffer
         let waitReachedBuffer: MTLBuffer
     }
@@ -48,6 +49,7 @@ final class SingleCBMoEController: @unchecked Sendable {
         let index: Int
         let mailbox: MTLBuffer
         let routedArgBuffer: MTLBuffer
+        let routedWeightsBuffer: MTLBuffer
         let ioStatusBuffer: MTLBuffer
         let waitReachedBuffer: MTLBuffer
         var tag: UInt8 = 0
@@ -67,11 +69,13 @@ final class SingleCBMoEController: @unchecked Sendable {
         init(index: Int,
              mailbox: MTLBuffer,
              routedArgBuffer: MTLBuffer,
+             routedWeightsBuffer: MTLBuffer,
              ioStatusBuffer: MTLBuffer,
              waitReachedBuffer: MTLBuffer) {
             self.index = index
             self.mailbox = mailbox
             self.routedArgBuffer = routedArgBuffer
+            self.routedWeightsBuffer = routedWeightsBuffer
             self.ioStatusBuffer = ioStatusBuffer
             self.waitReachedBuffer = waitReachedBuffer
         }
@@ -95,6 +99,7 @@ final class SingleCBMoEController: @unchecked Sendable {
     private var workerExperts: [Int] = []
     private var workerPredictedNext: [Int] = []
     private var workerTempoWeights: [Float] = []
+    private var workerTempoWeightBits: [UInt16] = []
     private var workerTempoLogits: [Float] = []
     private var workerRoutedBufs: [MTLBuffer] = []
     private var workerRoutedOffsets: [Int] = []
@@ -109,11 +114,13 @@ final class SingleCBMoEController: @unchecked Sendable {
         guard let event = device.makeSharedEvent() else { return nil }
         event.label = "decode.singleCB.slotEvent"
         let mailboxBytes = Int(STOWAWAY_MAX_TAGGED_ROUTER_WORDS) * MemoryLayout<UInt32>.stride
+        let weightsBytes = max(MemoryLayout<UInt16>.stride, runner.outWeights.length)
         var builtSlots: [RingSlot] = []
         builtSlots.reserveCapacity(Self.ringCapacity)
         for i in 0..<Self.ringCapacity {
             guard let mailbox = device.makeBuffer(length: mailboxBytes, options: .storageModeShared),
                   let argBuf = runner.moe.makeEmptyRoutedArgumentBuffer(device: device),
+                  let weightsBuf = device.makeBuffer(length: weightsBytes, options: .storageModeShared),
                   let ioStatus = device.makeBuffer(length: MemoryLayout<UInt32>.stride,
                                                    options: .storageModeShared),
                   let waitReached = device.makeBuffer(length: MemoryLayout<UInt32>.stride,
@@ -122,14 +129,17 @@ final class SingleCBMoEController: @unchecked Sendable {
             }
             mailbox.label = "decode.singleCB.mailbox.\(i)"
             argBuf.label = "decode.singleCB.arg.\(i)"
+            weightsBuf.label = "decode.singleCB.weights.\(i)"
             ioStatus.label = "decode.singleCB.ioStatus.\(i)"
             waitReached.label = "decode.singleCB.waitReached.\(i)"
             memset(mailbox.contents(), 0, mailboxBytes)
+            memset(weightsBuf.contents(), 0, weightsBytes)
             ioStatus.contents().storeBytes(of: UInt32(1), as: UInt32.self)
             waitReached.contents().storeBytes(of: UInt32(0), as: UInt32.self)
             builtSlots.append(RingSlot(index: i,
                                        mailbox: mailbox,
                                        routedArgBuffer: argBuf,
+                                       routedWeightsBuffer: weightsBuf,
                                        ioStatusBuffer: ioStatus,
                                        waitReachedBuffer: waitReached))
         }
@@ -219,6 +229,7 @@ final class SingleCBMoEController: @unchecked Sendable {
             waitValue: waitVal,
             mailbox: slot.mailbox,
             routedArgBuffer: slot.routedArgBuffer,
+            routedWeightsBuffer: slot.routedWeightsBuffer,
             ioStatusBuffer: slot.ioStatusBuffer,
             waitReachedBuffer: slot.waitReachedBuffer)
     }
@@ -405,10 +416,13 @@ final class SingleCBMoEController: @unchecked Sendable {
             offset += k
         }
         workerTempoWeights.removeAll(keepingCapacity: true)
+        workerTempoWeightBits.removeAll(keepingCapacity: true)
         if slot.publishTempo, offset + k + 2 * numExperts <= wordCount {
             workerTempoWeights.reserveCapacity(k)
+            workerTempoWeightBits.reserveCapacity(k)
             for i in 0..<k {
                 let bits = UInt16(truncatingIfNeeded: payloads[offset + i])
+                workerTempoWeightBits.append(bits)
                 workerTempoWeights.append(Float(Float16(bitPattern: bits)))
             }
             offset += k
@@ -430,11 +444,20 @@ final class SingleCBMoEController: @unchecked Sendable {
             runner.recordRouteTrace(layer: layer, position: position, experts: experts)
             runner.routeUsage.note(layer: layer, position: position, experts: experts)
 
+            // Populate this RingSlot's private weights buffer from the
+            // atomically received mailbox bits so Tempo stand-in rescaling
+            // (Gemma 4) never reads or mutates shared `runner.outWeights`
+            // while `tailCB` is still executing on the GPU.
+            if slot.publishTempo {
+                Self.writeFP16WeightBits(workerTempoWeightBits, into: slot.routedWeightsBuffer)
+            }
+
             let (readyPrefetches, prefetchWrongCount) = resolvePrefetchAndTempo(
                 layer: layer,
                 experts: &experts,
                 tempoWeights: workerTempoWeights,
                 tempoLogits: workerTempoLogits,
+                weightsBuffer: slot.routedWeightsBuffer,
                 publishTempo: slot.publishTempo)
 
             let adoptedPrefetches: [Int: MTLBuffer] = readyPrefetches.isEmpty
@@ -530,11 +553,24 @@ final class SingleCBMoEController: @unchecked Sendable {
         }
     }
 
+    /// Copies atomically received FP16 routing weight bit patterns into a
+    /// per-slot `.storageModeShared` buffer (`[topK]` FP16) without touching
+    /// GPU-owned `runner.outWeights`.
+    static func writeFP16WeightBits(_ bits: [UInt16], into buffer: MTLBuffer) {
+        let count = min(bits.count, buffer.length / MemoryLayout<UInt16>.stride)
+        guard count > 0 else { return }
+        let dst = buffer.contents().bindMemory(to: UInt16.self, capacity: count)
+        for i in 0..<count {
+            dst[i] = bits[i]
+        }
+    }
+
     private func resolvePrefetchAndTempo(
         layer: Int,
         experts: inout [Int],
         tempoWeights: [Float],
         tempoLogits: [Float],
+        weightsBuffer: MTLBuffer,
         publishTempo: Bool
     ) -> (readyPrefetches: [Int: MTLBuffer], wrongCount: Int) {
         var readyPrefetches: [Int: MTLBuffer] = [:]
@@ -552,7 +588,8 @@ final class SingleCBMoEController: @unchecked Sendable {
             if publishTempo {
                 applyWorkerTempoStandIns(layer: layer, experts: &experts,
                                          readyPrefetches: readyPrefetches,
-                                         weights: tempoWeights, logits: tempoLogits)
+                                         weights: tempoWeights, logits: tempoLogits,
+                                         weightsBuffer: weightsBuffer)
             }
             if !inspection.deferredPending.isEmpty {
                 let kept = Set(experts)
@@ -566,7 +603,8 @@ final class SingleCBMoEController: @unchecked Sendable {
         } else if publishTempo {
             applyWorkerTempoStandIns(layer: layer, experts: &experts,
                                      readyPrefetches: readyPrefetches,
-                                     weights: tempoWeights, logits: tempoLogits)
+                                     weights: tempoWeights, logits: tempoLogits,
+                                     weightsBuffer: weightsBuffer)
         }
         return (readyPrefetches, wrongCount)
     }
@@ -576,7 +614,8 @@ final class SingleCBMoEController: @unchecked Sendable {
         experts: inout [Int],
         readyPrefetches: [Int: MTLBuffer],
         weights: [Float],
-        logits: [Float]
+        logits: [Float],
+        weightsBuffer: MTLBuffer
     ) {
         guard runner.tempoMode else { return }
         do {
@@ -605,7 +644,7 @@ final class SingleCBMoEController: @unchecked Sendable {
                 }
                 try runner.rescaleGemmaStandInWeights(
                     layer: layer, original: experts,
-                    replaced: plan.experts, weightsBuffer: runner.outWeights)
+                    replaced: plan.experts, weightsBuffer: weightsBuffer)
             }
             experts = plan.experts
             runner.totalTempoSubstitutions &+= UInt64(plan.substitutions)

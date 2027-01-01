@@ -589,17 +589,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// Tempo & cache overhaul on UD-Q4_K_M at 96 slots (2026-12-25,
     /// docs/studies/qwen4.md), 0.02 scores 0.0494 WikiText / 0.0102 code KLD
     /// (-55% / -46% added KLD vs pre-overhaul 0.04) while running faster
-    /// (17.2 / 17.8 / 16.1 tok/s cold/warm/code). Gemma 4 takes 0.04. Families
-    /// not yet measured keep the former unbounded budget; `--tempo-budget 1e30`
-    /// restores it.
+    /// (17.2 / 17.8 / 16.1 tok/s cold/warm/code). Gemma 4 takes 0.04. Other
+    /// routed families take conservative finite defaults (0.02 for Qwen 3.6 /
+    /// Qwen3.8 softmax routers; 0.04 for normalized sigmoid-bias routers on
+    /// LFM2.5, Flint and Maxwell) so Phase 2 knapsack/regret planning stays
+    /// active instead of collapsing to unbounded; `--tempo-budget 1e30`
+    /// restores unbounded substitution.
     static func defaultTempoBudget(for family: ModelFamily, attentionBits: Int = 4,
                                     nvfp4Experts: Bool = false,
                                     hyperConnections: Bool = false) -> Float {
         switch family {
         case .inkling2: return nvfp4Experts ? 1.0 : (attentionBits >= 8 ? 1.0 : 0.25)
-        case .qwen38flash where hyperConnections: return 0.02
-        case .gemma4: return 0.04
-        default: return 1e30
+        case .qwen38flash, .qwen38flashMTP, .qwen36, .qwen36MTP: return 0.02
+        case .gemma4, .lfm2moe, .flint, .maxwell: return 0.04
+        case .qwen35Dense: return 1e30
         }
     }
     public internal(set) var totalTempoSubstitutions: UInt64 = 0
