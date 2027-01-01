@@ -79,5 +79,101 @@ import Metal
         #expect(scratch.routedDownScratch.storageMode == MTLStorageMode.private)
         #expect(scratch.routeIDs.storageMode == MTLStorageMode.shared)
         #expect(scratch.routeWeights.storageMode == MTLStorageMode.shared)
+        #expect(scratch.aliasedHeap == nil)
+    }
+
+    @Test func heapAliasEnvDefaultsOffAndHonorsOne() {
+        #expect(!PrefillChunkScratchLayout.heapAliasEnabled(environment: [:]))
+        #expect(!PrefillChunkScratchLayout.heapAliasEnabled(
+            environment: [PrefillChunkScratchLayout.heapAliasEnvironmentKey: "0"]))
+        #expect(PrefillChunkScratchLayout.heapAliasEnabled(
+            environment: [PrefillChunkScratchLayout.heapAliasEnvironmentKey: "1"]))
+    }
+
+    @Test func heapAliasedLayoutReducesFootprintAndKeepsLiveGroupsDisjoint() throws {
+        let ctx = try MetalContext()
+        let unaliasedLayout = PrefillChunkScratchLayout(
+            config: .qwen36_35B_A3B, chunkTokens: 4_096, heapAliased: false)
+        let aliasedLayout = PrefillChunkScratchLayout(
+            config: .qwen36_35B_A3B, chunkTokens: 4_096, heapAliased: true)
+
+        // Qwen 3.6 at 4096 tokens drops >200 MiB (GDN vs full vs routePartials
+        // plus unused denseX/routerX placeholders).
+        #expect(aliasedLayout.denseXElements == 0)
+        #expect(aliasedLayout.routerXElements == 0)
+        #expect(unaliasedLayout.totalPersistentBytes - aliasedLayout.totalPersistentBytes
+                > 200 * 1_048_576)
+
+        // Allocate a compact Qwen 3.6 aliased scratch and verify Metal heap
+        // placement, hazard tracking, and pairwise non-overlap within every
+        // simultaneously-live group.
+        let smallAliased = PrefillChunkScratchLayout(
+            config: .qwen36_35B_A3B, chunkTokens: 32, heapAliased: true)
+        let scratch = try PrefillChunkScratchBuffers.allocate(
+            device: ctx.device, layout: smallAliased)
+        let heap = try #require(scratch.aliasedHeap)
+        #expect(heap.type == .placement)
+        #expect(heap.storageMode == .private)
+        #expect(heap.hazardTrackingMode == .tracked)
+        #expect(scratch.denseX.length == MemoryLayout<Float16>.stride)
+        #expect(scratch.routerX.length == MemoryLayout<Float16>.stride)
+
+        func assertDisjoint(_ buffers: [MTLBuffer], group: String) {
+            for b in buffers {
+                #expect(b.heap === heap, "\(group): \(b.label ?? "") not on aliased heap")
+            }
+            for i in 0..<buffers.count {
+                let aStart = buffers[i].heapOffset
+                let aEnd = aStart + buffers[i].length
+                for j in (i + 1)..<buffers.count {
+                    let bStart = buffers[j].heapOffset
+                    let bEnd = bStart + buffers[j].length
+                    let overlaps = aStart < bEnd && bStart < aEnd
+                    #expect(!overlaps,
+                            "\(group): \(buffers[i].label ?? "") [\(aStart)..<\(aEnd)) overlaps \(buffers[j].label ?? "") [\(bStart)..<\(bEnd))")
+                }
+            }
+        }
+
+        // Linear (GDN) attention group active inside attention CB.
+        assertDisjoint([
+            scratch.q, scratch.attentionOutput,
+            scratch.gdnConvOut, scratch.gdnZ, scratch.gdnA, scratch.gdnB, scratch.gdnY,
+        ], group: "linear")
+
+        // Full/SWA attention group active inside attention CB.
+        assertDisjoint([
+            scratch.q, scratch.attentionOutput,
+            scratch.kStage, scratch.vStage, scratch.attnQ, scratch.attnGate,
+        ], group: "full")
+
+        // Routed MoE partials alias from offset 0 on the same heap (strictly
+        // after waitForCompletion(cb)).
+        #expect(scratch.routePartials.heap === heap)
+        #expect(scratch.routePartials.heapOffset == 0)
+
+        // Persistent buffers live across attention + MoE stay outside the heap.
+        for persistent in [scratch.hidden, scratch.normed, scratch.routedX,
+                           scratch.h1, scratch.h2, scratch.sharedGateScratch,
+                           scratch.routedGateUpActScratch, scratch.routedDownScratch] {
+            #expect(persistent.heap == nil,
+                    "\(persistent.label ?? "") must not alias the attention/MoE heap")
+        }
+    }
+
+    @Test func heapAliasedLayoutPreservesGemmaAndInklingBuffers() {
+        let gemmaUnaliased = PrefillChunkScratchLayout(
+            config: .gemma4_26B_A4B, chunkTokens: 4_096, heapAliased: false)
+        let gemmaAliased = PrefillChunkScratchLayout(
+            config: .gemma4_26B_A4B, chunkTokens: 4_096, heapAliased: true)
+        #expect(gemmaAliased.denseXElements == gemmaAliased.blockElements)
+        #expect(gemmaAliased.routerXElements == gemmaAliased.blockElements)
+        #expect(gemmaUnaliased.totalPersistentBytes - gemmaAliased.totalPersistentBytes
+                > 90 * 1_048_576)
+
+        let inklingAliased = PrefillChunkScratchLayout(
+            config: .inkling2_mini, chunkTokens: 32, heapAliased: true)
+        #expect(inklingAliased.denseXElements == inklingAliased.blockElements)
+        #expect(inklingAliased.routerXElements == 0)
     }
 }

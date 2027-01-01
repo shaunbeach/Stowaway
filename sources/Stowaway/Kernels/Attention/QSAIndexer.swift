@@ -323,16 +323,37 @@ public final class QSAIndexer {
             return
         }
         let kept = min(reservedTokens, target)
-        for layer in Array(pooled.keys) {
+        let layers = Array(pooled.keys)
+        // Drain `retireQueue` once before the resize loop so every replaced
+        // pooled buffer can be purged synchronously right after its `memcpy`,
+        // capping the resize memory spike to one layer instead of all layers.
+        let drained = layers.isEmpty ? false : drainRetireQueue()
+        for layer in layers {
             guard let oldPool = pooled[layer] else { continue }
             let pool = try makePooledBuffer(layer, tokens: target)
             let f16 = MemoryLayout<Float16>.stride
             memcpy(pool.contents(), oldPool.contents(),
                    min((kept / compressRatio + 1) * headDim * f16, oldPool.length, pool.length))
             pooled[layer] = pool
-            retire([oldPool])
+            if drained {
+                if oldPool.length >= 4 && oldPool.heap == nil
+                    && oldPool.hazardTrackingMode != .untracked {
+                    _ = oldPool.setPurgeableState(.empty)
+                }
+            } else {
+                retire([oldPool])
+            }
         }
         reservedTokens = target
+    }
+
+    private func drainRetireQueue() -> Bool {
+        guard let queue = retireQueue,
+              let commandBuffer = queue.makeCommandBuffer() else { return false }
+        commandBuffer.label = "qsa.retire.drain"
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        return true
     }
 
     /// Empties `buffers` once `retireQueue` has finished with them. A one-word
@@ -1250,6 +1271,60 @@ extension QSAIndexer {
             }
             memcpy(pool.contents(), pooledSource, pooledBytes)
             offset += pooledBytes
+        }
+    }
+
+    func writeSnapshotPayload(to writer: SnapshotStreamWriter, position: Int,
+                              layers: [Int], segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == (try snapshotSegmentLengths(at: position, layers: layers)),
+              position <= reservedTokens else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        let rowBytes = headDim * MemoryLayout<Float16>.stride
+        let partialStart = (position / compressRatio) * compressRatio
+        let rawOffset = (partialStart % rawRingCapacity) * rowBytes
+        var total = 0
+        for (index, layer) in layers.enumerated() {
+            guard let raw = rawKeys[layer], let pool = pooled[layer] else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            let rawBytes = segmentLengths[2 * index]
+            let pooledBytes = segmentLengths[2 * index + 1]
+            guard rawOffset + rawBytes <= raw.length, pooledBytes <= pool.length else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            if rawBytes > 0 {
+                try writer.write(from: raw.contents() + rawOffset, count: rawBytes)
+                total += rawBytes
+            }
+            try writer.write(from: pool.contents(), count: pooledBytes)
+            total += pooledBytes
+        }
+        return total
+    }
+
+    func restoreSnapshot(position: Int, layers: [Int], segmentLengths: [Int],
+                         from reader: SnapshotStreamReader) throws {
+        guard !layers.isEmpty, Set(layers).count == layers.count,
+              segmentLengths == (try snapshotSegmentLengths(at: position, layers: layers)) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        reset()
+        try reserve(tokens: position)
+        let rowBytes = headDim * MemoryLayout<Float16>.stride
+        let partialStart = (position / compressRatio) * compressRatio
+        let rawOffset = (partialStart % rawRingCapacity) * rowBytes
+        for (index, layer) in layers.enumerated() {
+            let (raw, pool) = try layerBuffers(layer)
+            let rawBytes = segmentLengths[2 * index]
+            let pooledBytes = segmentLengths[2 * index + 1]
+            guard rawOffset + rawBytes <= raw.length, pooledBytes <= pool.length else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            if rawBytes > 0 {
+                try reader.read(into: raw.contents() + rawOffset, count: rawBytes)
+            }
+            try reader.read(into: pool.contents(), count: pooledBytes)
         }
     }
 }

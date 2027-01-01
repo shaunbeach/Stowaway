@@ -191,6 +191,22 @@ struct QSAIndexerReserveTests {
         #expect(replacement.pooled.setPurgeableState(.keepCurrent) != .empty)
     }
 
+    @Test("reserve purges replaced pooled buffers synchronously right after each layer's copy")
+    func reservePurgesPooledBuffersSynchronously() throws {
+        let ctx = try MetalContext()
+        let indexer = try QSAIndexer(context: ctx, config: Self.config,
+                                     ropeTheta: 10_000_000, rotaryDim: 64, capacity: 262_144)
+        indexer.retireQueue = ctx.queue
+        _ = try indexer.rawKeyDestination(layer: 3, startPosition: 0)
+        _ = try indexer.rawKeyDestination(layer: 7, startPosition: 0)
+        let old3 = try #require(indexer.debugLayerBuffers(layer: 3)).pooled
+        let old7 = try #require(indexer.debugLayerBuffers(layer: 7)).pooled
+
+        try indexer.reserve(tokens: KVCacheManager.initialCapacityTokens + 1)
+        #expect(old3.setPurgeableState(.keepCurrent) == .empty)
+        #expect(old7.setPurgeableState(.keepCurrent) == .empty)
+    }
+
     @Test("reset empties removed layer buffers on retireQueue")
     func resetRetiresLayerBuffers() throws {
         let ctx = try MetalContext()

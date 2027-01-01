@@ -114,4 +114,66 @@ extension RealForwardRunner {
             throw InferenceStateSnapshotError.invalidLayout
         }
     }
+
+    func writeSparseSnapshot(to writer: SnapshotStreamWriter, position: Int,
+                             layout: SparseSnapshotLayout) throws -> Int {
+        var used = 0
+        if let indexer = qsaIndexer {
+            used += try indexer.writeSnapshotPayload(
+                to: writer, position: position, layers: layout.indexerLayers,
+                segmentLengths: layout.indexerLengths)
+        }
+        if let ple = pleBlock {
+            used += try ple.writeSnapshotWindow(to: writer)
+            let contextBytes = pleContext.count * MemoryLayout<Int32>.stride
+            try pleContext.withUnsafeBytes { context in
+                if let source = context.baseAddress, contextBytes > 0 {
+                    try writer.write(from: source, count: contextBytes)
+                }
+            }
+            used += contextBytes
+        }
+        return used
+    }
+
+    func restoreSparseSnapshot(_ descriptor: InferenceStateSnapshotDescriptor,
+                               from reader: SnapshotStreamReader) throws {
+        if snapshotNeedsDrain { try drainQueueForSnapshot() }
+        if let indexer = qsaIndexer {
+            guard let layers = descriptor.indexerLayers,
+                  let lengths = descriptor.indexerSegmentLengths else {
+                throw InferenceStateSnapshotError.stateNotInSnapshot("sparse-indexer")
+            }
+            try indexer.restoreSnapshot(position: descriptor.position, layers: layers,
+                                        segmentLengths: lengths, from: reader)
+        } else if descriptor.indexerLayers != nil || descriptor.indexerSegmentLengths != nil {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        if let ple = pleBlock, let hash = pleHash {
+            guard let lengths = descriptor.pleSegmentLengths else {
+                throw InferenceStateSnapshotError.stateNotInSnapshot("PLE")
+            }
+            let stride = MemoryLayout<Int32>.stride
+            guard lengths.count == 2, lengths[0] == ple.snapshotWindowBytes,
+                  lengths[1] >= 0, lengths[1] % stride == 0,
+                  lengths[1] / stride <= hash.ngramSize else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            resetPLEState()
+            try ple.restoreSnapshotWindow(from: reader)
+            let count = lengths[1] / stride
+            var context = [Int32](repeating: 0, count: count)
+            if lengths[1] > 0 {
+                try context.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    try reader.read(into: base, count: lengths[1])
+                }
+            }
+            pleContext = context
+        } else if descriptor.pleSegmentLengths != nil {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+    }
 }

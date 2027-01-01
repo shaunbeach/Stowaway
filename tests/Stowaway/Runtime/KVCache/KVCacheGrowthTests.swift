@@ -218,4 +218,26 @@ import Metal
         #expect(state == .empty)
         #expect(kv.kSlot(layer: L, position: 0).buffer.setPurgeableState(.keepCurrent) != .empty)
     }
+
+    /// Synchronous purge on resize: once `reserve` finishes draining
+    /// `retireQueue` and copying each layer, every replaced K and V buffer is
+    /// already `.empty` on return — peak memory spikes by one layer instead of
+    /// all layers at once.
+    @Test func reservePurgesReplacedLayersSynchronously() throws {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let kv = try Self.make(maxContext: 262_144) else { return }
+        kv.retireQueue = queue
+        let fullLayers = (0..<ArchConfig.qwen36_35B_A3B.numLayers)
+            .filter { kv.layerKind($0) == .full }
+        #expect(fullLayers.count > 1)
+        let oldBuffers = fullLayers.flatMap { layer in
+            [kv.kSlot(layer: layer, position: 0).buffer,
+             kv.vSlot(layer: layer, position: 0).buffer]
+        }
+        try kv.reserve(tokens: KVCacheManager.initialCapacityTokens + 1)
+        for old in oldBuffers {
+            #expect(old.setPurgeableState(.keepCurrent) == .empty)
+        }
+    }
 }

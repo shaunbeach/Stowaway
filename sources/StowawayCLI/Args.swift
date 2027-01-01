@@ -161,8 +161,8 @@ extension Args {
     /// `--help` would not know 160 was legal. Spelled from the source of truth
     /// so it cannot drift again.
     static var expertCacheSlotsHelp: String {
-        RuntimeConfiguration.allowedExpertCacheSlots
-            .map(String.init).joined(separator: ", ")
+        let range = RuntimeConfiguration.allowedExpertCacheSlotsRange
+        return "\(range.lowerBound)...\(range.upperBound)"
     }
 
     public static let usage = """

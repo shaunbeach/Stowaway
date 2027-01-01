@@ -219,7 +219,7 @@ public enum RuntimeConfigurationError: Error, CustomStringConvertible, Equatable
     public var description: String {
         switch self {
         case .invalidExpertCacheSlots(let value):
-            return "unsupported expert-cache slot count \(value); allowed: \(RuntimeConfiguration.allowedExpertCacheSlots)"
+            return "unsupported expert-cache slot count \(value); allowed: \(RuntimeConfiguration.allowedExpertCacheSlotsRange)"
         case .invalidPrefillChunkTokens(let value):
             return "unsupported prefill chunk size \(value); allowed: \(RuntimeConfiguration.allowedPrefillChunkTokens)"
         case .invalidYaRNContextTokens(let value):
@@ -268,25 +268,24 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     // 192 is 12 GiB, +8%, and pushed 1.5 GB to swap on a 24 GB machine.
     public static let tunedExpertCacheSlots = [8, 16, 24, 32, 40, 48, 64, 96, 112, 128, 160, 192, 256]
 
-    /// Every slot count the runtime accepts: the tuned rungs plus 72, 80 and
-    /// 88, and 4 for models that route to at most four experts (LFM2), whose
-    /// smallest cache is half the size of a top-8 model's.
+    /// Closed range of accepted expert-cache slot counts (step 1).
+    public static let allowedExpertCacheSlotsRange = 4...256
+
+    /// Every slot count the runtime accepts: any integer in `4...256`.
     ///
-    /// The tuned list jumps from 64 to 96, a third of the cache in one step.
-    /// A process target (`--ram-budget`) takes the largest count that fits, so
-    /// an install whose resident weights grew landed a whole rung down: the
-    /// calibrated Qwen 3.6 (UD layout, 2.62 GB resident against 1.39 GB) fits
-    /// 91.9 slots under `--ram-budget 9G` and was handed 64, leaving 1.8 GiB of
-    /// the target unused and decoding at 8.2 tok/s against 12.3 at 96. The
-    /// in-between counts are multiples of `ExpertSlotLayout.granularity`, so
-    /// the layout and the cache treat them like any other.
+    /// Coarse rungs (jumping 48 -> 64 -> 96 -> 112 -> 128) left up to 1.8 GiB
+    /// of a `--ram-budget` target stranded whenever resident weights or KV
+    /// landed between rungs (e.g., skipping 56, 104, 120, or 57-slot Gemma 4
+    /// budgets on a 16 GB Mac). Both `PreadExpertStreamer` and
+    /// `ExpertSlotLayout` already handle arbitrary slot counts within the byte
+    /// budget, so `--ram-budget` (`expertCacheSlotsFitting`) now takes the
+    /// exact whole slot count that fits.
     ///
-    /// The nearest-rung rounding in `expertCacheSlots` keeps the tuned list on
-    /// purpose: adding rungs there could round a tuned budget *down* (90 wanted
-    /// was 96 and would become 88), which is a silent slowdown. Only the
+    /// The nearest-rung rounding in `expertCacheSlots` keeps `tunedExpertCacheSlots`
+    /// on purpose: adding rungs there could round a tuned budget *down* (90
+    /// wanted was 96 and would become 90), which is a silent slowdown. Only the
     /// fitting path, which can only move up with finer steps, uses this one.
-    public static let allowedExpertCacheSlots =
-        ([4] + tunedExpertCacheSlots + [72, 80, 88]).sorted()
+    public static let allowedExpertCacheSlots = Array(allowedExpertCacheSlotsRange)
 
     /// The smallest cache a model can run on: the first rung that holds one
     /// token's experts in a layer. Fewer slots than the top-K cannot place a

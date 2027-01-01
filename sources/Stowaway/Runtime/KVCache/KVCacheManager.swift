@@ -453,11 +453,17 @@ public final class KVCacheManager {
     /// is all-or-nothing even though only one cursor motivated it. A store
     /// shrinks only when every slot's cursor fits the smaller size, so no live
     /// row is ever dropped.
+    ///
+    /// Drains `retireQueue` once before the resize loop and purges each layer's
+    /// old K/V buffers synchronously right after `memcpy` so peak memory spikes
+    /// by only one layer instead of all layers simultaneously.
     public func reserve(tokens: Int, slot: Int) throws {
         validateSlot(slot)
         let needed = min(max(tokens, 1), maxContext)
         let mustHold = max(needed, positions.max() ?? 0)
         let fit = Self.capacity(toHold: mustHold, maxContext: maxContext)
+        var pending: [(layer: Int, target: Int)] = []
+        pending.reserveCapacity(kinds.count)
         for layer in 0..<kinds.count {
             guard kinds[layer] != .linear else { continue }
             if fp16RingEnabled && kinds[layer] == .swa { continue }
@@ -470,13 +476,21 @@ public final class KVCacheManager {
             } else {
                 continue
             }
-            try resize(layer: layer, to: target)
+            pending.append((layer: layer, target: target))
+        }
+        guard !pending.isEmpty else { return }
+        // Wait once for all previously submitted GPU work on `retireQueue` to
+        // finish reading/writing old KV buffers, then purge each replaced layer
+        // immediately after its `memcpy` before allocating the next layer.
+        let drained = drainRetireQueue()
+        for item in pending {
+            try resize(layer: item.layer, to: item.target, purgeSynchronously: drained)
         }
     }
 
     /// Replaces `layer`'s K and V stores with `target`-token ones, carrying
     /// each slot's live rows across.
-    private func resize(layer: Int, to target: Int) throws {
+    private func resize(layer: Int, to target: Int, purgeSynchronously: Bool = false) throws {
         let current = capacityTokens[layer]
         let kStride = kStrides[layer]
         let vStride = vStrides[layer]
@@ -503,7 +517,24 @@ public final class KVCacheManager {
         vBuffers[layer] = newV
         capacityTokens[layer] = target
         resizeCount &+= 1
-        retire(retired)
+        if purgeSynchronously {
+            for buffer in retired where buffer.length >= 4 && buffer.heap == nil {
+                _ = buffer.setPurgeableState(.empty)
+            }
+        } else {
+            retire(retired)
+        }
+    }
+
+    /// Waits for every command buffer already committed on `retireQueue`.
+    /// Returns true if a queue was present and drained.
+    private func drainRetireQueue() -> Bool {
+        guard let queue = retireQueue,
+              let commandBuffer = queue.makeCommandBuffer() else { return false }
+        commandBuffer.label = "kv.retire.drain"
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        return true
     }
 
     /// Empties `buffers` once `retireQueue` has finished with them. A one-word
@@ -931,6 +962,55 @@ public final class KVCacheManager {
             }
         }
         return offset
+    }
+
+    /// Streams each K/V segment directly from `.storageModeShared` buffers
+    /// into `writer` without allocating a contiguous payload buffer.
+    func writeSnapshotPayload(to writer: SnapshotStreamWriter,
+                              segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == (try snapshotSegmentLengths(at: position)) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var written = 0
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
+            let rows = snapshotRows(layer: layer, at: position)
+            for (buffer, stride) in [(kBuffers[layer], kStrides[layer]),
+                                     (vBuffers[layer], vStrides[layer])] {
+                for span in physicalSpans(layer: layer, rows: rows, stride: stride) {
+                    try writer.write(from: buffer.contents() + span.offset, count: span.length)
+                    written += span.length
+                }
+            }
+        }
+        return written
+    }
+
+    /// Streams each K/V segment directly from `reader` into `.storageModeShared`
+    /// buffers without allocating an intermediate full-payload `Data`.
+    func restoreSnapshot(position snapshotPosition: Int,
+                         segmentLengths: [Int],
+                         from reader: SnapshotStreamReader) throws {
+        try reserve(tokens: snapshotPosition)
+        let expected = try snapshotSegmentLengths(at: snapshotPosition)
+        guard segmentLengths == expected else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        for slot in 0..<slots { positions[slot] = 0 }
+        for layer in 0..<config.kvLayersCount where kinds[layer] != .linear {
+            let rows = snapshotRows(layer: layer, at: snapshotPosition)
+            for (buffer, stride) in [(kBuffers[layer], kStrides[layer]),
+                                     (vBuffers[layer], vStrides[layer])] {
+                for span in physicalSpans(layer: layer, rows: rows, stride: stride) {
+                    guard span.offset >= 0,
+                          span.length <= buffer.length - span.offset else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    try reader.read(into: buffer.contents().advanced(by: span.offset),
+                                    count: span.length)
+                }
+            }
+        }
+        positions[0] = snapshotPosition
     }
 
     /// The logical rows of `layer` a snapshot at `position` holds. A ring layer

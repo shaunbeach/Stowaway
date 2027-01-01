@@ -897,20 +897,7 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         let templateDigest = SHA256.hash(data: templateBytes)
             .map { String(format: "%02x", $0) }
             .joined()
-        let runtimeIdentity = [
-            String(runtime.expertCacheSlots),
-            runtime.expertCachePolicy.rawValue,
-            runtime.rdadvisePolicy.rawValue,
-            runtime.prefillPolicy.rawValue,
-            String(runtime.prefillChunkTokens),
-            runtime.headPath.rawValue,
-            runtime.kvCachePrecisionPair.digestToken,
-            runtime.ropeScalingMode.rawValue,
-            String(runtime.yarnContextTokens),
-        ].joined(separator: ":")
-        let runtimeDigest = SHA256.hash(data: Data(runtimeIdentity.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let runtimeDigest = Self.runtimeProfileHash(for: runtime)
         let promptCacheDomain = ServerPromptCacheDomain(
             modelID: model.modelID,
             sourceSnapshotHash: model.sourceSnapshotHash,
@@ -1104,11 +1091,35 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         }
         if let entry = deferredSnapshot, let promptStateStore,
            entry.id == activePromptCacheEntryID,
-           runner.continuationPosition == entry.kvPosition,
-           let snapshot = try? runner.captureInferenceState(
-            maximumBytes: promptStateStore.maximumSnapshotBytes) {
-            promptStateStore.saveNow(entry: entry, snapshot: snapshot)
+           runner.continuationPosition == entry.kvPosition {
+            if promptStateStore.memoryLimitBytes == 0
+                || runner.inferenceStateBytes() > promptStateStore.memoryLimitBytes {
+                _ = promptStateStore.saveStreaming(entry: entry, from: runner, touch: false)
+            } else if let snapshot = try? runner.captureInferenceState(
+                maximumBytes: promptStateStore.maximumSnapshotBytes) {
+                promptStateStore.saveNow(entry: entry, snapshot: snapshot)
+            }
         }
+    }
+
+    /// Profile digest for prompt-cache compatibility. Deliberately omits
+    /// `expertCacheSlots`: changing cache capacity (or `--ram-budget`) never
+    /// changes KV/GDN numerics, so saved snapshots stay reusable across slot
+    /// counts.
+    static func runtimeProfileHash(for runtime: RuntimeConfiguration) -> String {
+        let identity = [
+            runtime.expertCachePolicy.rawValue,
+            runtime.rdadvisePolicy.rawValue,
+            runtime.prefillPolicy.rawValue,
+            String(runtime.prefillChunkTokens),
+            runtime.headPath.rawValue,
+            runtime.kvCachePrecisionPair.digestToken,
+            runtime.ropeScalingMode.rawValue,
+            String(runtime.yarnContextTokens),
+        ].joined(separator: ":")
+        return SHA256.hash(data: Data(identity.utf8))
+            .map { String(format: "%02x", $0) }
+            .joined()
     }
 
     private init(context: MetalContext,
@@ -2107,39 +2118,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             return
                         }
                     }
-                    // S2: capture is bounded by the store's hard snapshot cap;
-                    // the payload is a plain Data copy, so the disk write can
-                    // proceed off the actor (dedicated store disk queue) while
-                    // the next request starts. Concurrent saves serialize on
-                    // the queue, so a later generation's snapshot can never
-                    // clobber an in-flight write. The entry is already in the
-                    // in-memory cache; a request that races the write simply
-                    // misses and re-prefills (restore failure self-heals).
-                    let snapshot = try runner.captureInferenceState(
-                        maximumBytes: promptStateStore.maximumSnapshotBytes)
-                    guard snapshot.descriptor.position == publication.entry.kvPosition else {
-                        throw InferenceStateSnapshotError.invalidPosition(
-                            snapshot.descriptor.position)
-                    }
-                    let entry = publication.entry
-                    PromptCacheWrites.shared.enter()
-                    Task.detached(priority: .utility) { [promptStateStore] in
-                        defer { PromptCacheWrites.shared.leave() }
-                        let saved = await promptStateStore.save(
-                            entry: entry,
-                            snapshot: snapshot)
-                        if let diskError = saved.diskError {
-                            StandardError.write(Data(
-                                ("Stowaway prompt_cache disk_write_failed error=\(diskError)\n").utf8))
-                        }
-                        print(
-                            "Stowaway prompt_cache stored "
-                                + "tokens=\(entry.kvPosition) "
-                                + "state_bytes=\(snapshot.payload.count) "
-                                + "ram_bytes=\(saved.memoryBytes) "
-                                + "disk_bytes=\(saved.diskBytes) "
-                                + "entry=\(entry.id.uuidString.lowercased())")
-                    }
+                    try persistSnapshot(
+                        entry: publication.entry,
+                        into: promptStateStore,
+                        event: "stored",
+                        logDiskError: true)
                 } catch {
                     // S24: a snapshot that cannot be captured or verified is
                     // never left published without backing; drop the entry so
@@ -2378,23 +2361,60 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
         promptStateStore.remove(entryIDs: publication.evictedEntryIDs)
         let entry = publication.entry
         do {
-            let snapshot = try runner.captureInferenceState(
-                maximumBytes: promptStateStore.maximumSnapshotBytes)
-            guard snapshot.descriptor.position == entry.kvPosition else {
-                throw InferenceStateSnapshotError.invalidPosition(snapshot.descriptor.position)
-            }
-            PromptCacheWrites.shared.enter()
-            Task.detached(priority: .utility) { [promptStateStore] in
-                defer { PromptCacheWrites.shared.leave() }
-                let saved = await promptStateStore.save(entry: entry, snapshot: snapshot)
-                print("Stowaway prompt_cache system_checkpoint tokens=\(entry.kvPosition) "
-                      + "state_bytes=\(snapshot.payload.count) ram_bytes=\(saved.memoryBytes) "
-                      + "disk_bytes=\(saved.diskBytes) entry=\(entry.id.uuidString.lowercased())")
-            }
+            try persistSnapshot(
+                entry: entry,
+                into: promptStateStore,
+                event: "system_checkpoint",
+                logDiskError: false)
         } catch {
             StandardError.write(Data(
                 ("Stowaway prompt_cache system_checkpoint_failed error=\(error)\n").utf8))
             promptCache.remove(entryIDs: [entry.id])
+        }
+    }
+
+    /// Saves `entry`'s live runner state: streams straight to disk (`F_NOCACHE`
+    /// chunks + running SHA-256) when it bypasses the RAM tier, or copies into
+    /// RAM and dispatches spill/eviction off the actor when it fits.
+    private func persistSnapshot(
+        entry: ServerPromptCacheEntry,
+        into promptStateStore: ServerPromptStateStore,
+        event: String,
+        logDiskError: Bool
+    ) throws {
+        let estimatedBytes = runner.inferenceStateBytes()
+        if promptStateStore.memoryLimitBytes == 0
+            || estimatedBytes > promptStateStore.memoryLimitBytes {
+            let saved = promptStateStore.saveStreaming(entry: entry, from: runner)
+            if logDiskError, let diskError = saved.diskError {
+                StandardError.write(Data(
+                    ("Stowaway prompt_cache disk_write_failed error=\(diskError)\n").utf8))
+            }
+            if saved.unbackedEntryIDs.contains(entry.id) {
+                promptCache.remove(entryIDs: [entry.id])
+            } else {
+                print("Stowaway prompt_cache \(event) tokens=\(entry.kvPosition) "
+                      + "state_bytes=\(estimatedBytes) ram_bytes=\(saved.memoryBytes) "
+                      + "disk_bytes=\(saved.diskBytes) entry=\(entry.id.uuidString.lowercased())")
+            }
+            return
+        }
+        let snapshot = try runner.captureInferenceState(
+            maximumBytes: promptStateStore.maximumSnapshotBytes)
+        guard snapshot.descriptor.position == entry.kvPosition else {
+            throw InferenceStateSnapshotError.invalidPosition(snapshot.descriptor.position)
+        }
+        PromptCacheWrites.shared.enter()
+        Task.detached(priority: .utility) { [promptStateStore] in
+            defer { PromptCacheWrites.shared.leave() }
+            let saved = await promptStateStore.save(entry: entry, snapshot: snapshot)
+            if logDiskError, let diskError = saved.diskError {
+                StandardError.write(Data(
+                    ("Stowaway prompt_cache disk_write_failed error=\(diskError)\n").utf8))
+            }
+            print("Stowaway prompt_cache \(event) tokens=\(entry.kvPosition) "
+                  + "state_bytes=\(snapshot.payload.count) ram_bytes=\(saved.memoryBytes) "
+                  + "disk_bytes=\(saved.diskBytes) entry=\(entry.id.uuidString.lowercased())")
         }
     }
 
@@ -2414,6 +2434,11 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
               freeSlots.count == slots, entryID == activePromptCacheEntryID,
               runner.continuationPosition == entry.kvPosition else { return }
         deferredSnapshot = nil
+        if promptStateStore.memoryLimitBytes == 0
+            || runner.inferenceStateBytes() > promptStateStore.memoryLimitBytes {
+            _ = promptStateStore.saveStreaming(entry: entry, from: runner)
+            return
+        }
         guard let snapshot = try? runner.captureInferenceState(
             maximumBytes: promptStateStore.maximumSnapshotBytes) else { return }
         PromptCacheWrites.shared.enter()

@@ -99,11 +99,11 @@ import Testing
         let expected: [(targetGB: Int, slots: Int)] = [
             (2, 8),   // below the floor: the smallest cache is already too much
             (4, 8),   // still below it
-            (6, 16),
-            (8, 32),
-            (10, 48),
-            (12, 64),
-            (16, 96),
+            (6, 18),
+            (8, 34),
+            (10, 50),
+            (12, 66),
+            (16, 99),
         ]
         for (targetGB, expectedSlots) in expected {
             let slots = RuntimeConfiguration.expertCacheSlotsFitting(
@@ -265,9 +265,9 @@ import Testing
     }
 
     /// The calibrated Qwen 3.6 (UD layout) at `--ram-budget 9G`: 1,769,472 B
-    /// stride x 40 layers, 2.62 GB resident. It fits 91.9 slots; before the
-    /// in-between rungs it got 64 (1.8 GiB unused), now 88. The plain 4-bit
-    /// install (1.39 GB resident) fits 109.3 and keeps its 96.
+    /// stride x 40 layers, 2.62 GB resident. It fits 91.9 slots; with step-1
+    /// rungs it gets all 91 slots (previously 88, before that 64). The plain
+    /// 4-bit install (1.39 GB resident) fits 109.3 and gets 109 (previously 96).
     @Test func ramTargetUsesTheInBetweenRungs() {
         let stride = UInt64(1_769_472)
         let layers = 40
@@ -276,12 +276,27 @@ import Testing
             expertStrideBytes: stride, layers: layers,
             cacheBytes: target - RuntimeConfiguration.residentFloorBytes(
                 residentWeightBytes: 2_622_285_056))
-        #expect(calibrated == 88)
+        #expect(calibrated == 91)
         let plain = RuntimeConfiguration.expertCacheSlotsFitting(
             expertStrideBytes: stride, layers: layers,
             cacheBytes: target - RuntimeConfiguration.residentFloorBytes(
                 residentWeightBytes: 1_389_476_096))
-        #expect(plain == 96)
+        #expect(plain == 109)
+    }
+
+    /// Step-1 `allowedExpertCacheSlots` unlocks intermediate counts (e.g. 56,
+    /// 104, 120, or non-multiple-of-8 counts) that coarse rungs used to strand.
+    @Test func finerRungsUnlockIntermediateSlotsWithoutExceedingBudget() {
+        let stride = UInt64(1_769_472)
+        let layers = 40
+        let perSlot = Int(stride) * layers
+        for targetSlots in [56, 57, 70, 91, 104, 120] {
+            let slots = RuntimeConfiguration.expertCacheSlotsFitting(
+                expertStrideBytes: stride, layers: layers,
+                cacheBytes: targetSlots * perSlot + perSlot / 2)
+            #expect(slots == targetSlots)
+            #expect(RuntimeConfiguration.allowedExpertCacheSlots.contains(slots))
+        }
     }
 
     /// The tuned-budget path rounds to the nearest *tuned* rung, so the new

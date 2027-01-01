@@ -251,6 +251,52 @@ final class ServerPromptStateStore: @unchecked Sendable {
         _ = diskQueue.sync { saveSync(entry: entry, snapshot: snapshot) }
     }
 
+    /// Streams a snapshot directly from `runner`'s Metal buffers to disk
+    /// (`F_NOCACHE` chunks + running SHA-256) without materializing a full
+    /// in-memory `Data` payload. Used when a snapshot bypasses the RAM tier
+    /// (`memoryLimitBytes == 0` or payload exceeds `memoryLimitBytes`).
+    func saveStreaming(
+        entry: ServerPromptCacheEntry,
+        from runner: RealForwardRunner,
+        touch: Bool = true
+    ) -> ServerPromptStateSaveResult {
+        var unbacked: [UUID] = []
+        var diskError: String?
+        let estimated = runner.inferenceStateBytes()
+        if let root = configuration.diskDirectory,
+           configuration.diskLimitBytes > 0,
+           estimated > 0,
+           estimated <= configuration.diskLimitBytes {
+            do {
+                try writeDiskStreaming(entry: entry, in: root, touch: touch) { payloadURL in
+                    let limit = min(maximumSnapshotBytes, configuration.diskLimitBytes)
+                    let result = try runner.captureInferenceStateStreaming(
+                        to: payloadURL, maximumBytes: limit)
+                    guard result.descriptor.position == entry.kvPosition else {
+                        throw InferenceStateSnapshotError.invalidPosition(
+                            result.descriptor.position)
+                    }
+                    return result
+                }
+            } catch {
+                diskError = String(describing: error)
+            }
+        }
+        let diskEvicted = diskQueue.sync { evictDiskIfNeeded() }
+        for id in diskEvicted where !contains(id) {
+            if !unbacked.contains(id) { unbacked.append(id) }
+        }
+        if !contains(entry.id), !unbacked.contains(entry.id) {
+            unbacked.append(entry.id)
+        }
+        let bytes = state.withLock { state in (state.memoryBytes, state.diskBytes) }
+        return ServerPromptStateSaveResult(
+            unbackedEntryIDs: unbacked,
+            diskError: diskError,
+            memoryBytes: bytes.0,
+            diskBytes: bytes.1)
+    }
+
     /// Marks `entryID`'s RAM snapshot to be dropped rather than written to
     /// disk when it is pushed out of RAM. For a snapshot kept only while it
     /// costs nothing: the turn before the newest one, held so an edited or
@@ -314,20 +360,40 @@ final class ServerPromptStateStore: @unchecked Sendable {
 
     func restore(entryID: UUID,
                  into runner: RealForwardRunner) async throws -> String {
-        // S3: the disk read + SHA-256 verification run off the caller's actor
-        // (detached task, awaited here); only the Metal-buffer restore stays on
-        // the actor.
-        let loaded = try await Task.detached(priority: .userInitiated) { [self] in
-            try loadSnapshot(entryID: entryID)
-        }.value
+        if let snapshot = state.withLock({ $0.memory[entryID] }) {
+            touchMemory(entryID)
+            touchDisk(entryID)
+            do {
+                try runner.restoreInferenceState(snapshot)
+                let warmed = await runner.warmSnapshotExpertHints(
+                    snapshot.descriptor.expertWarm)
+                if warmed > 0 {
+                    ServerLog.residency("snapshot restore warmed \(warmed) hinted experts")
+                }
+                return "ram"
+            } catch {
+                remove(entryIDs: [entryID])
+                throw error
+            }
+        }
+        guard let record = state.withLock({ $0.disk[entryID] }) else {
+            throw ServerPromptStateStoreError.missing(entryID)
+        }
         do {
-            try runner.restoreInferenceState(loaded.snapshot)
+            // Stream `F_NOCACHE` preads directly into `runner`'s Metal buffers
+            // with a running SHA-256 (calling `runner.reset()` on hash or size
+            // mismatch) — zero full-payload RAM allocation during restore.
+            try runner.restoreInferenceStateStreaming(
+                descriptor: record.metadata.descriptor,
+                from: record.payload,
+                expectedSHA256: record.metadata.payloadSHA256)
+            touchDisk(entryID)
             let warmed = await runner.warmSnapshotExpertHints(
-                loaded.snapshot.descriptor.expertWarm)
+                record.metadata.descriptor.expertWarm)
             if warmed > 0 {
                 ServerLog.residency("snapshot restore warmed \(warmed) hinted experts")
             }
-            return loaded.tier
+            return "ssd"
         } catch {
             remove(entryIDs: [entryID])
             throw error
@@ -375,23 +441,21 @@ final class ServerPromptStateStore: @unchecked Sendable {
         entryID: UUID
     ) throws -> Data {
         let expected = record.metadata.descriptor.payloadBytes
-        let handle = try FileHandle(forReadingFrom: record.payload)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        var payload = Data()
-        payload.reserveCapacity(expected)
-        while true {
-            guard let chunk = try handle.read(upToCount: 1_048_576),
-                  !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-            payload.append(chunk)
-        }
-        guard payload.count == expected else {
+        let reader = try SnapshotStreamReader(url: record.payload)
+        guard reader.fileSize == expected else {
             throw ServerPromptStateStoreError.corrupt(entryID, "payload size mismatch")
         }
-        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-        guard digest == record.metadata.payloadSHA256 else {
-            throw ServerPromptStateStoreError.corrupt(entryID, "SHA-256 mismatch")
+        var payload = Data(count: expected)
+        do {
+            try payload.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress, expected > 0 else { return }
+                try reader.read(into: base, count: expected)
+            }
+            _ = try reader.verifyAndFinish(
+                expectedBytes: expected,
+                expectedSHA256: record.metadata.payloadSHA256)
+        } catch let error as InferenceStateSnapshotError {
+            throw ServerPromptStateStoreError.corrupt(entryID, error.description)
         }
         return payload
     }
@@ -552,10 +616,23 @@ final class ServerPromptStateStore: @unchecked Sendable {
                            snapshot: InferenceStateSnapshot,
                            touch: Bool = true) throws {
         guard let root = configuration.diskDirectory else { return }
+        try writeDiskPayload(entry: entry, in: root, touch: touch) { payloadURL in
+            let writer = try SnapshotStreamWriter(url: payloadURL)
+            try writer.write(data: snapshot.payload)
+            let finished = try writer.finish()
+            return (snapshot.descriptor, finished.sha256)
+        }
+    }
+
+    private func writeDiskStreaming(
+        entry: ServerPromptCacheEntry,
+        in root: URL,
+        touch: Bool,
+        writePayload: (URL) throws -> (descriptor: InferenceStateSnapshotDescriptor, sha256: String)
+    ) throws {
         PromptCacheWrites.shared.enter()
         defer { PromptCacheWrites.shared.leave() }
         let id = entry.id
-        let finalDirectory = root.appendingPathComponent(id.uuidString.lowercased())
         let temporaryDirectory = root.appendingPathComponent(
             ".tmp-\(id.uuidString.lowercased())-\(UUID().uuidString.lowercased())")
         try fileManager.createDirectory(
@@ -564,65 +641,114 @@ final class ServerPromptStateStore: @unchecked Sendable {
             attributes: [.posixPermissions: 0o700])
         do {
             let payloadURL = temporaryDirectory.appendingPathComponent(Self.payloadName)
-            try snapshot.payload.write(to: payloadURL, options: [.atomic])
-            try fileManager.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: payloadURL.path)
-            let metadata = DiskMetadata(
-                version: DiskMetadata.currentVersion,
-                entry: entry,
-                descriptor: snapshot.descriptor,
-                payloadSHA256: Self.sha256(snapshot.payload))
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            let metadataURL = temporaryDirectory.appendingPathComponent(Self.metadataName)
-            try encoder.encode(metadata).write(to: metadataURL, options: [.atomic])
-            try fileManager.setAttributes(
-                [.posixPermissions: 0o600],
-                ofItemAtPath: metadataURL.path)
-            // S23: never remove the live directory before the replacement is
-            // in place. Swap via renames: move the old directory aside, move
-            // the new one into place, then drop the backup. If the swap fails,
-            // restore the old directory so the previously persisted record
-            // stays loadable instead of being orphaned.
-            if fileManager.fileExists(atPath: finalDirectory.path) {
-                let backupDirectory = root.appendingPathComponent(
-                    ".bak-\(id.uuidString.lowercased())-\(UUID().uuidString.lowercased())")
-                try fileManager.moveItem(at: finalDirectory, to: backupDirectory)
-                do {
-                    try fileManager.moveItem(at: temporaryDirectory, to: finalDirectory)
-                    try? fileManager.removeItem(at: backupDirectory)
-                } catch {
-                    try? fileManager.moveItem(at: backupDirectory, to: finalDirectory)
-                    throw error
-                }
-            } else {
-                try fileManager.moveItem(at: temporaryDirectory, to: finalDirectory)
+            let (descriptor, sha256) = try writePayload(payloadURL)
+            try writeMetadata(entry: entry, descriptor: descriptor, sha256: sha256,
+                              in: temporaryDirectory)
+            try diskQueue.sync {
+                try commitTemporaryDirectory(
+                    temporaryDirectory, entry: entry, descriptor: descriptor,
+                    sha256: sha256, in: root, touch: touch)
             }
-            state.withLock { state in
-                if let previous = state.disk[id] {
-                    state.diskBytes -= previous.metadata.descriptor.payloadBytes
-                }
-                let record = DiskRecord(
-                    metadata: metadata,
-                    directory: finalDirectory,
-                    payload: finalDirectory.appendingPathComponent(Self.payloadName),
-                    modificationDate: Date())
-                state.disk[id] = record
-                state.diskBytes += snapshot.payload.count
-                if !touch {
-                    state.diskLRU.removeAll { $0 == id }
-                    state.diskLRU.append(id)
-                }
-            }
-            if touch { touchDisk(id) }
         } catch {
             try? fileManager.removeItem(at: temporaryDirectory)
             throw error
         }
     }
 
-    private static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    private func writeDiskPayload(
+        entry: ServerPromptCacheEntry,
+        in root: URL,
+        touch: Bool,
+        writePayload: (URL) throws -> (descriptor: InferenceStateSnapshotDescriptor, sha256: String)
+    ) throws {
+        PromptCacheWrites.shared.enter()
+        defer { PromptCacheWrites.shared.leave() }
+        let id = entry.id
+        let temporaryDirectory = root.appendingPathComponent(
+            ".tmp-\(id.uuidString.lowercased())-\(UUID().uuidString.lowercased())")
+        try fileManager.createDirectory(
+            at: temporaryDirectory,
+            withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        do {
+            let payloadURL = temporaryDirectory.appendingPathComponent(Self.payloadName)
+            let (descriptor, sha256) = try writePayload(payloadURL)
+            try writeMetadata(entry: entry, descriptor: descriptor, sha256: sha256,
+                              in: temporaryDirectory)
+            try commitTemporaryDirectory(
+                temporaryDirectory, entry: entry, descriptor: descriptor,
+                sha256: sha256, in: root, touch: touch)
+        } catch {
+            try? fileManager.removeItem(at: temporaryDirectory)
+            throw error
+        }
+    }
+
+    private func writeMetadata(entry: ServerPromptCacheEntry,
+                               descriptor: InferenceStateSnapshotDescriptor,
+                               sha256: String,
+                               in directory: URL) throws {
+        let metadata = DiskMetadata(
+            version: DiskMetadata.currentVersion,
+            entry: entry,
+            descriptor: descriptor,
+            payloadSHA256: sha256)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let metadataURL = directory.appendingPathComponent(Self.metadataName)
+        try encoder.encode(metadata).write(to: metadataURL, options: [.atomic])
+        try fileManager.setAttributes(
+            [.posixPermissions: 0o600],
+            ofItemAtPath: metadataURL.path)
+    }
+
+    private func commitTemporaryDirectory(
+        _ temporaryDirectory: URL,
+        entry: ServerPromptCacheEntry,
+        descriptor: InferenceStateSnapshotDescriptor,
+        sha256: String,
+        in root: URL,
+        touch: Bool
+    ) throws {
+        let id = entry.id
+        let finalDirectory = root.appendingPathComponent(id.uuidString.lowercased())
+        // S23: never remove the live directory before the replacement is in
+        // place. Swap via renames so a failed swap keeps the previous record.
+        if fileManager.fileExists(atPath: finalDirectory.path) {
+            let backupDirectory = root.appendingPathComponent(
+                ".bak-\(id.uuidString.lowercased())-\(UUID().uuidString.lowercased())")
+            try fileManager.moveItem(at: finalDirectory, to: backupDirectory)
+            do {
+                try fileManager.moveItem(at: temporaryDirectory, to: finalDirectory)
+                try? fileManager.removeItem(at: backupDirectory)
+            } catch {
+                try? fileManager.moveItem(at: backupDirectory, to: finalDirectory)
+                throw error
+            }
+        } else {
+            try fileManager.moveItem(at: temporaryDirectory, to: finalDirectory)
+        }
+        let metadata = DiskMetadata(
+            version: DiskMetadata.currentVersion,
+            entry: entry,
+            descriptor: descriptor,
+            payloadSHA256: sha256)
+        state.withLock { state in
+            if let previous = state.disk[id] {
+                state.diskBytes -= previous.metadata.descriptor.payloadBytes
+            }
+            let record = DiskRecord(
+                metadata: metadata,
+                directory: finalDirectory,
+                payload: finalDirectory.appendingPathComponent(Self.payloadName),
+                modificationDate: Date())
+            state.disk[id] = record
+            state.diskBytes += descriptor.payloadBytes
+            if !touch {
+                state.diskLRU.removeAll { $0 == id }
+                state.diskLRU.append(id)
+            }
+        }
+        if touch { touchDisk(id) }
     }
 }

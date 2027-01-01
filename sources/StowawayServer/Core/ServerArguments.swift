@@ -143,8 +143,8 @@ public struct ServerArguments: Equatable, Sendable {
     /// accepts 40, 48, 112, 160, 192 and 256 as well. Spelled from the source
     /// of truth so it cannot drift again.
     static var expertCacheSlotsHelp: String {
-        RuntimeConfiguration.allowedExpertCacheSlots
-            .map(String.init).joined(separator: ", ")
+        let range = RuntimeConfiguration.allowedExpertCacheSlotsRange
+        return "\(range.lowerBound)...\(range.upperBound)"
     }
 
     public static let usage = """
@@ -638,7 +638,7 @@ public struct ServerArguments: Equatable, Sendable {
                 guard let parsed = Int(value),
                       RuntimeConfiguration.allowedExpertCacheSlots.contains(parsed) else {
                     throw ServerArgumentError.invalid(
-                        "--expert-cache-slots must be one of \(RuntimeConfiguration.allowedExpertCacheSlots)")
+                        "--expert-cache-slots must be an integer in \(RuntimeConfiguration.allowedExpertCacheSlotsRange)")
                 }
                 expertCacheSlots = parsed
             case "--ram-budget":

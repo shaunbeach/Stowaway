@@ -122,6 +122,11 @@ public enum InferenceStateSnapshotError: Error, Equatable, CustomStringConvertib
     /// A live subsystem's state is not carried by the snapshot, so a restore
     /// would leave the previous conversation's buffers mixed into this prefix.
     case stateNotInSnapshot(String)
+    /// Streaming restore finished reading the payload, but its SHA-256 did not
+    /// match the recorded metadata digest.
+    case checksumMismatch(expected: String, actual: String)
+    /// Underlying POSIX file I/O failure during streaming snapshot save/restore.
+    case ioFailure(String)
 
     public var description: String {
         switch self {
@@ -140,6 +145,10 @@ public enum InferenceStateSnapshotError: Error, Equatable, CustomStringConvertib
         case .stateNotInSnapshot(let feature):
             "inference-state snapshot does not carry \(feature) state, and restoring "
                 + "would leave the previous conversation's buffers in place"
+        case .checksumMismatch(let expected, let actual):
+            "inference-state snapshot SHA-256 mismatch (expected \(expected), actual \(actual))"
+        case .ioFailure(let detail):
+            "inference-state snapshot I/O failure: \(detail)"
         }
     }
 }

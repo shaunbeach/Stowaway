@@ -253,7 +253,13 @@ extension RealForwardRunner {
         ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_MEMTRACE"] == "1"
 
     func ensurePrefillScratch(config: PrefillRuntimeConfig) throws -> PrefillChunkScratchBuffers {
-        let layout = PrefillChunkScratchLayout(config: cfg, runtime: config)
+        // Deferred activation dumps read attention buffers at the end of the
+        // layer after MoE has run, so keep scratch unaliased when dumping.
+        let heapAliased = (prefillHeapAliasOverride
+            ?? PrefillChunkScratchLayout.heapAliasEnabled())
+            && activationDumpDirectory == nil
+        let layout = PrefillChunkScratchLayout(
+            config: cfg, runtime: config, heapAliased: heapAliased)
         if let scratch = prefillScratch, scratch.layout == layout {
             return scratch
         }

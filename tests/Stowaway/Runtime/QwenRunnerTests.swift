@@ -483,6 +483,68 @@ import StowawayValidationSupport
         #expect(runner.continuationPosition == 0)
     }
 
+    @Test func streamingInferenceStateSnapshotRoundTripsAndResetsOnHashMismatch() async throws {
+        let (dir, ctx, runner) = try makeRunner()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logits = try makeLogits(ctx, vocab: 1024)
+
+        try await runner.produce(token: 11, position: 0, into: logits)
+        try await runner.produce(token: 7, position: 1, into: logits)
+        let inMemory = try runner.captureInferenceState()
+        let payloadURL = dir.appendingPathComponent("streamed-state.bin")
+        let streamed = try runner.captureInferenceStateStreaming(to: payloadURL)
+        #expect(streamed.descriptor == inMemory.descriptor)
+        #expect(try Data(contentsOf: payloadURL) == inMemory.payload)
+
+        try await runner.produce(token: 5, position: 2, into: logits)
+        let reference = Fp16Buffer.read(logits, count: 1024)
+
+        runner.reset()
+        try runner.restoreInferenceStateStreaming(
+            descriptor: streamed.descriptor,
+            from: payloadURL,
+            expectedSHA256: streamed.sha256)
+        #expect(runner.continuationPosition == 2)
+        try await runner.produce(token: 5, position: 2, into: logits)
+        #expect(Fp16Buffer.read(logits, count: 1024) == reference)
+
+        // Hash mismatch must fail closed and reset the runner.
+        #expect(throws: InferenceStateSnapshotError.checksumMismatch(
+            expected: "deadbeef", actual: streamed.sha256)) {
+            try runner.restoreInferenceStateStreaming(
+                descriptor: streamed.descriptor,
+                from: payloadURL,
+                expectedSHA256: "deadbeef")
+        }
+        #expect(runner.continuationPosition == 0)
+    }
+
+    @Test func heapAliasedPrefillScratchMatchesUnaliasedBitIdentically() async throws {
+        let (dir, ctx, runner) = try makeRunner()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let logitsA = try makeLogits(ctx, vocab: 1024)
+        let logitsB = try makeLogits(ctx, vocab: 1024)
+        let prompt: [Int32] = [11, 7, 5, 13, 3, 17, 2, 19]
+        let prefillCfg = PrefillRuntimeConfig.production(chunkTokens: 16)
+
+        runner.prefillHeapAliasOverride = false
+        _ = try await runner.prefillChunked(
+            tokens: prompt[...], startPosition: 0, outputMode: .logits,
+            config: prefillCfg, into: logitsA) { _ in }
+        #expect(runner.prefillScratch?.aliasedHeap == nil)
+        let ref = Fp16Buffer.read(logitsA, count: 1024)
+
+        runner.reset()
+        runner.prefillHeapAliasOverride = true
+        _ = try await runner.prefillChunked(
+            tokens: prompt[...], startPosition: 0, outputMode: .logits,
+            config: prefillCfg, into: logitsB) { _ in }
+        #expect(runner.prefillScratch?.aliasedHeap != nil)
+        let got = Fp16Buffer.read(logitsB, count: 1024)
+
+        #expect(got == ref)
+    }
+
     /// (b) KV manager + GDN state manager interplay under the qwen mask:
     /// linear layers carry no per-token KV storage, full layers are linear
     /// append-only, and reset() returns both to the empty-context state.

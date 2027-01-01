@@ -185,16 +185,16 @@ import Testing
     }
 
     /// The smallest cache holds one token's experts: 4 slots for top-4 LFM2,
-    /// 8 for top-8, 16 for Qwen3.8's top-10.
+    /// 8 for top-8, 10 for Qwen3.8's top-10 (with step-1 rungs).
     @Test func theMinimumCacheFollowsTopK() {
         #expect(RuntimeConfiguration.minimumExpertCacheSlots(topK: 4) == 4)
         #expect(RuntimeConfiguration.minimumExpertCacheSlots(topK: 8) == 8)
-        #expect(RuntimeConfiguration.minimumExpertCacheSlots(topK: 10) == 16)
+        #expect(RuntimeConfiguration.minimumExpertCacheSlots(topK: 10) == 10)
         #expect(RuntimeConfiguration.expertCacheSlotsFitting(
-            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 50 << 20, minimumSlots: 4) == 4)
+            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 50 << 20, minimumSlots: 4) == 5)
         #expect(RuntimeConfiguration.expertCacheSlotsFitting(
-            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 50 << 20, minimumSlots: 10) == 16)
+            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 50 << 20, minimumSlots: 10) == 10)
         #expect(RuntimeConfiguration.expertCacheSlotsFitting(
-            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 250 << 20, minimumSlots: 8) == 24)
+            expertStrideBytes: 1 << 20, layers: 10, cacheBytes: 250 << 20, minimumSlots: 8) == 25)
     }
 }

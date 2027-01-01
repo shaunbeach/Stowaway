@@ -329,6 +329,113 @@ public final class GDNStateManager {
         return offset
     }
 
+    /// Streams recurrent GDN state and conv tails directly into `writer`,
+    /// reusing a single per-layer scratch buffer when `precision == .q8_0`.
+    func writeSnapshotPayload(to writer: SnapshotStreamWriter,
+                              segmentLengths: [Int],
+                              precision: GDNSnapshotPrecision = .fp32) throws -> Int {
+        guard precision == .fp32 || supportsQ8Snapshot else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        guard segmentLengths == snapshotSegmentLengths(precision: precision) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var q8Scratch = precision == .q8_0
+            ? [UInt8](repeating: 0, count: stateSnapshotBytesPerLayer(precision: .q8_0))
+            : []
+        let stateElementCount = stateBytesPerLayer / Self.fp32Size
+        var segment = 0
+        var total = 0
+        for layer in 0..<config.stateLayerCount {
+            guard let state = stateBuffers[layer],
+                  let tail = convTailBuffers[layer] else { continue }
+            let stateLength = segmentLengths[segment]
+            switch precision {
+            case .fp32:
+                try writer.write(from: state.contents(), count: stateLength)
+            case .q8_0:
+                let written = try q8Scratch.withUnsafeMutableBytes { raw -> Int in
+                    guard let baseAddress = raw.baseAddress else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    return Self.packQ8_0(
+                        from: state.contents().assumingMemoryBound(to: Float.self),
+                        elementCount: stateElementCount,
+                        to: baseAddress)
+                }
+                guard written == stateLength else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                try q8Scratch.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    try writer.write(from: base, count: stateLength)
+                }
+            }
+            total += stateLength
+            segment += 1
+            let tailLength = segmentLengths[segment]
+            try writer.write(from: tail.contents(), count: tailLength)
+            total += tailLength
+            segment += 1
+        }
+        return total
+    }
+
+    /// Streams recurrent GDN state and conv tails directly from `reader` into
+    /// `.storageModeShared` buffers (using a single per-layer scratch for Q8_0).
+    func restoreSnapshot(segmentLengths: [Int],
+                         from reader: SnapshotStreamReader,
+                         precision: GDNSnapshotPrecision = .fp32) throws {
+        guard precision == .fp32 || supportsQ8Snapshot else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        guard segmentLengths == snapshotSegmentLengths(precision: precision) else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        reset()
+        var q8Scratch = precision == .q8_0
+            ? [UInt8](repeating: 0, count: stateSnapshotBytesPerLayer(precision: .q8_0))
+            : []
+        let stateElementCount = stateBytesPerLayer / Self.fp32Size
+        var segment = 0
+        for layer in 0..<config.stateLayerCount {
+            guard let state = stateBuffers[layer],
+                  let tail = convTailBuffers[layer] else { continue }
+            let stateLength = segmentLengths[segment]
+            switch precision {
+            case .fp32:
+                guard stateLength <= state.length else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                try reader.read(into: state.contents(), count: stateLength)
+            case .q8_0:
+                guard stateElementCount * Self.fp32Size <= state.length,
+                      stateLength == q8Scratch.count else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                try q8Scratch.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else {
+                        throw InferenceStateSnapshotError.invalidLayout
+                    }
+                    try reader.read(into: base, count: stateLength)
+                    Self.unpackQ8_0(
+                        from: base,
+                        elementCount: stateElementCount,
+                        to: state.contents().assumingMemoryBound(to: Float.self))
+                }
+            }
+            segment += 1
+            let tailLength = segmentLengths[segment]
+            guard tailLength <= tail.length else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            try reader.read(into: tail.contents(), count: tailLength)
+            segment += 1
+        }
+    }
+
     /// Copy slot 0's state and convolution tails into the speculative
     /// buffers: the checkpoint a DFlash block takes after its last accepted
     /// row, before running the rows past it.

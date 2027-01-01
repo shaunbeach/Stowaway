@@ -425,6 +425,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let onesPerExpertScale: MTLBuffer?
     var prefillChunkState = PrefillChunkCommitState()
     var prefillScratch: PrefillChunkScratchBuffers?
+    /// Test hook overriding `STOWAWAY_PREFILL_HEAP_ALIAS` without mutating process env.
+    var prefillHeapAliasOverride: Bool?
     static let mtpChunkCapacity = 32
     let mtpTokenBlock: MTLBuffer?
     let mtpEmbeddingBlock: MTLBuffer?
@@ -1714,9 +1716,20 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     /// both grow with the conversation, and the `--ram` plan budgets both.
     public var kvAllocatedBytes: Int { (kv?.allocatedBytes ?? 0) + (qsaIndexer?.allocatedBytes ?? 0) }
 
-    public func captureInferenceState(
-        maximumBytes: Int? = nil
-    ) throws -> InferenceStateSnapshot {
+    private struct PreparedInferenceStateCapture {
+        let kv: KVCacheManager
+        let position: Int
+        let kvLengths: [Int]
+        let gdnPrecision: GDNSnapshotPrecision
+        let gdnLengths: [Int]
+        let sparse: SparseSnapshotLayout
+        let payloadBytes: Int
+        let descriptor: InferenceStateSnapshotDescriptor
+    }
+
+    private func prepareInferenceStateCapture(
+        maximumBytes: Int?
+    ) throws -> PreparedInferenceStateCapture {
         guard let kv, kv.position > 0 else {
             throw InferenceStateSnapshotError.invalidPosition(kv?.position ?? 0)
         }
@@ -1727,12 +1740,6 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             throw VisionError.unsupportedPrefill("an attached image has not been prefilled")
         }
         let kvLengths = try kv.snapshotSegmentLengths(at: kv.position)
-        // The short-convolution state rides in the recurrent ("gdn") segments:
-        // no family has both, and the descriptor's format stays unchanged.
-        // Inkling 2 keeps its K/V/attention/MLP convolution taps (the last
-        // three inputs of every layer pass) in one buffer of its own; it rides
-        // in the same segments as a single entry. Without it a restored
-        // prefix resumes convolving over the previous conversation's tail.
         let gdnPrecision = gdnState != nil ? gdnSnapshotPrecision : .fp32
         let gdnLengths = gdnState?.snapshotSegmentLengths(precision: gdnPrecision)
             ?? shortConvState?.snapshotSegmentLengths()
@@ -1756,54 +1763,96 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 bytes: payloadBytes,
                 limit: maximumBytes)
         }
+        let expertWarm = model.routedExpertSnapshotWarmHints(
+            maxPerLayer: Self.snapshotExpertWarmMaxPerLayer)
+        let descriptor = InferenceStateSnapshotDescriptor(
+            position: kv.position,
+            kvSegmentLengths: kvLengths,
+            gdnSegmentLengths: gdnLengths,
+            payloadBytes: payloadBytes,
+            ropePositionOffset: ropePositionOffset(slot: 0),
+            holdsImages: visionKVSlots.contains(0),
+            indexerLayers: sparse.indexerLayers,
+            indexerSegmentLengths: sparse.indexerLengths,
+            pleSegmentLengths: sparse.pleLengths,
+            gdnStateFormat: gdnState != nil ? gdnPrecision.label : nil,
+            expertWarm: expertWarm)
+        return PreparedInferenceStateCapture(
+            kv: kv, position: kv.position, kvLengths: kvLengths,
+            gdnPrecision: gdnPrecision, gdnLengths: gdnLengths,
+            sparse: sparse, payloadBytes: payloadBytes, descriptor: descriptor)
+    }
+
+    public func captureInferenceState(
+        maximumBytes: Int? = nil
+    ) throws -> InferenceStateSnapshot {
+        let prepared = try prepareInferenceStateCapture(maximumBytes: maximumBytes)
         // Hundreds of megabytes, a different size each reply: malloc keeps
         // such a block's pages after it is freed, so the process held one it
-        // no longer used. A mapping goes back to the system at once. Inkling 2
-        // only until 2026-12-07; on Qwen4 the malloc'd payloads stayed in the
-        // footprint turn after turn (+405 then +711 MiB over two turns of a
-        // 33k/62k-token conversation), so every family maps now. The bytes
-        // are the ones the append path wrote, in the same order.
-        let payload = try Self.mappedPayload(byteCount: payloadBytes) { base in
-            var used = try kv.writeSnapshotPayload(to: base, segmentLengths: kvLengths)
+        // no longer used. A mapping goes back to the system at once.
+        let payload = try Self.mappedPayload(byteCount: prepared.payloadBytes) { base in
+            var used = try prepared.kv.writeSnapshotPayload(
+                to: base, segmentLengths: prepared.kvLengths)
             if let gdnState {
-                used += try gdnState.writeSnapshotPayload(to: base + used,
-                                                          segmentLengths: gdnLengths,
-                                                          precision: gdnPrecision)
+                used += try gdnState.writeSnapshotPayload(
+                    to: base + used, segmentLengths: prepared.gdnLengths,
+                    precision: prepared.gdnPrecision)
             } else if let shortConvState {
-                used += try shortConvState.writeSnapshotPayload(to: base + used,
-                                                                segmentLengths: gdnLengths)
+                used += try shortConvState.writeSnapshotPayload(
+                    to: base + used, segmentLengths: prepared.gdnLengths)
             } else if let inklingSConvState {
                 memcpy(base + used, inklingSConvState.contents(), inklingSConvState.length)
                 used += inklingSConvState.length
             }
-            used += try writeSparseSnapshot(to: base + used, position: kv.position,
-                                            layout: sparse)
-            guard used == payloadBytes else {
+            used += try writeSparseSnapshot(
+                to: base + used, position: prepared.position, layout: prepared.sparse)
+            guard used == prepared.payloadBytes else {
                 throw InferenceStateSnapshotError.invalidPayloadSize(
-                    expected: payloadBytes, actual: used)
+                    expected: prepared.payloadBytes, actual: used)
             }
         }
-        guard payload.count == payloadBytes else {
+        guard payload.count == prepared.payloadBytes else {
             throw InferenceStateSnapshotError.invalidPayloadSize(
-                expected: payloadBytes,
-                actual: payload.count)
+                expected: prepared.payloadBytes, actual: payload.count)
         }
-        let expertWarm = model.routedExpertSnapshotWarmHints(
-            maxPerLayer: Self.snapshotExpertWarmMaxPerLayer)
-        return InferenceStateSnapshot(
-            descriptor: InferenceStateSnapshotDescriptor(
-                position: kv.position,
-                kvSegmentLengths: kvLengths,
-                gdnSegmentLengths: gdnLengths,
-                payloadBytes: payloadBytes,
-                ropePositionOffset: ropePositionOffset(slot: 0),
-                holdsImages: visionKVSlots.contains(0),
-                indexerLayers: sparse.indexerLayers,
-                indexerSegmentLengths: sparse.indexerLengths,
-                pleSegmentLengths: sparse.pleLengths,
-                gdnStateFormat: gdnState != nil ? gdnPrecision.label : nil,
-                expertWarm: expertWarm),
-            payload: payload)
+        return InferenceStateSnapshot(descriptor: prepared.descriptor, payload: payload)
+    }
+
+    /// Streams the inference state directly from `.storageModeShared` Metal
+    /// buffers to `payloadURL` in bounded `F_NOCACHE` chunks while computing a
+    /// running SHA-256 — zero full-payload RAM allocation and identical on-disk
+    /// bytes to `captureInferenceState`.
+    public func captureInferenceStateStreaming(
+        to payloadURL: URL,
+        maximumBytes: Int? = nil
+    ) throws -> (descriptor: InferenceStateSnapshotDescriptor, sha256: String) {
+        let prepared = try prepareInferenceStateCapture(maximumBytes: maximumBytes)
+        let writer = try SnapshotStreamWriter(url: payloadURL)
+        var used = try prepared.kv.writeSnapshotPayload(
+            to: writer, segmentLengths: prepared.kvLengths)
+        if let gdnState {
+            used += try gdnState.writeSnapshotPayload(
+                to: writer, segmentLengths: prepared.gdnLengths,
+                precision: prepared.gdnPrecision)
+        } else if let shortConvState {
+            used += try shortConvState.writeSnapshotPayload(
+                to: writer, segmentLengths: prepared.gdnLengths)
+        } else if let inklingSConvState {
+            try writer.write(from: inklingSConvState.contents(), count: inklingSConvState.length)
+            used += inklingSConvState.length
+        }
+        used += try writeSparseSnapshot(
+            to: writer, position: prepared.position, layout: prepared.sparse)
+        guard used == prepared.payloadBytes else {
+            throw InferenceStateSnapshotError.invalidPayloadSize(
+                expected: prepared.payloadBytes, actual: used)
+        }
+        let finished = try writer.finish()
+        guard finished.bytesWritten == prepared.payloadBytes else {
+            throw InferenceStateSnapshotError.invalidPayloadSize(
+                expected: prepared.payloadBytes, actual: finished.bytesWritten)
+        }
+        return (prepared.descriptor, finished.sha256)
     }
 
 
@@ -1892,6 +1941,77 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                     throw InferenceStateSnapshotError.invalidLayout
                 }
             }
+            noteStoresReserved()
+            resetTransientState()
+            resetTempoGhostRegret()
+            setRopePositionOffset(descriptor.ropePositionOffset ?? 0, slot: 0)
+            if descriptor.holdsImages == true { visionKVSlots.insert(0) }
+        } catch {
+            reset()
+            throw error
+        }
+    }
+
+    /// Streams a snapshot payload directly from `payloadURL` (`F_NOCACHE`,
+    /// bounded chunks) into `.storageModeShared` Metal buffers while computing
+    /// a running SHA-256. Calls `reset()` on any size, layout, I/O, or hash
+    /// mismatch so partial or corrupt state never survives.
+    public func restoreInferenceStateStreaming(
+        descriptor: InferenceStateSnapshotDescriptor,
+        from payloadURL: URL,
+        expectedSHA256: String? = nil
+    ) throws {
+        clearVisionState()
+        do {
+            guard descriptor.version == InferenceStateSnapshotDescriptor.currentVersion else {
+                throw InferenceStateSnapshotError.unsupportedVersion(descriptor.version)
+            }
+            guard descriptor.position > 0, descriptor.position <= maxContext else {
+                throw InferenceStateSnapshotError.invalidPosition(descriptor.position)
+            }
+            let expectedBytes = try descriptor.validatedPayloadBytes()
+            guard let kv else { throw InferenceStateSnapshotError.invalidLayout }
+            guard canRestoreInferenceState else {
+                throw InferenceStateSnapshotError.stateNotInSnapshot("DFlash drafter")
+            }
+            guard let gdnPrecision = descriptor.resolvedGDNSnapshotPrecision else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            let reader = try SnapshotStreamReader(url: payloadURL)
+            guard reader.fileSize == expectedBytes else {
+                throw InferenceStateSnapshotError.invalidPayloadSize(
+                    expected: expectedBytes, actual: reader.fileSize)
+            }
+            prepareElasticExpertSlots(forTokens: descriptor.position, slot: 0)
+            try kv.restoreSnapshot(
+                position: descriptor.position,
+                segmentLengths: descriptor.kvSegmentLengths,
+                from: reader)
+            if let gdnState {
+                try gdnState.restoreSnapshot(
+                    segmentLengths: descriptor.gdnSegmentLengths,
+                    from: reader,
+                    precision: gdnPrecision)
+            } else if descriptor.gdnStateFormat != nil {
+                throw InferenceStateSnapshotError.invalidLayout
+            } else if let shortConvState {
+                try shortConvState.restoreSnapshot(
+                    segmentLengths: descriptor.gdnSegmentLengths,
+                    from: reader)
+            } else if let inklingSConvState {
+                try drainQueueForInklingState(inklingSConvState)
+                let length = inklingSConvState.length
+                guard descriptor.gdnSegmentLengths == [length] else {
+                    throw InferenceStateSnapshotError.invalidLayout
+                }
+                try reader.read(into: inklingSConvState.contents(), count: length)
+            } else if !descriptor.gdnSegmentLengths.isEmpty {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            try restoreSparseSnapshot(descriptor, from: reader)
+            _ = try reader.verifyAndFinish(
+                expectedBytes: expectedBytes,
+                expectedSHA256: expectedSHA256)
             noteStoresReserved()
             resetTransientState()
             resetTempoGhostRegret()

@@ -265,6 +265,20 @@ struct ServerPromptStateStoreTests {
             == [id(orphaned), id(replaced), ".tmp-notes"])
     }
 
+    @Test func runtimeProfileHashIgnoresExpertCacheSlots() throws {
+        let s48 = try RuntimeConfiguration(expertCacheSlots: 48)
+        let s57 = try RuntimeConfiguration(expertCacheSlots: 57)
+        let s96 = try RuntimeConfiguration(expertCacheSlots: 96)
+        #expect(ServerModelSession.runtimeProfileHash(for: s48)
+                == ServerModelSession.runtimeProfileHash(for: s57))
+        #expect(ServerModelSession.runtimeProfileHash(for: s57)
+                == ServerModelSession.runtimeProfileHash(for: s96))
+
+        let fp16KV = try RuntimeConfiguration(expertCacheSlots: 96, kvCachePrecision: .fp16)
+        #expect(ServerModelSession.runtimeProfileHash(for: s96)
+                != ServerModelSession.runtimeProfileHash(for: fp16KV))
+    }
+
     private func makeEntry(tokens: [Int32]) -> ServerPromptCacheEntry {
         ServerPromptCacheEntry(
             id: UUID(),

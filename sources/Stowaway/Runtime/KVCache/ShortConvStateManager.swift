@@ -93,6 +93,35 @@ public final class ShortConvStateManager {
         return offset
     }
 
+    func writeSnapshotPayload(to writer: SnapshotStreamWriter,
+                              segmentLengths: [Int]) throws -> Int {
+        guard segmentLengths == snapshotSegmentLengths() else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        var total = 0
+        for buffer in buffers {
+            guard let buffer else { continue }
+            try writer.write(from: buffer.contents(), count: bytesPerLayer)
+            total += bytesPerLayer
+        }
+        return total
+    }
+
+    func restoreSnapshot(segmentLengths: [Int],
+                         from reader: SnapshotStreamReader) throws {
+        guard segmentLengths == snapshotSegmentLengths() else {
+            throw InferenceStateSnapshotError.invalidLayout
+        }
+        reset()
+        for buffer in buffers {
+            guard let buffer else { continue }
+            guard bytesPerLayer <= buffer.length else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            try reader.read(into: buffer.contents(), count: bytesPerLayer)
+        }
+    }
+
     func restoreSnapshot(segmentLengths: [Int], bytes: UnsafeRawBufferPointer,
                          offset: inout Int) throws {
         guard segmentLengths == snapshotSegmentLengths() else {

@@ -349,4 +349,14 @@ extension PLEBlock {
         resetState()
         memcpy(xpad[xpadIndex].contents(), source, snapshotWindowBytes)
     }
+
+    func writeSnapshotWindow(to writer: SnapshotStreamWriter) throws -> Int {
+        try writer.write(from: xpad[xpadIndex].contents(), count: snapshotWindowBytes)
+        return snapshotWindowBytes
+    }
+
+    func restoreSnapshotWindow(from reader: SnapshotStreamReader) throws {
+        resetState()
+        try reader.read(into: xpad[xpadIndex].contents(), count: snapshotWindowBytes)
+    }
 }
