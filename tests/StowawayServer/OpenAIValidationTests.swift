@@ -467,6 +467,17 @@ struct ServerArgumentTests {
             #expect(parsed.kvCachePrecisionPair.label == "k8-v4")
         }
 
+        for extra in [
+            ["--kv-k-bits", "16", "--kv-v-bits", "8"],
+            ["--kv-k-bits", "16"],
+            ["--kv-bits", "16", "--kv-v-bits", "8"],
+        ] {
+            let parsed = try ServerArguments.parse(["--model", "model.gturbo"] + extra)
+            #expect(parsed.kvCacheKeyPrecision == .fp16, "flags=\(extra)")
+            #expect(parsed.kvCacheValuePrecision == .int8, "flags=\(extra)")
+            #expect(parsed.kvCachePrecisionPair.label == "k16-v8")
+        }
+
         let gdn8 = try ServerArguments.parse([
             "--model", "model.gturbo", "--gdn-snapshot-bits", "8",
         ])
@@ -476,7 +487,6 @@ struct ServerArgumentTests {
             ["--kv-k-bits", "4", "--kv-v-bits", "8"],
             ["--kv-k-bits", "4"],
             ["--kv-k-bits", "16", "--kv-v-bits", "4"],
-            ["--kv-bits", "16", "--kv-v-bits", "8"],
             ["--kv-k-bits", "3"],
             ["--kv-v-bits", "5"],
             ["--gdn-snapshot-bits", "16"],

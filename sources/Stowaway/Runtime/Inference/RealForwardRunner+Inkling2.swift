@@ -352,20 +352,22 @@ extension RealForwardRunner {
         }
         try inklingAttn.encodeKVPrep(commandBuffer: cb, k: kStage, v: vStage)
 
-        if kv.precision.isQuantized {
-            // 8-bit K/V: the row is quantized into the cache instead of copied.
+        if kv.keyPrecision.isQuantized {
             try encodeInklingKVQuantize(commandBuffer: cb, source: kStage, sourceOffset: 0,
                                         destination: kv.keyRangeView(layer: kvLayer, start: position,
                                                                      count: 1, slot: slot),
                                         tokenCount: 1)
+        } else {
+            let kSlot = kv.kSlot(layer: kvLayer, position: position, slot: slot)
+            blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
+        }
+        if kv.valuePrecision.isQuantized {
             try encodeInklingKVQuantize(commandBuffer: cb, source: vStage, sourceOffset: 0,
                                         destination: kv.valueRangeView(layer: kvLayer, start: position,
                                                                        count: 1, slot: slot),
                                         tokenCount: 1)
         } else {
-            let kSlot = kv.kSlot(layer: kvLayer, position: position, slot: slot)
             let vSlot = kv.vSlot(layer: kvLayer, position: position, slot: slot)
-            blitCopy(commandBuffer: cb, from: kStage, to: kSlot.buffer, toOffset: kSlot.offset, byteCount: 1024 * 2)
             blitCopy(commandBuffer: cb, from: vStage, to: vSlot.buffer, toOffset: vSlot.offset, byteCount: 1024 * 2)
         }
         try commitInklingStage(&cb, role: "inkling_sconv_kv", staged: &staged)
@@ -1476,16 +1478,19 @@ extension RealForwardRunner {
         // `sourceRow` into `target`.
         func storeChunk(_ target: (key: KVView, value: KVView), sourceRow: Int, count: Int) throws {
             let sourceOffset = sourceRow * 1024 * 2
-            if kv.precision.isQuantized {
+            if kv.keyPrecision.isQuantized {
                 try encodeInklingKVQuantize(commandBuffer: cb, source: scratch.kStage,
                                             sourceOffset: sourceOffset, destination: target.key,
-                                            tokenCount: count)
-                try encodeInklingKVQuantize(commandBuffer: cb, source: scratch.vStage,
-                                            sourceOffset: sourceOffset, destination: target.value,
                                             tokenCount: count)
             } else {
                 blitCopy(commandBuffer: cb, from: scratch.kStage, fromOffset: sourceOffset,
                          to: target.key.buffer, toOffset: target.key.offset, byteCount: count * 1024 * 2)
+            }
+            if kv.valuePrecision.isQuantized {
+                try encodeInklingKVQuantize(commandBuffer: cb, source: scratch.vStage,
+                                            sourceOffset: sourceOffset, destination: target.value,
+                                            tokenCount: count)
+            } else {
                 blitCopy(commandBuffer: cb, from: scratch.vStage, fromOffset: sourceOffset,
                          to: target.value.buffer, toOffset: target.value.offset, byteCount: count * 1024 * 2)
             }

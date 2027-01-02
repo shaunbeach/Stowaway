@@ -30,6 +30,14 @@ class LauncherKVAndGDNTests(unittest.TestCase):
         self.assertIn("--kv-v-bits 4", res.stdout)
         self.assertIn("KV K8/V4", res.stdout)
 
+    def test_asymmetric_kv_k16_v8_forwarded_and_reported(self):
+        res = run_launcher("--client", "server", "--model", MOE,
+                           "--kv-k-bits", "16", "--kv-v-bits", "8")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--kv-k-bits 16", res.stdout)
+        self.assertIn("--kv-v-bits 8", res.stdout)
+        self.assertIn("KV K16/V8", res.stdout)
+
     def test_invalid_values_and_unsupported_pairs_fail_fast(self):
         for bad in (
             ["--gdn-snapshot-bits", "16"],

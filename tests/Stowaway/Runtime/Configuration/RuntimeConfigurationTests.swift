@@ -132,16 +132,18 @@ import Testing
 
     @Test func kvCachePrecisionPairValidatesSupportedCombinations() throws {
         let fp16 = try KVCachePrecisionPair(key: .fp16, value: .fp16)
+        let k16v8 = try KVCachePrecisionPair(key: .fp16, value: .int8)
         let int8 = try KVCachePrecisionPair(key: .int8, value: .int8)
         let int4 = try KVCachePrecisionPair(key: .int4, value: .int4)
         let k8v4 = try KVCachePrecisionPair(key: .int8, value: .int4)
         #expect(fp16.label == "16-bit" && fp16.digestToken == "16")
+        #expect(k16v8.label == "k16-v8" && k16v8.digestToken == "k16v8" && !k16v8.isSymmetric)
         #expect(int8.label == "8-bit" && int8.digestToken == "8")
         #expect(int4.label == "4-bit" && int4.digestToken == "4")
         #expect(k8v4.label == "k8-v4" && k8v4.digestToken == "k8v4" && !k8v4.isSymmetric)
 
         for (k, v) in [(KVCachePrecision.int4, KVCachePrecision.int8),
-                       (.fp16, .int8), (.fp16, .int4), (.int8, .fp16), (.int4, .fp16)] {
+                       (.fp16, .int4), (.int8, .fp16), (.int4, .fp16)] {
             #expect(throws: RuntimeConfigurationError.unsupportedKVCachePrecisionPair(key: k, value: v)) {
                 _ = try KVCachePrecisionPair(key: k, value: v)
             }
@@ -150,7 +152,12 @@ import Testing
             }
         }
 
-        // Inkling 2 pins asymmetric requests to its supported symmetric widths.
+        // Inkling 2 honors explicit K16/V8 directly without STOWAWAY_INKLING_KV8,
+        // while keeping default symmetric K8/V8 and unsupported K8/V4 pinned to K16/V16.
+        #expect(KVCachePrecisionPair.effective(requested: k16v8, family: .inkling2, environment: [:]) == k16v8)
+        #expect(KVCachePrecisionPair.effective(requested: k16v8, family: .qwen36, environment: [:]) == k16v8)
+        #expect(KVCachePrecisionPair.effective(requested: int8, family: .inkling2, environment: [:])
+                == KVCachePrecisionPair(symmetric: .fp16))
         #expect(KVCachePrecisionPair.effective(requested: k8v4, family: .qwen36, environment: [:]) == k8v4)
         #expect(KVCachePrecisionPair.effective(requested: k8v4, family: .inkling2, environment: [:])
                 == KVCachePrecisionPair(symmetric: .fp16))

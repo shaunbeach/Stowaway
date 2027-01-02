@@ -281,12 +281,23 @@ import Stowaway
         ])
         #expect(gdn32.gdnSnapshotPrecision == .fp32)
 
+        // Explicit K16/V8 pair (Inkling 2 asymmetric KV) and overrides.
+        for extra in [
+            ["--kv-k-bits", "16", "--kv-v-bits", "8"],
+            ["--kv-k-bits", "16"],
+            ["--kv-bits", "16", "--kv-v-bits", "8"],
+            ["--kv-v-bits", "8", "--kv-bits", "16"],
+        ] {
+            let parsed = try Args.parse(["--model", "m.gturbo", "--prompt", "hi"] + extra)
+            #expect(parsed.kvCacheKeyPrecision == .fp16, "flags=\(extra)")
+            #expect(parsed.kvCacheValuePrecision == .int8, "flags=\(extra)")
+        }
+
         // Unsupported K/V pairs and bad widths fail fast.
         for bad in [
             ["--kv-k-bits", "4", "--kv-v-bits", "8"],
             ["--kv-k-bits", "4"],
             ["--kv-k-bits", "16", "--kv-v-bits", "4"],
-            ["--kv-k-bits", "16", "--kv-v-bits", "8"],
             ["--kv-bits", "16", "--kv-v-bits", "4"],
             ["--kv-k-bits", "6"],
             ["--kv-v-bits", "2"],

@@ -78,6 +78,7 @@ enum KVCompare {
         case "4": (keyPrecision, valuePrecision) = (.int4, .int4)
         case "8": (keyPrecision, valuePrecision) = (.int8, .int8)
         case "16": (keyPrecision, valuePrecision) = (.fp16, .fp16)
+        case "16/8", "k16v8", "k16-v8": (keyPrecision, valuePrecision) = (.fp16, .int8)
         case "8/4", "k8v4", "k8-v4": (keyPrecision, valuePrecision) = (.int8, .int4)
         default: throw CompareError.usage
         }
@@ -139,8 +140,9 @@ enum KVCompare {
     static func dump(arguments: [String]) async throws {
         let options = try parseDumpOptions(arguments)
         let text = try String(contentsOfFile: options.textPath, encoding: .utf8)
-        // Inkling 2 stores 8-bit K/V only on the opt-in.
-        if options.kvPair.isQuantized { setenv("STOWAWAY_INKLING_KV8", "1", 1) }
+        // Inkling 2 stores symmetric 8-bit K/V only on the opt-in; explicit
+        // K16/V8 is honored directly by KVCachePrecisionPair.effective.
+        if options.kvPair.key.isQuantized { setenv("STOWAWAY_INKLING_KV8", "1", 1) }
 
         let tokenizer = try await GFTokenizer.load(forModelDirectory: options.modelURL)
         let all = tokenizer.encode(text, addBOS: false)
@@ -304,7 +306,7 @@ enum KVCompare {
         var description: String {
             switch self {
             case .usage:
-                return "usage: kvdump <model> <text> <context> <scored> <out> <4|8|16|8/4> "
+                return "usage: kvdump <model> <text> <context> <scored> <out> <4|8|16|16/8|8/4> "
                     + "[--kv-k-bits <N>] [--kv-v-bits <N>] [--gdn-snapshot-bits <32|8>] "
                     + "[--snapshot-restore] [--snapshot-prefix <tokens>] | "
                     + "kvscore <reference> <test>"

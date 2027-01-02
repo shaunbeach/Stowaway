@@ -235,7 +235,7 @@ public struct ServerArguments: Equatable, Sendable {
       --kv-bits <4|8|16>     KV-cache storage precision for both K and V
                              (default 8).
       --kv-k-bits <4|8|16>   Override K-cache precision (supported pairs:
-                             K16/V16, K8/V8, K4/V4, K8/V4).
+                             K16/V16, K16/V8, K8/V8, K4/V4, K8/V4).
       --kv-v-bits <4|8|16>   Override V-cache precision (e.g. --kv-k-bits 8
                              --kv-v-bits 4).
       --gdn-snapshot-bits <32|8>

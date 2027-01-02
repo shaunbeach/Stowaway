@@ -177,6 +177,131 @@ import Metal
         #expect(Set(shared.out).count > 100)
     }
 
+    /// Asymmetric K16/V8: un-normed K stays exact FP16 while V is 8-bit affine.
+    /// Verifies decode per-key, split-K per-head, shared-KV split-K (bit-identical
+    /// to per-head split-K!), and both prefill kernels (`inkling2_attn_rel_prefill`
+    /// and `inkling2_attn_rel_prefill_flash`) match the K16/V16 reference closely.
+    @Test(arguments: [
+        (position: 0, window: 1, ringCap: 0),
+        (position: 700, window: 701, ringCap: 0),
+        (position: 1700, window: 1024, ringCap: 1088),
+    ])
+    func asymmetricK16V8DecodeAndPrefillMatchReference(
+        position: Int, window: Int, ringCap: Int
+    ) throws {
+        let ctx = try MetalContext()
+        let attn16 = try Inkling2AttentionDecode(context: ctx, kBits: 16, vBits: 16)
+        let attnK16V8 = try Inkling2AttentionDecode(context: ctx, kBits: 16, vBits: 8)
+        let quantizer = try KVCacheQuantizer(context: ctx)
+
+        var rng = Rng(state: 0x1608 &+ UInt64(position))
+        let rows = ringCap != 0 ? ringCap : position + 1
+        func buf<T>(_ values: [T]) throws -> MTLBuffer {
+            try #require(ctx.device.makeBuffer(bytes: values, length: values.count * MemoryLayout<T>.stride,
+                                               options: .storageModeShared))
+        }
+        func halves(_ count: Int, _ scale: Float) -> [Float16] {
+            (0..<count).map { _ in Float16(rng.next() * scale) }
+        }
+        let q = try buf(halves(24 * 128, 1.5))
+        let kFP16 = try buf(halves(rows * 1024, 1.5))
+        let vFP16 = try buf(halves(rows * 1024, 1.0))
+        let vInt8Buf = try #require(ctx.device.makeBuffer(length: rows * 1088, options: .storageModeShared))
+        let vView = KVView(buffer: vInt8Buf, offset: 0, stride: 1088, validTokenCount: position + 1,
+                           precision: .int8, valueBytes: 1024, groupSize: 64)
+        let qcb = try #require(ctx.queue.makeCommandBuffer())
+        try quantizer.encode(commandBuffer: qcb, source: vFP16, sourceTokenStrideElements: 1024,
+                             destination: vView, tokenCount: rows, elementCount: 1024)
+        qcb.commit(); qcb.waitUntilCompleted()
+        #expect(qcb.error == nil)
+
+        let r = try buf(halves(24 * 16, 1.0))
+        let rel = try buf((0..<(16 * 1024)).map { _ in UInt16(truncatingIfNeeded: rng.next().bitPattern >> 16) })
+        let sinks = try buf(halves(24, 2.0))
+        let gate = try buf(halves(24 * 128, 3.0))
+        let partials = try #require(ctx.device.makeBuffer(
+            length: Inkling2AttentionDecode.splitPartialsBytes, options: .storageModeShared))
+
+        func runDecode(_ attn: Inkling2AttentionDecode, vBuf: MTLBuffer,
+                       mode: Int) throws -> [UInt16] {
+            let out = try #require(ctx.device.makeBuffer(length: 24 * 128 * 2, options: .storageModeShared))
+            let cb = try #require(ctx.queue.makeCommandBuffer())
+            switch mode {
+            case 0:
+                try attn.encodeAttn(commandBuffer: cb, q: q, kCache: kFP16, vCache: vBuf,
+                                    r: r, relProj: rel, sinks: sinks, gate: gate, out: out,
+                                    position: UInt32(position), window: UInt32(window),
+                                    ringCap: UInt32(ringCap))
+            case 1:
+                try attn.encodeAttnSplit(commandBuffer: cb, q: q, kCache: kFP16, vCache: vBuf,
+                                         r: r, relProj: rel, sinks: sinks, gate: gate, out: out,
+                                         partials: partials, position: UInt32(position),
+                                         window: UInt32(window), ringCap: UInt32(ringCap),
+                                         sharedKV: false)
+            default:
+                try attn.encodeAttnSplit(commandBuffer: cb, q: q, kCache: kFP16, vCache: vBuf,
+                                         r: r, relProj: rel, sinks: sinks, gate: gate, out: out,
+                                         partials: partials, position: UInt32(position),
+                                         window: UInt32(window), ringCap: UInt32(ringCap),
+                                         sharedKV: true)
+            }
+            cb.commit(); cb.waitUntilCompleted()
+            #expect(cb.error == nil)
+            let p = out.contents().assumingMemoryBound(to: UInt16.self)
+            return (0..<(24 * 128)).map { p[$0] }
+        }
+
+        let ref16 = try runDecode(attn16, vBuf: vFP16, mode: 1)
+        let perKey = try runDecode(attnK16V8, vBuf: vInt8Buf, mode: 0)
+        let splitPerHead = try runDecode(attnK16V8, vBuf: vInt8Buf, mode: 1)
+        let splitShared = try runDecode(attnK16V8, vBuf: vInt8Buf, mode: 2)
+
+        // Shared-KV split-K must be bit-identical to per-head split-K on K16/V8.
+        #expect(splitPerHead == splitShared)
+        func toFloat(_ bits: [UInt16]) -> [Float] { bits.map { Float(Float16(bitPattern: $0)) } }
+        let maxRefDiff = zip(toFloat(ref16), toFloat(splitShared)).map { abs($0 - $1) }.max() ?? 0
+        let maxSplitDiff = zip(toFloat(perKey), toFloat(splitShared)).map { abs($0 - $1) }.max() ?? 0
+        #expect(maxRefDiff < 2e-2, "K16/V8 vs K16/V16 maxDiff=\(maxRefDiff)")
+        #expect(maxSplitDiff < 4e-3, "K16/V8 per-key vs split maxDiff=\(maxSplitDiff)")
+
+        // Prefill check on a small tail window (T = 16) for both scalar and flash prefill.
+        if position >= 15 {
+            let t = 16
+            let startPos = position + 1 - t
+            let qP = try buf(halves(t * 24 * 128, 1.5))
+            let rP = try buf(halves(t * 24 * 16, 1.0))
+            let sP = try buf(halves(t * 24, 2.0))
+            let gP = try buf(halves(t * 24 * 128, 3.0))
+            let outRef = try #require(ctx.device.makeBuffer(length: t * 24 * 128 * 2, options: .storageModeShared))
+            let outFlash = try #require(ctx.device.makeBuffer(length: t * 24 * 128 * 2, options: .storageModeShared))
+            let outScalar = try #require(ctx.device.makeBuffer(length: t * 24 * 128 * 2, options: .storageModeShared))
+            let cb = try #require(ctx.queue.makeCommandBuffer())
+            try attn16.encodeAttnPrefill(commandBuffer: cb, q: qP, kCache: kFP16, vCache: vFP16,
+                                         r: rP, relProj: rel, sinks: sP, gate: gP, out: outRef,
+                                         startPosition: UInt32(startPos), window: UInt32(window),
+                                         t: UInt32(t), ringCap: UInt32(ringCap), tiled: true)
+            try attnK16V8.encodeAttnPrefill(commandBuffer: cb, q: qP, kCache: kFP16, vCache: vInt8Buf,
+                                            r: rP, relProj: rel, sinks: sP, gate: gP, out: outFlash,
+                                            startPosition: UInt32(startPos), window: UInt32(window),
+                                            t: UInt32(t), ringCap: UInt32(ringCap), tiled: true)
+            try attnK16V8.encodeAttnPrefill(commandBuffer: cb, q: qP, kCache: kFP16, vCache: vInt8Buf,
+                                            r: rP, relProj: rel, sinks: sP, gate: gP, out: outScalar,
+                                            startPosition: UInt32(startPos), window: UInt32(window),
+                                            t: UInt32(t), ringCap: UInt32(ringCap), tiled: false)
+            cb.commit(); cb.waitUntilCompleted()
+            #expect(cb.error == nil)
+            func readPrefill(_ b: MTLBuffer) -> [Float] {
+                let p = b.contents().bindMemory(to: Float16.self, capacity: t * 24 * 128)
+                return (0..<(t * 24 * 128)).map { Float(p[$0]) }
+            }
+            let rF = readPrefill(outRef), fK16V8 = readPrefill(outFlash), sK16V8 = readPrefill(outScalar)
+            let diffFlashRef = zip(rF, fK16V8).map { abs($0 - $1) }.max() ?? 0
+            let diffFlashScalar = zip(sK16V8, fK16V8).map { abs($0 - $1) }.max() ?? 0
+            #expect(diffFlashRef < 2e-2, "prefill K16/V8 flash vs K16/V16 maxDiff=\(diffFlashRef)")
+            #expect(diffFlashScalar < 5e-3, "prefill K16/V8 flash vs scalar maxDiff=\(diffFlashScalar)")
+        }
+    }
+
     /// `INKLING_SPLIT_BENCH=1` prints both kernels' GPU time per call.
     @Test func benchmark() throws {
         guard ProcessInfo.processInfo.environment["INKLING_SPLIT_BENCH"] == "1" else { return }

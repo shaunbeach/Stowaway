@@ -61,7 +61,7 @@
 #   --context <n|native|max> native 262144, or 524288/1048576 with --yarn
 #   --kv <4|8|16>   KV-cache precision for both K and V (default 8)
 #   --kv-k-bits <4|8|16>  Override K-cache precision (supported pairs:
-#              K16/V16, K8/V8, K4/V4, K8/V4)
+#              K16/V16, K16/V8, K8/V8, K4/V4, K8/V4)
 #   --kv-v-bits <4|8|16>  Override V-cache precision (e.g. --kv-k-bits 8
 #              --kv-v-bits 4)
 #   --gdn-snapshot-bits <32|8>  GDN recurrent-state precision inside
@@ -964,8 +964,8 @@ kv_v_bits="${KV_V_ARG:-$kv_bits}"
 case "$kv_k_bits" in 4|8|16) : ;; *) echo "unknown --kv-k-bits: $kv_k_bits (4|8|16)" >&2; exit 2 ;; esac
 case "$kv_v_bits" in 4|8|16) : ;; *) echo "unknown --kv-v-bits: $kv_v_bits (4|8|16)" >&2; exit 2 ;; esac
 case "${kv_k_bits}:${kv_v_bits}" in
-  16:16|8:8|4:4|8:4) : ;;
-  *) echo "unsupported KV cache precision pair K=${kv_k_bits}-bit / V=${kv_v_bits}-bit (supported: K16/V16, K8/V8, K4/V4, K8/V4)" >&2; exit 2 ;;
+  16:16|16:8|8:8|4:4|8:4) : ;;
+  *) echo "unsupported KV cache precision pair K=${kv_k_bits}-bit / V=${kv_v_bits}-bit (supported: K16/V16, K16/V8, K8/V8, K4/V4, K8/V4)" >&2; exit 2 ;;
 esac
 gdn_snapshot_bits="${GDN_SNAPSHOT_BITS_ARG:-}"
 if [[ -n "$gdn_snapshot_bits" ]]; then

@@ -1325,7 +1325,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             }
             self.inklingMsgQueries = msgQueries
             self.inklingAttn = try Inkling2AttentionDecode(
-                context: ctx, kvBits: kv?.keyPrecision == .int8 ? 8 : 16)
+                context: ctx,
+                kBits: kv?.keyPrecision == .int8 ? 8 : 16,
+                vBits: kv?.valuePrecision == .int8 ? 8 : 16)
             self.inklingSConv = try Inkling2SConv(context: ctx)
             self.inklingR = try buf(384, label: "inkling.r")
             self.inklingSinks = try buf(24, label: "inkling.sinks")

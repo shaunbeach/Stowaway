@@ -6,25 +6,40 @@ using namespace metal;
 // pipeline built without the constant reads): 1,024 halfs. 8-bit:
 // KVCacheManager's affine layout with groups of 64 -- 1,024 uint8 values,
 // then 16 half scales and 16 half biases, 1,088 bytes a row.
-constant uint FC_INKLING_KV_BITS [[function_constant(130)]];
+// K and V widths are independent function constants so asymmetric K16/V8
+// keeps un-normed keys in FP16 while quantizing values to 8-bit.
+constant uint FC_INKLING_K_BITS [[function_constant(130)]];
+constant uint FC_INKLING_V_BITS [[function_constant(131)]];
 constant constexpr uint kInklingKVRowElements = 1024u;
 constant constexpr uint kInklingKVGroup = 64u;
 constant constexpr uint kInklingKVGroups = kInklingKVRowElements / kInklingKVGroup;
 constant constexpr uint kInklingKVRowBytes8 = kInklingKVRowElements + kInklingKVGroups * 4u;
 
-static inline bool inkling2_kv_is_8bit() {
-    return is_function_constant_defined(FC_INKLING_KV_BITS) && FC_INKLING_KV_BITS == 8u;
+static inline bool inkling2_k_is_8bit() {
+    return is_function_constant_defined(FC_INKLING_K_BITS) && FC_INKLING_K_BITS == 8u;
+}
+
+static inline bool inkling2_v_is_8bit() {
+    return is_function_constant_defined(FC_INKLING_V_BITS) && FC_INKLING_V_BITS == 8u;
 }
 
 // Value `elem` (0..<1024) of physical row `phys`, as attn_load_kv dequantizes.
-static inline float inkling2_kv_load(device const uchar* cache, uint phys, uint elem) {
-    if (inkling2_kv_is_8bit()) {
+static inline float inkling2_kv_load_bits(device const uchar* cache, uint phys, uint elem, bool is_8bit) {
+    if (is_8bit) {
         device const uchar* row = cache + phys * kInklingKVRowBytes8;
         device const half* scales = reinterpret_cast<device const half*>(row + kInklingKVRowElements);
         const uint group = elem / kInklingKVGroup;
         return float(row[elem]) * float(scales[group]) + float(scales[kInklingKVGroups + group]);
     }
     return float(reinterpret_cast<device const half*>(cache)[phys * kInklingKVRowElements + elem]);
+}
+
+static inline float inkling2_k_load(device const uchar* cache, uint phys, uint elem) {
+    return inkling2_kv_load_bits(cache, phys, elem, inkling2_k_is_8bit());
+}
+
+static inline float inkling2_v_load(device const uchar* cache, uint phys, uint elem) {
+    return inkling2_kv_load_bits(cache, phys, elem, inkling2_v_is_8bit());
 }
 
 // AttnRes (block attention residual) single-token decode kernel.
@@ -815,7 +830,7 @@ kernel void inkling2_attn_rel_decode(
 
     for (uint j = j_start; j < N; ++j) {
         const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
-        float elem = q_val * inkling2_kv_load(k_cache, phys_j, kv_head * 128u + tid);
+        float elem = q_val * inkling2_k_load(k_cache, phys_j, kv_head * 128u + tid);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
         uint lane = tid % 32u;
@@ -832,7 +847,7 @@ kernel void inkling2_attn_rel_decode(
         float factor_new = exp(score - new_m);
         d_run = fma(d_run, factor_old, factor_new);
         acc = fma(acc, factor_old,
-                  factor_new * inkling2_kv_load(v_cache, phys_j, kv_head * 128u + tid));
+                  factor_new * inkling2_v_load(v_cache, phys_j, kv_head * 128u + tid));
         m_run = new_m;
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1226,7 +1241,7 @@ kernel void inkling2_attn_rel_prefill(
 
     for (uint j = j_start; j < N; ++j) {
         const uint phys_j = (ring_cap != 0u) ? (j % ring_cap) : j;
-        float elem = q_val * inkling2_kv_load(k_cache, phys_j, kv_head * 128u + tid);
+        float elem = q_val * inkling2_k_load(k_cache, phys_j, kv_head * 128u + tid);
         float ssum = simd_sum(elem);
         uint sg = tid / 32u;
         uint lane = tid % 32u;
@@ -1243,7 +1258,7 @@ kernel void inkling2_attn_rel_prefill(
         float factor_new = exp(score - new_m);
         d_run = fma(d_run, factor_old, factor_new);
         acc = fma(acc, factor_old,
-                  factor_new * inkling2_kv_load(v_cache, phys_j, kv_head * 128u + tid));
+                  factor_new * inkling2_v_load(v_cache, phys_j, kv_head * 128u + tid));
         m_run = new_m;
 
         threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -1433,7 +1448,8 @@ static inline void inkling2_flash_load_tile(device const uchar* cache,
                                             threadgroup half* tile,
                                             uint block_start, uint key_end,
                                             uint kvh, uint ring_cap,
-                                            uint tid, uint nthreads) {
+                                            uint tid, uint nthreads,
+                                            bool is_8bit) {
     constexpr uint QUADS_PER_ROW = kInklingHD / 4u;
     for (uint quad = tid; quad < kInklingFlashBK * QUADS_PER_ROW; quad += nthreads) {
         const uint row = quad / QUADS_PER_ROW;
@@ -1444,12 +1460,12 @@ static inline void inkling2_flash_load_tile(device const uchar* cache,
         // their P is zero, and 0 * NaN would still poison the row.
         if (key < key_end) {
             const uint phys = ring_cap != 0u ? key % ring_cap : key;
-            if (inkling2_kv_is_8bit()) {
+            if (is_8bit) {
                 const uint e = kvh * kInklingHD + d;
-                value = half4(half(inkling2_kv_load(cache, phys, e)),
-                              half(inkling2_kv_load(cache, phys, e + 1u)),
-                              half(inkling2_kv_load(cache, phys, e + 2u)),
-                              half(inkling2_kv_load(cache, phys, e + 3u)));
+                value = half4(half(inkling2_kv_load_bits(cache, phys, e, true)),
+                              half(inkling2_kv_load_bits(cache, phys, e + 1u, true)),
+                              half(inkling2_kv_load_bits(cache, phys, e + 2u, true)),
+                              half(inkling2_kv_load_bits(cache, phys, e + 3u, true)));
             } else {
                 device const half* src = reinterpret_cast<device const half*>(cache)
                     + phys * 1024u + kvh * kInklingHD + d;
@@ -1547,8 +1563,8 @@ kernel void inkling2_attn_rel_prefill_flash(
 
     for (uint block = key_begin; block < key_end; block += BK) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        inkling2_flash_load_tile(k_cache, k_tile, block, key_end, kvh, ring_cap, tid, nthreads);
-        inkling2_flash_load_tile(v_cache, v_tile, block, key_end, kvh, ring_cap, tid, nthreads);
+        inkling2_flash_load_tile(k_cache, k_tile, block, key_end, kvh, ring_cap, tid, nthreads, inkling2_k_is_8bit());
+        inkling2_flash_load_tile(v_cache, v_tile, block, key_end, kvh, ring_cap, tid, nthreads, inkling2_v_is_8bit());
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
         simdgroup_float8x8 sm[SB];
@@ -1759,19 +1775,19 @@ kernel void inkling2_attn_rel_decode_split(
     for (uint j = c0 + sg; j < c1; j += 4u) {
         const uint phys = ring_cap != 0u ? j % ring_cap : j;
         const uint e = kv_head * 128u + d0;
-        const float4 kv = float4(inkling2_kv_load(k_cache, phys, e),
-                                 inkling2_kv_load(k_cache, phys, e + 1u),
-                                 inkling2_kv_load(k_cache, phys, e + 2u),
-                                 inkling2_kv_load(k_cache, phys, e + 3u));
+        const float4 kv = float4(inkling2_k_load(k_cache, phys, e),
+                                 inkling2_k_load(k_cache, phys, e + 1u),
+                                 inkling2_k_load(k_cache, phys, e + 2u),
+                                 inkling2_k_load(k_cache, phys, e + 3u));
         const float dot = simd_sum(qv.x * kv.x + qv.y * kv.y + qv.z * kv.z + qv.w * kv.w);
         const float score = dot * 0.08838834764831845f + bias[j - c0];
         const float new_m = max(m_run, score);
         const float f_old = exp(m_run - new_m);   // 0 on the first key (m_run = -inf)
         const float f_new = exp(score - new_m);
-        const float4 vv = float4(inkling2_kv_load(v_cache, phys, e),
-                                 inkling2_kv_load(v_cache, phys, e + 1u),
-                                 inkling2_kv_load(v_cache, phys, e + 2u),
-                                 inkling2_kv_load(v_cache, phys, e + 3u));
+        const float4 vv = float4(inkling2_v_load(v_cache, phys, e),
+                                 inkling2_v_load(v_cache, phys, e + 1u),
+                                 inkling2_v_load(v_cache, phys, e + 2u),
+                                 inkling2_v_load(v_cache, phys, e + 3u));
         d_run = d_run * f_old + f_new;
         acc = acc * f_old + f_new * vv;
         m_run = new_m;
@@ -1816,12 +1832,21 @@ static inline float4 inkling2_kv8_load4(device const uchar* cache, uint phys, ui
                float4(scale), float4(float(scales[kInklingKVGroups + group])));
 }
 
-/// `inkling2_attn_rel_decode_split` for an 8-bit cache, one threadgroup per
-/// split and KV head instead of one per query head (grid: splits x 8): the
-/// three query heads of a KV head share each key and value load. Per head the
-/// operations, their order and their rounding are the per-head kernel's, with
-/// the fused steps written out, so every partial is bit-identical; pass 2 is
-/// the same kernel.
+static inline float4 inkling2_kv_load4_bits(device const uchar* cache, uint phys, uint elem, bool is_8bit) {
+    if (is_8bit) {
+        return inkling2_kv8_load4(cache, phys, elem);
+    }
+    device const half* src = reinterpret_cast<device const half*>(cache)
+        + phys * kInklingKVRowElements + elem;
+    return float4(float(src[0]), float(src[1]), float(src[2]), float(src[3]));
+}
+
+/// `inkling2_attn_rel_decode_split` for an 8-bit V cache (K8/V8 or K16/V8),
+/// one threadgroup per split and KV head instead of one per query head (grid:
+/// splits x 8): the three query heads of a KV head share each key and value
+/// load. Per head the operations, their order and their rounding are the
+/// per-head kernel's, with the fused steps written out, so every partial is
+/// bit-identical; pass 2 is the same kernel.
 kernel void inkling2_attn_rel_decode_split_shared(
     device const half*   q         [[buffer(0)]], // [24, 128]
     device const uchar*  k_cache   [[buffer(1)]], // [keys, 1088], 8-bit rows
@@ -1881,8 +1906,8 @@ kernel void inkling2_attn_rel_decode_split_shared(
     }
     for (uint j = c0 + sg; j < c1; j += 4u) {
         const uint phys = ring_cap != 0u ? j % ring_cap : j;
-        const float4 kv = inkling2_kv8_load4(k_cache, phys, e);
-        const float4 vv = inkling2_kv8_load4(v_cache, phys, e);
+        const float4 kv = inkling2_kv_load4_bits(k_cache, phys, e, inkling2_k_is_8bit());
+        const float4 vv = inkling2_kv_load4_bits(v_cache, phys, e, inkling2_v_is_8bit());
         for (uint h = 0u; h < H; ++h) {
             const float4 qq = qv[h];
             const float dot = simd_sum(fma(qq.w, kv.w, fma(qq.z, kv.z, fma(qq.y, kv.y, qq.x * kv.x))));

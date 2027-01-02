@@ -120,6 +120,7 @@ public struct KVCachePrecisionPair: Codable, Equatable, Hashable, Sendable {
 
     public static let supported: [KVCachePrecisionPair] = [
         KVCachePrecisionPair(uncheckedKey: .fp16, value: .fp16),
+        KVCachePrecisionPair(uncheckedKey: .fp16, value: .int8),
         KVCachePrecisionPair(uncheckedKey: .int8, value: .int8),
         KVCachePrecisionPair(uncheckedKey: .int4, value: .int4),
         KVCachePrecisionPair(uncheckedKey: .int8, value: .int4),
@@ -167,13 +168,18 @@ public struct KVCachePrecisionPair: Codable, Equatable, Hashable, Sendable {
     }
 
     /// The `(K, V)` pair `family` actually allocates for `requested`. Inkling 2
-    /// has only 16-bit and opt-in symmetric 8-bit kernels (no 4-bit V path).
+    /// defaults to 16-bit for symmetric quantized requests unless
+    /// `STOWAWAY_INKLING_KV8=1`, and directly honors explicit asymmetric
+    /// `K16/V8` (un-normed K stays FP16 while V drops to 8-bit).
     public static func effective(
         requested: KVCachePrecisionPair,
         family: ModelFamily,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> KVCachePrecisionPair {
         guard family == .inkling2 else { return requested }
+        if requested.key == .fp16 && requested.value == .int8 {
+            return requested
+        }
         let optedIn = environment["STOWAWAY_INKLING_KV8"] == "1"
         return KVCachePrecisionPair(
             symmetric: optedIn && requested.isQuantized ? .int8 : .fp16)
