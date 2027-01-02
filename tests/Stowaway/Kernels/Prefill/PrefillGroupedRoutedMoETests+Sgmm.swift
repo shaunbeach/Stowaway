@@ -102,12 +102,12 @@ extension PrefillGroupedRoutedMoETests {
     #expect(relVsBatched <= 5e-3, "bits=\(weightBits) vs batched=\(relVsBatched)")
   }
 
-  /// Phase 3.2 (STOWAWAY_PREFILL_SMALL_ROW_MOE=1): small-row (1..8) kernels,
-  /// dual-half phase-1 loader, and `out_d` TG union must match the default
-  /// SGMM kernels bit-identically across small and large expert runs.
+  /// Phase 3.2 (STOWAWAY_PREFILL_SMALL_ROW_MOE, default 1): small-row (1..8)
+  /// kernels, dual-half phase-1 loader, and `out_d` TG union must match the
+  /// baseline SGMM kernels bit-identically across small and large expert runs.
   @Test(arguments: [4, 8])
   func smallRowMoEMatchesDefaultSgmmBitIdentically(weightBits: Int) throws {
-    #expect(!PrefillGroupedRoutedMoE.smallRowMoEFlag(environment: [:]))
+    #expect(PrefillGroupedRoutedMoE.smallRowMoEFlag(environment: [:]))
     #expect(!PrefillGroupedRoutedMoE.smallRowMoEFlag(
       environment: [PrefillGroupedRoutedMoE.smallRowMoEEnvironmentKey: "0"]))
     #expect(PrefillGroupedRoutedMoE.smallRowMoEFlag(

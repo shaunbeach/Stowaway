@@ -391,10 +391,11 @@ final class PrefillGroupedRoutedMoE {
     /// Simdgroup-matrix routed tiles (`prefill_routed_moe_sgmm_*`): one
     /// dispatch pair per tile instead of per 32-pair microbatch.
     /// STOWAWAY_ROUTED_SGMM=0 keeps the batched kernels; tests set it.
-    /// STOWAWAY_PREFILL_SMALL_ROW_MOE=1 (default 0): route 1..8-row expert
-    /// entries to dedicated small-row kernels (8 active SGs / 9 KB TG phase-1,
-    /// 4 active SGs / 5 KB TG down) and use dual-half weight loading + `out_d`
-    /// TG union on >8-row entries. Bit-identical to the default SGMM kernels.
+    /// STOWAWAY_PREFILL_SMALL_ROW_MOE=0 disables it (default 1): route
+    /// 1..8-row expert entries to dedicated small-row kernels (8 active SGs /
+    /// 9 KB TG phase-1, 4 active SGs / 5 KB TG down) and use dual-half weight
+    /// loading + `out_d` TG union on >8-row entries. Bit-identical to the
+    /// baseline SGMM kernels.
     static let smallRowMoEEnvironmentKey = "STOWAWAY_PREFILL_SMALL_ROW_MOE"
     static let smallRowMoEEnabled =
         smallRowMoEFlag(environment: ProcessInfo.processInfo.environment)
@@ -403,7 +404,7 @@ final class PrefillGroupedRoutedMoE {
     static func smallRowMoEFlag(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[smallRowMoEEnvironmentKey] == "1"
+        environment[smallRowMoEEnvironmentKey] != "0"
     }
 
     var smallRowMoEOverride: Bool?

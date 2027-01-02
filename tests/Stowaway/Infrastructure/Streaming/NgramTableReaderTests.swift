@@ -117,20 +117,21 @@ struct NgramTableReaderTests {
         #expect(r.gatherBytes(headCount: 16) == 16 * r.rowBytes)
     }
 
-    @Test("STOWAWAY_PLE_LRU defaults off, honors budget, caches hits and evicts LRU tail")
-    func lruCacheDefaultsOffMatchesUncachedAndEvictsTail() throws {
-        #expect(!NgramTableReader.lruEnabled(environment: [:]))
-        #expect(NgramTableReader.lruBudgetBytes(environment: [:]) == 0)
+    @Test("STOWAWAY_PLE_LRU defaults on, honors =0 and budget, caches hits and evicts LRU tail")
+    func lruCacheDefaultsOnMatchesUncachedAndEvictsTail() throws {
+        #expect(NgramTableReader.lruEnabled(environment: [:]))
+        #expect(NgramTableReader.lruBudgetBytes(environment: [:])
+            == NgramTableReader.defaultLRUBudgetBytes)
+        #expect(!NgramTableReader.lruEnabled(
+            environment: [NgramTableReader.lruEnvironmentKey: "0"]))
         #expect(NgramTableReader.lruBudgetBytes(
             environment: [NgramTableReader.lruEnvironmentKey: "0"]) == 0)
         #expect(NgramTableReader.lruBudgetBytes(
             environment: [NgramTableReader.lruEnvironmentKey: "1"])
             == NgramTableReader.defaultLRUBudgetBytes)
         #expect(NgramTableReader.lruBudgetBytes(
-            environment: [
-                NgramTableReader.lruEnvironmentKey: "1",
-                NgramTableReader.lruBudgetMiBEnvironmentKey: "8",
-            ]) == 8 * 1_048_576)
+            environment: [NgramTableReader.lruBudgetMiBEnvironmentKey: "8"])
+            == 8 * 1_048_576)
 
         let url = try Self.makeTable()
         defer { try? FileManager.default.removeItem(at: url) }

@@ -23,8 +23,8 @@ import StowawayFormat
 /// `init`, `pread` does not move a shared file offset, and the optional
 /// `lruCache` synchronizes all internal state behind its own `NSLock`.
 public final class NgramTableReader: @unchecked Sendable {
-    /// Phase 3.3 (`STOWAWAY_PLE_LRU=1`, default `0`): bounded RAM LRU cache of
-    /// decoded FP16 n-gram rows (`STOWAWAY_PLE_LRU_MIB`, default 16 MiB).
+    /// Phase 3.3 (`STOWAWAY_PLE_LRU=0` disables, default `1`): bounded RAM LRU
+    /// cache of decoded FP16 n-gram rows (`STOWAWAY_PLE_LRU_MIB`, default 16 MiB).
     public static let lruEnvironmentKey = "STOWAWAY_PLE_LRU"
     public static let lruBudgetMiBEnvironmentKey = "STOWAWAY_PLE_LRU_MIB"
     public static let defaultLRUBudgetBytes = 16 * 1_048_576
@@ -32,7 +32,7 @@ public final class NgramTableReader: @unchecked Sendable {
     public static func lruEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[lruEnvironmentKey] == "1"
+        environment[lruEnvironmentKey] != "0"
     }
 
     public static func lruBudgetBytes(

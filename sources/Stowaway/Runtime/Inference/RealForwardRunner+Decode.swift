@@ -163,8 +163,8 @@ extension RealForwardRunner {
         if captureRollbackCheckpoint {
             try saveTempoRollbackCheckpoint()
         }
-        // Phase 3.3 (STOWAWAY_PLE_LRU=1): kick off the async n-gram gather
-        // before embedding lookup + embedCB so PLE misses overlap embed.
+        // Phase 3.3 (STOWAWAY_PLE_LRU, default 1): kick off the async n-gram
+        // gather before embedding lookup + embedCB so PLE misses overlap embed.
         let earlyPLEGather = NgramTableReader.lruEnabled()
             && Self.pleGatherAsync
             && !activationDumpActive(position: position)
