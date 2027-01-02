@@ -213,3 +213,35 @@ near-ties: llama.cpp's own top-1 margin is 0.06-0.26 nats at six of them and
 answers agree for 12 tokens and then pick a different near-tie. The typo seen
 in the first German answer ("Gasmolekküle") is the model's at this
 quantization, not a Stowaway fault: nothing here separates the engines.
+
+## Audit sweep: Phases 1 & 4 (2027-01-01)
+
+Commit `e0e5d298` on `gemma-4-26b-a4b-it-ud-q4_k_xl` (16 GB M4 Air):
+
+- **Phase 1 bit-identical fixes (shipped):** Eliminated the duplicate `kProj(x)`
+  GEMV on Gemma 4's 5 `attentionKEqV: true` full-attention layers (decode and
+  prefill), fixed the Single-CB + Tempo `outWeights` data race with per-slot
+  weight buffers, and inlined single-expert misses in `expert_io.c`.
+- **Phase 3.2 `STOWAWAY_PREFILL_SMALL_ROW_MOE=1` (promoted to default `1`):**
+  Byte-identical on `gemma4-4` (4/4 goldens) and active for Gemma 4's GGUF
+  routed experts.
+- **Phase 4.2 barrier-free shared-KV SWA (`STOWAWAY_GEMMA4_FAST_SWA=1`, opt-in,
+  default `0`):** Wired `attn_ring_slot` into a barrier-free shared-KV decode
+  kernel for Gemma 4's 25 SWA layers (`headDim=256`, `qPerKV=2`, `window=1024`).
+  - **Kernel A/B (wrapped 1,024-token ring, 2 rounds, 75 s cool-down):**
+    `attn_softmax_swa` GPU time dropped **84.9%** (`705.9 → 106.4 ms` across
+    1,575 dispatches, **6.63× faster**, `−9.5 ms/tok`).
+  - **Quality (`kvdump`, `ctx=1408`, `scored=128`):** median KLD `0.000024`,
+    mean KLD `0.00514`, `same top` `98.44%`, mean `logp(target)` `-1.2682 → -1.2610`.
+  - **Live internal-NVMe quick check (`--ram 11.2`, `--tempo-budget 0.05`):**
+    exact `15.0 tok/s`, baseline Tempo `16.7 tok/s`, **`FAST_SWA=1` `20.0 tok/s`
+    (+19.8%, matching the `−9.5 ms/tok` profiler prediction)**, and
+    `FAST_SWA=1 + --tempo-rollback --tempo-rollback-p 0.45` **`19.0 tok/s`**
+    (zero GDN overhead on Gemma 4). Kept opt-in pending a deliberate golden
+    re-capture.
+
+### Tried and dropped
+
+| What | Result | Why |
+|---|---|---|
+| `SharedExpertInt8` / `DequantInt8GEMV` 8-byte vectorization (`dequant_int8_gemv_vec`, 2027-01-01) | Isolated `shared_expert` GPU `808.1 → 789.4 ms` (−2.3%, noise), decode `4.305 → 4.317 tok/s` (+0.3%); median KLD `2.2e-5`, max `0.29` | Scalar `dequant_int8_gemv_simd` already saturates M4 DRAM bandwidth on the 17.8 MB/layer shared weights; dropped rather than keeping a non-bit-identical path for zero gain |

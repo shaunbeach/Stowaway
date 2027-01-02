@@ -523,6 +523,43 @@ branch `exp/phase4-lloyd-max-study` (`aed73fe7`).
      Tier-1 has already hit diminishing returns, or with a higher-precision (~3-bit)
      tier able to absorb rank 2–3 misses and actually reduce SSD I/O.
 
+## Audit sweep: Phases 1–4 (2027-01-01)
+
+Commit `e0e5d298` (interleaved 2-round M4 Air A/B, 75 s cool-downs, 96 slots,
+`STOWAWAY_PREFILL_ANE=off`, 0 swap growth):
+
+- **Phase 2 memory lifecycle (shipped):** Finer `allowedExpertCacheSlots` rungs
+  (and removing slot count from `runtimeProfileHash`), streaming 1–4 MiB
+  `F_NOCACHE` snapshot save/restore with running SHA-256, synchronous per-layer
+  KV + QSA resize purge (peak spike reduced from all layers to 1 layer), and
+  opt-in `STOWAWAY_PREFILL_HEAP_ALIAS=1` (bit-identical `MTLHeap` aliasing for
+  disjoint prefill scratch buffers, default `0`).
+- **Phase 3 bit-identical speedups promoted to default `1`:** Both passed
+  16/16 byte-identical golden checks (`qwen4-4`, `gemma4-4`, `ornith-4`,
+  `inkling-nvfp4`):
+  - `STOWAWAY_PREFILL_SMALL_ROW_MOE=1` (1–8 row small-row MoE GEMV + dual-half
+    phase-1 loader + `out_d` TG union): cut `prefill_routed_tile` GPU time by
+    **23.0%** (`1,509 → 1,161 ms` on 286-token turns; cold wall time stayed
+    SSD-bound at `7.53 → 7.50 s`, lowering GPU heat/energy).
+  - `STOWAWAY_PLE_LRU=1` (16 MiB decoded-row FP16 LRU cache + early
+    `beginPLEGather` before `embedCB`): lifted decode **+2.0%** (`13.39 → 13.65
+    tok/s` on 32-token greedy turns; `gap sample->embed` `13.1 → ≤10.6 ms`).
+- **Phase 3.1 `STOWAWAY_PREFILL_DEMAND_PREFETCH=1` (kept default `0`):**
+  Byte-identical across 16/16 goldens, but regressed cold 286-token prefill
+  (`7.50 → 7.77 s`, +270 ms) because queuing all 20 batches upfront into
+  `PrefillExpertStager` with 0 resident tiles added head-of-line SSD contention
+  and 6.5 GB of cache-seeding `memcpy`. Deferred until refined with a warm-turn
+  resident gate and bounded lookahead.
+- **Phase 4.1 Tempo Phase 3B selective exact rollback (`--tempo-rollback`,
+  default off):** Teacher-forced `kvdump`/`kvscore` (`ctx=1024`, `scored=128`,
+  96 slots, budget `0.02`, `--tempo-rollback-p 0.65`) cut mean KLD by **30.9%**
+  on code (`0.0343 → 0.0237`, max `0.371 → 0.274`, `57/127` rollbacks) and
+  **33.3%** on prose (`0.0144 → 0.0096`, `same top` `95.3% → 98.4%`, `38/127`
+  rollbacks). However, `p=0.65` rolled back 52–59% of tokens on raw 96-token
+  generation (`17.43 → 10.91 tok/s`, slower than exact due to 30-layer GDN
+  checkpoint + replay); use tighter thresholds (`p=0.35–0.45` or
+  `STOWAWAY_TEMPO_ROLLBACK_MIN_REGRET`).
+
 ## Tried and dropped
 
 The `archive/` tags named here were not published.
@@ -578,11 +615,10 @@ calibrated and hybrid builds.
 - **Short turns.** At 86-101 new tokens the GPU is busy for 1.8-2.0 of ~4.2 s. Expert
   reads are the likely rest, not measured.
 - **Transient peaks during snapshot restore and long prefill.** Pre-reserve
-  elastic slot retirement and active `QSAIndexer` buffer retirement (`retireQueue`)
-  are implemented (2026-12-28). However, cold-restoring a 1.85 GiB SSD snapshot at
-  133k+ tokens still peaks transiently at 14.3 GiB footprint / +1.8 GiB swap while
-  the payload is buffered beside the live stores, and long prefill peaks around
-  13.2 GiB footprint during chunked resize/scratch churn.
+  elastic slot retirement, active `QSAIndexer` buffer retirement
+  (`retireQueue`), streaming 1–4 MiB `F_NOCACHE` snapshot save/restore, and
+  synchronous per-layer KV + QSA resize purge are now all shipped (2027-01-01),
+  alongside opt-in `STOWAWAY_PREFILL_HEAP_ALIAS=1` for chunked prefill scratch.
 - **6-bit for some tensors only**, or rounded with an importance matrix, was not
   tried.
 
@@ -590,14 +626,10 @@ calibrated and hybrid builds.
 
 Two larger follow-ups were scoped during the 2026-12-25 HotRod study and deferred:
 
-- **`DFlash + HotRod 0.02` and selective exact replay (Phase 3B):** combining
-  DFlash multi-token drafting (`TINYTITAN_DFLASH=1`) with a tight `0.02` budget
-  amortizes exact expert reads across drafted tokens on code. Independently,
-  offline replay of per-position KLD dumps showed 92% of positive added KLD on
-  code comes from the worst 10% of tokens and correlates with HotRod's own
-  low top-1 probability (`p_top1 < 0.65`), so a dual-gated rollback
-  (`p_top1 < threshold && layer_regret > r`) reusing DFlash's GDN/KV/n-gram
-  rollback could remove 60–80% of added code KLD by replaying ~6–15% of tokens.
+- **`DFlash + Tempo 0.02` and selective exact replay (Phase 3B):** Standalone
+  selective exact rollback shipped opt-in (`--tempo-rollback`, 2027-01-01; see
+  [above](#audit-sweep-phases-14-2027-01-01)). Combining it with DFlash
+  multi-token drafting (`STOWAWAY_DFLASH=1`) remains deferred.
 - **Eviction-time 2-bit Tier-2 in-RAM victim cache (Phase 4):** instead of
   dropping evicted 5-bit experts back to SSD, quantize evicted victims in RAM
   with a fast ~2-bit Lloyd-Max / IQ2-class scheme (`0.94 MiB/expert` at `g32`,

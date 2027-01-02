@@ -49,8 +49,10 @@ four folders:
 | [parity](contributing/parity.md) | Checking output against transformers and llama.cpp |
 | [swift-language-standard](contributing/swift-language-standard.md) | The Swift language mode and features |
 
-[AGENTS.md](../AGENTS.md) has the working rules. The benchmarks have their own
-[index](../benchmark/README.md).
+[AGENTS.md](../AGENTS.md) has the working rules, and
+[audit-phase3-4-roadmap.md](plans/audit-phase3-4-roadmap.md) tracks the
+completed and remaining Phase 3/4 runtime optimizations from the M4 Air
+hardware audit. The benchmarks have their own [index](../benchmark/README.md).
 
 ## Studies
 

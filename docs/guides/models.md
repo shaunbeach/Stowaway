@@ -160,6 +160,10 @@ On the NVFP4 build with `--tempo` (default budget `1.0` under calibrated
 sigmoid-bias scoring, 8-bit K/V, 26 December 2026), it writes 15.2 tok/s after
 a warm 1,800-token document and 14.0–15.3 tok/s on short code at 48 slots
 (reaching 17.6–18.1 tok/s on code at `--ram 11` / 80 slots with budget `0.8`).
+For higher K/V accuracy than symmetric `STOWAWAY_INKLING_KV8=1` (`K8/V8`), pass
+`--kv-k-bits 16 --kv-v-bits 8` (`K16/V8`): keeping Inkling's un-normed keys in
+FP16 cuts mean K/V KLD by 18% and max KLD by 56.5% at nearly identical speed
+while still saving 23.4% K/V RAM vs `K16/V16`.
 It cannot turn reasoning off; "off" selects its lowest level.
 [inkling-2-mini.md](../studies/inkling-2-mini.md) covers builds, quality and what was tried.
 
@@ -181,8 +185,11 @@ after a 3,700-token prompt on the internal SSD (30 November 2026):
 Unsloth's UD-Q4_K_XL (20 December 2026) scores 0.053 on the same text and
 writes 14.4 tok/s after a 1,800-token document at `--ram 11.2` (64 slots),
 15.9 with `--tempo-budget 0.04`. Use `--ram 10.5` (48 slots) to keep long
-prompts from pushing other apps into swap. [gemma4.md](../studies/gemma4.md) has the
-full panel, the external-drive numbers and where a token's time goes.
+prompts from pushing other apps into swap. For an extra ~20% decode speedup on
+internal NVMe (`16.7 → 20.0 tok/s` with Tempo), opt in to the barrier-free
+sliding-window attention kernel with `STOWAWAY_GEMMA4_FAST_SWA=1` (median KLD
+`2.4e-5`; off by default to preserve bit-identical goldens). [gemma4.md](../studies/gemma4.md)
+has the full panel, the external-drive numbers and where a token's time goes.
 
 ### Qwen 3.6 35B-A3B
 

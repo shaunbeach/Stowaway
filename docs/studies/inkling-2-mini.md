@@ -157,6 +157,24 @@ Each row scores the last 1,024 positions (2026-11-28 and 2026-11-30). At 80k tok
 it is no faster (decode 7.72 against 7.55 tok/s). What it buys is memory: the server
 peaked at about 9.3 GB against 10 GB at 80k tokens under `--ram 10`.
 
+**Asymmetric `K16/V8` K/V (`--kv-k-bits 16 --kv-v-bits 8`, 2027-01-01, commit
+`e0e5d298`).** Inkling 2's keys are un-normed, so splitting `FC_INKLING_KV_BITS`
+into separate K and V constants keeps keys in FP16 while quantizing values to
+8-bit (`25.1 KB/tok` across the 8 full-attention visits vs `32.8 KB/tok` for
+`K16/V16` = **−23.4% K/V RAM**, and only `+280 MiB` over `K8/V8` at 32k
+context). Measured on `swift-inkling-2-mini_4Bit` (`kvdump` prose `ctx=2048`,
+`scored=192`; speed on 1,686-token prompt, 64 tok, 2 interleaved rounds, 75 s
+cool-downs, 0 swap):
+
+| K/V pair | Mean KLD vs `K16/V16` | Max KLD | Same top | `inkling_attn_rel_decode` GPU | Decode tok/s |
+|---|---:|---:|---:|---:|---:|
+| `K16/V16` | 0 (ref) | 0 | 100% | 474.3 ms | 4.98 tok/s |
+| **`K16/V8`** | **0.00954 (−18.1% vs `K8/V8`)** | **0.160 (−56.5%)** | **96.88%** | **361.8 ms (−23.7%)** | **5.14 tok/s (+3.1%)** |
+| `K8/V8` (`STOWAWAY_INKLING_KV8=1`) | 0.01165 | 0.367 | 95.31% | — | — |
+
+Honored directly by `KVCachePrecisionPair.effective` without needing
+`STOWAWAY_INKLING_KV8=1`.
+
 **Sensitivity-aware slot layout (`inkling2-sensitivity`, 2026-12-26).** Fitted on
 unbiased HotRod-off traces (`I3` at 48 slots: prelude `[48,48,64,48,56,64]`,
 3× core `[64,48,40,40,48,48,64,48,56,48,56,64]`, coda `[24,24,32,32,40,48]`, exact

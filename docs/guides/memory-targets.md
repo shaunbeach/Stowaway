@@ -65,3 +65,21 @@ The launcher unloads the model after five minutes without requests, which leaves
 the server at about 0.3 GB, and reloads it on the next request. Conversations
 resume from the prompt cache on the SSD. `--idle <minutes>` changes the wait, and
 `--idle 0` keeps the model loaded.
+
+## Slot granularity & memory lifecycle
+
+Four runtime lifecycle improvements keep peak RAM tighter around `--ram`:
+
+- **Finer expert-slot rungs:** `allowedExpertCacheSlots` steps smoothly across
+  intermediate slot counts (no longer skipping rungs like 56, 104 or 120), and
+  changing slot counts no longer invalidates saved KV/GDN prompt-cache snapshots.
+- **Streaming snapshot save & restore:** Prompt-cache snapshots stream in
+  1–4 MiB `F_NOCACHE` chunks directly into and out of GPU-shared Metal buffers
+  with a running SHA-256 check, avoiding a full-payload RAM copy beside live
+  KV/GDN state.
+- **Single-layer KV & QSA resize purge:** During context growth, old layer
+  buffers are purged synchronously immediately after each layer's copy, cutting
+  the resize peak spike from all layers to one layer.
+- **Aliased prefill scratch (opt-in):** `STOWAWAY_PREFILL_HEAP_ALIAS=1` (default
+  `0`) aliases disjoint prefill scratch buffers on a shared `MTLHeap` (bit-identical
+  output).

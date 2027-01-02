@@ -21,7 +21,7 @@ the weights by how often they are needed:
 |---|---|---:|
 | Always-used weights: attention, router, shared expert, output head | RAM, except 0.5 GiB of token embeddings read by the row | 2.8 GiB |
 | Routed experts: 40 layers × 256 | SSD, with a cache in RAM | 18.8 GiB |
-| N-gram embedding table (Qwen4 only) | SSD, a few rows read per token | 10.7 GiB |
+| N-gram embedding table (Qwen4 only) | SSD, backed by a 16 MiB decoded-row RAM LRU cache | 10.7 GiB |
 
 ```mermaid
 flowchart LR
@@ -43,10 +43,13 @@ flowchart LR
 - **Prefetch.** One expert is read one layer ahead, into a buffer outside the
   cache, so a wrong guess evicts nothing.
 - **Prefill.** Prompts are read in chunks of up to 4,096 tokens. Each expert is
-  loaded once per chunk and applied to every token that chose it.
+  loaded once per chunk and applied to every token that chose it, using dedicated
+  small-row (1–8 row) kernels alongside dual-half simdgroup-matrix tiles.
 - **Memory plan.** `--ram` is a target for the whole process. The planner subtracts
   the resident weights, scratch space, K/V cache, prompt cache and vision encoder,
-  and what is left becomes expert slots.
+  and packs what is left into fine-grained expert-slot rungs. Prompt-cache snapshots
+  stream in 1–4 MiB chunks directly through GPU-shared buffers, and K/V resizes
+  reclaim old layers synchronously one layer at a time.
 - **Quantization.** GGUF experts keep their original blocks, and each supported
   format has its own Metal kernels. The remaining weights are 8-bit.
 
@@ -58,7 +61,9 @@ within a budget. The top-ranked expert is never replaced by default. Tempo
 affects decoding only; prompts are always read exactly.
 
 It costs some accuracy, given as *loss* in the table below, and its output can
-differ between runs. [How it works](docs/guides/tempo.md)
+differ between runs. Opt-in selective exact rollback (`--tempo-rollback`) can
+re-evaluate low-confidence tokens with exact experts to recover part of that
+loss. [How it works](docs/guides/tempo.md)
 
 ## Performance
 
