@@ -175,6 +175,42 @@ final class Attention {
     var gqaDecode: Bool =
         ProcessInfo.processInfo.environment["STOWAWAY_DECODE_GQA"] != "0"
     private(set) var gqaDispatchCount = 0
+    /// Phase 4.2 opt-in: barrier-free shared-KV SWA decode kernel for Gemma 4's
+    /// 25 sliding-window layers (`head_dim = 256, q_per_kv = 2`, ring-aware).
+    /// Defaults off so default decode stays bit-identical to `main`.
+    static let gemma4FastSWAEnvironmentKey = "STOWAWAY_GEMMA4_FAST_SWA"
+    static func gemma4FastSWAFlag(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[gemma4FastSWAEnvironmentKey] == "1"
+    }
+    private static let gemma4FastSWADefault = gemma4FastSWAFlag()
+    var gemma4FastSWAOverride: Bool?
+    var gemma4FastSWAEnabled: Bool { gemma4FastSWAOverride ?? Self.gemma4FastSWADefault }
+    private(set) var fastSWADispatchCount = 0
+    private var fastSWAPartialCache: [String: MTLComputePipelineState] = [:]
+
+    private func fastSWAPartialPipeline(headDim: UInt32,
+                                        numQHeads: UInt32,
+                                        numKVHeads: UInt32,
+                                        numChunks: Int,
+                                        ringCapacity: UInt32) -> MTLComputePipelineState? {
+        let key = "\(headDim)/\(numQHeads)/\(numKVHeads)/\(numChunks)/\(ringCapacity)"
+        if let pso = fastSWAPartialCache[key] { return pso }
+        let specializedChunks = numChunks == 16 ? Optional(UInt32(numChunks)) : nil
+        guard let pso = try? Self.specializedPipeline(
+            ctx, "attention_decode_partial_shared_swa",
+            headDim: headDim, numQHeads: numQHeads, numKVHeads: numKVHeads,
+            numChunks: specializedChunks,
+            ringCapacity: ringCapacity > 0 ? ringCapacity : nil),
+              pso.threadExecutionWidth == 32,
+              pso.maxTotalThreadsPerThreadgroup >= Self.threadsPerGroup else {
+            return nil
+        }
+        fastSWAPartialCache[key] = pso
+        return pso
+    }
+
     /// Under a selection, one threadgroup carries four of the query heads that
     /// share a KV head through a chunk (attention_decode_partial_shared);
     /// bit-identical. STOWAWAY_DECODE_SHARED_KV=0 turns it off; tests set it.
@@ -430,7 +466,18 @@ final class Attention {
             partialPSO = simd
         }
         var tgWidth = min(Self.threadsPerGroup, Int(partialPSO.maxTotalThreadsPerThreadgroup))
-        if let gqaPSO {
+        if gemma4FastSWAEnabled, useSWAGQAPartial, keepMask == nil,
+           headDim == 256, qPerKV == 2,
+           let fastSWA = fastSWAPartialPipeline(headDim: headDim,
+                                                numQHeads: numQHeads,
+                                                numKVHeads: numKVHeads,
+                                                numChunks: nChunks,
+                                                ringCapacity: ringCapacity) {
+            partialPSO = fastSWA
+            tgWidth = Self.threadsPerGroup
+            partialGroups = Int(numKVHeads) * nChunks
+            fastSWADispatchCount += 1
+        } else if let gqaPSO {
             partialPSO = gqaPSO
             tgWidth = qPerKV * 32
             gqaDispatchCount += 1

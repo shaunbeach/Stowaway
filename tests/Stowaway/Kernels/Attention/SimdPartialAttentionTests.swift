@@ -241,4 +241,132 @@ import StowawayValidationSupport
         #expect(simdRel < 0.02, "simd vs reference rel=\(simdRel)")
         #expect(!r.simd.contains { $0.isNaN }, "NaN in simd output")
     }
+
+    /// Phase 4.2 (`STOWAWAY_GEMMA4_FAST_SWA=1`): flag defaults off, and when
+    /// enabled dispatches the barrier-free shared-KV SWA kernel across Gemma 4's
+    /// SWA geometry (16 Q / 8 KV, head_dim 256, window 1024) for both linear
+    /// (`ringCapacity == 0`) and wrapped compact rings (`seqLen > ringCapacity`),
+    /// matching `attention_decode_gqa_swa_partial` and the FP32 reference across
+    /// 8-bit, 16-bit, and K8/V4 KV layouts.
+    @Test(arguments: [
+        (seqLen: 64, ringCap: 0, kBits: 8, vBits: 8),
+        (seqLen: 1024, ringCap: 0, kBits: 8, vBits: 8),
+        (seqLen: 1700, ringCap: 1088, kBits: 8, vBits: 8),
+        (seqLen: 1700, ringCap: 1088, kBits: 16, vBits: 16),
+        (seqLen: 1700, ringCap: 1088, kBits: 8, vBits: 4),
+    ])
+    func gemma4FastSWAMatchesDefaultAndReference(
+        _ c: (seqLen: Int, ringCap: Int, kBits: Int, vBits: Int)
+    ) throws {
+        #expect(!Attention.gemma4FastSWAFlag(environment: [:]))
+        #expect(!Attention.gemma4FastSWAFlag(environment: ["STOWAWAY_GEMMA4_FAST_SWA": "0"]))
+        #expect(Attention.gemma4FastSWAFlag(environment: ["STOWAWAY_GEMMA4_FAST_SWA": "1"]))
+
+        let headDim = 256
+        let numQHeads = 16
+        let numKVHeads = 8
+        let window = 1024
+        let qCount = numQHeads * headDim
+        let rowElements = numKVHeads * headDim
+        let physicalRows = c.ringCap > 0 ? c.ringCap : c.seqLen
+        var rng = SeedTree(0x6E44A4 ^ UInt64(c.seqLen * 31 + c.kBits * 7 + c.vBits)).key("fast-swa")
+        let q = (0..<qCount).map { _ in Float16(rng.uniform(-0.5, 0.5)) }
+        let kLogical = (0..<(c.seqLen * rowElements)).map { _ in Float16(rng.uniform(-0.5, 0.5)) }
+        let vLogical = (0..<(c.seqLen * rowElements)).map { _ in Float16(rng.uniform(0.0, 1.0)) }
+
+        // Materialize the physical ring buffer (wrapping logical positions mod ringCap).
+        var kPhys = [Float16](repeating: 0, count: physicalRows * rowElements)
+        var vPhys = [Float16](repeating: 0, count: physicalRows * rowElements)
+        for p in 0..<c.seqLen {
+            let phys = c.ringCap > 0 ? (p % c.ringCap) : p
+            let srcBase = p * rowElements
+            let dstBase = phys * rowElements
+            for e in 0..<rowElements {
+                kPhys[dstBase + e] = kLogical[srcBase + e]
+                vPhys[dstBase + e] = vLogical[srcBase + e]
+            }
+        }
+
+        let context = try MetalContext()
+        let kPrec = try #require(KVCachePrecision(rawValue: c.kBits))
+        let vPrec = try #require(KVCachePrecision(rawValue: c.vBits))
+        let groupSize = KVCacheManager.quantizationGroupSize
+        let groupsPerRow = (rowElements + groupSize - 1) / groupSize
+        func makeKVView(_ halves: [Float16], precision: KVCachePrecision) throws -> KVView {
+            let srcBuf = try #require(Fp16Buffer.make(context.device, halves: halves))
+            if precision == .fp16 {
+                return KVView(buffer: srcBuf, offset: 0, stride: rowElements * 2,
+                              validTokenCount: c.seqLen, precision: .fp16,
+                              valueBytes: rowElements * 2, groupSize: groupSize)
+            }
+            let valBytes = precision == .int8 ? rowElements : (rowElements / 2)
+            let stride = valBytes + groupsPerRow * 4
+            let dstBuf = try #require(context.device.makeBuffer(
+                length: physicalRows * stride, options: .storageModeShared))
+            let view = KVView(buffer: dstBuf, offset: 0, stride: stride,
+                              validTokenCount: c.seqLen, precision: precision,
+                              valueBytes: valBytes, groupSize: groupSize)
+            let quantizer = try KVCacheQuantizer(context: context)
+            let cb = try #require(context.queue.makeCommandBuffer())
+            try quantizer.encode(commandBuffer: cb, source: srcBuf,
+                                 sourceTokenStrideElements: rowElements,
+                                 destination: view, tokenCount: physicalRows,
+                                 elementCount: rowElements)
+            cb.commit(); cb.waitUntilCompleted()
+            #expect(cb.error == nil)
+            return view
+        }
+
+        let qBuf = try #require(Fp16Buffer.make(context.device, halves: q))
+        let kView = try makeKVView(kPhys, precision: kPrec)
+        let vView = try makeKVView(vPhys, precision: vPrec)
+        let outDefault = try #require(Fp16Buffer.make(context.device, count: qCount))
+        let outFast = try #require(Fp16Buffer.make(context.device, count: qCount))
+
+        let attnDefault = try Attention(context: context)
+        attnDefault.gemma4FastSWAOverride = false
+        let attnFast = try Attention(context: context)
+        attnFast.gemma4FastSWAOverride = true
+
+        for (attn, out, expectFast) in [(attnDefault, outDefault, false), (attnFast, outFast, true)] {
+            let cb = try #require(context.queue.makeCommandBuffer())
+            try attn.encodeSWA(commandBuffer: cb, q: qBuf,
+                               k: kView.buffer, v: vView.buffer, out: out,
+                               headDim: UInt32(headDim),
+                               numQHeads: UInt32(numQHeads),
+                               numKVHeads: UInt32(numKVHeads),
+                               seqLen: UInt32(c.seqLen),
+                               window: UInt32(window),
+                               ringCapacity: UInt32(c.ringCap),
+                               kvFormat: kView, vFormat: vView)
+            cb.commit(); cb.waitUntilCompleted()
+            #expect(cb.error == nil)
+            #expect((attn.fastSWADispatchCount > 0) == expectFast)
+        }
+
+        let gotDefault = Fp16Buffer.read(outDefault, count: qCount)
+        let gotFast = Fp16Buffer.read(outFast, count: qCount)
+        let crossRel = RelError.compute(actual: gotFast, reference: gotDefault)
+        let maxAbs = RelError.maxAbsDiff(gotFast, gotDefault)
+        #expect(crossRel < 2e-3, "fastSWA vs default crossRel=\(crossRel) maxAbs=\(maxAbs)")
+        #expect(!gotFast.contains { $0.isNaN })
+
+        // Compare against FP32 CPU reference over the active sliding window.
+        let kvStart = max(0, c.seqLen - window)
+        let winLen = c.seqLen - kvStart
+        var kWin = [Float](); var vWin = [Float]()
+        kWin.reserveCapacity(winLen * rowElements); vWin.reserveCapacity(winLen * rowElements)
+        for p in kvStart..<c.seqLen {
+            let base = p * rowElements
+            for e in 0..<rowElements {
+                kWin.append(Float(kLogical[base + e]))
+                vWin.append(Float(vLogical[base + e]))
+            }
+        }
+        let ref = AttentionRef.apply(q: q.map(Float.init), k: kWin, v: vWin,
+                                     headDim: headDim, numQHeads: numQHeads,
+                                     numKVHeads: numKVHeads, seqLen: winLen)
+        let refRel = RelError.compute(actual: gotFast, reference: ref)
+        #expect(refRel < (c.vBits == 4 ? 0.05 : 0.02), "fastSWA vs ref rel=\(refRel)")
+    }
 }
