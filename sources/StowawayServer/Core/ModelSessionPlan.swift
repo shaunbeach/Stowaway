@@ -115,6 +115,8 @@ public struct ModelSessionPlan: Sendable {
     public let tempo: Bool
     public let tempoMinRank: Int?
     public let tempoBudget: Float?
+    public let tempoRollback: Bool
+    public let tempoRollbackP: Float?
     public let slotLayout: String?
     /// The thinking cap a request gets when it names none.
     public let reasoningBudget: ReasoningBudget?
@@ -152,6 +154,8 @@ public struct ModelSessionPlan: Sendable {
                 tempo: Bool = false,
                 tempoMinRank: Int? = nil,
                 tempoBudget: Float? = nil,
+                tempoRollback: Bool = false,
+                tempoRollbackP: Float? = nil,
                 slotLayout: String? = nil,
                 reasoningBudget: ReasoningBudget? = nil,
                 ramCoveredContext: Int? = nil,
@@ -181,6 +185,8 @@ public struct ModelSessionPlan: Sendable {
         self.tempo = tempo
         self.tempoMinRank = tempoMinRank
         self.tempoBudget = tempoBudget
+        self.tempoRollback = tempoRollback
+        self.tempoRollbackP = tempoRollbackP
         self.slotLayout = slotLayout
         self.reasoningBudget = reasoningBudget
         self.ramCoveredContext = ramCoveredContext
@@ -235,6 +241,8 @@ public struct ModelSessionPlan: Sendable {
             tempo: arguments.tempo,
             tempoMinRank: arguments.tempoMinRank,
             tempoBudget: arguments.tempoBudget,
+            tempoRollback: arguments.tempoRollback,
+            tempoRollbackP: arguments.tempoRollbackP,
             slotLayout: arguments.slotLayout,
             reasoningBudget: arguments.reasoningBudget,
             ramCoveredContext: arguments.ramCoveredContext,
@@ -270,6 +278,8 @@ public struct ModelSessionPlan: Sendable {
             tempo: tempo,
             tempoMinRank: tempoMinRank,
             tempoBudget: tempoBudget,
+            tempoRollback: tempoRollback,
+            tempoRollbackP: tempoRollbackP,
             slotLayout: slotLayout,
             reasoningBudget: reasoningBudget,
             ramCoveredContext: ramCoveredContext,

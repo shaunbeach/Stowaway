@@ -340,11 +340,15 @@ public func runRawCompletion(producer: any LogitProducer,
     var adaptive = DFlashAdaptiveSwitch()
     var openStep: (start: UInt64, rows: Int, emitted: Int, draftNanos: UInt64)?
     defer { dflash?.dflashAdaptiveSummary = adaptive.summary }
+    // The token fed to the latest `producer.produce` call, used by Tempo Phase
+    // 3B selective exact rollback to replay that single position if `p_top1`
+    // drops below `tempoRollbackP`.
+    var lastProducedToken: Int32?
 
     while true {
         try Task.checkCancellation()
 
-        let tokenID: Int32
+        var tokenID: Int32
         let tSample = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         if !pending.isEmpty {
             tokenID = pending.removeFirst()
@@ -373,6 +377,19 @@ public func runRawCompletion(producer: any LogitProducer,
             tokenID = try sampleOnce(scratch: scratch, context: context,
                                  history: history, config: config, position: generated,
                                  timing: fusedRunner)
+            if let runner = fusedRunner, slot == 0,
+               let replayToken = lastProducedToken,
+               runner.shouldRollbackLastTempoToken(top1Prob: scratch.sampler.lastTop1Prob) {
+                try await runner.rollbackAndReproduceExact(
+                    token: replayToken,
+                    position: position - 1,
+                    slot: slot,
+                    into: scratch.logits)
+                bar(thinking.barredToken, in: scratch)
+                tokenID = try sampleOnce(scratch: scratch, context: context,
+                                         history: history, config: config, position: generated,
+                                         timing: runner)
+            }
         }
         fusedRunner?.totalLoopSampleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tSample
         generated += 1
@@ -451,6 +468,7 @@ public func runRawCompletion(producer: any LogitProducer,
         if fedToken != nil {
             // A block already ran this row.
             fedToken = nil
+            lastProducedToken = nil
         } else if let dflash, adaptive.shouldDraft {
             // At most the tokens still allowed, so a max-tokens stop always
             // falls on the block's last (unfed) token, as it does on a step.
@@ -468,6 +486,7 @@ public func runRawCompletion(producer: any LogitProducer,
                 }
             pending = block.tokens
             pendingFed = pending.count - 1
+            lastProducedToken = nil
             openStep = (stepStart, block.drafts.count + 1, block.tokens.count, block.draftNanos)
             if !fusedGreedy {
                 // The last row counted every draft; keep the kept ones.
@@ -477,6 +496,7 @@ public func runRawCompletion(producer: any LogitProducer,
         } else {
             try await producer.produce(token: tokenID, position: position, slot: slot,
                                        into: scratch.logits)
+            lastProducedToken = tokenID
             if dflash != nil { openStep = (stepStart, 0, 1, 0) }
         }
         loopMark = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)

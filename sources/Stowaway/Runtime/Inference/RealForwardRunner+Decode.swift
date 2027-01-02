@@ -46,7 +46,13 @@ extension RealForwardRunner {
                               slot: Int,
                               into logits: MTLBuffer,
                               emitHead: Bool,
-                              outputMode: PrefillOutputMode) async throws {
+                              outputMode: PrefillOutputMode,
+                              forceExact: Bool = false) async throws {
+        resetLastTokenTempoState()
+        let captureRollbackCheckpoint = isTempoRollbackActive
+            && !forceExact
+            && slot == 0
+            && !dflashVerifying
         AppleSiliconThreading.pinCurrentThreadToPCore(
             affinityTag: AppleSiliconThreading.decodeAffinityTag)
         CausalProfiler.recordGlobal(.tokenStart,
@@ -119,7 +125,10 @@ extension RealForwardRunner {
             if decodeIOBaseline == nil {
                 decodeIOBaseline = model.routedExpertStatistics()
             }
-            try await produceTokenInkling2(token: token, position: position, slot: slot, into: logits, emitHead: emitHead, outputMode: outputMode)
+            if captureRollbackCheckpoint {
+                try saveTempoRollbackCheckpoint()
+            }
+            try await produceTokenInkling2(token: token, position: position, slot: slot, into: logits, emitHead: emitHead, outputMode: outputMode, forceExact: forceExact)
             return
         }
         // A decode step at `position` makes position + 1 keys visible.
@@ -148,6 +157,12 @@ extension RealForwardRunner {
         /// the final layer of each token.
 
         totalPreambleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPreamble
+        // Tempo Phase 3B: commit pre-token GDN/ShortConv/PLE checkpoint before
+        // embedding lookup and PLE gather so the async GPU blit overlaps host
+        // I/O and `pleContext` is captured before `beginPLEGather` mutates it.
+        if captureRollbackCheckpoint {
+            try saveTempoRollbackCheckpoint()
+        }
         // Phase 3.3 (STOWAWAY_PLE_LRU=1): kick off the async n-gram gather
         // before embedding lookup + embedCB so PLE misses overlap embed.
         let earlyPLEGather = NgramTableReader.lruEnabled()
@@ -249,7 +264,7 @@ extension RealForwardRunner {
         var singleCBActive = false
         var tSingleCBLayersStart: UInt64 = 0
         if let ctrl = singleCBCtrl {
-            ctrl.beginToken()
+            ctrl.beginToken(forceExact: forceExact)
             singleCBActive = true
             tSingleCBLayersStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         }
@@ -268,7 +283,8 @@ extension RealForwardRunner {
                                         position: position,
                                         slot: slot,
                                         isLinear: cfg.layerIsLinear(L),
-                                        eps: eps)
+                                        eps: eps,
+                                        forceExact: forceExact)
                 continue
             }
             if singleCBActive, let ctrl = singleCBCtrl {
@@ -669,7 +685,8 @@ extension RealForwardRunner {
                 waitMark: tWait, waitNanos: waitNanos,
                 previousRoutedMicros: prevRoutedUs,
                 predictedNextLayer: predictedNextLayer,
-                predictedNextLayerWeights: predictedNextLayerWeights)
+                predictedNextLayerWeights: predictedNextLayerWeights,
+                forceExact: forceExact)
             }
         }
         // Under the spinner the head is queued behind the last layer's routed
@@ -861,7 +878,8 @@ extension RealForwardRunner {
         position: Int,
         slot: Int,
         isLinear: Bool,
-        eps: Float
+        eps: Float,
+        forceExact: Bool = false
     ) throws {
         try model.ensureRoutedLayerOpened(L)
         let D = UInt32(cfg.hiddenSize)
@@ -874,7 +892,7 @@ extension RealForwardRunner {
             (nextLayerPredictionEnabled && L + 1 < cfg.numLayers && !cfg.layerHasDenseFFN(L + 1))
             ? try model.router(layer: L + 1) : nil
         let publishPred = nextRouterW != nil
-        let publishTempo = tempoMode
+        let publishTempo = tempoMode && !forceExact
         let recordWaitReached = CausalProfiler.isEnabled
 
         let reservation = try controller.reserveSlot(
@@ -1866,7 +1884,7 @@ extension RealForwardRunner {
         weight: (Int) -> Float,
         routerLogitsBuffer: MTLBuffer,
         availableMask: [Bool]
-    ) throws -> (experts: [Int], substitutions: Int) {
+    ) throws -> (experts: [Int], substitutions: Int, totalRegret: Float) {
         let logits = routerLogitsBuffer.contents()
             .bindMemory(to: Float.self, capacity: Int(cfg.numExperts))
         return try chooseTempoStandInsWithReader(
@@ -1880,7 +1898,7 @@ extension RealForwardRunner {
         weight: (Int) -> Float,
         logits: [Float],
         availableMask: [Bool]
-    ) throws -> (experts: [Int], substitutions: Int) {
+    ) throws -> (experts: [Int], substitutions: Int, totalRegret: Float) {
         try chooseTempoStandInsWithReader(
             layer: layer, experts: experts, weight: weight,
             logit: { logits[$0] }, availableMask: availableMask)
@@ -1892,7 +1910,7 @@ extension RealForwardRunner {
         weight: (Int) -> Float,
         logit: (Int) -> Float,
         availableMask: [Bool]
-    ) throws -> (experts: [Int], substitutions: Int) {
+    ) throws -> (experts: [Int], substitutions: Int, totalRegret: Float) {
         let selectionBiasFn: ((Int) -> Float)?
         let costUsesSelectionBias: Bool
         let sbMode = TempoTuning.sigmoidBiasMode(for: cfg.family)
@@ -1977,15 +1995,152 @@ extension RealForwardRunner {
                     tempoGhostRegret[layer][kept] = 0
                 }
             }
-            return (decision.experts, decision.substitutions)
+            return (decision.experts, decision.substitutions, decision.totalRegret)
         }
-        return TempoPlan.applyStandIns(
+        return TempoPlan.applyStandInsWithRegret(
             experts: experts, weight: weight, logit: logit,
             isAvailable: { e in availableMask[e] },
             expertCount: cfg.numExperts,
             minRank: tempoMinRank, budget: tempoBudget,
             selectionBias: selectionBiasFn,
             costUsesSelectionBias: costUsesSelectionBias)
+    }
+
+    func resetLastTokenTempoState() {
+        lastTokenTempoSubstitutions = 0
+        lastTokenTempoTotalRegret = 0
+        lastTokenTempoMaxLayerRegret = 0
+    }
+
+    func recordTokenTempoStep(substitutions: Int, layerRegret: Float) {
+        guard substitutions > 0 else { return }
+        lastTokenTempoSubstitutions &+= substitutions
+        lastTokenTempoTotalRegret += layerRegret
+        if layerRegret > lastTokenTempoMaxLayerRegret {
+            lastTokenTempoMaxLayerRegret = layerRegret
+        }
+    }
+
+    /// Saves pre-token recurrent state and Tempo accounting snapshots so an
+    /// uncertain Tempo-substituted token (`p_top1 < tempoRollbackP`) can be
+    /// rolled back cleanly and replayed with exact experts.
+    func saveTempoRollbackCheckpoint() throws {
+        tempoRollbackSavedPLEContext = pleContext
+        tempoRollbackSavedTotalSubstitutions = totalTempoSubstitutions
+        tempoRollbackSavedSubstitutionsByRank = tempoSubstitutionsByRank
+        if !tempoGhostRegret.isEmpty {
+            tempoRollbackSavedGhostRegret = tempoGhostRegret
+        }
+        if let regretBuf = inklingGhostRegretBuffer {
+            let count = regretBuf.length / MemoryLayout<Float>.stride
+            if tempoRollbackSavedInklingGhostRegret.count != count {
+                tempoRollbackSavedInklingGhostRegret = [Float](repeating: 0, count: count)
+            }
+            tempoRollbackSavedInklingGhostRegret.withUnsafeMutableBytes { dst in
+                _ = memcpy(dst.baseAddress!, regretBuf.contents(), count * MemoryLayout<Float>.stride)
+            }
+        }
+        let needsGPUCapture = gdnState != nil || shortConvState != nil || pleBlock != nil
+            || (inklingSConvState != nil && inklingSConvSpeculativeState != nil)
+        guard needsGPUCapture else { return }
+        guard let cb = ctx.queue.makeCommandBuffer() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        cb.label = "tempo.rollback.checkpoint"
+        try gdnState?.encodeSpeculativeCapture(commandBuffer: cb)
+        try shortConvState?.encodeSpeculativeCapture(commandBuffer: cb)
+        try pleBlock?.encodeSaveWindow(commandBuffer: cb, slot: 0)
+        if let src = inklingSConvState, let dst = inklingSConvSpeculativeState {
+            guard let blit = cb.makeBlitCommandEncoder() else {
+                throw ModelError.residentBufferWrapFailed
+            }
+            blit.copy(from: src, sourceOffset: 0, to: dst, destinationOffset: 0, size: src.length)
+            blit.endEncoding()
+        }
+        cb.commit()
+    }
+
+    /// Returns whether the most recent decode step should be rolled back and
+    /// replayed with exact experts given its post-softmax top-1 probability.
+    public func shouldRollbackLastTempoToken(top1Prob: Float) -> Bool {
+        guard isTempoRollbackActive,
+              !dflashVerifying,
+              lastTokenTempoSubstitutions > 0 else {
+            return false
+        }
+        totalTempoRollbackCandidates &+= 1
+        guard top1Prob.isFinite, top1Prob < tempoRollbackP else {
+            return false
+        }
+        if tempoRollbackMinRegret > 0 {
+            return lastTokenTempoTotalRegret >= tempoRollbackMinRegret
+        }
+        return true
+    }
+
+    /// Rolls back the previous speculative Tempo step at `position` on `slot`
+    /// and re-runs it with `forceExact: true`, writing exact logits into `logits`.
+    public func rollbackAndReproduceExact(token: Int32,
+                                          position: Int,
+                                          slot: Int = 0,
+                                          into logits: MTLBuffer) async throws {
+        try await forwardStepGate.acquire()
+        do {
+            try prefillChunkState.requireClean(operation: "rollbackAndReproduceExact")
+            guard slot == 0 else {
+                throw GeneratorError.invalidGenerationConfig(
+                    "Tempo rollback is single-sequence; slot \(slot) is not supported")
+            }
+            let needsGPURestore = gdnState != nil || shortConvState != nil || pleBlock != nil
+                || (inklingSConvState != nil && inklingSConvSpeculativeState != nil)
+            if needsGPURestore {
+                guard let cb = ctx.queue.makeCommandBuffer() else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                cb.label = "tempo.rollback.restore"
+                try gdnState?.encodeSpeculativeRestore(commandBuffer: cb)
+                try shortConvState?.encodeSpeculativeRestore(commandBuffer: cb)
+                try pleBlock?.encodeRestoreWindow(commandBuffer: cb, slot: 0)
+                if let dst = inklingSConvState, let src = inklingSConvSpeculativeState {
+                    guard let blit = cb.makeBlitCommandEncoder() else {
+                        throw ModelError.residentBufferWrapFailed
+                    }
+                    blit.copy(from: src, sourceOffset: 0, to: dst, destinationOffset: 0, size: dst.length)
+                    blit.endEncoding()
+                }
+                cb.commit()
+                try waitForCompletion(cb)
+            }
+            if pleBlock != nil {
+                pleContext = tempoRollbackSavedPLEContext
+            }
+            if !tempoRollbackSavedGhostRegret.isEmpty,
+               tempoRollbackSavedGhostRegret.count == tempoGhostRegret.count {
+                tempoGhostRegret = tempoRollbackSavedGhostRegret
+            }
+            if let regretBuf = inklingGhostRegretBuffer,
+               tempoRollbackSavedInklingGhostRegret.count * MemoryLayout<Float>.stride == regretBuf.length {
+                tempoRollbackSavedInklingGhostRegret.withUnsafeBytes { src in
+                    _ = memcpy(regretBuf.contents(), src.baseAddress!, regretBuf.length)
+                }
+            }
+            totalTempoSubstitutions = tempoRollbackSavedTotalSubstitutions
+            tempoSubstitutionsByRank = tempoRollbackSavedSubstitutionsByRank
+            try kv?.rewind(slot: slot, to: position)
+            resetTransientState()
+            totalTempoRollbacks &+= 1
+            try await produceToken(token: token,
+                                   position: position,
+                                   slot: slot,
+                                   into: logits,
+                                   emitHead: true,
+                                   outputMode: .logits,
+                                   forceExact: true)
+        } catch {
+            await forwardStepGate.release()
+            throw error
+        }
+        await forwardStepGate.release()
     }
 
     /// Replaces non-resident expert picks with the closest resident stand-in
@@ -2020,6 +2175,7 @@ extension RealForwardRunner {
         }
         experts = plan.experts
         totalTempoSubstitutions &+= UInt64(plan.substitutions)
+        recordTokenTempoStep(substitutions: plan.substitutions, layerRegret: plan.totalRegret)
         model.telemetry.layers[layer].noteStandIns(plan.substitutions)
     }
 
@@ -2059,7 +2215,8 @@ extension RealForwardRunner {
         predictedNextLayerWeights: [Float] = [],
         targetLayer: Int? = nil,
         step: Int? = nil,
-        targetStep: Int? = nil
+        targetStep: Int? = nil,
+        forceExact: Bool = false
     ) async throws {
         let D    = UInt32(cfg.hiddenSize)
         let FmoE = UInt32(cfg.moeIntermediateSize)
@@ -2094,7 +2251,7 @@ extension RealForwardRunner {
         var readyPrefetches: [Int: MTLBuffer]
         let prefetchWrongCount: Int
         if let predictivePrefetch {
-            let awaitMinRank = tempoMode ? tempoMinRank : Int.max
+            let awaitMinRank = (tempoMode && !forceExact) ? tempoMinRank : Int.max
             if TempoTuning.decouplePrefetch {
                 let inspection = predictivePrefetch.inspectLayer(
                     layer: L, experts: experts, awaitMinRank: awaitMinRank)
@@ -2107,7 +2264,9 @@ extension RealForwardRunner {
                         // Fall back to demand fetch if the speculative read failed.
                     }
                 }
-                try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+                if !forceExact {
+                    try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+                }
                 if !inspection.deferredPending.isEmpty {
                     let resolved = await predictivePrefetch.resolveDeferred(
                         inspection.deferredPending, keptExperts: experts)
@@ -2121,17 +2280,21 @@ extension RealForwardRunner {
                 readyPrefetches = try await predictivePrefetch.readyBuffers(
                     layer: L, experts: experts, awaitMinRank: awaitMinRank)
                 prefetchWrongCount = predictivePrefetch.matchedWrong - wrongBefore
-                try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+                if !forceExact {
+                    try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+                }
             }
         } else {
             readyPrefetches = [:]
             prefetchWrongCount = 0
-            try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+            if !forceExact {
+                try applyTempoStandIns(layer: L, experts: &experts, readyPrefetches: readyPrefetches)
+            }
         }
         decodeExpertsScratch = experts
         let adoptedPrefetches: [Int: MTLBuffer] = readyPrefetches.isEmpty
             ? [:] : readyPrefetches.filter { experts.contains($0.key) }
-        if let gate = prefetchGate {
+        if let gate = prefetchGate, !forceExact {
             let adoptedCount = adoptedPrefetches.count
             // A non-top-k completed prefetch adopted as a stand-in was useful;
             // only count un-adopted wrong prefetches against the layer's EMA.
@@ -2143,7 +2306,8 @@ extension RealForwardRunner {
         let plannedFetch = canUsePlannedFetch
             ? try model.planRoutedExperts(
                 layer: L, experts: experts, prefetched: adoptedPrefetches,
-                accountingExperts: originalExperts, isDecodeStep: true)
+                accountingExperts: originalExperts, isDecodeStep: true,
+                skipDecodeAccounting: forceExact)
             : nil
         totalCachePlanNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - cachePlanStarted
         if !adoptedPrefetches.isEmpty {

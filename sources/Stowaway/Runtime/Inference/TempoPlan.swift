@@ -71,18 +71,21 @@ enum TempoPlan {
 
     /// Allocation-free hot-path overload scanning a dense availability mask
     /// (`isAvailable(e)` for `0..<expertCount`) instead of allocating a `Set<Int>`.
-    static func applyStandIns(experts: [Int],
-                              weight: (Int) -> Float,
-                              logit: (Int) -> Float,
-                              isAvailable: (Int) -> Bool,
-                              expertCount: Int,
-                              minRank: Int,
-                              budget: Float,
-                              selectionBias: ((Int) -> Float)? = nil,
-                              costUsesSelectionBias: Bool = true) -> (experts: [Int], substitutions: Int) {
-        guard expertCount > 0 else { return (experts, 0) }
+    static func applyStandInsWithRegret(
+        experts: [Int],
+        weight: (Int) -> Float,
+        logit: (Int) -> Float,
+        isAvailable: (Int) -> Bool,
+        expertCount: Int,
+        minRank: Int,
+        budget: Float,
+        selectionBias: ((Int) -> Float)? = nil,
+        costUsesSelectionBias: Bool = true
+    ) -> (experts: [Int], substitutions: Int, totalRegret: Float) {
+        guard expertCount > 0 else { return (experts, 0, 0) }
         var picks = experts
         var substitutions = 0
+        var totalRegret: Float = 0
         let useBiasCost = selectionBias != nil && costUsesSelectionBias
         let gapScale: Float = useBiasCost ? 4.0 : 1.0
         @inline(__always)
@@ -112,12 +115,31 @@ enum TempoPlan {
             }
             guard bestCandidate >= 0 else { continue }
             let gap = gapScale * max(0, costScore(exp) - costScore(bestCandidate))
-            if weight(i) * gap <= budget {
+            let regret = weight(i) * gap
+            if regret <= budget {
                 picks[i] = bestCandidate
                 substitutions += 1
+                totalRegret += regret
             }
         }
-        return (picks, substitutions)
+        return (picks, substitutions, totalRegret)
+    }
+
+    static func applyStandIns(experts: [Int],
+                              weight: (Int) -> Float,
+                              logit: (Int) -> Float,
+                              isAvailable: (Int) -> Bool,
+                              expertCount: Int,
+                              minRank: Int,
+                              budget: Float,
+                              selectionBias: ((Int) -> Float)? = nil,
+                              costUsesSelectionBias: Bool = true) -> (experts: [Int], substitutions: Int) {
+        let r = applyStandInsWithRegret(
+            experts: experts, weight: weight, logit: logit,
+            isAvailable: isAvailable, expertCount: expertCount,
+            minRank: minRank, budget: budget,
+            selectionBias: selectionBias, costUsesSelectionBias: costUsesSelectionBias)
+        return (r.experts, r.substitutions)
     }
 
     /// Tuning parameters for the layer-level two-regime marginal-time planner
@@ -147,6 +169,10 @@ enum TempoPlan {
         let substitutedRegrets: [(origExpert: Int, regret: Float)]
         /// Original experts that were NOT available and were KEPT as demand loads.
         let keptMissExperts: [Int]
+
+        var totalRegret: Float {
+            substitutedRegrets.reduce(0) { $0 + $1.regret }
+        }
     }
 
     /// Finds the highest-scoring available expert not already in `used`.

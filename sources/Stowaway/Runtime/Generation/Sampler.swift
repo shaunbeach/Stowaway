@@ -401,6 +401,16 @@ final class Sampler {
         }
     }
 
+    /// Post-softcap, post-softmax top-1 probability (`max_i softmax(logits)_i`)
+    /// from the most recent `sample(...)` dispatch. Valid once that command
+    /// buffer has completed; 0 if the row had no finite logit.
+    var lastTop1Prob: Float {
+        switch lastFrontEnd {
+        case .singleThreadgroup: return softcap.top1Prob
+        case .tiled: return softcapTiled?.top1Prob ?? 0
+        }
+    }
+
     // MARK: - Repetition penalty (host, in place)
 
     /// HF convention: for each token id seen in `history`, a positive logit is

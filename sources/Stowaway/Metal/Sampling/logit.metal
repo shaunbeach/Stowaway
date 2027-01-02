@@ -75,7 +75,7 @@ void logit_softcap_softmax(
     device       half*  probs    [[buffer(1)]],   // [V] FP16
     constant     uint&  V        [[buffer(2)]],
     constant     float& softcap  [[buffer(3)]],
-    device       float* row_max  [[buffer(4)]],   // [1] the max this row used
+    device       float* row_max  [[buffer(4)]],   // [2] [row_max, inv_d (= p_top1)]
     uint  lid              [[thread_position_in_threadgroup]],
     uint  lsize            [[threads_per_threadgroup]],
     uint  simd_lane_id     [[thread_index_in_simdgroup]],
@@ -156,8 +156,11 @@ void logit_softcap_softmax(
             final_inv_d = (d_all > 0.0f) ? (1.0f / d_all) : 0.0f;
             // Published so the host can tell an empty row from a peaked one
             // without a vocabulary-sized readback. Non-finite here means the
-            // row carried no finite logit at all.
+            // row carried no finite logit at all. Slot 1 carries `1 / d_all`,
+            // which equals `max_i softmax(z')_i` (`p_top1`) because the max
+            // element has `exp(z'_max - m_all) == 1`.
             row_max[0] = m_all;
+            row_max[1] = isfinite(m_all) ? final_inv_d : 0.0f;
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);

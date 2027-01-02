@@ -369,6 +369,9 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let inklingGate: MTLBuffer?
     let inklingDynamicTaps: MTLBuffer?
     let inklingSConvState: MTLBuffer?
+    /// Speculative checkpoint copy of `inklingSConvState` for Tempo Phase 3B
+    /// selective exact rollback; nil unless `tempoMode && tempoRollback`.
+    let inklingSConvSpeculativeState: MTLBuffer?
     /// Split-K decode attention scratch (`Inkling2AttentionDecode.splitPartialsBytes`).
     let inklingAttnPartials: MTLBuffer?
     /// Low-latency router and head waits for the Inkling decode loop (see
@@ -536,8 +539,15 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     let tempoMode: Bool
     let tempoMinRank: Int
     let tempoBudget: Float
+    let tempoRollback: Bool
+    let tempoRollbackP: Float
+    let tempoRollbackMinRegret: Float
     /// Whether Tempo stand-in substitution is active on this runner.
     public var isTempoActive: Bool { tempoMode }
+    /// Whether Tempo Phase 3B selective exact rollback is active on this runner.
+    public var isTempoRollbackActive: Bool { tempoMode && tempoRollback }
+    /// Final logit softcap (0 when disabled) applied by this model family.
+    public var finalLogitSoftcap: Float { Float(cfg.finalLogitSoftcap) }
     /// Effective Tempo minimum rank when Tempo is active, else nil.
     public var activeTempoMinRank: Int? { tempoMode ? tempoMinRank : nil }
     /// Snapshot of active Tempo & expert-cache overhaul levers for telemetry.
@@ -610,6 +620,25 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         }
     }
     public internal(set) var totalTempoSubstitutions: UInt64 = 0
+    /// Number of tokens evaluated as rollback candidates (`substitutions > 0`).
+    public internal(set) var totalTempoRollbackCandidates: UInt64 = 0
+    /// Number of tokens rolled back and replayed with exact experts.
+    public internal(set) var totalTempoRollbacks: UInt64 = 0
+    /// Per-token Tempo stand-in summary populated during the latest decode step.
+    public internal(set) var lastTokenTempoSubstitutions: Int = 0
+    public internal(set) var lastTokenTempoTotalRegret: Float = 0
+    public internal(set) var lastTokenTempoMaxLayerRegret: Float = 0
+    /// Pre-token PLE hashed token context saved before a speculative Tempo step.
+    var tempoRollbackSavedPLEContext: [Int32] = []
+    /// Pre-token `tempoGhostRegret` snapshot restored when a Tempo step rolls back
+    /// so regret decay and phantom stand-in regrets are not double-counted.
+    var tempoRollbackSavedGhostRegret: [[Float]] = []
+    /// Pre-token `inklingGhostRegretBuffer` snapshot for Inkling rollback.
+    var tempoRollbackSavedInklingGhostRegret: [Float] = []
+    /// Pre-token `totalTempoSubstitutions` & rank histogram snapshot so rolled-back
+    /// tokens do not inflate committed stand-in counts.
+    var tempoRollbackSavedTotalSubstitutions: UInt64 = 0
+    var tempoRollbackSavedSubstitutionsByRank: [UInt64] = []
     /// Which experts the router chose while writing, for telemetry.
     public internal(set) var routeUsage = RouteUsage(layers: 0, experts: 0)
     /// The stores' resize counters when `noteStoresReserved` last published
@@ -679,6 +708,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             && !cfg.hyperConnections.enabled
             && model.lmHeadWeightBits == 4
             && model.attentionWeightBits == 4
+            && !(runtimeConfiguration.tempoMode && runtimeConfiguration.tempoRollback)
         self.prefillAttentionPath = runtimeConfiguration.prefillAttentionPath
         // The family's measured optimum is the default; an explicit
         // STOWAWAY_PREDICTIVE_PREFETCH still wins either way, so a probe can turn
@@ -692,6 +722,12 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         self.expertIOBackend = try ExpertIOBackend.environmentValue()
         self.tempoMode = runtimeConfiguration.tempoMode
         self.tempoMinRank = runtimeConfiguration.tempoMinRank
+        self.tempoRollback = runtimeConfiguration.tempoRollback
+        self.tempoRollbackP = runtimeConfiguration.tempoRollbackP
+        self.tempoRollbackMinRegret = ProcessInfo.processInfo
+            .environment["STOWAWAY_TEMPO_ROLLBACK_MIN_REGRET"]
+            .flatMap(Float.init)
+            .flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil } ?? 0
         let nvfp4Layers = model.routedExpertNVFP4Layers()
         self.routedExpertNVFP4 = nvfp4Layers
         self.routedExpertGGUF = model.routedExpertGGUFLayers()
@@ -721,7 +757,11 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             environment: ProcessInfo.processInfo.environment["STOWAWAY_DFLASH_PASS_GEMV"],
             tempo: tempoMode)
         if tempoMode {
-            StandardError.write(Data("[tempo] active: min_rank=\(tempoMinRank) budget=\(tempoBudget)\n".utf8))
+            let rbSuffix = tempoRollback
+                ? " rollback=on p=\(tempoRollbackP)"
+                    + (tempoRollbackMinRegret > 0 ? " min_regret=\(tempoRollbackMinRegret)" : "")
+                : ""
+            StandardError.write(Data("[tempo] active: min_rank=\(tempoMinRank) budget=\(tempoBudget)\(rbSuffix)\n".utf8))
         }
         if ProcessInfo.processInfo.environment["STOWAWAY_RUNNER_STATS"] != nil
             || ProcessInfo.processInfo.environment["STOWAWAY_KERNEL_STATS"] != nil {
@@ -1056,18 +1096,23 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
                 device: context.device,
                 config: cfg,
                 slots: slots,
-                // A DFlash block checkpoints the GDN state after its last
-                // kept row (RealForwardRunner+DFlash.swift).
+                // A DFlash block or Tempo Phase 3B selective exact rollback
+                // checkpoints the GDN state so rejected steps can be undone.
                 enableSpeculativeCheckpoint: enableSpeculativeGDN
-                    || DFlashShadow.verifyRequested)
+                    || DFlashShadow.verifyRequested
+                    || (runtimeConfiguration.tempoMode && runtimeConfiguration.tempoRollback))
         } else {
             self.gdn = nil
             self.gdnState = nil
         }
         if cfg.hasShortConvLayers {
             self.shortConv = try ShortConv(context: context)
-            self.shortConvState = try ShortConvStateManager(device: context.device,
-                                                            config: cfg, slots: slots)
+            self.shortConvState = try ShortConvStateManager(
+                device: context.device,
+                config: cfg,
+                slots: slots,
+                enableSpeculativeCheckpoint: runtimeConfiguration.tempoMode
+                    && runtimeConfiguration.tempoRollback)
         } else {
             self.shortConv = nil
             self.shortConvState = nil
@@ -1293,6 +1338,17 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             sconvBuf.label = "inkling.sconvState"
             memset(sconvBuf.contents(), 0, sconvBytes)
             self.inklingSConvState = sconvBuf
+            if runtimeConfiguration.tempoMode && runtimeConfiguration.tempoRollback {
+                guard let specBuf = ctx.device.makeBuffer(length: sconvBytes,
+                                                          options: .storageModeShared) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                specBuf.label = "inkling.sconvSpeculativeState"
+                memset(specBuf.contents(), 0, sconvBytes)
+                self.inklingSConvSpeculativeState = specBuf
+            } else {
+                self.inklingSConvSpeculativeState = nil
+            }
             guard let partials = ctx.device.makeBuffer(length: Inkling2AttentionDecode.splitPartialsBytes,
                                                        options: .storageModePrivate) else {
                 throw ModelError.residentBufferWrapFailed
@@ -1331,6 +1387,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
             self.inklingGate = nil
             self.inklingDynamicTaps = nil
             self.inklingSConvState = nil
+            self.inklingSConvSpeculativeState = nil
             self.inklingAttnPartials = nil
             self.inklingSpinner = nil
         }
@@ -1610,6 +1667,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         noteStoresReserved()
         resetTransientState()
         resetTempoGhostRegret()
+        resetLastTokenTempoState()
         clearVisionState()
     }
 
@@ -1654,6 +1712,7 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
         resetPLEState()
         if slot == 0 { qsaIndexer?.reset() }
         resetTransientState()
+        if slot == 0 { resetLastTokenTempoState() }
         // A vision input attached for this request survives the reset that
         // starts it; only the previous sequence's rotary offset goes.
         setRopePositionOffset(0, slot: slot)

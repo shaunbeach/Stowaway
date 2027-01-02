@@ -314,6 +314,8 @@ while [[ $# -gt 0 ]]; do
     --tempo)   TEMPO=1; shift ;;
     --tempo-min-rank) TEMPO=1; TEMPO_MIN_RANK="${2:?--tempo-min-rank needs a number}"; shift 2 ;;
     --tempo-budget) TEMPO=1; TEMPO_BUDGET="${2:?--tempo-budget needs a number}"; shift 2 ;;
+    --tempo-rollback) TEMPO=1; TEMPO_ROLLBACK=1; shift ;;
+    --tempo-rollback-p) TEMPO=1; TEMPO_ROLLBACK=1; TEMPO_ROLLBACK_P="${2:?--tempo-rollback-p needs a number}"; shift 2 ;;
     --slot-layout) SLOT_LAYOUT="${2:?--slot-layout needs a layout name or path}"; shift 2 ;;
     --reasoning-budget) REASONING_BUDGET="${2:?--reasoning-budget needs a token count (-1 no limit)}"; shift 2 ;;
     --reasoning-budget-message)
@@ -1280,6 +1282,15 @@ if (( TEMPO )); then
   if [[ -n "${TEMPO_BUDGET:-}" ]]; then
     server_cmd+=(--tempo-budget "$TEMPO_BUDGET")
     runtime_note="$runtime_note (budget $TEMPO_BUDGET)"
+  fi
+  if (( ${TEMPO_ROLLBACK:-0} )); then
+    server_cmd+=(--tempo-rollback)
+    if [[ -n "${TEMPO_ROLLBACK_P:-}" ]]; then
+      server_cmd+=(--tempo-rollback-p "$TEMPO_ROLLBACK_P")
+      runtime_note="$runtime_note (rollback p=$TEMPO_ROLLBACK_P)"
+    else
+      runtime_note="$runtime_note (rollback)"
+    fi
   fi
 fi
 

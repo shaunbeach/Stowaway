@@ -598,11 +598,21 @@ public struct RuntimeConfiguration: Sendable, Equatable {
     public let gdnSnapshotPrecision: GDNSnapshotPrecision
     public let ropeScalingMode: RuntimeRoPEScalingMode
     public let yarnContextTokens: Int
+    public static let defaultTempoRollbackP: Float = 0.65
+
     public let tempoMode: Bool
     public let tempoMinRank: Int
     /// Tempo's stand-in budget (routing weight x router-logit gap), or nil
     /// for the family's measured default (`RealForwardRunner.defaultTempoBudget`).
     public let tempoBudget: Float?
+    /// Tempo Phase 3B selective exact rollback: when a Tempo-substituted step
+    /// produces a low-confidence distribution (`p_top1 < tempoRollbackP`),
+    /// roll back state and replay that single token with exact experts.
+    /// Defaults to `false`.
+    public let tempoRollback: Bool
+    /// Top-1 probability threshold below which a Tempo-substituted step rolls
+    /// back for exact replay (default `0.65`).
+    public let tempoRollbackP: Float
 
     public init(expertCacheSlots: Int = 64,
                 expertCachePolicy: RuntimeExpertCachePolicy = .lfu,
@@ -622,7 +632,9 @@ public struct RuntimeConfiguration: Sendable, Equatable {
                 yarnContextTokens: Int = RuntimeConfiguration.defaultYaRNContextTokens,
                 tempoMode: Bool? = nil,
                 tempoMinRank: Int? = nil,
-                tempoBudget: Float? = nil) throws {
+                tempoBudget: Float? = nil,
+                tempoRollback: Bool? = nil,
+                tempoRollbackP: Float? = nil) throws {
         guard Self.allowedExpertCacheSlots.contains(expertCacheSlots) else {
             throw RuntimeConfigurationError.invalidExpertCacheSlots(expertCacheSlots)
         }
@@ -652,8 +664,18 @@ public struct RuntimeConfiguration: Sendable, Equatable {
         self.yarnContextTokens = yarnContextTokens
 
         let env = ProcessInfo.processInfo.environment
+        let envRollback = env["STOWAWAY_TEMPO_ROLLBACK"] == "1"
+            || env["STOWAWAY_TEMPO_ROLLBACK"] == "true"
+        let resolvedRollback = tempoRollback ?? envRollback
         let envTempo = env["STOWAWAY_TEMPO"] == "1" || env["STOWAWAY_TEMPO"] == "true"
         self.tempoMode = tempoMode ?? envTempo
+        self.tempoRollback = resolvedRollback && self.tempoMode
+
+        let envRollbackP = env["STOWAWAY_TEMPO_ROLLBACK_P"].flatMap(Float.init)
+            .flatMap { ($0.isFinite && $0 > 0 && $0 <= 1) ? $0 : nil }
+        let resolvedRollbackP = tempoRollbackP ?? envRollbackP ?? Self.defaultTempoRollbackP
+        self.tempoRollbackP = (resolvedRollbackP.isFinite && resolvedRollbackP > 0 && resolvedRollbackP <= 1)
+            ? resolvedRollbackP : Self.defaultTempoRollbackP
 
         let envMinRank = env["STOWAWAY_TEMPO_MIN_RANK"].flatMap(Int.init)
         self.tempoMinRank = tempoMinRank ?? envMinRank ?? 1

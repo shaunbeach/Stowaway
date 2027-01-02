@@ -94,6 +94,9 @@ final class SingleCBMoEController: @unchecked Sendable {
     private var tokenSeqs: [UInt64] = []
     private var tokenError: (any Error)?
     private var tokenAborted = false
+    /// When true (Tempo Phase 3B rollback exact replay), suppress Tempo
+    /// stand-ins and skip duplicate Ghost-LFU/decay cache accounting.
+    private var tokenForceExact = false
 
     // Worker-thread-only scratch (zero per-layer heap allocations).
     private var workerExperts: [Int] = []
@@ -176,11 +179,12 @@ final class SingleCBMoEController: @unchecked Sendable {
     }
 
     /// Resets per-token tracking state before the layer loop begins.
-    func beginToken() {
+    func beginToken(forceExact: Bool = false) {
         stateLock.lock()
         tokenSeqs.removeAll(keepingCapacity: true)
         tokenError = nil
         tokenAborted = false
+        tokenForceExact = forceExact
         stateLock.unlock()
     }
 
@@ -452,17 +456,19 @@ final class SingleCBMoEController: @unchecked Sendable {
                 Self.writeFP16WeightBits(workerTempoWeightBits, into: slot.routedWeightsBuffer)
             }
 
+            let forceExact = tokenForceExact
             let (readyPrefetches, prefetchWrongCount) = resolvePrefetchAndTempo(
                 layer: layer,
                 experts: &experts,
                 tempoWeights: workerTempoWeights,
                 tempoLogits: workerTempoLogits,
                 weightsBuffer: slot.routedWeightsBuffer,
-                publishTempo: slot.publishTempo)
+                publishTempo: slot.publishTempo && !forceExact,
+                forceExact: forceExact)
 
             let adoptedPrefetches: [Int: MTLBuffer] = readyPrefetches.isEmpty
                 ? [:] : readyPrefetches.filter { experts.contains($0.key) }
-            if let gate = runner.prefetchGate {
+            if let gate = runner.prefetchGate, !forceExact {
                 let adoptedCount = adoptedPrefetches.count
                 let standInAdopted = adoptedPrefetches.keys.count(where: { !originalExperts.contains($0) })
                 gate.recordOutcome(layer: layer,
@@ -476,7 +482,8 @@ final class SingleCBMoEController: @unchecked Sendable {
                 experts: experts,
                 prefetched: adoptedPrefetches,
                 accountingExperts: originalExperts,
-                isDecodeStep: true) else {
+                isDecodeStep: true,
+                skipDecodeAccounting: forceExact) else {
                 throw ModelError.internalInconsistency(
                     detail: "single-CB layer \(layer) returned nil cache plan")
             }
@@ -571,12 +578,13 @@ final class SingleCBMoEController: @unchecked Sendable {
         tempoWeights: [Float],
         tempoLogits: [Float],
         weightsBuffer: MTLBuffer,
-        publishTempo: Bool
+        publishTempo: Bool,
+        forceExact: Bool
     ) -> (readyPrefetches: [Int: MTLBuffer], wrongCount: Int) {
         var readyPrefetches: [Int: MTLBuffer] = [:]
         var wrongCount = 0
         if let predictivePrefetch = runner.predictivePrefetch {
-            let awaitMinRank = runner.tempoMode ? runner.tempoMinRank : Int.max
+            let awaitMinRank = (runner.tempoMode && !forceExact) ? runner.tempoMinRank : Int.max
             let inspection = predictivePrefetch.inspectLayer(
                 layer: layer, experts: experts, awaitMinRank: awaitMinRank)
             readyPrefetches = inspection.completed
@@ -648,6 +656,8 @@ final class SingleCBMoEController: @unchecked Sendable {
             }
             experts = plan.experts
             runner.totalTempoSubstitutions &+= UInt64(plan.substitutions)
+            runner.recordTokenTempoStep(substitutions: plan.substitutions,
+                                        layerRegret: plan.totalRegret)
             runner.model.telemetry.layers[layer].noteStandIns(plan.substitutions)
         } catch {
             // Non-fatal: fall through to exact experts on Tempo lookup error.

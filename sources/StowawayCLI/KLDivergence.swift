@@ -243,11 +243,19 @@ public func runKLDivergence(args: Args, basePath: String, chunkLimit: Int?,
             try acc.standIns.withUnsafeBytes { Data($0) }
                 .write(to: URL(fileURLWithPath: path + ".standins"))
         }
-        if runner.totalTempoSubstitutions > 0 {
+        if runner.totalTempoSubstitutions > 0 || runner.isTempoRollbackActive {
             let ranks = runner.tempoSubstitutionsByRank.enumerated()
                 .map { "r\($0.offset)=\($0.element)" }.joined(separator: " ")
             stdout.write(Data(("tempo stand-ins \(runner.totalTempoSubstitutions) by router rank: "
                                + ranks + "\n").utf8))
+            if runner.isTempoRollbackActive {
+                let pct = acc.kldValues.isEmpty ? 0.0
+                    : 100.0 * Double(runner.totalTempoRollbacks) / Double(acc.kldValues.count)
+                stdout.write(Data(String(
+                    format: "tempo rollbacks %llu / %d (%.2f%%, candidates %llu)\n",
+                    runner.totalTempoRollbacks, acc.kldValues.count,
+                    pct, runner.totalTempoRollbackCandidates).utf8))
+            }
         }
         return RunResult(exitCode: 0)
     } catch is CancellationError {
@@ -266,7 +274,7 @@ private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRu
     if let chunkBOS { tokens[tokens.startIndex] = chunkBOS }
     let first = tokens.startIndex + base.firstScored
     var row = [Float](repeating: 0, count: base.nVocab)
-    func score(_ r: Int) {
+    func loadSoftcappedRow() {
         let half = logitsBuffer.contents().bindMemory(to: Float16.self, capacity: base.nVocab)
         for i in 0..<base.nVocab { row[i] = Float(half[i]) }
         // The head writes raw logits; the sampler folds them through the
@@ -275,6 +283,16 @@ private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRu
         if softcap > 0 {
             for i in 0..<base.nVocab { row[i] = softcap * tanhf(row[i] / softcap) }
         }
+    }
+    func top1ProbOfLoadedRow() -> Float {
+        var maxLogit = row[0]
+        for i in 1..<base.nVocab where row[i] > maxLogit { maxLogit = row[i] }
+        var sumExp = 0.0
+        for i in 0..<base.nVocab { sumExp += Double(expf(row[i] - maxLogit)) }
+        return sumExp > 0 ? Float(1.0 / sumExp) : 0
+    }
+    func score(_ r: Int, rowAlreadyLoaded: Bool = false) {
+        if !rowAlreadyLoaded { loadSoftcappedRow() }
         let target = Int(tokens[first + r + 1])
         base.withRow(chunk: chunk, row: r) { baseRow in
             row.withUnsafeBufferPointer { acc.add(logits: $0, baseRow: baseRow, target: target) }
@@ -291,11 +309,22 @@ private func scoreChunk(base: LlamaLogitsBase, chunk: Int, runner: RealForwardRu
     score(0)
     for r in 1..<base.rowsPerChunk {
         let position = base.firstScored + r
+        let token = tokens[tokens.startIndex + position]
         let before = runner.totalTempoSubstitutions
-        try await runner.produce(token: tokens[tokens.startIndex + position],
-                                 position: position, into: logitsBuffer)
+        try await runner.produce(token: token, position: position, into: logitsBuffer)
+        var loaded = false
+        if runner.isTempoRollbackActive, runner.lastTokenTempoSubstitutions > 0 {
+            loadSoftcappedRow()
+            loaded = true
+            let pTop1 = top1ProbOfLoadedRow()
+            if runner.shouldRollbackLastTempoToken(top1Prob: pTop1) {
+                try await runner.rollbackAndReproduceExact(
+                    token: token, position: position, slot: 0, into: logitsBuffer)
+                loaded = false
+            }
+        }
         acc.standIns.append(UInt32(clamping: runner.totalTempoSubstitutions &- before))
-        score(r)
+        score(r, rowAlreadyLoaded: loaded)
     }
 }
 
@@ -347,7 +376,9 @@ private func loadKLDRunner(args: Args, nCtx: Int) throws
         // flag silently measured Tempo off (only STOWAWAY_TEMPO=1 worked).
         tempoMode: args.tempo ? true : nil,
         tempoMinRank: args.tempoMinRank,
-        tempoBudget: args.tempoBudget)
+        tempoBudget: args.tempoBudget,
+        tempoRollback: args.tempoRollback ? true : nil,
+        tempoRollbackP: args.tempoRollbackP)
     let runner = try RealForwardRunner(model: model, context: context,
                                        maxContext: max(nCtx, 4096),
                                        runtimeConfiguration: runtime)

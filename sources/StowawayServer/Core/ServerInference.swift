@@ -555,6 +555,8 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                             tempo: Bool = false,
                             tempoMinRank: Int? = nil,
                             tempoBudget: Float? = nil,
+                            tempoRollback: Bool = false,
+                            tempoRollbackP: Float? = nil,
                             slotLayout: String? = nil,
                             reasoningBudget: ReasoningBudget? = nil,
                             ramCoveredContext: Int? = nil,
@@ -602,7 +604,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
             expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
             tempoMode: tempo ? true : nil,
             tempoMinRank: tempoMinRank,
-            tempoBudget: tempoBudget)
+            tempoBudget: tempoBudget,
+            tempoRollback: tempoRollback ? true : nil,
+            tempoRollbackP: tempoRollbackP)
         let slotOverride = ProcessInfo.processInfo.environment["STOWAWAY_EXPERT_CACHE_SLOTS"]
             .flatMap(Int.init)
         // Precedence: --expert-cache-slots flag, then the env override, then a
@@ -806,7 +810,9 @@ public actor ServerModelSession: ServerInferenceBackend, PromptTokenCounting, Pr
                 ? maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
             tempoMode: tempo ? true : nil,
             tempoMinRank: tempoMinRank,
-            tempoBudget: tempoBudget)
+            tempoBudget: tempoBudget,
+            tempoRollback: tempoRollback ? true : nil,
+            tempoRollbackP: tempoRollbackP)
         // The requested width is capped by what the worst-case per-slot stores
         // can hold beside the wired expert cache: the whole point of the cap is
         // that the cache cannot be paged out to rescue an over-commit. The

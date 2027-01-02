@@ -192,15 +192,33 @@ enum KVCompare {
             guard prefill.seed == .logitsWritten else { throw CompareError.noLogits }
         }
         let prefillSeconds = Date().timeIntervalSince(started)
-        out.write(logSoftmaxRow(logits, vocab: vocab))
+        let softcap = runner.finalLogitSoftcap
+        out.write(logSoftmaxRow(logits, vocab: vocab, softcap: softcap))
         for position in first..<(options.context - 1) {
-            try await runner.produce(token: tokens[position], position: position, into: logits)
-            out.write(logSoftmaxRow(logits, vocab: vocab))
+            let tok = tokens[position]
+            try await runner.produce(token: tok, position: position, into: logits)
+            if runner.isTempoRollbackActive, runner.lastTokenTempoSubstitutions > 0 {
+                let pTop1 = top1Prob(logits, vocab: vocab, softcap: softcap)
+                if runner.shouldRollbackLastTempoToken(top1Prob: pTop1) {
+                    try await runner.rollbackAndReproduceExact(
+                        token: tok, position: position, slot: 0, into: logits)
+                }
+            }
+            out.write(logSoftmaxRow(logits, vocab: vocab, softcap: softcap))
         }
-        print(String(format: "kvdump kv=%@ gdn_snap=%@ context=%d scored=%d vocab=%d prefill=%.1fs total=%.1fs%@ -> %@",
+        var rbSummary = ""
+        if runner.isTempoRollbackActive {
+            rbSummary = String(
+                format: " tempo_rb=%llu/%llu stand_ins=%llu",
+                runner.totalTempoRollbacks, runner.totalTempoRollbackCandidates,
+                runner.totalTempoSubstitutions)
+        } else if runner.isTempoActive {
+            rbSummary = String(format: " stand_ins=%llu", runner.totalTempoSubstitutions)
+        }
+        print(String(format: "kvdump kv=%@ gdn_snap=%@ context=%d scored=%d vocab=%d prefill=%.1fs total=%.1fs%@%@ -> %@",
                      options.kvPair.label, options.gdnSnapshotPrecision.label,
                      options.context, options.scored, vocab, prefillSeconds,
-                     Date().timeIntervalSince(started), snapshotSummary, options.outURL.path))
+                     Date().timeIntervalSince(started), snapshotSummary, rbSummary, options.outURL.path))
     }
 
     static func score(arguments: [String]) throws {
@@ -311,16 +329,45 @@ enum KVCompare {
     }
 
     /// The row's log-softmax over the first `vocab` logits, as Float16.
-    private static func logSoftmaxRow(_ logits: MTLBuffer, vocab: Int) -> Data {
+    private static func logSoftmaxRow(_ logits: MTLBuffer, vocab: Int, softcap: Float = 0) -> Data {
         let half = logits.contents().bindMemory(to: Float16.self, capacity: vocab)
         var maxValue = -Float.infinity
-        for i in 0..<vocab { maxValue = max(maxValue, Float(half[i])) }
+        for i in 0..<vocab {
+            var z = Float(half[i])
+            if softcap > 0 { z = softcap * tanhf(z / softcap) }
+            maxValue = max(maxValue, z)
+        }
         var sum = 0.0
-        for i in 0..<vocab { sum += Double(exp(Float(half[i]) - maxValue)) }
+        for i in 0..<vocab {
+            var z = Float(half[i])
+            if softcap > 0 { z = softcap * tanhf(z / softcap) }
+            sum += Double(exp(z - maxValue))
+        }
         let logSum = Float(log(sum)) + maxValue
         var row = [Float16](repeating: 0, count: vocab)
-        for i in 0..<vocab { row[i] = Float16(Float(half[i]) - logSum) }
+        for i in 0..<vocab {
+            var z = Float(half[i])
+            if softcap > 0 { z = softcap * tanhf(z / softcap) }
+            row[i] = Float16(z - logSum)
+        }
         return row.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    private static func top1Prob(_ logits: MTLBuffer, vocab: Int, softcap: Float = 0) -> Float {
+        let half = logits.contents().bindMemory(to: Float16.self, capacity: vocab)
+        var maxValue = -Float.infinity
+        for i in 0..<vocab {
+            var z = Float(half[i])
+            if softcap > 0 { z = softcap * tanhf(z / softcap) }
+            maxValue = max(maxValue, z)
+        }
+        var sum = 0.0
+        for i in 0..<vocab {
+            var z = Float(half[i])
+            if softcap > 0 { z = softcap * tanhf(z / softcap) }
+            sum += Double(exp(z - maxValue))
+        }
+        return sum > 0 ? Float(1.0 / sum) : 0
     }
 
     /// Symmetric convenience overload (used by `ParityCompare`).
@@ -341,7 +388,9 @@ enum KVCompare {
         let arch = try ArchConfig.resolved(forFamily: identity.family, directoryURL: modelURL)
         let manifest = try ManifestReader.load(directoryURL: modelURL, expecting: arch)
         let profile = ModelProfile.resolve(identity: identity)
-        let slots = RuntimeConfiguration.expertCacheSlots(
+        let slotOverride = ProcessInfo.processInfo.environment["STOWAWAY_EXPERT_CACHE_SLOTS"]
+            .flatMap(Int.init)
+        let slots = slotOverride ?? RuntimeConfiguration.expertCacheSlots(
             expertStrideBytes: manifest.expertStride,
             layers: manifest.arch.numLayers,
             budgetBytes: RuntimeConfiguration.affordableExpertCacheBudget(profile.expertCacheBudgetBytes))

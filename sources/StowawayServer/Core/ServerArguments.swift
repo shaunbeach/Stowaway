@@ -108,6 +108,8 @@ public struct ServerArguments: Equatable, Sendable {
     public let tempo: Bool
     public let tempoMinRank: Int?
     public let tempoBudget: Float?
+    public var tempoRollback: Bool = false
+    public var tempoRollbackP: Float? = nil
     /// `--slot-layout`: built-in layout name, saved layout under
     /// `~/.stowaway/slot-layouts/<name>.json`, or explicit `.json` file path.
     public var slotLayout: String? = nil
@@ -403,6 +405,8 @@ public struct ServerArguments: Equatable, Sendable {
         var tempo = false
         var tempoMinRank: Int?
         var tempoBudget: Float?
+        var tempoRollback = false
+        var tempoRollbackP: Float?
         var slotLayout: String?
         var reasoningBudgetTokens = -1
         var reasoningBudgetMessage: String?
@@ -427,6 +431,12 @@ public struct ServerArguments: Equatable, Sendable {
             }
             if flag == "--tempo" {
                 tempo = true
+                index += 1
+                continue
+            }
+            if flag == "--tempo-rollback" {
+                tempo = true
+                tempoRollback = true
                 index += 1
                 continue
             }
@@ -675,6 +685,13 @@ public struct ServerArguments: Equatable, Sendable {
                 }
                 tempo = true
                 tempoBudget = parsed
+            case "--tempo-rollback-p":
+                guard let parsed = Float(value), parsed.isFinite, parsed > 0, parsed <= 1 else {
+                    throw ServerArgumentError.invalid("--tempo-rollback-p must be a finite number in (0, 1]")
+                }
+                tempo = true
+                tempoRollback = true
+                tempoRollbackP = parsed
             case "--slot-layout":
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else {
@@ -810,6 +827,8 @@ public struct ServerArguments: Equatable, Sendable {
                                tempoBudget: tempoBudget,
                                reasoningLevel: reasoningLevel)
         arguments.mockTelemetry = mockTelemetry
+        arguments.tempoRollback = tempoRollback
+        arguments.tempoRollbackP = tempoRollbackP
         arguments.slotLayout = slotLayout
         // "0" as well: it is how the other STOWAWAY_ switches are turned off.
         arguments.telemetryRecordsDirectory = ["off", "0"].contains(telemetryRecords)

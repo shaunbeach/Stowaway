@@ -14,8 +14,10 @@ public final class ShortConvStateManager {
     public let bytesPerLayer: Int
     /// Non-nil only at indices whose layer mask is 3.
     private let buffers: [MTLBuffer?]
+    private let speculativeBuffers: [MTLBuffer?]
 
-    public init(device: MTLDevice, config: ArchConfig, slots: Int = 1) throws {
+    public init(device: MTLDevice, config: ArchConfig, slots: Int = 1,
+                enableSpeculativeCheckpoint: Bool = false) throws {
         precondition(slots > 0 && slots <= KVCacheManager.maximumSlots,
                      "slots must be between 1 and \(KVCacheManager.maximumSlots)")
         self.config = config
@@ -27,18 +29,69 @@ public final class ShortConvStateManager {
         }
         self.bytesPerLayer = taps * config.hiddenSize * MemoryLayout<Float>.stride
         var made: [MTLBuffer?] = []
+        var speculative: [MTLBuffer?] = []
         made.reserveCapacity(config.numLayers)
+        speculative.reserveCapacity(config.numLayers)
         for layer in 0..<config.numLayers {
-            guard config.layerIsShortConv(layer) else { made.append(nil); continue }
+            guard config.layerIsShortConv(layer) else {
+                made.append(nil)
+                speculative.append(nil)
+                continue
+            }
             guard let buffer = device.makeBuffer(length: bytesPerLayer * slots,
                                                  options: .storageModeShared) else {
                 throw ModelError.residentBufferWrapFailed
             }
             buffer.label = "shortconv.state.layer\(layer)"
             made.append(buffer)
+            if enableSpeculativeCheckpoint {
+                guard let spec = device.makeBuffer(length: bytesPerLayer,
+                                                   options: .storageModeShared) else {
+                    throw ModelError.residentBufferWrapFailed
+                }
+                spec.label = "shortconv.speculative.layer\(layer)"
+                speculative.append(spec)
+            } else {
+                speculative.append(nil)
+            }
         }
         self.buffers = made
+        self.speculativeBuffers = speculative
         reset()
+    }
+
+    func encodeSpeculativeCapture(commandBuffer: MTLCommandBuffer) throws {
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        for layer in buffers.indices where buffers[layer] != nil {
+            guard let state = buffers[layer], let spec = speculativeBuffers[layer] else {
+                blit.endEncoding()
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+            blit.copy(from: state, sourceOffset: 0,
+                      to: spec, destinationOffset: 0,
+                      size: bytesPerLayer)
+        }
+        blit.endEncoding()
+    }
+
+    func encodeSpeculativeRestore(commandBuffer: MTLCommandBuffer) throws {
+        for layer in buffers.indices where buffers[layer] != nil {
+            guard speculativeBuffers[layer] != nil else {
+                throw InferenceStateSnapshotError.invalidLayout
+            }
+        }
+        guard let blit = commandBuffer.makeBlitCommandEncoder() else {
+            throw ModelError.residentBufferWrapFailed
+        }
+        for layer in buffers.indices {
+            guard let state = buffers[layer], let spec = speculativeBuffers[layer] else { continue }
+            blit.copy(from: spec, sourceOffset: 0,
+                      to: state, destinationOffset: 0,
+                      size: bytesPerLayer)
+        }
+        blit.endEncoding()
     }
 
     public func state(layer: Int, slot: Int) -> (buffer: MTLBuffer, offset: Int) {

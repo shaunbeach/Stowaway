@@ -291,6 +291,23 @@ struct RequestRecordTests {
         #expect(throws: ServerArgumentError.self) {
             _ = try ServerArguments.parse(["--model", "/tmp/m", "--slot-layout", "   "])
         }
+
+        let baseline = try ServerArguments.parse(["--model", "/tmp/m"])
+        #expect(!baseline.tempoRollback)
+        #expect(baseline.tempoRollbackP == nil)
+
+        let rb = try ServerArguments.parse([
+            "--model", "/tmp/m", "--tempo-rollback", "--tempo-rollback-p", "0.55",
+        ])
+        #expect(rb.tempo)
+        #expect(rb.tempoRollback)
+        #expect(rb.tempoRollbackP == 0.55)
+
+        for bad in ["0", "1.5", "nan"] {
+            #expect(throws: ServerArgumentError.self) {
+                _ = try ServerArguments.parse(["--model", "/tmp/m", "--tempo-rollback-p", bad])
+            }
+        }
     }
 
     @Test func compactFailureRecordsCompactEndpointModelAndTiming() async throws {

@@ -171,13 +171,15 @@ public func run(args: Args,
         let loadRuntime = try RuntimeConfiguration(
             expertCacheSlots: resolvedSlots,
             rdadvisePolicy: RDAdvicePolicyMode.parse(args.rdadvise),
-            forceLogitsHead: !config.isPureGreedy,
+            forceLogitsHead: !config.isPureGreedy || args.tempoRollback,
             decodeExpertExecution: try RuntimeDecodeExpertExecution.environmentValue(),
             expertIOSynchronization: try RuntimeExpertIOSynchronization.environmentValue(),
             expertIOSubmission: try RuntimeExpertIOSubmission.environmentValue(),
             tempoMode: args.tempo ? true : nil,
             tempoMinRank: args.tempoMinRank,
-            tempoBudget: args.tempoBudget)
+            tempoBudget: args.tempoBudget,
+            tempoRollback: args.tempoRollback ? true : nil,
+            tempoRollbackP: args.tempoRollbackP)
 
         guard MTLCreateSystemDefaultDevice() != nil else {
             return errored(stderr, "no Metal device", 1)
@@ -261,7 +263,7 @@ public func run(args: Args,
             rdadvisePolicy: loadRuntime.rdadvisePolicy,
             prefillChunkTokens: prefillChunkTokens,
             prefillAttentionPath: loadRuntime.prefillAttentionPath,
-            forceLogitsHead: !config.isPureGreedy,
+            forceLogitsHead: !config.isPureGreedy || args.tempoRollback,
             decodeExpertExecution: loadRuntime.decodeExpertExecution,
             expertIOSynchronization: loadRuntime.expertIOSynchronization,
             expertIOSubmission: loadRuntime.expertIOSubmission,
@@ -273,7 +275,9 @@ public func run(args: Args,
                 ? args.maxContext : RuntimeConfiguration.defaultYaRNContextTokens,
             tempoMode: args.tempo ? true : nil,
             tempoMinRank: args.tempoMinRank,
-            tempoBudget: args.tempoBudget)
+            tempoBudget: args.tempoBudget,
+            tempoRollback: args.tempoRollback ? true : nil,
+            tempoRollbackP: args.tempoRollbackP)
         let runner = try RealForwardRunner(
             model: model,
             context: context,
@@ -397,6 +401,15 @@ public func run(args: Args,
                 : 0
             let footer = "\n[stop=\(String(describing: stats.reason)) prefill=\(stats.prefillTokens)tok/\(String(format: "%.2f", stats.prefillSeconds))s new=\(stats.newTokens)tok decode=\(String(format: "%.2f", stats.decodeSeconds))s tok/s=\(String(format: "%.3f", tokensPerSecond))]\n"
             stderr.write(Data(footer.utf8))
+        }
+        if runner.isTempoRollbackActive {
+            let candidates = runner.totalTempoRollbackCandidates
+            let rollbacks = runner.totalTempoRollbacks
+            let pct = stats.newTokens > 0
+                ? 100.0 * Double(rollbacks) / Double(stats.newTokens) : 0
+            stderr.write(Data(String(
+                format: "[tempo-rollback] rollbacks=%llu candidates=%llu (%.1f%% of %d tok) stand-ins=%llu\n",
+                rollbacks, candidates, pct, stats.newTokens, runner.totalTempoSubstitutions).utf8))
         }
         if let shadow = runner.dflashShadowSummary() { stderr.write(Data((shadow + "\n").utf8)) }
         if let pass = runner.dflashPassSummary() { stderr.write(Data((pass + "\n").utf8)) }

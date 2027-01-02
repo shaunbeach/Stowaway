@@ -138,7 +138,8 @@ extension Model {
                                   avoidingSlots: Set<Int> = [],
                                   prefetched: [Int: MTLBuffer] = [:],
                                   accountingExperts: [Int]? = nil,
-                                  isDecodeStep: Bool = false) throws
+                                  isDecodeStep: Bool = false,
+                                  skipDecodeAccounting: Bool = false) throws
         -> RoutedExpertFetchPlan? {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
@@ -147,8 +148,9 @@ extension Model {
         let plan = RoutedExpertFetchPlan(
             layer: layer, cachePlan: try streamer.planExpertsCached(
                 experts: experts, avoidingSlots: validSlots, prefetched: prefetchPointers,
-                accountingExperts: accountingExperts, isDecodeStep: isDecodeStep))
-        if isDecodeStep {
+                accountingExperts: accountingExperts, isDecodeStep: isDecodeStep,
+                skipDecodeAccounting: skipDecodeAccounting))
+        if isDecodeStep && !skipDecodeAccounting {
             expertHotness.record(layer: layer, experts: accountingExperts ?? experts)
         }
         return plan
@@ -157,13 +159,15 @@ extension Model {
     public func recordRoutedDecodeRouteUsage(layer: Int,
                                              experts: [Int],
                                              executedExperts: [Int]? = nil,
-                                             executedCount: Int = 0) throws {
+                                             executedCount: Int = 0,
+                                             skipDecodeAccounting: Bool = false) throws {
         try ensureLayerOpened(layer)
         let streamer = streamersQueue.sync { streamersBox.streamers[layer]! }
         streamer.recordDecodeRouteUsage(experts: experts,
                                         executedExperts: executedExperts,
-                                        executedCount: executedCount)
-        if !experts.isEmpty {
+                                        executedCount: executedCount,
+                                        skipDecodeAccounting: skipDecodeAccounting)
+        if !experts.isEmpty && !skipDecodeAccounting {
             expertHotness.record(layer: layer, experts: experts)
         }
     }

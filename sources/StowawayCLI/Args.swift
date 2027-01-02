@@ -52,6 +52,8 @@ public struct Args: Equatable, Sendable {
     public var tempo: Bool
     public var tempoMinRank: Int?
     public var tempoBudget: Float?
+    public var tempoRollback: Bool
+    public var tempoRollbackP: Float?
     /// `--slot-layout`: built-in layout name, saved layout under
     /// `~/.stowaway/slot-layouts/<name>.json`, or explicit `.json` file path.
     public var slotLayout: String?
@@ -91,6 +93,8 @@ public struct Args: Equatable, Sendable {
                 tempo: Bool = false,
                 tempoMinRank: Int? = nil,
                 tempoBudget: Float? = nil,
+                tempoRollback: Bool = false,
+                tempoRollbackP: Float? = nil,
                 slotLayout: String? = nil,
                 kldBase: String? = nil,
                 kldChunks: Int? = nil) {
@@ -120,6 +124,8 @@ public struct Args: Equatable, Sendable {
         self.tempo = tempo
         self.tempoMinRank = tempoMinRank
         self.tempoBudget = tempoBudget
+        self.tempoRollback = tempoRollback
+        self.tempoRollbackP = tempoRollbackP
         self.slotLayout = slotLayout
         self.seed = seed
         self.stops = stops
@@ -275,6 +281,8 @@ extension Args {
         var tempo = false
         var tempoMinRank: Int?
         var tempoBudget: Float?
+        var tempoRollback = false
+        var tempoRollbackP: Float?
         var slotLayout: String?
         var kldBase: String?
         var kldChunks: Int?
@@ -305,6 +313,18 @@ extension Args {
                 }
                 tempo = true
                 tempoBudget = parsed
+            case "--tempo-rollback":
+                tempo = true
+                tempoRollback = true
+                index += 1
+            case "--tempo-rollback-p":
+                let value = try takeValue(argv, &index, flag: flag)
+                guard let parsed = Float(value), parsed.isFinite, parsed > 0, parsed <= 1 else {
+                    throw ArgsError.invalidValue(flag: flag, value: value)
+                }
+                tempo = true
+                tempoRollback = true
+                tempoRollbackP = parsed
             case "--slot-layout":
                 let value = try takeValue(argv, &index, flag: flag)
                 guard !value.isEmpty, !value.allSatisfy(\.isWhitespace) else {
@@ -533,6 +553,8 @@ extension Args {
                     tempo: tempo,
                     tempoMinRank: tempoMinRank,
                     tempoBudget: tempoBudget,
+                    tempoRollback: tempoRollback,
+                    tempoRollbackP: tempoRollbackP,
                     slotLayout: slotLayout,
                     kldBase: kldBase,
                     kldChunks: kldChunks)

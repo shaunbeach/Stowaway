@@ -22,14 +22,16 @@ final class LogitSoftcapSoftmax {
     init(context: MetalContext) throws {
         self.pso = try context.pipeline("logit_softcap_softmax")
         guard let rowMax = context.device.makeBuffer(
-                  length: MemoryLayout<Float>.stride,
+                  length: 2 * MemoryLayout<Float>.stride,
                   options: .storageModeShared) else {
             throw MetalError.noDevice
         }
         // Non-finite until a dispatch writes it, so a caller that reads this
         // without having encoded (or after a failed encode) sees "no row"
-        // rather than a stale finite max.
-        rowMax.contents().bindMemory(to: Float.self, capacity: 1)[0] = -.infinity
+        // rather than a stale finite max. Slot 1 holds `p_top1 = 1 / d_all`.
+        let ptr = rowMax.contents().bindMemory(to: Float.self, capacity: 2)
+        ptr[0] = -.infinity
+        ptr[1] = 0
         self.rowMaxBuffer = rowMax
     }
 
@@ -37,6 +39,12 @@ final class LogitSoftcapSoftmax {
     /// carrying that encode has completed.
     var rowMax: Float {
         rowMaxBuffer.contents().load(as: Float.self)
+    }
+
+    /// Top-1 probability (`max_i softmax(z')_i = 1 / d_all`) of the row most
+    /// recently encoded. Valid once the command buffer has completed.
+    var top1Prob: Float {
+        rowMaxBuffer.contents().bindMemory(to: Float.self, capacity: 2)[1]
     }
 
     /// Encodes the kernel onto `commandBuffer`. `logits` and `probs` are FP16
@@ -107,7 +115,9 @@ final class LogitSoftcapSoftmaxTiled {
                   // a peaked one. Eight bytes, written once per token.
                   options: .storageModeShared)
         else { throw MetalError.noDevice }
-        pair.contents().bindMemory(to: Float.self, capacity: 2)[0] = -.infinity
+        let pairPtr = pair.contents().bindMemory(to: Float.self, capacity: 2)
+        pairPtr[0] = -.infinity
+        pairPtr[1] = 0
         self.tileMax = tileMax
         self.tileSum = tileSum
         self.pair = pair
@@ -117,6 +127,13 @@ final class LogitSoftcapSoftmaxTiled {
     /// tiled_merge` published it. Valid once the command buffer has completed.
     var rowMax: Float {
         pair.contents().load(as: Float.self)
+    }
+
+    /// Top-1 probability (`max_i softmax(z')_i = 1 / d_all`) of the row most
+    /// recently encoded. Valid once the command buffer has completed.
+    var top1Prob: Float {
+        let p = pair.contents().bindMemory(to: Float.self, capacity: 2)
+        return p[0].isFinite ? p[1] : 0
     }
 
     func encode(commandBuffer: MTLCommandBuffer,

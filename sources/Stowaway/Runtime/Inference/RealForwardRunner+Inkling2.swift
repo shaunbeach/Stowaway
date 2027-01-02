@@ -104,7 +104,8 @@ extension RealForwardRunner {
         slot: Int,
         eps: Float,
         numBlocks: inout UInt32,
-        pending: inout PendingRoutedCommand?
+        pending: inout PendingRoutedCommand?,
+        forceExact: Bool = false
     ) async throws {
         let D = UInt32(cfg.hiddenSize)
         let isFull = cfg.layerIsFull(kvLayer)
@@ -517,7 +518,8 @@ extension RealForwardRunner {
         if canUseGPUSelect {
             try encodeInklingGPUSelect(
                 commandBuffer: cb, layer: L, ping: ping,
-                selectionBias: (selectionBias.buffer, Int(selectionBias.offset)))
+                selectionBias: (selectionBias.buffer, Int(selectionBias.offset)),
+                forceExact: forceExact)
         }
 
         // The CPU needs the router's choice before it can plan this layer's
@@ -595,7 +597,8 @@ extension RealForwardRunner {
                     layer: L, step: step, position: position, ping: ping,
                     nextLayer: nextLayer, nextStep: nextStep,
                     predictedNextLayer: predictedNextLayer,
-                    fastMoECB: fastCB, pending: &pending)
+                    fastMoECB: fastCB, pending: &pending,
+                    forceExact: forceExact)
                 return
             }
             inklingSpunBuffers.append((role: "moe_fast_skip", cb: fastCB))
@@ -614,7 +617,8 @@ extension RealForwardRunner {
             predictedNextLayerWeights: [],
             targetLayer: nextLayer,
             step: step,
-            targetStep: nextStep)
+            targetStep: nextStep,
+            forceExact: forceExact)
 
         // 9. MLP Short Conv & Add MoE output to hidden
         guard let mlpCB = ctx.queue.makeCommandBuffer() else {
@@ -778,7 +782,8 @@ extension RealForwardRunner {
         commandBuffer cb: MTLCommandBuffer,
         layer L: Int,
         ping: Int,
-        selectionBias: (buffer: MTLBuffer, offset: Int)
+        selectionBias: (buffer: MTLBuffer, offset: Int),
+        forceExact: Bool = false
     ) throws {
         guard let regretBuf = inklingGhostRegretBuffer else { return }
         let residency = try model.routedExpertResidency(layer: L)
@@ -798,10 +803,10 @@ extension RealForwardRunner {
             topK: UInt32(cfg.topKExperts),
             slotCount: UInt32(residency.slotCount),
             minRank: UInt32(tempoMinRank),
-            tempoEnabled: tempoMode ? 1 : 0,
+            tempoEnabled: (tempoMode && !forceExact) ? 1 : 0,
             sigmoidBiasMode: sbMode,
             knapsackEnabled: knap.knapsackEnabled ? 1 : 0,
-            regretPromote: knap.regretPromoteEnabled ? 1 : 0,
+            regretPromote: (knap.regretPromoteEnabled && !forceExact) ? 1 : 0,
             budget: tempoBudget * byteScale,
             cliffMultiplier: knap.cliffMultiplier,
             layerCapMultiplier: knap.layerCapMultiplier,
@@ -882,7 +887,8 @@ extension RealForwardRunner {
         nextStep: Int?,
         predictedNextLayer: [Int],
         fastMoECB: MTLCommandBuffer,
-        pending: inout PendingRoutedCommand?
+        pending: inout PendingRoutedCommand?,
+        forceExact: Bool = false
     ) throws {
         let topK = cfg.topKExperts
         let idxPtr = outIndices.contents().bindMemory(to: UInt32.self, capacity: topK)
@@ -906,6 +912,7 @@ extension RealForwardRunner {
                 tempoSubstitutionsByRank[i] &+= 1
             }
             totalTempoSubstitutions &+= UInt64(subs)
+            recordTokenTempoStep(substitutions: subs, layerRegret: 0)
             model.telemetry.layers[L].noteStandIns(subs)
         }
         routeUsage.note(layer: L, position: position, experts: originalExperts)
@@ -925,14 +932,15 @@ extension RealForwardRunner {
                     totalPrefetchAdopted &+= UInt64(adopted)
                 }
             }
-            if let gate = prefetchGate {
+            if let gate = prefetchGate, !forceExact {
                 gate.recordOutcome(layer: L, adopted: adopted,
                                    wrong: inspection.wrongCount)
             }
         }
         try model.recordRoutedDecodeRouteUsage(
             layer: L, experts: originalExperts,
-            executedExperts: selectedExperts, executedCount: topK)
+            executedExperts: selectedExperts, executedCount: topK,
+            skipDecodeAccounting: forceExact)
         totalExpertIOHostWaitsAvoided &+= 1
         if let target = nextLayer {
             try beginPredictivePrefetch(
@@ -961,7 +969,8 @@ extension RealForwardRunner {
         slot: Int,
         into logits: MTLBuffer,
         emitHead: Bool,
-        outputMode: PrefillOutputMode
+        outputMode: PrefillOutputMode,
+        forceExact: Bool = false
     ) async throws {
         let D = UInt32(cfg.hiddenSize)
         let eps = Float(cfg.rmsNormEps)
@@ -1026,7 +1035,8 @@ extension RealForwardRunner {
             let nextS = step + 1
             try await runInkling2Layer(layer: L, kvLayer: L, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: nil,
                                        position: position, slot: slot, eps: eps,
-                                       numBlocks: &numBlocks, pending: &pending)
+                                       numBlocks: &numBlocks, pending: &pending,
+                                       forceExact: forceExact)
             step += 1
         }
 
@@ -1081,7 +1091,8 @@ extension RealForwardRunner {
                 }
                 try await runInkling2Layer(layer: ip, kvLayer: slotLayer, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: msgBuf,
                                            position: position, slot: slot, eps: eps,
-                                           numBlocks: &numBlocks, pending: &pending)
+                                           numBlocks: &numBlocks, pending: &pending,
+                                           forceExact: forceExact)
                 step += 1
             }
         }
@@ -1092,7 +1103,8 @@ extension RealForwardRunner {
             let nextS: Int? = (ip < 23) ? (step + 1) : nil
             try await runInkling2Layer(layer: ip, kvLayer: ip, step: step, nextLayer: nextL, nextStep: nextS, messagesBuf: nil,
                                        position: position, slot: slot, eps: eps,
-                                       numBlocks: &numBlocks, pending: &pending)
+                                       numBlocks: &numBlocks, pending: &pending,
+                                       forceExact: forceExact)
             step += 1
         }
 

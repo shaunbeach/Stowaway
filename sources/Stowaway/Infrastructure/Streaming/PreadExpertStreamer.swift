@@ -697,14 +697,16 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                   avoidingSlots: Set<Int> = [],
                                   prefetched: [Int: UnsafeMutableRawPointer] = [:],
                                   accountingExperts: [Int]? = nil,
-                                  isDecodeStep: Bool = false) throws
+                                  isDecodeStep: Bool = false,
+                                  skipDecodeAccounting: Bool = false) throws
         -> ExpertCachePlan {
         guard let plan = makeExpertCachePlan(layer: layer,
                                              experts: experts,
                                              avoidingSlots: avoidingSlots,
                                              prefetched: prefetched,
                                              accountingExperts: accountingExperts,
-                                             isDecodeStep: isDecodeStep) else {
+                                             isDecodeStep: isDecodeStep,
+                                             skipDecodeAccounting: skipDecodeAccounting) else {
             // K10: config-triggered placement failure (too few slots for the
             // requested expert set) is recoverable — throw instead of
             // crashing; the runner already handles thrown errors.
@@ -753,7 +755,16 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                                assignedSlots: [Int],
                                                accountingExperts: [Int]?,
                                                isDecodeStep: Bool,
+                                               skipDecodeAccounting: Bool = false,
                                                clock: Int) {
+        if skipDecodeAccounting {
+            // Exact rollback replay: refresh LRU recency on accessed slots
+            // without double-counting Ghost-LFU weights or LFU decay steps.
+            for slot in assignedSlots where slot >= 0 {
+                slotLastUse[slot] = clock
+            }
+            return
+        }
         if isDecodeStep, lfuDecay {
             decodeStepCount &+= 1
             if (decodeStepCount & 255) == 0 {
@@ -801,7 +812,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
     /// is positive, plan/hit counters are updated to match `makeExpertCachePlan`.
     public func recordDecodeRouteUsage(experts: [Int],
                                        executedExperts: [Int]? = nil,
-                                       executedCount: Int = 0) {
+                                       executedCount: Int = 0,
+                                       skipDecodeAccounting: Bool = false) {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if executedCount > 0 {
@@ -813,6 +825,15 @@ public final class PreadExpertStreamer: @unchecked Sendable {
         guard !experts.isEmpty || !(executedExperts?.isEmpty ?? true) else { return }
         useClock &+= 1
         let clock = useClock
+        if skipDecodeAccounting {
+            let touched = executedExperts ?? experts
+            for slot in 0..<slotCount
+                where (slotState[slot] == .resident || slotState[slot] == .loading)
+                    && touched.contains(slotExpert[slot]) {
+                slotLastUse[slot] = clock
+            }
+            return
+        }
         if lfuDecay {
             decodeStepCount &+= 1
             if (decodeStepCount & 255) == 0 {
@@ -898,7 +919,8 @@ public final class PreadExpertStreamer: @unchecked Sendable {
                                      avoidingSlots rawAvoidingSlots: Set<Int>,
                                      prefetched: [Int: UnsafeMutableRawPointer],
                                      accountingExperts: [Int]? = nil,
-                                     isDecodeStep: Bool = false)
+                                     isDecodeStep: Bool = false,
+                                     skipDecodeAccounting: Bool = false)
         -> ExpertCachePlan? {
         // K10: too few slots for the requested expert set is a recoverable
         // placement failure, not a programming error, and both entry points are
@@ -947,6 +969,7 @@ public final class PreadExpertStreamer: @unchecked Sendable {
             assignedSlots: assignedSlots,
             accountingExperts: accountingExperts,
             isDecodeStep: isDecodeStep,
+            skipDecodeAccounting: skipDecodeAccounting,
             clock: clock)
         var misses: [Int] = []
         var adoptedPrefetches: [Int] = []
