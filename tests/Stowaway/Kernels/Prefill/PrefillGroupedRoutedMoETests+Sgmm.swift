@@ -101,4 +101,78 @@ extension PrefillGroupedRoutedMoETests {
             "bits=\(weightBits) sgmm rel=\(relRef) batched rel=\(relBatchedRef) vs batched=\(relVsBatched)")
     #expect(relVsBatched <= 5e-3, "bits=\(weightBits) vs batched=\(relVsBatched)")
   }
+
+  /// Phase 3.2 (STOWAWAY_PREFILL_SMALL_ROW_MOE=1): small-row (1..8) kernels,
+  /// dual-half phase-1 loader, and `out_d` TG union must match the default
+  /// SGMM kernels bit-identically across small and large expert runs.
+  @Test(arguments: [4, 8])
+  func smallRowMoEMatchesDefaultSgmmBitIdentically(weightBits: Int) throws {
+    #expect(!PrefillGroupedRoutedMoE.smallRowMoEFlag(environment: [:]))
+    #expect(!PrefillGroupedRoutedMoE.smallRowMoEFlag(
+      environment: [PrefillGroupedRoutedMoE.smallRowMoEEnvironmentKey: "0"]))
+    #expect(PrefillGroupedRoutedMoE.smallRowMoEFlag(
+      environment: [PrefillGroupedRoutedMoE.smallRowMoEEnvironmentKey: "1"]))
+
+    let d = 256
+    let f = 128
+    let numExperts = 8
+    // Deterministic per-expert row counts covering every edge: 1, 2, 4, 7, 8
+    // (small-row path) and 9, 17, 64 (dual-half / down-union path).
+    let expertRowCounts = [1, 2, 4, 7, 8, 9, 17, 64]
+    let totalRows = expertRowCounts.reduce(0, +)
+    var rng = SeedTree(0x9A71).key("small-row-moe-\(weightBits)")
+    var pairs: [PrefillTokenExpertPair] = []
+    var tok: UInt32 = 0
+    for (expert, count) in expertRowCounts.enumerated() {
+      for _ in 0..<count {
+        pairs.append(Self.pair(token: tok, expert: UInt32(expert), rank: 0))
+        tok += 1
+      }
+    }
+    let routes = try PrefillMoEGrouping.groupTokenExpertPairs(
+      pairs, queryCount: totalRows, topK: 1, numExperts: numExperts, tileExpertCount: 8)
+    let pool = Self.makeSyntheticExpertPool(
+      numExperts: numExperts, d: d, f: f, weightBits: weightBits)
+    let hidden = (0..<(totalRows * d)).map { _ in Float16(rng.uniform(-1, 1)) }
+
+    let ctx = try MetalContext()
+    let grouped = try PrefillGroupedRoutedMoE(context: ctx, weightBits: weightBits)
+    let expertIDs = Array(0..<numExperts)
+    let binding = try PrefillStreamedTileBinding(
+      expertIDs: expertIDs,
+      views: Self.streamedViewsWithNonzeroOffsets(
+        device: ctx.device, pool: pool, expertIDs: expertIDs))
+    let params = PrefillGroupedRoutedMoEStreamedParams(
+      pairStart: 0, pairCount: UInt32(routes.sortedPairs.count), d: UInt32(d),
+      routedIntermediate: UInt32(f), topK: 1, hiddenStrideElements: UInt32(d),
+      binding: binding, offsets: pool.offsets)
+
+    func run(smallRow: Bool) throws -> [UInt16] {
+      grouped.sgmmEnabled = true
+      grouped.smallRowMoEOverride = smallRow
+      guard let hiddenBuffer = Fp16Buffer.make(ctx.device, halves: hidden),
+            let pairBuffer = ctx.device.makeBuffer(
+              bytes: routes.sortedPairs,
+              length: routes.sortedPairs.count * MemoryLayout<PrefillTokenExpertPair>.stride,
+              options: .storageModeShared),
+            let out = Fp16Buffer.make(ctx.device,
+                                      halves: [Float16](repeating: -77, count: totalRows * d)),
+            let cb = ctx.queue.makeCommandBuffer()
+      else { throw PrefillGroupedRoutedMoEError.allocationFailed("test") }
+      let argumentBuffer = try grouped.makeStreamedArgumentBuffer(device: ctx.device, binding: binding)
+      let used = try grouped.encodeStreamedSgmm(
+        commandBuffer: cb, hidden: hiddenBuffer, sortedPairs: pairBuffer,
+        hostPairs: routes.sortedPairs, routePartials: out,
+        argumentBuffer: argumentBuffer, binding: binding, params: params)
+      #expect(used)
+      cb.commit()
+      cb.waitUntilCompleted()
+      if let error = cb.error { throw error }
+      return Fp16Buffer.readHalf(out, count: totalRows * d).map(\.bitPattern)
+    }
+
+    let refBits = try run(smallRow: false)
+    let optBits = try run(smallRow: true)
+    #expect(optBits == refBits, "bits=\(weightBits): small-row / dual-half / down-union must be bit-identical to default SGMM")
+  }
 }

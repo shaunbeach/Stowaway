@@ -391,6 +391,22 @@ final class PrefillGroupedRoutedMoE {
     /// Simdgroup-matrix routed tiles (`prefill_routed_moe_sgmm_*`): one
     /// dispatch pair per tile instead of per 32-pair microbatch.
     /// STOWAWAY_ROUTED_SGMM=0 keeps the batched kernels; tests set it.
+    /// STOWAWAY_PREFILL_SMALL_ROW_MOE=1 (default 0): route 1..8-row expert
+    /// entries to dedicated small-row kernels (8 active SGs / 9 KB TG phase-1,
+    /// 4 active SGs / 5 KB TG down) and use dual-half weight loading + `out_d`
+    /// TG union on >8-row entries. Bit-identical to the default SGMM kernels.
+    static let smallRowMoEEnvironmentKey = "STOWAWAY_PREFILL_SMALL_ROW_MOE"
+    static let smallRowMoEEnabled =
+        smallRowMoEFlag(environment: ProcessInfo.processInfo.environment)
+    static let smallRowThreshold = 8
+
+    static func smallRowMoEFlag(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[smallRowMoEEnvironmentKey] == "1"
+    }
+
+    var smallRowMoEOverride: Bool?
     var sgmmEnabled: Bool =
         ProcessInfo.processInfo.environment["STOWAWAY_ROUTED_SGMM"] != "0"
     private var sgmmPhase1PSO: MTLComputePipelineState?
@@ -398,9 +414,9 @@ final class PrefillGroupedRoutedMoE {
     /// The same kernels reading NVFP4 experts (function constant 121).
     private var sgmmPhase1NVFP4PSO: MTLComputePipelineState?
     private var sgmmDownNVFP4PSO: MTLComputePipelineState?
-    /// The same kernels reading GGUF blocks (function constant 122), built on
-    /// first use per format.
-    private var sgmmGGUFPSOs: [String: MTLComputePipelineState] = [:]
+    /// Lazily compiled pipelines keyed by kernel name + quant suffix (GGUF /
+    /// small-row / dual-half / down-union variants).
+    private var sgmmVariantPSOs: [String: MTLComputePipelineState] = [:]
     private var sgmmPhase1Constants: [MetalFunctionConstant] = []
     private var sgmmDownConstants: [MetalFunctionConstant] = []
     private let sgmmContext: MetalContext
@@ -444,70 +460,67 @@ final class PrefillGroupedRoutedMoE {
         return entries
     }
 
-    /// The sgmm pair for a GGUF layer: phase 1 in the gate/up format, down in
-    /// the down format. A shape whose rows are not whole blocks is refused.
-    private func sgmmGGUFPipelines(_ formats: GGUFExpertFormats,
-                                   params: PrefillGroupedRoutedMoEStreamedParams) throws
-        -> (phase1: MTLComputePipelineState, down: MTLComputePipelineState) {
-        guard formats.gateUp.rowBytes(columns: Int(params.d)) != nil,
-              formats.down.rowBytes(columns: Int(params.routedIntermediate)) != nil else {
-            throw MetalError.invalidState(
-                "GGUF experts \(formats.gateUp.kernelSuffix)/\(formats.down.kernelSuffix): "
-                    + "d \(params.d), f \(params.routedIntermediate) are not whole blocks")
+    private func variantPipeline(
+        name: String,
+        base: [MetalFunctionConstant],
+        nvfp4: Bool,
+        ggufFormat: GGUFExpertBlockFormat?
+    ) throws -> MTLComputePipelineState {
+        let suffix = ggufFormat?.kernelSuffix ?? (nvfp4 ? "nvfp4" : "affine")
+        let key = name + "/" + suffix
+        if let pso = sgmmVariantPSOs[key] { return pso }
+        var constants = base
+        if let ggufFormat {
+            constants.append(MetalFunctionConstant(index: 122, value: .uint32(ggufFormat.rawValue)))
+        } else if nvfp4 {
+            constants.append(MetalFunctionConstant(index: 121, value: .bool(true)))
         }
-        func pipeline(_ name: String, _ base: [MetalFunctionConstant],
-                      _ format: GGUFExpertBlockFormat) throws -> MTLComputePipelineState {
-            let key = name + "/" + format.kernelSuffix
-            if let pso = sgmmGGUFPSOs[key] { return pso }
-            let pso = try sgmmContext.pipeline(
-                name, constants: base + [MetalFunctionConstant(index: 122, value: .uint32(format.rawValue))])
-            sgmmGGUFPSOs[key] = pso
-            return pso
-        }
-        return (try pipeline("prefill_routed_moe_sgmm_phase1", sgmmPhase1Constants, formats.gateUp),
-                try pipeline("prefill_routed_moe_sgmm_down", sgmmDownConstants, formats.down))
+        let pso = try sgmmContext.pipeline(name, constants: constants)
+        sgmmVariantPSOs[key] = pso
+        return pso
     }
 
-    /// Encodes the tile on the simdgroup-matrix kernels. Returns false (and
-    /// encodes nothing) when they are off or do not cover the shape.
-    func encodeStreamedSgmm(commandBuffer: MTLCommandBuffer,
-                            hidden: MTLBuffer,
-                            hiddenOffset: Int = 0,
-                            sortedPairs: MTLBuffer,
-                            sortedPairsOffset: Int = 0,
-                            hostPairs: [PrefillTokenExpertPair],
-                            routePartials: MTLBuffer,
-                            routePartialsOffset: Int = 0,
-                            argumentBuffer: PrefillStreamedTileArgumentBuffer,
-                            binding: PrefillStreamedTileBinding,
-                            params: PrefillGroupedRoutedMoEStreamedParams,
-                            nvfp4: Bool = false,
-                            gguf: GGUFExpertFormats? = nil) throws -> Bool {
-        let ggufPair = try gguf.map { try sgmmGGUFPipelines($0, params: params) }
-        guard sgmmEnabled,
-              let phase1 = ggufPair?.phase1 ?? (nvfp4 ? sgmmPhase1NVFP4PSO : sgmmPhase1PSO),
-              let down = ggufPair?.down ?? (nvfp4 ? sgmmDownNVFP4PSO : sgmmDownPSO),
-              params.d % 64 == 0, params.routedIntermediate % 64 == 0,
-              params.pairCount > 0,
-              params.liveExpertCount == UInt32(binding.views.count),
-              Int(params.pairStart) + Int(params.pairCount) <= hostPairs.count else {
-            return false
-        }
-        let entries = Self.sgmmEntries(pairs: hostPairs,
-                                       pairStart: Int(params.pairStart),
-                                       pairCount: Int(params.pairCount),
-                                       binding: binding)
-        guard !entries.isEmpty else { return true }
-        let actBytes = Int(params.pairCount) * Int(params.routedIntermediate)
-            * MemoryLayout<Float16>.stride
-        if (sgmmActScratch?.length ?? 0) < actBytes {
-            guard let buffer = sgmmDevice.makeBuffer(length: actBytes, options: .storageModePrivate) else {
-                throw PrefillGroupedRoutedMoEError.allocationFailed("prefill routed sgmm activations")
+    private func sgmmPipelines(
+        phase1Name: String,
+        downName: String,
+        nvfp4: Bool,
+        gguf: GGUFExpertFormats?,
+        params: PrefillGroupedRoutedMoEStreamedParams
+    ) throws -> (phase1: MTLComputePipelineState, down: MTLComputePipelineState) {
+        if let gguf {
+            guard gguf.gateUp.rowBytes(columns: Int(params.d)) != nil,
+                  gguf.down.rowBytes(columns: Int(params.routedIntermediate)) != nil else {
+                throw MetalError.invalidState(
+                    "GGUF experts \(gguf.gateUp.kernelSuffix)/\(gguf.down.kernelSuffix): "
+                        + "d \(params.d), f \(params.routedIntermediate) are not whole blocks")
             }
-            buffer.label = "prefill.groupedMoe.sgmmAct"
-            sgmmActScratch = buffer
         }
-        let act = sgmmActScratch!
+        let p1 = try variantPipeline(
+            name: phase1Name, base: sgmmPhase1Constants, nvfp4: nvfp4, ggufFormat: gguf?.gateUp)
+        let down = try variantPipeline(
+            name: downName, base: sgmmDownConstants, nvfp4: nvfp4, ggufFormat: gguf?.down)
+        return (p1, down)
+    }
+
+    private func encodeSgmmEntryGroup(
+        commandBuffer: MTLCommandBuffer,
+        entries: [SgmmEntry],
+        phase1: MTLComputePipelineState,
+        phase1Threads: Int,
+        down: MTLComputePipelineState,
+        downThreads: Int,
+        hidden: MTLBuffer,
+        hiddenOffset: Int,
+        sortedPairs: MTLBuffer,
+        sortedPairsOffset: Int,
+        act: MTLBuffer,
+        routePartials: MTLBuffer,
+        routePartialsOffset: Int,
+        argumentBuffer: PrefillStreamedTileArgumentBuffer,
+        binding: PrefillStreamedTileBinding,
+        params: PrefillGroupedRoutedMoEStreamedParams
+    ) throws {
+        guard !entries.isEmpty else { return }
         let entryBytes = entries.count * MemoryLayout<SgmmEntry>.stride
         guard let entryBuffer = entries.withUnsafeBytes({
             sgmmDevice.makeBuffer(bytes: $0.baseAddress!, length: entryBytes, options: .storageModeShared)
@@ -515,8 +528,10 @@ final class PrefillGroupedRoutedMoE {
             throw PrefillGroupedRoutedMoEError.allocationFailed("prefill routed sgmm entries")
         }
         var p = params
-        for (pso, columns, isDown) in [(phase1, Int(params.routedIntermediate), false),
-                                       (down, Int(params.d), true)] {
+        for (pso, threads, columns, isDown) in [
+            (phase1, phase1Threads, Int(params.routedIntermediate), false),
+            (down, downThreads, Int(params.d), true),
+        ] {
             guard let enc = commandBuffer.makeComputeCommandEncoder() else {
                 throw MetalError.commandEncoderFailed
             }
@@ -541,9 +556,106 @@ final class PrefillGroupedRoutedMoE {
             enc.dispatchThreadgroups(
                 MTLSize(width: (columns + Self.sgmmCols - 1) / Self.sgmmCols,
                         height: entries.count, depth: 1),
-                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
             enc.endEncoding()
         }
+    }
+
+    /// Encodes the tile on the simdgroup-matrix kernels. Returns false (and
+    /// encodes nothing) when they are off or do not cover the shape.
+    func encodeStreamedSgmm(commandBuffer: MTLCommandBuffer,
+                            hidden: MTLBuffer,
+                            hiddenOffset: Int = 0,
+                            sortedPairs: MTLBuffer,
+                            sortedPairsOffset: Int = 0,
+                            hostPairs: [PrefillTokenExpertPair],
+                            routePartials: MTLBuffer,
+                            routePartialsOffset: Int = 0,
+                            argumentBuffer: PrefillStreamedTileArgumentBuffer,
+                            binding: PrefillStreamedTileBinding,
+                            params: PrefillGroupedRoutedMoEStreamedParams,
+                            nvfp4: Bool = false,
+                            gguf: GGUFExpertFormats? = nil) throws -> Bool {
+        guard sgmmEnabled,
+              params.d % 64 == 0, params.routedIntermediate % 64 == 0,
+              params.pairCount > 0,
+              params.liveExpertCount == UInt32(binding.views.count),
+              Int(params.pairStart) + Int(params.pairCount) <= hostPairs.count else {
+            return false
+        }
+        let entries = Self.sgmmEntries(pairs: hostPairs,
+                                       pairStart: Int(params.pairStart),
+                                       pairCount: Int(params.pairCount),
+                                       binding: binding)
+        guard !entries.isEmpty else { return true }
+        let actBytes = Int(params.pairCount) * Int(params.routedIntermediate)
+            * MemoryLayout<Float16>.stride
+        if (sgmmActScratch?.length ?? 0) < actBytes {
+            guard let buffer = sgmmDevice.makeBuffer(length: actBytes, options: .storageModePrivate) else {
+                throw PrefillGroupedRoutedMoEError.allocationFailed("prefill routed sgmm activations")
+            }
+            buffer.label = "prefill.groupedMoe.sgmmAct"
+            sgmmActScratch = buffer
+        }
+        let act = sgmmActScratch!
+        let useSmallRow = smallRowMoEOverride ?? Self.smallRowMoEEnabled
+        if useSmallRow {
+            let small = entries.filter { Int($0.rows) <= Self.smallRowThreshold }
+            let large = entries.filter { Int($0.rows) > Self.smallRowThreshold }
+            if !small.isEmpty {
+                let smallPair = try sgmmPipelines(
+                    phase1Name: "prefill_routed_moe_small_phase1",
+                    downName: "prefill_routed_moe_small_down",
+                    nvfp4: nvfp4, gguf: gguf, params: params)
+                try encodeSgmmEntryGroup(
+                    commandBuffer: commandBuffer, entries: small,
+                    phase1: smallPair.phase1, phase1Threads: 256,
+                    down: smallPair.down, downThreads: 128,
+                    hidden: hidden, hiddenOffset: hiddenOffset,
+                    sortedPairs: sortedPairs, sortedPairsOffset: sortedPairsOffset,
+                    act: act, routePartials: routePartials,
+                    routePartialsOffset: routePartialsOffset,
+                    argumentBuffer: argumentBuffer, binding: binding, params: params)
+            }
+            if !large.isEmpty {
+                let largePair = try sgmmPipelines(
+                    phase1Name: "prefill_routed_moe_sgmm_phase1_dual",
+                    downName: "prefill_routed_moe_sgmm_down_union",
+                    nvfp4: nvfp4, gguf: gguf, params: params)
+                try encodeSgmmEntryGroup(
+                    commandBuffer: commandBuffer, entries: large,
+                    phase1: largePair.phase1, phase1Threads: 256,
+                    down: largePair.down, downThreads: 256,
+                    hidden: hidden, hiddenOffset: hiddenOffset,
+                    sortedPairs: sortedPairs, sortedPairsOffset: sortedPairsOffset,
+                    act: act, routePartials: routePartials,
+                    routePartialsOffset: routePartialsOffset,
+                    argumentBuffer: argumentBuffer, binding: binding, params: params)
+            }
+            return true
+        }
+        let defaultPair: (phase1: MTLComputePipelineState, down: MTLComputePipelineState)?
+        if let gguf {
+            defaultPair = try sgmmPipelines(
+                phase1Name: "prefill_routed_moe_sgmm_phase1",
+                downName: "prefill_routed_moe_sgmm_down",
+                nvfp4: false, gguf: gguf, params: params)
+        } else if let p1 = nvfp4 ? sgmmPhase1NVFP4PSO : sgmmPhase1PSO,
+                  let down = nvfp4 ? sgmmDownNVFP4PSO : sgmmDownPSO {
+            defaultPair = (p1, down)
+        } else {
+            defaultPair = nil
+        }
+        guard let defaultPair else { return false }
+        try encodeSgmmEntryGroup(
+            commandBuffer: commandBuffer, entries: entries,
+            phase1: defaultPair.phase1, phase1Threads: 256,
+            down: defaultPair.down, downThreads: 256,
+            hidden: hidden, hiddenOffset: hiddenOffset,
+            sortedPairs: sortedPairs, sortedPairsOffset: sortedPairsOffset,
+            act: act, routePartials: routePartials,
+            routePartialsOffset: routePartialsOffset,
+            argumentBuffer: argumentBuffer, binding: binding, params: params)
         return true
     }
 
