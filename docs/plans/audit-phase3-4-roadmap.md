@@ -38,9 +38,13 @@ Every Phase 3 item preserves exact greedy output against
      experts while the GPU runs `sharedCB` and the resident-first tiles.
   3. Keep `PrefillStreamedTileBinding` consuming staged views identically to
      the long-chunk path, and clear the layer binding in `finishLayer()`.
-- **Toggle:** `STOWAWAY_PREFILL_DEMAND_PREFETCH=0|1` (default `0` for A/B).
-- **Expected impact:** Hides 20–50% of exposed SSD read wait on 50–500 token
-  agent continuations (most common coding-agent prompt delta).
+- **Toggle:** `STOWAWAY_PREFILL_DEMAND_PREFETCH=0|1` (implemented, kept default `0`).
+- **Status / M4 Air A/B:** Implemented, bit-identical across 16/16 goldens, but
+  regressed cold 286-token Qwen4 prefill (`7.50 -> 7.77 s`) because queuing all
+  20 batches upfront into `PrefillExpertStager` with zero resident tiles adds
+  head-of-line SSD contention and 6.5 GB of cache-seeding `memcpy`. Keep
+  default-off until refined with a warm-turn resident gate and a bounded
+  lookahead window.
 - **Verification gate:**
   - Byte-identical `tools/golden-baseline.sh --check qwen4-4 gemma4-4 ornith-4 inkling-nvfp4`.
   - Interleaved A/B (`~75 s` cool-down, 2+ rounds) on 64 / 256 / 512-token
@@ -74,10 +78,11 @@ Every Phase 3 item preserves exact greedy output against
   3. Match the exact FP32 accumulation order (or prove bit-identity on all
      golden prompts; if reduction order differs for `1...8` rows, move that
      sub-part to Phase 4).
-- **Toggle:** `STOWAWAY_PREFILL_SMALL_ROW_MOE=0|1` (default `0` for A/B).
-- **Expected impact:** Cuts GPU MoE tile time by ~1.5×–2.5× on 16–256 token
-  prompts and DFlash / multi-token continuations where per-expert row counts
-  cluster in 1–8.
+- **Toggle:** `STOWAWAY_PREFILL_SMALL_ROW_MOE=0|1` (implemented and promoted to
+  **default `1`**; set `=0` to disable).
+- **Status / M4 Air A/B:** Bit-identical across 16/16 goldens (`qwen4-4`,
+  `gemma4-4`, `ornith-4`, `inkling-nvfp4`); cut `prefill_routed_tile` GPU time
+  by 23% (`1,509 -> 1,161 ms`) on Qwen4 286-token turns.
 - **Verification gate:**
   - Unit tests in `PrefillGroupedRoutedMoE` comparing small-row vs. SGMM
     reference outputs across 1, 2, 4, 8 rows and all quant formats.
@@ -105,10 +110,10 @@ Every Phase 3 item preserves exact greedy output against
   2. Kick off `beginPLEGather(token:)` *before* encoding `embedCB` in
      `RealForwardRunner+Decode.swift` so any remaining SSD misses overlap with
      token embedding and layer-0 attention submission.
-- **Toggle:** `STOWAWAY_PLE_LRU=0|1` (default `0` for A/B).
-- **Expected impact:** Eliminates ~30–60% of n-gram random SSD IOPS on code
-  and prose decode (shaving 0.5–1.5 ms/tok on Qwen4 when PLE misses stall
-  layer 0).
+- **Toggle:** `STOWAWAY_PLE_LRU=0|1` (implemented and promoted to **default `1`**,
+  `STOWAWAY_PLE_LRU_MIB` default `16`; set `=0` to disable).
+- **Status / M4 Air A/B:** Bit-identical across 16/16 goldens; improved Qwen4
+  decode by +2.0% (`13.39 -> 13.65 tok/s`) with 0 swap growth.
 - **Verification gate:**
   - Unit tests verifying LRU hit/eviction returns byte-identical rows to raw
     `pread`.
@@ -149,8 +154,12 @@ deliberate `--capture` golden update.
      disabled for exact experts.
   3. Record rollback rate and recovered-token stats in telemetry
      (`docs/reference/telemetry-records.md`).
-- **Expected impact:** Cuts Tempo KLD by ~30–60% at ~5–10% rollback rate
-  (negligible tok/s hit because rollbacks only run on uncertain tokens).
+- **Status / M4 Air A/B:** Implemented default-off (`--tempo-rollback`,
+  `--tempo-rollback-p 0.65`, `STOWAWAY_TEMPO_ROLLBACK_MIN_REGRET`). Measured on
+  Qwen4 (96 slots, budget `0.02`): cut mean KLD by 30.9% on code
+  (`0.0343 -> 0.0237`) and 33.3% on prose (`0.0144 -> 0.0096`, `same top`
+  `95.3% -> 98.4%`), but `p=0.65` rolled back 30–59% of tokens (`17.43 -> 10.91
+  tok/s` on raw text). Kept default-off for live threshold tuning.
 - **Verification gate:**
   - Quality A/B via `benchmark/quality/quant_perplexity_ab.py` comparing exact,
     Tempo-only, and Tempo+rollback across Qwen4, Gemma 4, and Inkling 2 Mini.
@@ -167,8 +176,11 @@ goldens:
    - **Idea:** On Gemma 4 sliding-window layers (`headDim = 256`, `window = 1024`,
      shared K/V heads), fuse online softmax across simdgroups without
      per-tile threadgroup barriers where head geometry permits.
-   - **Toggle:** `STOWAWAY_GEMMA4_FAST_SWA=0|1`.
-2. **Keep Gemma 4 `router.proj.weight` in BF16:**
+   - **Toggle:** `STOWAWAY_GEMMA4_FAST_SWA=0|1` (implemented, default `0`).
+   - **Status / M4 Air A/B:** Cut `attn_softmax_swa` GPU time by 84.9%
+     (`706 -> 106 ms`, 6.6× faster on wrapped 1,024-tok SWA rings) at median
+     KLD `2.4e-5` (`same top` `98.44%`). Kept opt-in pending golden refresh.
+2. **Keep Gemma 4 `router.proj.weight` in BF16 (deferred):**
    - **Location:** `tools/prepare_gemma.py` (line 418 currently quantizes
      `router.proj.weight` at `bits=8`),
      `sources/Stowaway/Runtime/Family/Gemma4Family.swift` (line 26).
@@ -178,17 +190,18 @@ goldens:
      eliminates quantization flips in expert routing for ~10 MiB RAM.
    - **Gate:** Re-convert test install and run `benchmark/quality/quant_perplexity_ab.py`
      vs. current 8-bit router install before changing the converter default.
-3. **Vectorize `DequantInt8GEMV` / `SharedExpertInt8` (`dequant_int8_gemv_vec`):**
+3. **Vectorize `DequantInt8GEMV` / `SharedExpertInt8` (`dequant_int8_gemv_vec`) — DROPPED:**
    - **Location:** `sources/Stowaway/Metal/Quant/dequant_int8.metal` (line 139),
      `sources/Stowaway/Kernels/Quant/DequantInt8GEMV.swift`,
      `sources/Stowaway/Kernels/MoE/SharedExpertInt8.swift`.
-   - **Note from Phase 1:** Switching `DequantInt8GEMV` and `SharedExpertInt8`
-     from 32-strided `dequant_int8_gemv_simd` to 8-byte vectorized
-     `dequant_int8_gemv_vec` (plus a vectorized fused `shared_int8_gate_up_act_vec`)
-     was prototyped in Phase 1 and changed `qwen4-4` greedy `mutex` output
-     because 8-byte contiguous per-lane reduction sums FP32 terms in a different
-     order. It belongs here in Phase 4 with a perplexity/KLD check and a
-     deliberate golden recapture if the speedup justifies it.
+   - **Outcome:** Prototyped behind an opt-in flag and benchmarked on Gemma 4
+     `UD-Q4_K_XL` (interleaved 2-round A/B, isolated `shared_expert` GPU
+     timing): `dequant_int8_gemv_simd` already saturates M4 unified DRAM
+     bandwidth on the 17.8 MB/layer shared weights (`shared_expert` GPU
+     `808.1 -> 789.4 ms`, −2.3% within noise; decode `4.305 -> 4.317 tok/s`,
+     +0.3%; non-bit-identical numerics with median KLD `2.2e-5`, max KLD
+     `0.29`). Dropped rather than carrying a non-bit-identical path for zero
+     wall-clock gain.
 - **Verification gate:** `benchmark/quality/quant_perplexity_ab.py` +
   interleaved Gemma 4 and Qwen4 decode tok/s A/B + deliberate `--capture`
   golden refresh upon approval.
@@ -210,8 +223,13 @@ goldens:
   - `sources/Stowaway/Metal/Attention/attention.metal`,
     `sources/Stowaway/Metal/Prefill/prefill.metal`
   - `tools/prepare_inkling2.py`
-- **Toggle:** `--kv-k-bits 16 --kv-v-bits 8` (already parsed via asymmetric KV
-  plumbing once `K16/V8` is added to `KVCachePrecisionPair` and kernel dispatch).
+- **Toggle:** `--kv-k-bits 16 --kv-v-bits 8` (implemented opt-in for Inkling 2;
+  coda Q8_0 layers 20–23 remain deferred).
+- **Status / M4 Air A/B:** Measured on Inkling 2 Mini (`ctx=2048` KLD, 1,686-tok
+  speed A/B): +3.1% decode (`4.98 -> 5.14 tok/s`), −23.7% attention GPU ms
+  (`474 -> 362 ms`), −23.4% KV RAM vs `K16/V16` (`3,136` vs `4,096 B/tok`), and
+  −18.1% mean / −56.5% max KLD vs `K8/V8` (`0.00954` vs `0.01165`, `same top`
+  `96.88%` vs `95.31%`).
 - **Verification gate:**
   - Unit tests verifying `K16/V8` KV quantization, attention kernels, and
     snapshot round-trip.
@@ -236,8 +254,8 @@ goldens:
      sub-chunks of `C = 64` tokens, form the intra-chunk triangular decay/Gram
      system + WY representation (`W`, `U`), and execute inter-chunk state
      updates and intra-chunk outputs via `simdgroup_half8x8` matmuls. Gate
-     behind `STOWAWAY_GDN_CHUNKWISE=0|1` (numerics differ slightly in FP16/FP32
-     reduction order from sequential recurrence).
+     behind a default-off chunkwise-GDN env toggle (numerics differ slightly in
+     FP16/FP32 reduction order from sequential recurrence).
   2. **QSA tiled block scores & early-exit radix:** Tile query rows × block
      keys in threadgroup memory inside `qsa_block_scores_rows`, and add an
      early-exit check in `qsa_select_decode` / `qsa_select_prefill_rows` once
