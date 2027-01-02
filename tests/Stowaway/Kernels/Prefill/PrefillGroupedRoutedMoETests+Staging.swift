@@ -160,4 +160,59 @@ extension PrefillGroupedRoutedMoETests {
     let values = Fp16Buffer.read(logits, count: arch.vocabSize)
     #expect(values.allSatisfy { $0.isFinite })
   }
+
+  @Test func demandPrefetchFlagDefaultsOffAndMatchesExactUnstagedOutput() async throws {
+    #expect(!RealForwardRunner.prefillDemandPrefetchFlag(environment: [:]))
+    #expect(!RealForwardRunner.prefillDemandPrefetchFlag(
+      environment: [RealForwardRunner.prefillDemandPrefetchEnvironmentKey: "0"]))
+    #expect(RealForwardRunner.prefillDemandPrefetchFlag(
+      environment: [RealForwardRunner.prefillDemandPrefetchEnvironmentKey: "1"]))
+
+    let pairs = [
+      PrefillTokenExpertPair(token: 0, expert: 3, rank: 0, weight: 0.5),
+      PrefillTokenExpertPair(token: 0, expert: 1, rank: 1, weight: 0.5),
+      PrefillTokenExpertPair(token: 1, expert: 2, rank: 0, weight: 0.5),
+      PrefillTokenExpertPair(token: 1, expert: 0, rank: 1, weight: 0.5),
+    ]
+    let resident: Set<Int> = [1, 3]
+    let routes = try PrefillMoEGrouping.groupTokenExpertPairs(
+      pairs, queryCount: 2, topK: 2, numExperts: 4, tileExpertCount: 2,
+      expertSortKeys: PrefillMoEGrouping.residentFirstSortKeys(
+        physicalOffsets: [0, 10, 20, 30], resident: Array(resident)))
+    #expect(RealForwardRunner.demandPrefetchMissOrder(routes: routes, resident: resident)
+            == [0, 2])
+
+    // Short 32-token chunk (< minimumChunkTokens): demand prefetch must match
+    // unstaged logits bit-identically and leave the stager cleanly unbound.
+    let dir = try QwenToySynthetic.write(weightBits: 4)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let ctx = try MetalContext()
+    let arch = ArchConfig.qwenToy()
+    let model = try Model.load(
+      directoryURL: dir, device: ctx.device, expecting: arch,
+      streamingMode: .pread(slotCount: 4))
+    let runtime = try RuntimeConfiguration(prefillChunkTokens: 256, forceLogitsHead: true)
+    let runner = try RealForwardRunner(
+      model: model, context: ctx, maxContext: 512, slots: 1, runtimeConfiguration: runtime)
+    let logitsOff = try #require(ctx.device.makeBuffer(
+      length: arch.vocabSize * MemoryLayout<UInt16>.stride, options: .storageModeShared))
+    let logitsOn = try #require(ctx.device.makeBuffer(
+      length: arch.vocabSize * MemoryLayout<UInt16>.stride, options: .storageModeShared))
+    let tokens: [Int32] = (0..<32).map { Int32(($0 * 17 + 5) % 1000 + 1) }
+
+    runner.prefillDemandPrefetchOverride = false
+    _ = try await runner.prefillChunked(
+      tokens: tokens[...], startPosition: 0, outputMode: .logits,
+      config: .production(chunkTokens: 256), into: logitsOff, onProgress: { _ in })
+    let ref = Fp16Buffer.read(logitsOff, count: arch.vocabSize)
+
+    runner.reset()
+    runner.prefillDemandPrefetchOverride = true
+    _ = try await runner.prefillChunked(
+      tokens: tokens[...], startPosition: 0, outputMode: .logits,
+      config: .production(chunkTokens: 256), into: logitsOn, onProgress: { _ in })
+    let got = Fp16Buffer.read(logitsOn, count: arch.vocabSize)
+    #expect(runner.prefillStager?.layer == -1)
+    #expect(got == ref)
+  }
 }

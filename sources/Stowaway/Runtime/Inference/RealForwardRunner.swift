@@ -427,6 +427,8 @@ public final class RealForwardRunner: ChunkedPrefillRunner, ContextWindowReporti
     var prefillScratch: PrefillChunkScratchBuffers?
     /// Test hook overriding `STOWAWAY_PREFILL_HEAP_ALIAS` without mutating process env.
     var prefillHeapAliasOverride: Bool?
+    /// Test hook overriding `STOWAWAY_PREFILL_DEMAND_PREFETCH` without mutating process env.
+    var prefillDemandPrefetchOverride: Bool?
     static let mtpChunkCapacity = 32
     let mtpTokenBlock: MTLBuffer?
     let mtpEmbeddingBlock: MTLBuffer?

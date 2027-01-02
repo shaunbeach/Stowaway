@@ -1234,6 +1234,10 @@ extension RealForwardRunner {
                     schedulerConfig = Self.prefillRoutedTileSchedulerConfig
                     routeTileExpertCount = schedulerConfig.tileExperts
                 }
+                let demandPrefetchActive = prefillDemandPrefetchOverride
+                    ?? Self.prefillDemandPrefetchEnabled
+                let residentIDs: [Int] = (Self.prefillResidentFirst || demandPrefetchActive)
+                    ? try model.routedExpertResidentIDs(layer: L) : []
                 let routes = try PrefillMoEGrouping.groupTokenExpertPairs(
                     pairs,
                     queryCount: t,
@@ -1243,7 +1247,7 @@ extension RealForwardRunner {
                     expertSortKeys: Self.prefillResidentFirst
                         ? PrefillMoEGrouping.residentFirstSortKeys(
                             physicalOffsets: model.routedExpertPhysicalOffsets(layer: L),
-                            resident: try model.routedExpertResidentIDs(layer: L))
+                            resident: residentIDs)
                         : model.routedExpertPhysicalOffsets(layer: L))
                 prefillRouteEnd = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 prefillRouteNanos &+= prefillRouteEnd - prefillLayerStart
@@ -1253,6 +1257,22 @@ extension RealForwardRunner {
                 // decides whether the extra row rides along on weights the
                 // first row already pulled in or pays for its own.
                 prefillActiveExperts &+= UInt64(routes.groups.count)
+                // Phase 3.1 (STOWAWAY_PREFILL_DEMAND_PREFETCH=1): on short and
+                // medium chunks where pre-router staging did not run, start
+                // reading the exact non-resident misses in tile order right
+                // before `sharedCB` commits so SSD reads overlap `sharedCB`
+                // and the resident-first tiles.
+                if demandPrefetchActive,
+                   t >= Self.prefillDemandPrefetchMinTokens,
+                   let stager = prefillStager,
+                   stager.layer != L {
+                    let exactMisses = Self.demandPrefetchMissOrder(
+                        routes: routes, resident: Set(residentIDs))
+                    if !exactMisses.isEmpty {
+                        try stager.begin(model: model, device: ctx.device,
+                                         layer: L, experts: exactMisses)
+                    }
+                }
 
                 guard let sharedCB = ctx.queue.makeCommandBuffer() else {
                     throw ModelError.residentBufferWrapFailed
@@ -1759,6 +1779,35 @@ extension RealForwardRunner {
     /// plain file order instead of resident-first, for an A/B on one build.
     static let prefillResidentFirst =
         ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_RESIDENT_FIRST"] != "0"
+
+    /// STOWAWAY_PREFILL_DEMAND_PREFETCH=1 (default 0): after router readback
+    /// on short/medium chunks where pre-router staging was skipped, kick off
+    /// exact non-resident miss prefetches in tile order before `sharedCB`
+    /// commits so SSD fetches overlap `sharedCB` and resident tiles.
+    static let prefillDemandPrefetchEnvironmentKey = "STOWAWAY_PREFILL_DEMAND_PREFETCH"
+    static let prefillDemandPrefetchEnabled =
+        prefillDemandPrefetchFlag(environment: ProcessInfo.processInfo.environment)
+    static let prefillDemandPrefetchMinTokens: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["STOWAWAY_PREFILL_DEMAND_PREFETCH_MIN"],
+              let value = Int(raw) else { return 16 }
+        return max(1, value)
+    }()
+
+    static func prefillDemandPrefetchFlag(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[prefillDemandPrefetchEnvironmentKey] == "1"
+    }
+
+    /// Returns the non-resident experts in `routes` in exact tile consumption
+    /// order so `PrefillExpertStager` issues zero speculative/wasted reads.
+    static func demandPrefetchMissOrder(routes: PrefillMoEGroupedRoutes,
+                                        resident: Set<Int>) -> [Int] {
+        routes.groups.compactMap { group in
+            let id = Int(group.expert)
+            return resident.contains(id) ? nil : id
+        }
+    }
 
     /// One layer's prefill pass over one chunk.
     ///
