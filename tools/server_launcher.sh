@@ -1252,7 +1252,9 @@ else
     kv_note="K${kv_k_bits}/V${kv_v_bits}"
   fi
   if [[ "$engine_family" == inkling2* ]]; then
-    if [[ "${STOWAWAY_INKLING_KV8:-}" == 1 && ( "$kv_k_bits" != 16 || "$kv_v_bits" != 16 ) ]]; then
+    if [[ "$kv_k_bits" == 16 && "$kv_v_bits" == 8 ]]; then
+      kv_note="K16/V8"
+    elif [[ "${STOWAWAY_INKLING_KV8:-}" == 1 && ( "$kv_k_bits" != 16 || "$kv_v_bits" != 16 ) ]]; then
       kv_note="8-bit (STOWAWAY_INKLING_KV8=1)"
     else
       kv_note="16-bit (8-bit needs STOWAWAY_INKLING_KV8=1)"
