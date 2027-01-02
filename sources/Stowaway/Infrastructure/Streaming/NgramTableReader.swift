@@ -19,10 +19,139 @@ import StowawayFormat
 /// critical path — where an expert miss cannot be, because routing is not
 /// known until the layer runs.
 ///
-/// unchecked-invariant: immutable after `init`. The descriptor and geometry
-/// are never mutated afterwards, and `pread` does not move a shared file
-/// offset, so concurrent gathers only read.
+/// unchecked-invariant: file descriptor and table geometry are immutable after
+/// `init`, `pread` does not move a shared file offset, and the optional
+/// `lruCache` synchronizes all internal state behind its own `NSLock`.
 public final class NgramTableReader: @unchecked Sendable {
+    /// Phase 3.3 (`STOWAWAY_PLE_LRU=1`, default `0`): bounded RAM LRU cache of
+    /// decoded FP16 n-gram rows (`STOWAWAY_PLE_LRU_MIB`, default 16 MiB).
+    public static let lruEnvironmentKey = "STOWAWAY_PLE_LRU"
+    public static let lruBudgetMiBEnvironmentKey = "STOWAWAY_PLE_LRU_MIB"
+    public static let defaultLRUBudgetBytes = 16 * 1_048_576
+
+    public static func lruEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment[lruEnvironmentKey] == "1"
+    }
+
+    public static func lruBudgetBytes(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int {
+        guard lruEnabled(environment: environment) else { return 0 }
+        if let raw = environment[lruBudgetMiBEnvironmentKey], let mib = Int(raw) {
+            return max(1, min(mib, 128)) * 1_048_576
+        }
+        return defaultLRUBudgetBytes
+    }
+
+    /// Fixed-slab O(1) LRU cache storing decoded FP16 rows (`gatheredRowBytes`
+    /// each) with zero per-entry allocations after init.
+    private final class DecodedRowLRU {
+        let capacity: Int
+        let rowBytes: Int
+        private let lock = NSLock()
+        private let slab: UnsafeMutableRawPointer
+        private var keys: [UInt32]
+        private var prev: [Int]
+        private var next: [Int]
+        private var head = -1
+        private var tail = -1
+        private var usedCount = 0
+        private var slotByKey: [UInt32: Int]
+        private var hits: UInt64 = 0
+        private var misses: UInt64 = 0
+
+        init(capacity: Int, rowBytes: Int) {
+            self.capacity = capacity
+            self.rowBytes = rowBytes
+            self.slab = UnsafeMutableRawPointer.allocate(
+                byteCount: max(1, capacity * rowBytes), alignment: 16)
+            self.keys = [UInt32](repeating: 0, count: capacity)
+            self.prev = [Int](repeating: -1, count: capacity)
+            self.next = [Int](repeating: -1, count: capacity)
+            self.slotByKey = [:]
+            self.slotByKey.reserveCapacity(capacity)
+        }
+
+        deinit { slab.deallocate() }
+
+        var stats: (hits: UInt64, misses: UInt64, entries: Int, capacity: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (hits, misses, usedCount, capacity)
+        }
+
+        /// Copies any cached rows into `destination + slotIndex[k] * rowBytes`
+        /// and returns the indices into `uniqueRows` that missed.
+        func lookupBatch(uniqueRows: [UInt32],
+                         targetSlots: [Int],
+                         destination: UnsafeMutableRawPointer) -> [Int] {
+            lock.lock()
+            defer { lock.unlock() }
+            var missed: [Int] = []
+            for k in 0..<uniqueRows.count {
+                let row = uniqueRows[k]
+                if let slot = slotByKey[row] {
+                    memcpy(destination.advanced(by: targetSlots[k] * rowBytes),
+                           slab.advanced(by: slot * rowBytes), rowBytes)
+                    moveToHead(slot)
+                    hits &+= 1
+                } else {
+                    misses &+= 1
+                    missed.append(k)
+                }
+            }
+            return missed
+        }
+
+        /// Inserts newly decoded rows from `destination + targetSlots[k] * rowBytes`.
+        func insertBatch(uniqueRows: [UInt32],
+                         missedIndices: [Int],
+                         targetSlots: [Int],
+                         source: UnsafeRawPointer) {
+            lock.lock()
+            defer { lock.unlock() }
+            for k in missedIndices {
+                let row = uniqueRows[k]
+                let src = source.advanced(by: targetSlots[k] * rowBytes)
+                if let existing = slotByKey[row] {
+                    memcpy(slab.advanced(by: existing * rowBytes), src, rowBytes)
+                    moveToHead(existing)
+                    continue
+                }
+                let slot: Int
+                if usedCount < capacity {
+                    slot = usedCount
+                    usedCount += 1
+                    attachAtHead(slot)
+                } else {
+                    slot = tail
+                    slotByKey.removeValue(forKey: keys[slot])
+                    moveToHead(slot)
+                }
+                keys[slot] = row
+                slotByKey[row] = slot
+                memcpy(slab.advanced(by: slot * rowBytes), src, rowBytes)
+            }
+        }
+
+        private func attachAtHead(_ slot: Int) {
+            prev[slot] = -1
+            next[slot] = head
+            if head >= 0 { prev[head] = slot } else { tail = slot }
+            head = slot
+        }
+
+        private func moveToHead(_ slot: Int) {
+            guard slot != head else { return }
+            let p = prev[slot]
+            let n = next[slot]
+            if p >= 0 { next[p] = n }
+            if n >= 0 { prev[n] = p } else { tail = p }
+            attachAtHead(slot)
+        }
+    }
     /// How a row is stored on disk. The gather always delivers fp16.
     public enum RowFormat: String, Sendable {
         /// `rowDim` fp16 values.
@@ -117,6 +246,11 @@ public final class NgramTableReader: @unchecked Sendable {
     public var gatheredRowBytes: Int { rowDim * MemoryLayout<Float16>.stride }
     public let format: RowFormat
     public let rowCount: UInt64
+    private let lruCache: DecodedRowLRU?
+
+    public var lruStats: (hits: UInt64, misses: UInt64, entries: Int, capacity: Int)? {
+        lruCache?.stats
+    }
 
     /// - Parameters:
     ///   - rowCount: expected rows, from the manifest's PLE geometry. The file
@@ -126,9 +260,12 @@ public final class NgramTableReader: @unchecked Sendable {
     ///   - bypassCache: keep the gather out of the page cache. Default on,
     ///     because a bounded footprint is the point of streaming.
     ///   - format: how rows are stored; `ple_constants.json`'s `table_dtype`.
+    ///   - lruBudgetBytes: override for `STOWAWAY_PLE_LRU` byte budget (nil
+    ///     reads the environment; 0 disables the LRU cache).
     public init(path: String, rowDim: Int, rowCount: UInt64,
                 format: RowFormat = .float16,
-                bypassCache: Bool = true) throws {
+                bypassCache: Bool = true,
+                lruBudgetBytes: Int? = nil) throws {
         // Thrown, not a precondition: both values come from `ple_constants.json`,
         // which is a file on disk rather than a fact of the build. A corrupt or
         // foreign sidecar used to abort the process here instead of reporting
@@ -182,6 +319,11 @@ public final class NgramTableReader: @unchecked Sendable {
         self.rowBytes = bytes
         self.rowCount = rowCount
         self.format = format
+        let outRowBytes = rowDim * MemoryLayout<Float16>.stride
+        let budget = lruBudgetBytes ?? Self.lruBudgetBytes()
+        let lruCapacity = outRowBytes > 0 ? budget / outRowBytes : 0
+        self.lruCache = lruCapacity > 0
+            ? DecodedRowLRU(capacity: lruCapacity, rowBytes: outRowBytes) : nil
     }
 
     deinit { close(fd) }
@@ -191,6 +333,10 @@ public final class NgramTableReader: @unchecked Sendable {
     /// is head order — the caller concatenates them into the PLE input.
     public func gather(rows: [UInt32],
                        into destination: UnsafeMutableRawPointer) throws {
+        if let lruCache {
+            try gatherWithLRU(rows: rows, into: destination, lru: lruCache)
+            return
+        }
         let outBytes = gatheredRowBytes
         // The rows are scattered over a table far larger than the page cache,
         // so most reads go to the SSD: one at a time, a token's 16 cost ~1.4 ms
@@ -228,6 +374,10 @@ public final class NgramTableReader: @unchecked Sendable {
     /// (1,833 tokens took ~0.9 s that way, most of it waiting on the SSD).
     public func gatherMany(rows: [UInt32],
                            into destination: UnsafeMutableRawPointer) throws {
+        if let lruCache {
+            try gatherWithLRU(rows: rows, into: destination, lru: lruCache)
+            return
+        }
         let outBytes = gatheredRowBytes
         var firstIndex: [UInt32: Int] = [:]
         firstIndex.reserveCapacity(rows.count)
@@ -249,6 +399,55 @@ public final class NgramTableReader: @unchecked Sendable {
             }
         } else {
             try readConcurrently(rows: uniqueRows) { k in destination.advanced(by: unique[k] * outBytes) }
+        }
+        for (i, row) in rows.enumerated() {
+            let first = firstIndex[row] ?? i
+            if first != i {
+                memcpy(destination.advanced(by: i * outBytes),
+                       destination.advanced(by: first * outBytes), outBytes)
+            }
+        }
+    }
+
+    /// Deduplicates `rows`, serves cached decoded FP16 rows from `lru`, reads
+    /// and decodes only misses concurrently, updates `lru`, and fans out any
+    /// duplicate positions. Returns byte-identical FP16 output to uncached
+    /// `gather` / `gatherMany`.
+    private func gatherWithLRU(rows: [UInt32],
+                               into destination: UnsafeMutableRawPointer,
+                               lru: DecodedRowLRU) throws {
+        guard !rows.isEmpty else { return }
+        let outBytes = gatheredRowBytes
+        var firstIndex: [UInt32: Int] = [:]
+        firstIndex.reserveCapacity(rows.count)
+        var uniqueSlots: [Int] = []
+        uniqueSlots.reserveCapacity(rows.count)
+        for (i, row) in rows.enumerated() where firstIndex[row] == nil {
+            firstIndex[row] = i
+            uniqueSlots.append(i)
+        }
+        let uniqueRows = uniqueSlots.map { rows[$0] }
+        let missed = lru.lookupBatch(
+            uniqueRows: uniqueRows, targetSlots: uniqueSlots, destination: destination)
+        if !missed.isEmpty {
+            let missedRows = missed.map { uniqueRows[$0] }
+            if let type = format.ggufType {
+                let stride = rowBytes
+                let raw = UnsafeMutableRawPointer.allocate(
+                    byteCount: max(1, missedRows.count * stride), alignment: 16)
+                defer { raw.deallocate() }
+                try readConcurrently(rows: missedRows) { m in raw.advanced(by: m * stride) }
+                try decodeConcurrently(type: type, raw: raw, count: missedRows.count) { m in
+                    destination.advanced(by: uniqueSlots[missed[m]] * outBytes)
+                }
+            } else {
+                try readConcurrently(rows: missedRows) { m in
+                    destination.advanced(by: uniqueSlots[missed[m]] * outBytes)
+                }
+            }
+            lru.insertBatch(
+                uniqueRows: uniqueRows, missedIndices: missed,
+                targetSlots: uniqueSlots, source: destination)
         }
         for (i, row) in rows.enumerated() {
             let first = firstIndex[row] ?? i

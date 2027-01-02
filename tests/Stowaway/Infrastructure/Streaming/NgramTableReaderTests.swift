@@ -116,6 +116,76 @@ struct NgramTableReaderTests {
         // And the reader reports its own geometry consistently.
         #expect(r.gatherBytes(headCount: 16) == 16 * r.rowBytes)
     }
+
+    @Test("STOWAWAY_PLE_LRU defaults off, honors budget, caches hits and evicts LRU tail")
+    func lruCacheDefaultsOffMatchesUncachedAndEvictsTail() throws {
+        #expect(!NgramTableReader.lruEnabled(environment: [:]))
+        #expect(NgramTableReader.lruBudgetBytes(environment: [:]) == 0)
+        #expect(NgramTableReader.lruBudgetBytes(
+            environment: [NgramTableReader.lruEnvironmentKey: "0"]) == 0)
+        #expect(NgramTableReader.lruBudgetBytes(
+            environment: [NgramTableReader.lruEnvironmentKey: "1"])
+            == NgramTableReader.defaultLRUBudgetBytes)
+        #expect(NgramTableReader.lruBudgetBytes(
+            environment: [
+                NgramTableReader.lruEnvironmentKey: "1",
+                NgramTableReader.lruBudgetMiBEnvironmentKey: "8",
+            ]) == 8 * 1_048_576)
+
+        let url = try Self.makeTable()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let uncached = try NgramTableReader(
+            path: url.path, rowDim: Self.rowDim, rowCount: Self.rowCount,
+            bypassCache: false, lruBudgetBytes: 0)
+        #expect(uncached.lruStats == nil)
+
+        // Capacity = 4 rows (4 * 16 bytes = 64 bytes).
+        let cached = try NgramTableReader(
+            path: url.path, rowDim: Self.rowDim, rowCount: Self.rowCount,
+            bypassCache: false, lruBudgetBytes: 4 * Self.rowDim * MemoryLayout<Float16>.stride)
+        let stats0 = try #require(cached.lruStats)
+        #expect(stats0.capacity == 4 && stats0.entries == 0)
+
+        func readBoth(_ rows: [UInt32]) throws -> ([UInt16], [UInt16]) {
+            var a = [Float16](repeating: .nan, count: rows.count * Self.rowDim)
+            var b = [Float16](repeating: .nan, count: rows.count * Self.rowDim)
+            try a.withUnsafeMutableBytes { try uncached.gather(rows: rows, into: $0.baseAddress!) }
+            try b.withUnsafeMutableBytes { try cached.gather(rows: rows, into: $0.baseAddress!) }
+            return (a.map(\.bitPattern), b.map(\.bitPattern))
+        }
+
+        // Fill capacity with [0, 1, 2, 3] -> 4 misses.
+        let (ref1, got1) = try readBoth([0, 1, 2, 3])
+        #expect(got1 == ref1)
+        let s1 = try #require(cached.lruStats)
+        #expect(s1.hits == 0 && s1.misses == 4 && s1.entries == 4)
+
+        // Touch row 0 (making 1 the LRU tail) and duplicate row 0 -> 1 hit.
+        let (ref2, got2) = try readBoth([0, 0])
+        #expect(got2 == ref2)
+        let s2 = try #require(cached.lruStats)
+        #expect(s2.hits == 1 && s2.misses == 4)
+
+        // Insert row 4 -> evicts row 1 (not row 0).
+        let (ref3, got3) = try readBoth([4])
+        #expect(got3 == ref3)
+        let s3 = try #require(cached.lruStats)
+        #expect(s3.hits == 1 && s3.misses == 5 && s3.entries == 4)
+
+        // Row 0 must hit; row 1 must miss (was evicted).
+        let (ref4, got4) = try readBoth([0, 1])
+        #expect(got4 == ref4)
+        let s4 = try #require(cached.lruStats)
+        #expect(s4.hits == 2 && s4.misses == 6)
+
+        // gatherMany also matches uncached bit-identically.
+        let batch: [UInt32] = [10, 0, 10, 4, 22, 0]
+        var ma = [Float16](repeating: .nan, count: batch.count * Self.rowDim)
+        var mb = [Float16](repeating: .nan, count: batch.count * Self.rowDim)
+        try ma.withUnsafeMutableBytes { try uncached.gatherMany(rows: batch, into: $0.baseAddress!) }
+        try mb.withUnsafeMutableBytes { try cached.gatherMany(rows: batch, into: $0.baseAddress!) }
+        #expect(mb.map(\.bitPattern) == ma.map(\.bitPattern))
+    }
 }
 
 extension NgramTableReaderTests {

@@ -148,6 +148,16 @@ extension RealForwardRunner {
         /// the final layer of each token.
 
         totalPreambleNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tPreamble
+        // Phase 3.3 (STOWAWAY_PLE_LRU=1): kick off the async n-gram gather
+        // before embedding lookup + embedCB so PLE misses overlap embed.
+        let earlyPLEGather = NgramTableReader.lruEnabled()
+            && Self.pleGatherAsync
+            && !activationDumpActive(position: position)
+        if earlyPLEGather {
+            let tGatherEarly = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            try beginPLEGather(token: token)
+            totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tGatherEarly
+        }
         let tEmbed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         let probeL0Prefetch = TempoTuning.l0Prefetch
             && predictivePrefetch != nil
@@ -207,13 +217,15 @@ extension RealForwardRunner {
                                         currentLayer: -1, currentStep: -1,
                                         predicted: pred0, checkGate: false)
         }
-        let tGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        if Self.pleGatherAsync && !activationDumpActive(position: position) {
-            try beginPLEGather(token: token)
-        } else {
-            try gatherPLERows(token: token)
+        if !earlyPLEGather {
+            let tGather = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+            if Self.pleGatherAsync && !activationDumpActive(position: position) {
+                try beginPLEGather(token: token)
+            } else {
+                try gatherPLERows(token: token)
+            }
+            totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tGather
         }
-        totalGatherNanos &+= clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - tGather
         if activationDumpActive(position: position) {
             dumpActivationToken(token, position: position)
             dumpActivation("embed", hidden, count: residualWidth, position: position)
